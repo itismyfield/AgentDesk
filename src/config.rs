@@ -37,6 +37,8 @@ mod cluster_role;
 pub use cluster_role::ClusterRole;
 mod cluster_types;
 pub use cluster_types::*;
+mod session_idle;
+pub use session_idle::SessionIdleConfig;
 pub mod session_hosts;
 pub use session_hosts::SessionHostsConfig;
 pub mod config_path;
@@ -73,6 +75,12 @@ pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 pub fn snapshot() -> Option<std::sync::Arc<Config>> {
     crate::config_live_reload::current()
+}
+
+pub(crate) fn session_idle() -> SessionIdleConfig {
+    snapshot()
+        .map(|config| config.session_idle)
+        .unwrap_or_default()
 }
 
 pub fn runtime_config() -> Config {
@@ -141,6 +149,8 @@ pub struct Config {
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub session_idle: SessionIdleConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
     #[serde(
@@ -611,6 +621,7 @@ impl Default for Config {
             memory: None,
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
+            session_idle: SessionIdleConfig::default(),
             session_hosts: SessionHostsConfig::default(),
             remote_agents: Default::default(),
             agy_acp: Default::default(),
@@ -628,11 +639,27 @@ pub fn load() -> Result<Config> {
     Ok(config)
 }
 
+fn redacted_yaml_error(error: serde_yaml::Error) -> anyhow::Error {
+    let detail = error.to_string();
+    let quoted =
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|`[^`]*`"#).expect("static yaml diagnostic pattern");
+    anyhow::Error::msg(crate::utils::redact::redact_known_secrets(
+        &quoted.replace_all(&detail, "***"),
+    ))
+}
+
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let config = serde_yaml::from_str::<Config>(&contents)
+    let migrated = session_idle::migrate(&contents)
+        .map_err(|error| match error.downcast::<serde_yaml::Error>() {
+            Ok(yaml) => redacted_yaml_error(yaml),
+            Err(other) => other,
+        })
+        .with_context(|| format!("Failed to migrate config {}", path.display()))?;
+    let config = serde_yaml::from_str::<Config>(migrated.as_deref().unwrap_or(&contents))
+        .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
     let config = config
@@ -642,6 +669,9 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
     register_config_secrets(&config);
     audit_config_file_permissions_if_secret_bearing(path, &config);
     validate_config(&config).with_context(|| format!("Invalid config {}", path.display()))?;
+    if let Some(migrated) = migrated {
+        session_idle::persist(path, &contents, &migrated)?;
+    }
     Ok(config)
 }
 
@@ -765,27 +795,12 @@ mod secret_bearing_config_file_tests {
 
 pub fn load_graceful() -> Config {
     let path = resolved_config_path();
-    let path_display = path.display().to_string();
-
-    let config = match std::fs::read_to_string(&path) {
-        Ok(contents) => match serde_yaml::from_str::<Config>(&contents) {
-            Ok(cfg) => {
-                let runtime_root = runtime_root_for_config_path(&path);
-                cfg.with_runtime_source(&path)
-                    .apply_runtime_defaults()
-                    .resolve_runtime_relative_paths(runtime_root.as_deref())
-            }
-            Err(e) => crate::config_live_reload::graceful_fallback_config(
-                &path_display,
-                format!("Failed to parse {path_display}: {e}"),
-            ),
-        },
-        Err(_) => crate::config_live_reload::graceful_fallback_config(
-            &path_display,
-            format!("{path_display} not found"),
-        ),
-    };
-
+    let config = load_from_path(&path).unwrap_or_else(|error| {
+        crate::config_live_reload::graceful_fallback_config(
+            &path.display().to_string(),
+            format!("{error:#}"),
+        )
+    });
     let _ = std::fs::create_dir_all(&config.data.dir);
 
     config

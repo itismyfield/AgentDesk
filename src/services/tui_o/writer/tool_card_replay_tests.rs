@@ -411,7 +411,6 @@ async fn claude_repl_card_hides_only_empty_successful_poll() {
         assert_eq!(ledger.excluded(&tool_key(id)), Some(pieces::TOOL_CALL_CARD));
     }
 
-    // An old writer prepared a Poll-only card and reached Discord before recording Posted.
     let legacy = [poll("legacy"), result("legacy")];
     for record in &legacy {
         deliver_all(&mut writer, &before.derive(record)).await;

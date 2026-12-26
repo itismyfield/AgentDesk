@@ -1,13 +1,9 @@
-//! Legacy array or V1 envelope to V2. Runs only from adoption, which names the namespace and
-//! publishes through the commit that compares the raw bytes it read.
 use super::*;
 use crate::services::turn_orchestrator::queued_head::SnapshotMeta;
 
-/// Settle time of a legacy terminal identity; the first tick anchors its 24h window.
 pub(super) const UNANCHORED: u64 = u64::MAX;
 
 pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta>>) -> SnapshotV2 {
-    // The old record names no provider or target, so its attempt is kept as written, not rebuilt.
     let head = meta
         .as_ref()
         .and_then(|meta| meta.head_injection.as_ref())
@@ -51,7 +47,6 @@ pub(super) fn legacy(items: Vec<PendingQueueItem>, meta: Option<Box<SnapshotMeta
     }
 }
 
-/// Starts the retention window of terminals restored without a settle time.
 pub(super) fn anchor_terminals(snapshot: &mut SnapshotV2, now: u64) {
     for terminal in snapshot.closed.terminals_mut() {
         if terminal.settled_at_ms == UNANCHORED {

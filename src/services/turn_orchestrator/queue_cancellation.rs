@@ -57,10 +57,6 @@ pub(crate) fn dequeue_next_soft_intervention(
     }
 }
 
-/// Remove only a queued intervention whose primary message id exactly matches.
-///
-/// Explicit user controls must not treat merged source-message aliases as a
-/// destructive target; legacy reaction-era callers retain alias semantics above.
 pub(crate) fn cancel_soft_intervention_by_primary_message_id(
     queue: &mut Vec<Intervention>,
     message_id: MessageId,

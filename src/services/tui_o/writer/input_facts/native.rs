@@ -1,4 +1,3 @@
-//! Claude native input record classification and inactive source-bound membership evidence.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use self::classify as classify_queued_record;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -24,24 +23,15 @@ pub mod terminal;
 #[cfg(unix)]
 pub use receipt::{MembershipReceipt, exact_hashes};
 
-/// What one record says about the queue.
 pub enum QueueRecord {
     Enqueue(Option<String>),
-    /// Removed without running (`remove` other than mid-turn absorption).
     Withdraw(String),
-    /// Handed to another agent (`remove`, `delivered_to_agent`); Claude writes no dequeue for it.
     Delivered(String),
-    /// Every queued input pulled back to the prompt.
     WithdrawAll,
     Dequeue,
-    /// Taken into the turn (`remove`, `absorbed_mid_turn`); Claude writes no dequeue for it, and its
-    /// `queued_command` row may come before it, after it, or not at all.
     Absorbed(String),
-    /// A human prompt command (`queued_command`, `prompt` mode, human origin).
     Human(String),
-    /// Any other `queued_command`, such as a background task's notification drained mid-turn.
     Command(String),
-    /// A user prompt row, or a meta row (a notification opening its own turn).
     Prompt(String),
 }
 
@@ -76,6 +66,11 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
         },
         _ => None,
     }
+}
+
+pub fn local_command_parent(row: &Value) -> Option<String> {
+    let parent = row["parentUuid"].as_str()?;
+    super::LocalCommand::output(row).then(|| parent.to_owned())
 }
 
 pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
@@ -175,7 +170,6 @@ pub(super) fn dequeue_target<I>(
     }
 }
 
-/// A body as Claude records it: a string, or its text blocks joined.
 fn body(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.trim().to_string()),
@@ -242,7 +236,6 @@ impl Ticket {
     }
 }
 
-/// A candidate batch is read-only; its stamp is rechecked before any future actor mutation.
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Observation {
@@ -253,7 +246,6 @@ pub struct Observation {
     pub through: u64,
     pub registrations_fingerprint: String,
     pub devices: Vec<u64>,
-    /// A verified raw EOF closer at `through`; it never moves `through` itself.
     pub terminal: Option<terminal::RawWitness>,
     pub evidence: Vec<Evidence>,
     pub running: Vec<Running>,
@@ -289,7 +281,6 @@ pub struct Analysis {
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) use test_support::fold;
 
-/// The reference fold tests compare against, shared with upper-crate finalizer tests (KRX-TS).
 #[cfg(all(any(test, feature = "test-support"), unix))]
 mod test_support;
 
@@ -413,7 +404,6 @@ mod projection {
             }
         }
     }
-    /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
         rollout: codex::Rollout,
         binding: SourceBinding,
@@ -436,7 +426,6 @@ mod projection {
         error: Option<String>,
     }
     impl Projection {
-        /// Kept facts and an estimate of their bytes, rows and boundaries included.
         pub fn size(&self) -> (usize, usize) {
             let heap = self.facts.iter().map(|fact| {
                 fact.row.as_ref().map_or(0, String::len) + size_of_val(fact.boundaries.as_slice())
@@ -446,7 +435,6 @@ mod projection {
                 size_of_val(self.facts.as_slice()) + heap.sum::<usize>(),
             )
         }
-        /// Only the existing reopen hash pass can publish an authenticated seed.
         pub fn reopen(
             binding: SourceBinding,
             through: u64,
@@ -521,7 +509,6 @@ mod projection {
             analysis
                 .barriers
                 .retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
-            // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
                 && let Some(last) = self.facts.last()
                 && matches!(last.event, Some(Event::Withdraw(_)))
@@ -540,7 +527,6 @@ mod projection {
         ) -> Option<&'a terminal::RawWitness> {
             raw.filter(|raw| !self.idle() && raw.tail.through == self.through)
         }
-        /// `raw` adds one closing edge after the last complete record; it is never a record.
         pub fn analyze_closed(
             &self,
             registrations: &[Registration],
@@ -584,7 +570,6 @@ mod projection {
                         registration.namespace == namespace && registration.ticket == *ticket;
                     registration.barrier = None;
                     if registration.candidate {
-                        // Confirmation cannot require the receipt being confirmed.
                         registration.receipts.clear();
                     }
                 }
@@ -708,7 +693,6 @@ mod projection {
             if self.binding.provider == ShadowProvider::Codex {
                 return self.rollout.read(&self.binding, &value, line, range);
             }
-            // A child row advances the captured offset without opening or closing a root turn.
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());
             }
@@ -908,7 +892,6 @@ mod projection {
             names.iter().map(|name| name.to_string()).collect()
         }
 
-        // Two hashes per wrapped frame, a hash shared across inputs and a repeated body.
         let bodies = [
             hashes(&["b"]),
             hashes(&["a", "x"]),

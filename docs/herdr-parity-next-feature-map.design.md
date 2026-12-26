@@ -100,7 +100,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 40 | 추가 관찰 항목 / Claude `/compact` | 쉬는 세션에 한 번 넣고, 끝날 때까지 다음 글을 붙잡는다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/commands/tui_passthrough/compact.rs:104`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1198` |
 | 41 | 추가 관찰 항목 / `/status`·`/health` 및 `/skill` 진단 | 닿지 않는 터미널 서버를 이름과 함께 알린다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/admin_host_guard.rs:9`. 시험 `/health` `src/server/routes/health_api/runtime_profile.rs:251` |
 | 42 | 추가 관찰 항목 / `/queue` 및 공통 목록 | 대기열과 세션 정보를 보여 준다 | 같음(코드) | 같음(코드) | 터미널을 부르지 않는다. 코드 `src/services/discord/commands/diagnostics/mod.rs:54` |
-| 43 | 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag` | 터미널 화면을 읽어 보여 준다 | 다름(시험) · 화면을 읽지 않고 `session_output_not_attached`로 답한다 | 다름(시험) · hc와 같다 | 코드 `src/services/dispatched_sessions/output.rs:164`. 시험 `src/services/session_host/registry/tests.rs:169` |
+| 43 | 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output` | 터미널 화면을 읽어 보여 준다 | 다름(시험) · 화면을 읽지 않고 `session_output_not_attached`로 답한다 | 다름(시험) · hc와 같다 | 코드 `src/services/dispatched_sessions/output.rs:164`. 시험 `src/services/session_host/registry/tests.rs:169` |
 | 44 | 추가 관찰 항목 / watch-agent-turn | 화면을 이어 읽어 턴이 끝났는지 본다 | 다름(코드) · 읽을 화면이 없다 | 다름(코드) · 읽을 화면이 없다 | 43번의 답을 그대로 쓴다 |
 | 45 | 추가 관찰 항목 / API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux` | 요청한 세션이 쉬고 있으면 끝낸다 | 같음(코드) | 같음(코드) | 31번과 같은 경로다. 코드 `src/services/dispatched_sessions/idle_candidates.rs:288` |
 | 46 | 추가 관찰 항목 / provider auth login | 로그인 창은 채널 세션과 상관없이 별도 tmux 세션으로 연다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 코드 `src/server/routes/provider_auth_profiles.rs:427` |

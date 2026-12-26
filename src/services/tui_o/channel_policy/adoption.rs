@@ -1,7 +1,3 @@
-//! Whether this process may still adopt a selected channel into O. A state changes only under the
-//! channel's own lock and is decided once from Pending or Deferred; it cancels or records an
-//! adoption, never a delivery.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,13 +11,9 @@ pub use first_turn::FirstPause;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Adoption {
     Pending,
-    /// The channel's store exists, so O owns its output.
     Committed,
-    /// Store state is damaged or may be public unconfirmed: O keeps the output and holds it.
     Held,
     Released,
-    /// Legacy keeps the channel while its writer host waits for a turn to close and retries;
-    /// only that host sets or leaves it, and a Legacy body does not.
     Deferred,
 }
 
@@ -31,20 +23,15 @@ impl Adoption {
     }
 }
 
-/// One selected channel's adoption and the lock every transition of it takes.
 #[derive(Clone, Debug)]
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
     late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
-    /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
-    /// Fixed by the reservation's first host's first read and kept for every host that takes the
-    /// reservation over.
     late_boundary: Arc<OnceLock<u64>>,
     first_changes: tokio::sync::watch::Sender<()>,
     first_pauses: Arc<AtomicU64>,
-    /// A thread child's verified relationship, set once and read by its first init.
     child: Arc<OnceLock<crate::services::session_host::surface_policy::VerifiedSurface>>,
 }
 
@@ -97,7 +84,6 @@ impl Candidate {
         }
     }
 
-    /// Records the child's verified relationship for every clone; false when another one is bound.
     pub(crate) fn bind_child(
         &self,
         surface: crate::services::session_host::surface_policy::VerifiedSurface,
@@ -127,7 +113,6 @@ impl Candidate {
         self.late_origin
     }
 
-    /// Fixes the boundary `judge` returns unless one is fixed already, and returns the fixed one.
     pub(crate) fn fix_late_boundary(&self, judge: impl FnOnce() -> u64) -> u64 {
         *self.late_boundary.get_or_init(judge)
     }
@@ -154,7 +139,6 @@ impl Candidate {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Read without deciding anything, for callers that carry no body.
     pub fn peek(&self) -> Adoption {
         *self.lock()
     }
@@ -169,7 +153,6 @@ impl Candidate {
         }
     }
 
-    /// The latest safe observation for this candidate while it remains unadopted.
     pub fn late_adoption_reason(&self) -> Option<&'static str> {
         let state = self.lock();
         if state.owned() {
@@ -195,8 +178,6 @@ impl Candidate {
         self.release(channel)
     }
 
-    /// Leaves a pending or deferred adoption to Legacy for the rest of this process; a decided
-    /// one is kept.
     pub(crate) fn release(&self, channel: u64) {
         let mut state = self.lock();
         if matches!(*state, Adoption::Pending | Adoption::Deferred) {
@@ -211,7 +192,6 @@ impl Candidate {
         self.defer(channel)
     }
 
-    /// Leaves a pending adoption to Legacy until its host retries; true while it is deferred.
     pub(crate) fn defer(&self, channel: u64) -> bool {
         let mut state = self.lock();
         match *state {
@@ -233,7 +213,6 @@ impl Candidate {
         self.confirm_store()
     }
 
-    /// A recovered store commits the adoption, unless Legacy already took the channel.
     pub(crate) fn confirm_store(&self) -> bool {
         let mut state = self.lock();
         if *state == Adoption::Released {
@@ -245,17 +224,14 @@ impl Candidate {
     }
 }
 
-/// Owned by the sole claimed host before its future is spawned.
 pub(crate) struct LateReservationGuard {
     candidate: Candidate,
     channel: u64,
     runtime_root: Option<PathBuf>,
-    /// Set before a stop whose successor host takes the reservation over, so this one keeps it.
     keep: Arc<AtomicBool>,
 }
 
 impl LateReservationGuard {
-    /// Leaves the reservation as it is when `keep` was set by the time the host ends.
     pub(crate) fn kept_by(mut self, keep: Arc<AtomicBool>) -> Self {
         self.keep = keep;
         self
@@ -285,7 +261,6 @@ impl Drop for LateReservationGuard {
     }
 }
 
-/// Where this node stands for the selected channels: only the O home hosts or adopts them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Site {
     Unassigned,
@@ -296,8 +271,6 @@ pub enum Site {
     },
 }
 
-/// `stored` over the selection and every channel the local store committed: an `init` entry or
-/// an era member. The whole store is searched before the selection joins it.
 pub(crate) fn stored_with_committed(
     runtime_root: Option<&Path>,
     selected: &BTreeSet<u64>,
@@ -316,8 +289,6 @@ pub(crate) fn stored_with_committed(
     Ok(stored(runtime_root, &channels))
 }
 
-/// The adoption each selected channel starts with, from the local store as it is on disk.
-/// A readable `init` commits; unreadable, orphaned or era-only pane state holds.
 pub fn stored(runtime_root: Option<&Path>, channels: &BTreeSet<u64>) -> BTreeMap<u64, Adoption> {
     let all = |state| channels.iter().map(|&channel| (channel, state)).collect();
     let Some(root) = runtime_root else {

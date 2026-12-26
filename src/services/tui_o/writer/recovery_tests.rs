@@ -76,7 +76,7 @@ fn hop(seq: u64, a: &SourceId, b: &SourceId) -> BindingEvent {
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_restoration() {
     let (harness, ids, bindings) = fixture(2);
     append(
@@ -316,7 +316,6 @@ pub(super) fn segments(harness: &Harness) -> Vec<PathBuf> {
     paths
 }
 
-/// The segment header line's identity version, rewritten when `set` is given.
 pub(super) fn header_version(segment: &std::path::Path, set: Option<u32>) -> u64 {
     let bytes = std::fs::read(segment).unwrap();
     let split = bytes.iter().position(|byte| *byte == b'\n').unwrap();
@@ -373,7 +372,6 @@ async fn compact_summary_mixed_v6_v7_spool_replays_historical_summaries_once() {
     let mut original = VecDeque::new();
     for record in &batch.records {
         for item in deriver.derive_with_version(record, 6) {
-            // Keep the summary pending across the upgrade after its body is Posted.
             if !matches!(&item, Derived::Piece(piece) if piece.unit_key.native_key.ends_with("#turn_end"))
             {
                 assert_eq!(writer.deliver(&item).await, Step::Done);
@@ -493,8 +491,6 @@ async fn a_v2_codex_spool_resumes_under_the_current_version_without_reposting_a_
     assert_eq!(current, u64::from(IDENTITY_VERSION));
 }
 
-/// A store a v3 writer really stopped on a whole-message row resumes under v4: rows past the stop
-/// post once, earlier posts never repeat, and new frames go to a current-version segment.
 #[tokio::test(start_paused = true)]
 async fn a_store_a_v3_writer_stopped_on_a_whole_message_row_resumes_once() {
     let (harness, path, _) = switched_over(&row("m0", "before the switch"));
@@ -516,7 +512,6 @@ async fn a_store_a_v3_writer_stopped_on_a_whole_message_row_resumes_once() {
     ));
     assert_eq!(harness.port.posts(), ["first"]);
     assert_eq!(excluded_keys(&harness), ["m1:0#turn"]);
-    // As in the stopped production store, the cursor has captured every row the writer stopped on.
     let cursor = harness.channel().cursors().next().unwrap().captured_through;
     assert_eq!(cursor, std::fs::metadata(&path).unwrap().len());
     let stopped = segments(&harness);
@@ -555,7 +550,6 @@ fn tool_list() -> Vec<u8> {
     )
 }
 
-/// A configuration update in the middle of a turn neither stops the actor nor holds the answer.
 #[tokio::test(start_paused = true)]
 async fn a_codex_configuration_update_is_skipped_and_the_answer_posts() {
     let (harness, path, _) = switched_over(b"");

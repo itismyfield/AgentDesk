@@ -31,7 +31,6 @@ async fn results(pool: &PgPool, key: &PieceKey) -> Vec<Option<AttemptResult>> {
     spent.into_iter().map(|attempt| attempt.result).collect()
 }
 
-/// Whether message `id` already is `key`'s receipt, read back by recording it once more.
 async fn is_receipt(pool: &PgPool, key: &PieceKey, id: u64) -> bool {
     let receipt = Receipt::for_test(key.clone(), id, BOT, None, ReceiptMethod::PostResponse);
     let outcome = record_receipt(pool, &receipt).await.unwrap();
@@ -222,7 +221,6 @@ async fn confirmation_case(found: bool, restart: Restart) {
     };
 
     tokio::time::pause();
-    // Keep PG I/O from advancing the paused clock to its connection timeout.
     let clock = tokio::spawn(async {
         loop {
             tokio::task::yield_now().await;
@@ -591,7 +589,6 @@ async fn repost_inflight_source_cleanup_waits_for_response_and_keeps_receipt_pg(
     confirmation_case(false, Restart::InflightGc).await;
 }
 
-/// Idle channels share one 30 s PG check, discover remote admissions at 30 s, and wake on signals.
 #[tokio::test]
 async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_signal_pg() {
     use crate::logging::pg_census::test_access as census;
@@ -642,7 +639,6 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
         "empty boot reads admitted_keys once each"
     );
 
-    // 65 s (two 30 s windows) across 3 idle channels: 1 shared PG query per window = 2 total.
     let before = acquires("tui_o.repost");
     for _ in 0..65 {
         tokio::time::pause();
@@ -660,7 +656,6 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
         "3 idle channels share 1 PG query per 30 s"
     );
 
-    // Remote writer A admits a piece for CHANNEL with no local frontier change or wake to w0.
     let _remote = admitted(&pool, "remote-admit", "remote body").await;
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(30)).await;
@@ -679,7 +674,6 @@ async fn idle_repost_shares_30s_refresh_discovers_remote_admission_and_wakes_on_
         "remote admission must be discovered at the 30 s boundary and probed"
     );
 
-    // Real run_projecting wake path: producer wake breaks the 30 s quiet window immediately.
     let ch_wake = CHANNEL + 3;
     let (_hw, _iow, writer_wake) = open(ch_wake);
     let bindings = Arc::new(ChannelBindingLog::new(ch_wake, ShadowProvider::Codex));

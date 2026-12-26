@@ -1,5 +1,3 @@
-//! The request contract only: row deletion grants no authority to delete history or stop writers.
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     child: u64,

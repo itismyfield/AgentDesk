@@ -1,5 +1,3 @@
-//! Against a real protocol-22 Herdr run from its own home under `/private/tmp/herdr-093-p9a`:
-//! E7, create, input bytes, the provider env, and refusals that leave no effect.
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -25,8 +23,6 @@ use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 
 const BASE: &str = "/private/tmp/herdr-093-p9a";
 
-/// Logs raw tty bytes to `<out>` until the bytes so far end in QUITPROBE, then writes
-/// `<out>.done`; `<out>.ready` marks that raw mode is on.
 const KEYLOG: &str = r#"import os, sys, tty, termios
 out = sys.argv[1]
 fd = sys.stdin.fileno(); old = termios.tcgetattr(fd); tty.setraw(fd)
@@ -45,8 +41,6 @@ finally:
     open(out + '.done', 'w').close()
 "#;
 
-/// One isolated server directory; the server in it can be replaced by a new process on
-/// the same socket. Dropping it stops that server through its own socket and reaps it.
 struct RealServer {
     bin: PathBuf,
     dir: PathBuf,
@@ -73,7 +67,6 @@ fn server_command(bin: &Path, dir: &Path) -> Command {
     command
 }
 
-/// Starts the server in `dir` and waits until it listens and is older than its config.
 fn spawn_server(bin: &Path, dir: &Path) -> Child {
     let log = std::fs::File::options()
         .create(true)
@@ -96,7 +89,6 @@ fn spawn_server(bin: &Path, dir: &Path) -> Child {
     child
 }
 
-/// Stops the server in `dir` through its socket and reaps `child`, killing it if needed.
 fn shut_down_server(bin: &Path, dir: &Path, mut child: Child) {
     let _ = server_command(bin, dir).args(["server", "stop"]).output();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -132,7 +124,6 @@ impl RealServer {
         }
     }
 
-    /// Stops this directory's server and starts a new process on the same socket.
     fn replace_handle(&self) -> impl FnOnce() + 'static {
         let (bin, dir, child) = (self.bin.clone(), self.dir.clone(), self.child.clone());
         move || {
@@ -278,7 +269,6 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
         );
     }
 
-    // Keys, interrupt, paste, a line and text arrive as exactly these bytes, in order.
     std::fs::write(dir.join("keylog.py"), KEYLOG).unwrap();
     let log = dir.join("kl");
     let command = format!(
@@ -335,7 +325,6 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     wait_for(&dir.join("kl.done"), "keylog QUITPROBE");
     let mut expected = b"\r\x1b\x15\x05\x1b[D\x1b[C\x7f\x03".to_vec();
     expected.extend_from_slice("\x1b[200~첫줄\n둘째줄 ✓\x1b[201~".as_bytes());
-    // `pane.send_input` text arrives as a paste because the program turned bracketed paste on.
     expected.extend_from_slice(b"\x1b[200~/clear\x1b[201~\rQUITPROBE");
     assert_eq!(std::fs::read(&log).unwrap(), expected, "received bytes");
 
@@ -396,7 +385,6 @@ fn herdr_real_server_launch_input_bytes_and_refusals() {
     }
     drop(server);
 
-    // A non-canonical config, here a broken file whose text still says false, is never Off.
     let broken = b"[session]\nresume_agents_on_restore = false\n[[[broken\n";
     let server = RealServer::start("r2-broken", broken);
     let host = SocketHerdrLaunchHost::new(vec![server.endpoint()], HerdrSocketConfig::default());

@@ -537,7 +537,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
-    "description": "Publish a Discord card in an enabled channel or thread",
+    "description": "Publish a Discord card in an agent-bound channel or its thread",
     "error_example": {
       "request": {
         "body": {
@@ -1938,6 +1938,13 @@
     "description": "Get active turn status",
     "method": "GET",
     "path": "/api/agents/{id}/turn"
+  },
+  {
+    "category": "ops",
+    "description": "Notify the channel owner of a card press or completed handoff. Send kind (a2ui_card or handoff) and id (origin ID). The owner reads the approved input from the shared database. HTTP 204 does not confirm delivery.",
+    "method": "POST",
+    "path": "/api/internal/approved-input",
+    "subcategory": "cluster"
   },
   {
     "category": "ops",
@@ -4291,7 +4298,7 @@
   },
   {
     "category": "queue",
-    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. CLI usage is agentdesk channel-settings --channel <id> --model opus or --effort default.",
+    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. Use this route with agentdesk api POST or the dashboard.",
     "example": {
       "request": {
         "body": {
@@ -5213,7 +5220,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
-    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "With pid, register the calling local CLI’s Claude or Codex conversation in a new thread. The optional parent_channel_id accepts a name or number. The reply includes thread_id, url and a notice about resuming without permission prompts after the original process exits. Without pid, bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "body": {
@@ -5284,10 +5291,16 @@
         "type": "string"
       },
       "parent_channel_id": {
-        "description": "Channel in which a new thread is created; exactly one of parent_channel_id and thread_id",
+        "description": "Parent name or id for pid, inferred from the workspace if omitted. For pane adoption supply this id or thread_id",
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "pid": {
+        "description": "Local CLI process id for registration. Excludes node, endpoint, pane_id, session_id and thread_id",
+        "location": "body",
+        "required": false,
+        "type": "integer"
       },
       "session_id": {
         "description": "Provider session id that exactly one live pane runs",
@@ -5308,7 +5321,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "List adopted sessions of every node, bound and released. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "List registered conversations under bindings with thread_id, bind_state (registered, managed, released) and release_requested. Pane connections remain under adoptions. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "example": {
       "request": {},
       "response": {
@@ -5339,7 +5352,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X DELETE http://localhost:8791/api/sessions/adopt-external/100000000000000002 -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "Release an adopted session on its owner node after its accepted input and output settle; the process keeps running and the thread is never reused. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "For a registered conversation, persist release_requested even during an answer. Use a numeric thread id or self?pid=... from the local CLI. The reply reports the current state. Once the answer settles the window stays open and the old thread cannot submit more messages. For pane adoption, release on the owner node after its input and output settle. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "path": {
@@ -5386,8 +5399,14 @@
         "required": false,
         "type": "boolean"
       },
+      "pid": {
+        "description": "Local CLI process id. Required only for self. Incompatible with force_offline",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "thread_id": {
-        "description": "Adopted Discord thread id",
+        "description": "Discord thread id or self",
         "location": "path",
         "required": true,
         "type": "string"

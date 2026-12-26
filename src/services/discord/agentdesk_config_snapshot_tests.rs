@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
-use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
+use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 
 const A: &str = "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Peer A, provider: claude}\n";
 const B: &str = "agents:\n  - {id: disk-b, name: Disk B, provider: claude}\n";
@@ -39,16 +39,17 @@ fn shared_config_keeps_standalone_missing_and_invalid_file_contract() {
 }
 
 #[test]
-fn channel_a2ui_opt_in_tracks_validated_reload() {
+fn card_channel_binding_tracks_validated_reload() {
     isolated(|| {
         let fixture = Fixture::new();
         let omitted = "agents:\n  - id: relay\n    name: Relay\n    provider: claude\n    channels:\n      claude: {id: '42'}\n      codex: '43'\n";
-        let enabled = omitted.replace("'42'", "'42', a2ui_enabled: true");
-        let disabled = enabled.replace("true", "false");
-        fixture.install(omitted, &enabled);
+        let legacy = omitted.replace("'42'", "'42', a2ui_enabled: false");
+        fixture.install(omitted, &legacy);
 
-        let opted_in = || channel_a2ui_enabled(ChannelId::new(42), None);
-        assert!(!opted_in());
+        let bound = |id| channel_has_agent_binding(ChannelId::new(id), None);
+        assert!(bound(42));
+        assert!(bound(43));
+        assert!(!bound(44));
         let reload = || {
             let outcome = crate::config_live_reload::reload_from_path(&fixture.path);
             assert!(
@@ -56,12 +57,13 @@ fn channel_a2ui_opt_in_tracks_validated_reload() {
             );
         };
         reload();
-        assert!(opted_in());
-        assert!(!channel_a2ui_enabled(ChannelId::new(43), None));
-        assert!(!channel_a2ui_enabled(ChannelId::new(44), None));
-        fixture.write(&disabled);
-        reload();
-        assert!(!opted_in());
+        assert!(bound(42));
+        assert!(bound(43));
+        assert!(!bound(44));
+        fixture.write(&omitted.replace("'42'", "'44'"));
+        fixture.reload();
+        assert!(!bound(42));
+        assert!(bound(44));
     });
 }
 

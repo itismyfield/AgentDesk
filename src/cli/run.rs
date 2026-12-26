@@ -112,22 +112,14 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::DiscordSendcard(_)
         | Commands::SendToAgent(_)
         | Commands::AskExternal(_)
-        | Commands::Docs(_)
         | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::Project(_)
-        | Commands::ForceKill(_)
-        | Commands::ChannelSettings { .. }
-        | Commands::GlobalStop(_)
         | Commands::Discord { .. }
-        | Commands::Status
-        | Commands::Agents
-        | Commands::Diag(_)
         | Commands::Config { .. }
         | Commands::Routine { .. }
         | Commands::Api(_)
         | Commands::Doctor(_)
-        | Commands::Health
         | Commands::BuildInfo => true,
 
         Commands::Dcserver(_)
@@ -139,16 +131,18 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
         | Commands::DiscordSendmessage(_)
-        | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
-        | Commands::Deploy
         | Commands::ReleaseMigratePostgres
+        | Commands::Bind { .. }
+        | Commands::Unbind { .. }
+        | Commands::Bindings
         | Commands::Herdr(..)
-        | Commands::O(..) => false,
+        | Commands::Dashboard => false,
     }
 }
 
+use super::{client::cmd_api, herdr::ADOPT_ROUTE};
 pub(crate) fn execute(
     command: Commands,
     json: bool,
@@ -232,21 +226,6 @@ pub(crate) fn execute(
         }
         Commands::DiscordSendcard(args) => exit_for_cli(send_card(args)),
         Commands::Send(args) => exit_for_cli(send(args)),
-        Commands::ChannelSettings {
-            channel,
-            model,
-            effort,
-        } => {
-            let body = match model {
-                Some(model) => serde_json::json!({"model":model}),
-                None => serde_json::json!({"effort":effort}),
-            };
-            exit_for_cli(super::client::post_full(
-                &format!("/api/channels/{channel}/settings"),
-                body,
-                "channel-settings",
-            ))
-        }
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
@@ -276,9 +255,6 @@ pub(crate) fn execute(
             ))
         }
         Commands::AskExternal(args) => exit_for_cli(super::ask_external::run(args)),
-        Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
-            super::direct::cmd_docs(category.as_deref(), flat),
-        )),
         Commands::Guide(args) => {
             let result = super::guide::run(args.topic.as_deref(), json);
             if json {
@@ -287,50 +263,6 @@ pub(crate) fn execute(
                 exit_for_cli(result)
             }
         }
-        Commands::ForceKill(ForceKillArgs { session_key }) => {
-            let key = super::utils::encode_url_component(&session_key);
-            exit_for_cli(super::client::post_full(
-                &format!("/api/sessions/{key}/force-kill"),
-                serde_json::json!({"reason": "CLI force-kill 명령 실행"}),
-                "request",
-            ))
-        }
-        Commands::GlobalStop(GlobalStopArgs { resume, reason }) => {
-            let action = if resume { "resume" } else { "stop" };
-            exit_for_cli(super::client::post_full(
-                "/api/automations/control",
-                serde_json::json!({"action": action, "scope": "all", "reason": reason}),
-                "global-stop",
-            ))
-        }
-        Commands::Diag(DiagArgs { identifier }) => {
-            exit_for_cli(super::client::cmd_diag(&identifier, json))
-        }
-        Commands::IntakeOutbox { action } => exit_for_cli(match action {
-            IntakeOutboxAction::DispatchedAudit => {
-                super::direct::run_async(super::intake_outbox::cmd_dispatched_audit())
-            }
-            IntakeOutboxAction::DispatchedSettle { id, reason } => {
-                super::direct::run_async(super::intake_outbox::cmd_settle(
-                    id,
-                    &reason,
-                    crate::db::intake_outbox_status::IntakeOutboxStatus::Dispatched,
-                ))
-            }
-            IntakeOutboxAction::SpawnedSettle { id, reason } => {
-                super::direct::run_async(super::intake_outbox::cmd_settle(
-                    id,
-                    &reason,
-                    crate::db::intake_outbox_status::IntakeOutboxStatus::Spawned,
-                ))
-            }
-            IntakeOutboxAction::Status { channel_id, limit } => super::direct::run_async(
-                super::direct::cmd_intake_outbox_status(channel_id.as_deref(), limit),
-            ),
-            IntakeOutboxAction::ForceFail { id, reason } => {
-                super::direct::run_async(super::direct::cmd_intake_outbox_force_fail(id, &reason))
-            }
-        }),
         Commands::Discord { action } => exit_for_cli(match action {
             super::args::DiscordAction::Read {
                 channel_id,
@@ -405,26 +337,11 @@ pub(crate) fn execute(
             &event,
             &session_id,
         )),
-        Commands::Status => {
-            let invoke = super::client::cmd_status(json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Agents => exit_for_cli(super::client::cmd_agents()),
-        Commands::Deploy => exit_for_cli(super::client::cmd_deploy()),
         Commands::BuildInfo => {
             super::build_info::handle_build_info();
             Ok(())
         }
         Commands::Config { action } => exit_for_cli(match action {
-            ConfigAction::Get => super::client::cmd_config_get(),
-            ConfigAction::Set { json } => super::client::cmd_config_set(&json),
-            ConfigAction::Audit { dry_run } => {
-                super::direct::run_async(super::client::cmd_config_audit(dry_run))
-            }
             ConfigAction::Validate { path } => validate_config_file(&path),
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
@@ -474,20 +391,32 @@ pub(crate) fn execute(
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),
         )),
+        Commands::Bind { channel } => {
+            let body = serde_json::json!({"pid":std::process::id(),"parent_channel_id":channel});
+            exit_for_cli(cmd_api("POST", ADOPT_ROUTE, Some(&body.to_string()), None))
+        }
+        Commands::Unbind { thread } => {
+            let id = thread.map_or_else(
+                || format!("self?pid={}", std::process::id()),
+                |id| id.to_string(),
+            );
+            let path = format!("{}/{id}", super::herdr::ADOPT_ROUTE);
+            exit_for_cli(super::client::cmd_api("DELETE", &path, None, None))
+        }
+        Commands::Bindings => exit_for_cli(cmd_api("GET", ADOPT_ROUTE, None, None)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::Project(command) => {
             exit_for_cli(super::project::run(&super::client::api_base(), command))
         }
-        Commands::O(command) => exit_for_cli(super::o::run(command)),
-        Commands::Health => exit_for_cli(super::client::cmd_health(json)),
+        Commands::Dashboard => exit_for_cli(super::dashboard::run()),
     }
 }
 
 fn validate_config_file(path: &std::path::Path) -> Result<(), String> {
     crate::config::load_from_path(path)
-        .map(drop)
-        .map_err(|error| format!("{error:#}"))
+        .and_then(|cfg| crate::config::session_hosts::audit_tui_hosts(&cfg))
+        .map_err(|error| crate::utils::redact::redact_known_secrets(&format!("{error:#}")))
 }
 
 fn build_restart_report_context(
@@ -528,6 +457,19 @@ fn build_restart_report_context(
 #[cfg(test)]
 mod exit_json_tests {
     use super::*;
+
+    #[test]
+    fn config_validate_refuses_unassigned_tui_hosts() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
+            let error = validate_config_file(&fixture.path).unwrap_err();
+            assert!(error.contains("default_endpoint"), "{error}");
+            fixture.write("database: {enabled: false}");
+            assert!(validate_config_file(&fixture.path).is_ok());
+        });
+    }
 
     #[test]
     fn routine_add_requests_missing_korean_fields_before_post() {
@@ -578,13 +520,15 @@ mod exit_json_tests {
 
     #[test]
     fn command_supports_json_accepts_json_commands() {
-        assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Agents));
+        assert!(command_supports_json(&Commands::BuildInfo));
+        assert!(command_supports_json(&Commands::Guide(GuideArgs {
+            topic: None
+        })));
     }
 
     #[test]
     fn command_supports_json_rejects_text_only_commands() {
-        assert!(!command_supports_json(&Commands::Deploy));
+        assert!(!command_supports_json(&Commands::Dashboard));
         assert!(!command_supports_json(&Commands::Init));
     }
 }

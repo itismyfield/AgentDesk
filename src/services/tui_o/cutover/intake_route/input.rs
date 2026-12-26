@@ -1,5 +1,3 @@
-//! Fresh admission is only for input; ordinary writer readiness retains its own meaning.
-
 use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 
@@ -96,7 +94,6 @@ async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, 
         .unwrap_or_else(|error| Ok(observation_failed(error)))
 }
 
-/// A claimed row keeps its adoption; only its current intake eligibility is checked again.
 pub async fn for_claimed_input(
     provider: &str,
     channel: u64,
@@ -133,7 +130,6 @@ async fn input_route(
     .await
 }
 
-/// Advisory discovery only; both claimed-row boundaries observe eligibility again.
 pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> {
     if provider.trim().eq_ignore_ascii_case("claude") {
         let mut held = Vec::new();

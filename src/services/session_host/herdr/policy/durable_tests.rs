@@ -203,7 +203,6 @@ fn durable_repair_requires_verified_snapshot_and_explicit_marker_recovery() {
             .is_err(),
         "durable_pending_marker_blocks_republication_contract"
     );
-    // The fixture operator has verified/restored the intended bytes before clearing the marker.
     fs::write(&path, b"verified").unwrap();
     fs::remove_file(pending).unwrap();
     assert_eq!(restarted.read(&name).unwrap().unwrap(), b"verified");

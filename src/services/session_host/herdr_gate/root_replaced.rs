@@ -1,4 +1,3 @@
-//! Strict read-only evidence for retiring one recorded execution.
 use super::*;
 
 #[derive(Debug)]
@@ -8,7 +7,6 @@ pub struct ReplacedRootEnd {
 }
 
 impl HerdrTarget {
-    /// E7, pane and original process absence must all belong to the same server.
     pub fn replaced_root_end(
         &self,
         record: &HostedExecution,
@@ -110,8 +108,6 @@ impl HerdrTarget {
             .map_err(|why| format!("policy: {why:?}"))
     }
 
-    /// `HerdrPaneView::ended` of a reading of this target's pane; on a server that replaced the
-    /// granted one, a recorded process that started before this boot also counts as gone.
     pub fn ended_reading(&self, record: &HostedExecution, reading: &PaneReading) -> bool {
         let rebooted = || match self.0.transport.server_witness() {
             Ok(current) => self.0.rebooted(&current),
@@ -122,7 +118,6 @@ impl HerdrTarget {
 }
 
 impl PaneGate {
-    /// The host's boot, only when `current` is not the server this nonce's grant admitted.
     fn rebooted(&self, current: &ServerWitness) -> Option<provenance::StartIdentity> {
         let evidence = self.evidence.as_ref().ok()?;
         let launch = crate::services::herdr_launch::HerdrLaunchEndpoint {

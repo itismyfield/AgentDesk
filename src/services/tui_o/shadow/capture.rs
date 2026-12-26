@@ -1,5 +1,3 @@
-//! Read-only transcript capture: complete lines only, identity and prefix checked each poll.
-
 pub mod stat;
 use stat::Metadata;
 use std::fs::File;
@@ -12,12 +10,9 @@ use std::time::SystemTime;
 use super::{CaptureBatch, CaptureOutcome, CaptureSource, CapturedRecord, SourceAnomaly};
 use super::{SourceAnomalyKind as Kind, SourceId};
 
-/// Bytes re-read behind the cursor each poll to catch in-place rewrites.
 const TAIL_GUARD_BYTES: u64 = 4096;
-/// A record still missing its newline past this size halts the source instead of growing memory.
 pub const MAX_PARTIAL_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_CAPTURED_ROW_BYTES: usize = MAX_PARTIAL_BYTES + super::MAX_READ_BYTES as usize;
-/// Capacity a capture may keep after consuming a completed row.
 const RETAINED_PARTIAL_BYTES: usize = 64 * 1024;
 
 fn release_consumed_partial_capacity(partial: &mut Vec<u8>, consumed: usize) {
@@ -56,8 +51,6 @@ pub fn file_identity(meta: &Metadata) -> (u64, u64) {
     meta.identity
 }
 
-/// How a live file compares with a stored source: a reboot may renumber the volume's dev while
-/// the inode stays, so `Renumbered` is the same file only once its bytes prove it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileMatch {
     Exact,
@@ -132,14 +125,12 @@ impl Fingerprint {
     }
 }
 
-/// Whether two sources name one file, the volume's dev aside.
 pub fn same_file(a: &SourceId, b: &SourceId) -> bool {
     a.session_id == b.session_id
         && a.path == b.path
         && file_match(a, (b.dev, b.ino)) != FileMatch::Other
 }
 
-/// Renumbers chosen files' dev as a reboot would, keyed by their real (dev, ino).
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod renumber {
     use std::collections::HashMap;
@@ -153,8 +144,6 @@ pub mod renumber {
         shifted.get(&(dev, ino)).map_or(dev, |shift| dev ^ shift)
     }
 
-    /// Live stats of `path`'s inode report a dev XORed with `shift` until the guard drops. Keep
-    /// the inode alive meanwhile, so no other test's new file reuses it.
     pub fn shift(path: &Path, shift: u64) -> Guard {
         use std::os::unix::fs::MetadataExt;
         let meta = std::fs::metadata(path).unwrap();
@@ -178,14 +167,11 @@ pub mod renumber {
 pub struct SourceCapture {
     source: SourceId,
     file: File,
-    /// The open file's own identity; a renumbered source keeps its stored dev, this the live one.
     opened: (u64, u64),
     captured_through: u64,
     verified_open: Option<Fingerprint>,
     prefix: Sha256,
-    /// Bytes after `captured_through` still waiting for their newline.
     partial: Vec<u8>,
-    /// Last bytes before the read cursor.
     guard: Vec<u8>,
     skip_torn_line: bool,
     halted: Option<SourceAnomaly>,
@@ -202,7 +188,6 @@ pub(crate) fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<
     Ok(bytes)
 }
 
-/// Observes the existing prefix read without acquiring a file or writer.
 pub(crate) trait PrefixConsumer {
     fn prefix_bytes(&mut self, bytes: &[u8]);
 }
@@ -210,7 +195,6 @@ impl PrefixConsumer for () {
     fn prefix_bytes(&mut self, _bytes: &[u8]) {}
 }
 
-/// Streams `0..len` into a hasher and returns it with the trailing guard bytes.
 fn hash_prefix(file: &File, len: u64) -> io::Result<(Sha256, Vec<u8>)> {
     hash_prefix_into(file, len, &mut ())
 }
@@ -305,8 +289,6 @@ pub(super) fn take_tail(
 }
 
 impl SourceCapture {
-    /// Opens `source.path` read-only at `start_offset`; a torn first line is skipped. A renumbered
-    /// dev passes, as in each poll's `Fingerprint::path`; the capture keeps the stored source.
     pub fn open(source: SourceId, start_offset: u64) -> io::Result<Self> {
         let file = File::open(&source.path)?;
         let meta = stat::file(&file)?;
@@ -317,7 +299,6 @@ impl SourceCapture {
         Self::opened(source, file, &meta, start_offset)
     }
 
-    /// Starts at zero on an open file that still matches the selected snapshot.
     pub(crate) fn from_snapshot(source: SourceId, file: File, end: u64) -> io::Result<Self> {
         let meta = stat::file(&file)?;
         if !meta.is_file()
@@ -329,13 +310,10 @@ impl SourceCapture {
         Self::opened(source, file, &meta, 0)
     }
 
-    /// Reopens a stored source at its cursor. A renumbered dev is accepted like an exact one, as
-    /// the bytes before `through` must hash to `prefix_hash` either way (`InvalidData` if not).
     pub fn reopen(source: SourceId, through: u64, prefix_hash: &str) -> io::Result<Self> {
         Self::reopen_with_prefix(source, through, prefix_hash, ()).map(|(capture, _)| capture)
     }
 
-    /// The consumer stays private until this same FD's stored prefix hash is verified.
     pub(crate) fn reopen_with_prefix<T: PrefixConsumer>(
         source: SourceId,
         through: u64,
@@ -430,27 +408,22 @@ impl SourceCapture {
         self.captured_through
     }
 
-    /// Bytes read so far, including a buffered line still missing its newline.
     pub fn read_through(&self) -> u64 {
         self.captured_through + self.partial.len() as u64
     }
 
-    /// The buffered bytes after `captured_through`, still missing their newline.
     pub(crate) fn tail(&self) -> &[u8] {
         &self.partial
     }
 
-    /// Hex sha256 of bytes `0..captured_through`.
     pub fn prefix_hash(&self) -> String {
         hex::encode(self.prefix.clone().finalize())
     }
 
-    /// The open file's length now, even after its path is renamed.
     pub fn file_len(&self) -> io::Result<u64> {
         Ok(self.file.metadata()?.len())
     }
 
-    /// Rehashes `0..captured_through` from disk; polls only re-check the tail guard.
     pub fn verify_prefix(&self) -> io::Result<bool> {
         let (disk, _) = hash_prefix(&self.file, self.captured_through)?;
         Ok(hex::encode(disk.finalize()) == self.prefix_hash())
@@ -529,7 +502,6 @@ impl SourceCapture {
         Ok(Some(path))
     }
 
-    /// Checks the retained FD even when its pathname has been unlinked.
     pub fn verify_eof(&self, through: u64, hash: &str) -> io::Result<Fingerprint> {
         let invalid = |detail| io::Error::new(io::ErrorKind::InvalidData, detail);
         if self.captured_through != through
@@ -583,7 +555,6 @@ impl SourceCapture {
                 format!("record without newline passed {rest} bytes"),
             ));
         }
-        // A line spanning polls is re-read once before emission; the tail guard only covers 4 KiB.
         if last_newline.is_some() && !self.partial.is_empty() {
             let disk = read_at(&self.file, self.captured_through, self.partial.len() as u64);
             if disk.map_err(io_err)? != self.partial {
@@ -998,8 +969,6 @@ mod tests {
         );
     }
 
-    /// An observer that completed a large row across polls keeps only a small tail buffer,
-    /// and the next poll still returns that tail's exact bytes and offsets.
     #[test]
     fn observation_releases_large_completed_line_buffer() {
         use super::observation::ObservationCapture;
@@ -1038,8 +1007,6 @@ mod tests {
         assert_eq!(capture.captured_through(), tail_start + 9);
     }
 
-    /// Open names the stored source by path and inode: a new inode at the path is refused at once,
-    /// while a dev a reboot renumbered opens and polls.
     #[cfg(unix)]
     #[test]
     fn open_refuses_a_new_inode_at_the_path_but_takes_a_renumbered_dev() {

@@ -1,4 +1,3 @@
-//! Exact inputs discarded by a clear stay refused across actor reincarnations.
 use std::sync::{Arc, Weak};
 
 use super::{ChannelMailboxState, Intervention, remint_fence::FenceCell};

@@ -61,7 +61,6 @@ fn a_recovered_channel_knows_its_newest_post_while_the_gateway_is_down() {
         drop(writer);
         (harness, posted)
     });
-    // Serialize the simulated reboot on the test thread, outside the actor future.
     let _restart = deliver::forget_posted_for_tests(CHANNEL);
     runtime.block_on(async {
         let _selected = test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
@@ -187,7 +186,6 @@ async fn an_unregistered_member_starts_no_writer_and_rebinding_resumes_its_store
             "tui_o": {"writer": {"all_tui": false, "channels": []}}
         }))
         .unwrap();
-        // A second selected channel causes the real committed-store seed to run.
         let mut value = serde_json::to_value(config).unwrap();
         value["agents"]
             .as_array_mut()

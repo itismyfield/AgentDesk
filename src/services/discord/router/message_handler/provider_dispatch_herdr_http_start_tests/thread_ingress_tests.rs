@@ -75,12 +75,9 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
         .unwrap()
         .join("prompts/agentdesk-runtime-guide.md");
     std::fs::create_dir_all(guide.parent().unwrap()).unwrap();
-    std::fs::write(guide, "Thread guide.{{#if channel.cards}} Cards on.{{/if}}").unwrap();
+    std::fs::write(guide, "Thread guide.").unwrap();
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
     config.agents[0].kind = Some(crate::config::AgentKind::Secretary);
-    let mut parent = config.agents[0].channels.get("claude").unwrap().clone();
-    parent.a2ui_enabled = true;
-    config.agents[0].channels.insert("claude", parent);
     crate::config_live_reload::install(config);
     let heads = answer_input(&fx, &intake, &started);
     intake.runtime.block_on(async {
@@ -135,7 +132,7 @@ fn external_thread_http_start_and_deliver_use_live_child_pg() {
             }
         }
         let card_guide =
-            PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\nThread guide. Cards on."));
+            PromptSection::RuntimeGuide.frame(&format!("{RUNTIME_GUIDE_HEADER}\nThread guide."));
         let recorded = async || -> Vec<(String, Option<String>, Option<String>, bool)> {
             sqlx::query_as(
                 "SELECT t.channel_id, t.thread_id, t.thread_title,

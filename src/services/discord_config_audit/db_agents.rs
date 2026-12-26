@@ -24,7 +24,7 @@ async fn before<T>(
     Err("bridge deadline exceeded during async bridge operation".to_owned())
 }
 
-fn load_failed(report: &mut ConfigAuditReport, error: String) {
+pub(super) fn load_failed(report: &mut ConfigAuditReport, error: String) {
     report.warnings.push(format!(
         "Failed to load agents from PostgreSQL during config audit: {error}; legacy fallback disabled"
     ));
@@ -34,42 +34,6 @@ fn verify_failed(report: &mut ConfigAuditReport, error: String) {
     report.warnings.push(format!(
         "Failed to verify PostgreSQL agents after config sync: {error}"
     ));
-}
-
-pub(super) async fn audit_db_agents_with<F>(
-    config: &Config,
-    report: &mut ConfigAuditReport,
-    deadline: Option<Instant>,
-    connect: impl FnOnce() -> F,
-) -> Option<PgPool>
-where
-    F: Future<Output = Result<Option<PgPool>, String>>,
-{
-    if !crate::db::postgres::database_enabled(config) {
-        skip_roster(report);
-        return None;
-    }
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        load_failed(
-            report,
-            "bridge deadline passed before async bridge started".to_owned(),
-        );
-        return None;
-    }
-    match before(deadline, connect()).await {
-        Ok(Some(pool)) => {
-            audit_roster(config, report, &pool, deadline).await;
-            Some(pool)
-        }
-        Ok(None) => {
-            skip_roster(report);
-            None
-        }
-        Err(error) => {
-            load_failed(report, error);
-            None
-        }
-    }
 }
 
 pub(super) async fn audit_with_pool(audit: &mut AuditRunOutcome, pool: &PgPool) {

@@ -46,12 +46,14 @@ class FakeRunner(update.Runner):
             return self.sequence_overrides[command].pop(0)
         if command in self.overrides:
             return self.overrides[command]
-        if command == ("agentdesk", "status", "--json"):
+        if command == ("agentdesk", "api", "GET", "/api/health"):
+            return update.CommandResult(0, "{}", "")
+        if command == ("agentdesk", "api", "GET", "/api/dispatched-sessions"):
             return update.CommandResult(
                 0,
                 json.dumps(
                     {
-                        "sessions": {"working": 0},
+                        "sessions": [],
                     }
                 ),
                 "",
@@ -446,9 +448,9 @@ class ApprovalAndApplyTests(unittest.TestCase):
 
     def test_busy_agentdesk_window_fails_closed_before_mutation(self) -> None:
         runner = FakeRunner()
-        runner.overrides[("agentdesk", "status", "--json")] = update.CommandResult(
+        runner.overrides[("agentdesk", "api", "GET", "/api/dispatched-sessions")] = update.CommandResult(
             0,
-            '{"sessions":{"working":1}}',
+            '{"sessions":[{"status":"turn_active"}]}',
             "",
         )
         with tempfile.TemporaryDirectory() as temp:
@@ -465,19 +467,35 @@ class ApprovalAndApplyTests(unittest.TestCase):
                 )
         self.assertNotIn(("brew", "upgrade", "gh"), runner.calls)
 
+    def test_unavailable_health_fails_closed_before_reading_sessions(self) -> None:
+        runner = FakeRunner()
+        runner.overrides[("agentdesk", "api", "GET", "/api/health")] = update.CommandResult(1, "", "unreachable")
+        with self.assertRaisesRegex(update.ToolchainError, "unavailable"):
+            update.assert_safe_window(runner)
+        self.assertEqual(runner.calls, [("agentdesk", "api", "GET", "/api/health")])
+
+    def test_malformed_session_list_fails_closed(self) -> None:
+        runner = FakeRunner()
+        runner.overrides[("agentdesk", "api", "GET", "/api/dispatched-sessions")] = update.CommandResult(
+            0, '{"sessions":{}}', "",
+        )
+        with self.assertRaisesRegex(update.ToolchainError, "safe-window status shape"):
+            update.assert_safe_window(runner)
+        self.assertNotIn(("pgrep", "-x", "cargo"), runner.calls)
+
     def test_safe_window_is_rechecked_before_each_mutation(self) -> None:
         runner = FakeRunner()
         idle = update.CommandResult(
             0,
-            '{"sessions":{"working":0}}',
+            '{"sessions":[]}',
             "",
         )
         active = update.CommandResult(
             0,
-            '{"sessions":{"working":1}}',
+            '{"sessions":[{"status":"turn_active"}]}',
             "",
         )
-        runner.sequence_overrides[("agentdesk", "status", "--json")] = [idle, idle, active]
+        runner.sequence_overrides[("agentdesk", "api", "GET", "/api/dispatched-sessions")] = [idle, idle, active]
         runner.sequence_overrides[("brew", "list", "--versions", "gh")] = [
             update.CommandResult(0, "gh 1.0.0\n", ""),
             update.CommandResult(0, "gh 1.1.0\n", ""),
@@ -503,7 +521,7 @@ class ApprovalAndApplyTests(unittest.TestCase):
                 )
         self.assertIn(("brew", "upgrade", "gh"), runner.calls)
         self.assertNotIn(("brew", "upgrade", "jq"), runner.calls)
-        self.assertEqual(runner.calls.count(("agentdesk", "status", "--json")), 3)
+        self.assertEqual(runner.calls.count(("agentdesk", "api", "GET", "/api/dispatched-sessions")), 3)
 
     def test_running_deploy_fails_closed_before_mutation(self) -> None:
         runner = FakeRunner()

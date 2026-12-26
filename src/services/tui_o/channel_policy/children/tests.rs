@@ -86,14 +86,12 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
             49 => Ok(thread(49, 99)),
             channel => Ok(thread(channel, 42)),
         });
-    // Unresolved and conflicting children are held; a kind other than the parent's is refused.
     assert_eq!(legacy_owns(46, ClaudeTui), Err(IdentityError::ChildHeld));
     assert_eq!(legacy_owns(45, ClaudeTui), Err(IdentityError::ChildHeld));
     assert!(matches!(
         legacy_owns(43, CodexTui),
         Err(IdentityError::KindMismatch { .. })
     ));
-    // An undecided adoption is held as it is: the claim does not release it to Legacy.
     let undecided = boot.child(47).unwrap().unwrap().candidate;
     assert_eq!(legacy_owns(47, ClaudeTui), Err(IdentityError::ChildHeld));
     assert_eq!(undecided.peek(), Adoption::Pending);
@@ -105,10 +103,8 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     assert_eq!(late.peek(), Adoption::Deferred);
     #[cfg(unix)]
     check_fresh_child_permit();
-    // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_owns(49, ClaudeTui), Ok(true));
-    // The parent and the sibling keep their own state throughout.
     assert_eq!(legacy_owns(43, ClaudeTui), Ok(false));
     assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
 
@@ -335,7 +331,6 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
     };
     let mark = root.path().join("o_store/43/child_lifecycle");
     let live = boot();
-    // An input in the middle of the transition is held, and the retirement gives way to it.
     let ticket = live.child_retirement_ticket(43).unwrap();
     assert!(live.begin_child_retirement(&ticket));
     assert!(live.child_dormant(43) && live.child_retirement_ticket(43).is_none());
@@ -350,7 +345,6 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
     }
     assert_eq!(live.commit_child_retirement(&ticket), Ok(false));
     assert!(!live.child_dormant(43) && !mark.exists());
-    // The ticket of an older input epoch takes nothing.
     assert!(!live.begin_child_retirement(&ticket));
     let ticket = live.child_retirement_ticket(43).unwrap();
     assert!(live.begin_child_retirement(&ticket));
@@ -361,7 +355,6 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
         matches!(live.child(43), Some(Ok(_))),
         "retired stays O's child"
     );
-    // A restart keeps the retirement; the next input supersedes it under a new generation.
     let restarted = boot();
     assert!(restarted.child_dormant(43) && restarted.child_retirement_ticket(43).is_none());
     assert_eq!(restarted.child_input_arrived(43), Ok(()));
@@ -375,7 +368,6 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
         !restarted.begin_child_retirement(&ticket),
         "the old generation is refused"
     );
-    // A mark that cannot be read whole, or of a later schema, never retires the child.
     for unreadable in [
         &b"{\"schema\":1,\"generation\":2,\"reti"[..],
         br#"{"schema":2,"generation":2,"retired":true}"#,
@@ -383,7 +375,6 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
         std::fs::write(&mark, unreadable).unwrap();
         assert!(!boot().child_dormant(43));
     }
-    // A child without a readable init takes no mark at all.
     std::fs::remove_file(root.path().join("o_store/43/init")).unwrap();
     std::fs::remove_file(&mark).unwrap();
     let ticket = live.child_retirement_ticket(43);
@@ -502,7 +493,6 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     let boot = BootChannels::validate(&config())
         .unwrap()
         .adopted(Adoption::Committed);
-    // A relationship whose kind is not the parent's: the store refuses the child's init.
     let wrong = serde_json::from_value(serde_json::json!({
         "id": CHILD.to_string(), "parent_id": "42", "type": 11, "name": "fixture"
     }))

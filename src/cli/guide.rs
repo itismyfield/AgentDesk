@@ -11,32 +11,21 @@ use crate::{
     },
 };
 
-const TOPICS: [(&str, &str); 10] = [
-    (
-        "commands",
-        "Session controls in your own channel (alias: session)",
-    ),
-    (
-        "bots",
-        "Who can start a turn, and which bot is notification-only",
-    ),
-    (
-        "send-to-agent",
-        "Message another agent and state whether a reply is expected",
-    ),
-    (
-        "ask-external",
-        "Ask an allowed external agent and read its answer in this turn",
-    ),
-    ("queue", "Queued inputs, holds, and restart recovery"),
-    ("formatting", "Discord formatting and KST timestamps"),
-    (
-        "api-friction",
-        "Report a missing or misleading API contract",
-    ),
-    ("ops", "Keep orchestration state under its normal owner"),
-    ("cards", "Post an interactive Discord card"),
-    ("files", "Send files using the installed CLI contract"),
+const TOPICS: [(&str, &str); 14] = [
+    ("automation", "알림 예약, 루틴 등록, 조건 감시와 중지"),
+    ("decisions", "사용자에게 선택지를 보내고 답 받기"),
+    ("discord", "채널과 스레드의 글 읽기"),
+    ("agents", "다른 에이전트의 현재 작업 확인"),
+    ("commands", "내 채널에서 세션 제어하기 (별칭 session)"),
+    ("bots", "턴을 시작하는 봇과 알림 전용 봇 구별하기"),
+    ("send-to-agent", "회신 여부를 정해 다른 에이전트에 전달하기"),
+    ("ask-external", "허용된 외부 에이전트에게 묻고 답 받기"),
+    ("queue", "대기·보류 중인 입력과 재시작 후 처리 확인하기"),
+    ("formatting", "Discord 서식과 KST 시각 표기"),
+    ("api-friction", "빠졌거나 잘못 안내된 API 신고하기"),
+    ("ops", "서비스 상태 점검과 운영 절차 확인하기"),
+    ("cards", "Discord에 대화형 카드 보내기"),
+    ("files", "Discord에 파일 보내기"),
 ];
 
 #[derive(Serialize)]
@@ -63,8 +52,28 @@ struct Guide<'a> {
 
 fn operation(topic: &str) -> Option<String> {
     let body = match topic {
+        "automation" => {
+            r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. 요청한 사람이 조회하고 멈출 수 있도록 requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
+
+내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 다음 두 종류는 `one_shot`을 true로 설정한다.
+- 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
+- 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
+
+파일이 생길 때까지 기다렸다가 작업을 이어가는 예다. 실행 노드와 대체 노드의 루틴 디렉터리에 두 파일을 준비한다. 아래 경로와 작업 내용을 실제 요청에 맞춘다.
+- ready.js에 `agentdesk.routines.register({name:"파일 대기",metadata:{check:{wake_on_check:true,entrypoint:"checks/ready.sh",prompt:"/absolute/path/to/result를 읽고 이어서 작업해"}}})`
+- 실행 가능한 checks/ready.sh에 첫 줄 `#!/bin/sh`, 다음 줄 `test -f /absolute/path/to/result`. 종료 코드 0일 때만 깨운다.
+
+에이전트와 채널 ID를 바꿔 등록한다. `agentdesk api POST /api/routines '{"agent_id":"ID","requester_channel_id":"123","script_ref":"ready.js","schedule":"@every 1m","execution_mode":"channel","wake_on_check":true,"one_shot":true}'`"#
+        }
+        "decisions" => {
+            r#"`ask.json`에 본인 에이전트 ID, 현재 채널 또는 스레드 ID, 요청별 `ref`, 질문, 선택지를 넣는다.
+
+`{"agent_id":"ID","target":{"channel_id":"123"},"ref":"report-format","title":"결과를 어떻게 받을까요?","options":[{"label":"표"},{"label":"요약문"}]}`
+
+`agentdesk decision ask --json-file ask.json`으로 보내면 CLI가 소유자 헤더를 관리한다. 같은 요청을 재시도할 때는 ref와 내용을 유지한다. 기본적으로 답은 세션으로 돌아오며 `agentdesk decision get report-format`으로도 확인할 수 있다."#
+        }
         "commands" | "session" => {
-            "Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls (REPL counts cover only calls in the same batch), `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
+            "From an external Claude or Codex session, use `agentdesk bind [channel]` to resume in a new thread after exit without permission prompts. Use `agentdesk unbind [thread]` to disconnect after the current answer or `agentdesk bindings` to list registrations. Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls (REPL counts cover only calls in the same batch), `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
         }
         "bots" => {
             return Some(format!(
@@ -89,11 +98,14 @@ fn operation(topic: &str) -> Option<String> {
             "If the API documentation is missing or misleading, add an `API_FRICTION:` JSON line to your normal answer. Report one marker per distinct gap and redact secrets or private content."
         }
         "ops" => {
-            "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation."
+            "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation. After editing configuration, run `agentdesk doctor` to check the current file."
         }
         "cards" => {
-            r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an enabled channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
-{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Continue?"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
+            r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an agent-bound channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.
+Show each heading only once; group items in the same category into a nested list.
+Use short noun phrases for card titles and polite conversational explanations (해요체 in Korean).
+Use emoji only for emotions or familiar markers that recur with the same meaning; do not prefix one-off titles or items with emoji.
+{"version":"1.0","createSurface":{"surfaceId":"report","catalogId":"https://openui.com/catalogs/channels","components":[{"component":"Card","id":"root","children":["heading","go"]},{"component":"Header","id":"heading","text":"Next step"},{"component":"Button","id":"go","child":"label","action":{"event":{"name":"continue"}}},{"component":"Text","id":"label","text":"Continue"}]}}
 Card accepts children and an integer accentColor (u32 RGB, 0–16777215). Use "accentColor":5793266 for 0x5865F2. Quoted colors are invalid. Header accepts text, size 1–3 (default 2), and separator. Text accepts Discord Markdown, including quotes and fenced code. Context takes text. Fields takes fields with label and value. Table takes headers and rows. List takes items with text and an optional action pointing to a Button or LinkButton ID; set ordered to true for 1., 2., etc. In a Row or a List use {"component":"LinkButton","id":"docs","label":"Docs","url":"https://example.org/docs"}; only HTTPS is allowed and links do not submit an action. Use Button variant (or OpenUI style) with default, primary, success or danger. To place a thumbnail to the right of text, use {"component":"Section","id":"summary","text":"Summary","image":"https://example.org/preview.png"}.
 For multiple choices set variant to multipleSelection on ChoicePicker or Select. Example with dataModel {"selected":[]} and a root child named choices
 {"component":"ChoicePicker","id":"choices","variant":"multipleSelection","options":[{"label":"A","value":"a"},{"label":"B","value":"b"}],"value":{"@path":"/selected"}}
@@ -120,14 +132,17 @@ fn api_sections(group: Option<&str>) -> Vec<Entry> {
             })
             .collect();
     }
-    GROUP_NAMES
-        .into_iter()
-        .map(|group| Entry {
-            topic: format!("api/{group}"),
-            description: group_description(group),
-            count: None,
-        })
-        .collect()
+    std::iter::once(Entry {
+        topic: "api/flat".into(),
+        description: "All API endpoints",
+        count: Some(all_endpoints().len()),
+    })
+    .chain(GROUP_NAMES.into_iter().map(|group| Entry {
+        topic: format!("api/{group}"),
+        description: group_description(group),
+        count: None,
+    }))
+    .collect()
 }
 
 fn api_index() -> impl Iterator<Item = Entry> {
@@ -148,7 +163,9 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
         body: None,
         marker_contract: None,
     };
-    if topic.is_empty() {
+    if topic == "api/flat" {
+        page.endpoints = all_endpoints().iter().collect();
+    } else if topic.is_empty() {
         page.sections
             .extend(TOPICS.map(|(topic, description)| Entry {
                 topic: topic.into(),
@@ -177,12 +194,18 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
                     GROUP_NAMES.contains(group) && category_to_group(category) == *group
                 })
                 .map(|(_, category)| category),
+            None if topic == "automation" => Some("routines"),
+            None if topic == "decisions" => Some("agents"),
             None if !topic.contains('/') => Some(topic),
             None => None,
         };
         if let Some(category) = category {
             page.body = operation(topic);
             page.endpoints = endpoints_for_category(all_endpoints(), category);
+            if topic == "decisions" {
+                page.endpoints
+                    .retain(|doc| doc.path.starts_with("/api/decisions"));
+            }
             if topic == "api-friction" {
                 page.marker_contract = Some(api_friction_markers_body());
             }
@@ -273,6 +296,24 @@ fn markdown(page: &Guide<'_>) -> String {
             }
             output.push('\n');
         }
+        for (label, example) in [
+            ("Example", &endpoint.example),
+            ("Error example", &endpoint.error_example),
+            ("Dry run", &endpoint.dry_run_example),
+            ("Partial success", &endpoint.partial_success_example),
+        ] {
+            if let Some(example) = example {
+                writeln!(
+                    output,
+                    "\n{label}: `{}`",
+                    serde_json::to_string(example).unwrap()
+                )
+                .unwrap();
+            }
+        }
+        if let Some(example) = &endpoint.curl_example {
+            writeln!(output, "\nExample command: `{example}`").unwrap();
+        }
     }
     output
 }
@@ -297,6 +338,14 @@ fn cards_guide_explains_multiple_selection_and_numeric_color() {
     let guide = operation("cards").unwrap();
     assert!(guide.contains(r#""variant":"multipleSelection""#));
     assert!(guide.contains(r#""accentColor":5793266"#));
+    assert!(guide.contains("Show each heading only once"));
+    assert!(guide.contains("same category into a nested list"));
+    assert!(guide.contains("short noun phrases"));
+    assert!(guide.contains("해요체"));
+    assert!(guide.contains("emotions or familiar markers that recur with the same meaning"));
+    assert!(guide.contains("do not prefix one-off titles or items with emoji"));
+    assert!(guide.contains(r#""text":"Next step""#));
+    assert!(operation("formatting").unwrap().contains("no wide tables"));
     for option in [
         "LinkButton",
         "Section",
@@ -314,5 +363,25 @@ fn cards_guide_explains_multiple_selection_and_numeric_color() {
         "Markdown",
     ] {
         assert!(guide.contains(option), "{option}");
+    }
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+    #[test]
+    fn flat_api_guide_preserves_the_entire_docs_inventory() {
+        let page: Value = serde_json::from_str(&render(Some("api/flat"), true).unwrap()).unwrap();
+        assert_eq!(
+            page["endpoints"],
+            serde_json::to_value(all_endpoints()).unwrap()
+        );
+        let control = all_endpoints()
+            .iter()
+            .find(|endpoint| endpoint.path == "/api/automations/control")
+            .unwrap();
+        let page = render(Some("api/flat"), false).unwrap();
+        assert!(page.contains(&control.description));
+        assert!(page.contains("resume"));
     }
 }

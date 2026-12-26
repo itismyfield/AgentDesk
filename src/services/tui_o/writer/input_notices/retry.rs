@@ -1,4 +1,3 @@
-//! Final notice refusals retain their queue position and wait before a fresh admission.
 use super::{AlarmSink, ChannelWriter, DeliveryLease, Derived, DiscordPort, PieceWork};
 use crate::services::tui_o::shadow::UnitKind;
 
@@ -7,7 +6,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         &mut self,
         item: &Derived,
     ) -> bool {
-        // Missing evidence has no WorkCache entry; its wait must survive that cache's census.
         if let Derived::Piece(piece) = item
             && self.notice_missing.contains(&piece.unit_key)
         {

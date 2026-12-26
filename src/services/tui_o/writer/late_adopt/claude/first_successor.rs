@@ -1,5 +1,3 @@
-//! First adoption after a confirmed end left no Legacy output to hand over.
-
 use super::{prefix, takeover_binding};
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};

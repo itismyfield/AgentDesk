@@ -66,7 +66,7 @@ pub(crate) fn group_description(group: &str) -> &'static str {
         "runtime" => "Turns, sessions, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
         "integrations" => "Discord, GitHub, and provider/MCP integration entrypoints.",
-        "automation" => "Campaigns and routines.",
+        "automation" => "알림 예약과 조건 감시, 캠페인·프로젝트·대기열 관리.",
         "config" => {
             "Settings, onboarding, skill catalog, knowledge, and source-of-truth config surfaces."
         }
@@ -133,7 +133,9 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
-        "personal" => "Calendar entries, read-only Google Calendar and device-backed reminders.",
+        "personal" => {
+            "일정은 연결된 일반 캘린더에만 넣는다. 대시보드에도 보이므로 AgentDesk 달력은 자동으로 많이 생기는 기록에만 쓴다."
+        }
         "discord" => {
             "Discord delivery helpers, explicit DM notifications, and bindings. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }
@@ -150,7 +152,9 @@ pub(crate) fn category_description(category: &str) -> &'static str {
         "claude-accounts" => {
             "Claude account usage listing (cswap) and operator-initiated global auth switch."
         }
-        "routines" => "Durable script-backed routines, run history, and manual routine controls.",
+        "routines" => {
+            "한 번 또는 주기적으로 알림을 보내고, 웹·빌드·메일·파일 조건이 맞으면 에이전트를 깨우고, 등록한 작업을 조회하거나 멈춘다."
+        }
         "sessions" => "Sessions, tmux cleanup, force-kill, and termination events.",
         "settings" => "Settings surfaces, live overrides, precedence, and onboarding contracts.",
         "skills" => "Skill catalog and usage ranking.",

@@ -1,6 +1,3 @@
-//! Which persisted episodes a recovery re-mint may still re-open, and which queue files a live
-//! actor may still read after a clear could not remove them.
-
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -8,29 +5,20 @@ use super::{ChannelMailboxRegistry, QueuePersistenceContext};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-/// The mailbox holds one episode at a time, so an episode that did not start
-/// after its last exact-nonce release has already ended. Two fields, never a
-/// history, so no proof is evicted; in-memory, so it never speaks for a prior
-/// process's release.
 #[derive(Clone, Debug, Default)]
 pub(super) struct RemintFence {
-    /// Raised by the first exact-nonce release and never lowered.
     raised: bool,
-    /// The latest episode this mailbox started, until its own exact release.
     latest_started: Option<(Option<MessageId>, Option<String>)>,
     clear: ClearTrust,
     discarded: BTreeSet<MessageId>,
 }
 
-/// A queue-file namespace: the provider and the bot token hash.
 pub(super) type Namespace = (ProviderKind, String);
 
 pub(super) fn namespace(persistence: &QueuePersistenceContext) -> Namespace {
     (persistence.provider.clone(), persistence.token_hash.clone())
 }
 
-/// A clear distrusts every file until a write of its epoch trusts that namespace again; one slot
-/// per file kind suffices because a registry serves one bot, so nothing is evicted.
 #[derive(Clone, Debug, Default)]
 struct ClearTrust {
     epoch: u64,
@@ -53,8 +41,6 @@ impl RemintFence {
         self.latest_started = Some((user_message_id, turn_nonce.map(str::to_owned)));
     }
 
-    /// A recovery kickoff that found a live token gained no ownership, so it
-    /// must leave the latest started episode where it is.
     pub(super) fn note_kickoff(
         &mut self,
         claimed_empty_slot: bool,
@@ -73,7 +59,6 @@ impl RemintFence {
         }
     }
 
-    /// After a release, only the episode started since then is still recoverable.
     pub(super) fn refuses(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
         self.raised && !self.is_latest_started(user_message_id, turn_nonce)
     }
@@ -85,9 +70,6 @@ impl RemintFence {
     }
 }
 
-/// The channel's fence, shared by every actor incarnation the registry spawns
-/// for it, so a purge that recreates the actor does not forget a release. Only
-/// the live actor writes: a purged actor holds no token and refuses starts.
 #[derive(Clone, Debug, Default)]
 pub(super) struct FenceCell {
     state: Arc<Mutex<RemintFence>>,
@@ -132,17 +114,14 @@ impl FenceCell {
         self.with(|fence| fence.refuses(user_message_id, turn_nonce))
     }
 
-    /// A clear committed in memory: no file written before it is read back.
     pub(super) fn begin_clear(&self) {
         self.with(|fence| fence.clear.epoch += 1);
     }
 
-    /// The namespace's queue file now holds what this actor wrote.
     pub(super) fn trust_queue(&self, namespace: &Namespace) {
         self.with(|fence| fence.clear.queue = Some((namespace.clone(), fence.clear.epoch)));
     }
 
-    /// The namespace's dispatch marker is absent or one this actor wrote since the last clear.
     pub(super) fn trust_marker(&self, namespace: &Namespace) {
         self.with(|fence| fence.clear.marker = Some((namespace.clone(), fence.clear.epoch)));
     }
@@ -157,13 +136,10 @@ impl FenceCell {
 }
 
 impl ChannelMailboxRegistry {
-    /// Cells are never removed: pruning one would let a successor start from a
-    /// fresh fence while an older incarnation still holds the old cell.
     pub(super) fn fence_cell(&self, channel_id: ChannelId) -> FenceCell {
         self.remint_fences.entry(channel_id).or_default().clone()
     }
 
-    /// Distinct channels this registry has served; grows for the process life.
     pub fn remint_fence_cells(&self) -> usize {
         self.remint_fences.len()
     }
@@ -229,8 +205,6 @@ mod remint_fence_tests {
         GLOBAL_TURN_FINISHED_SIGNALS.remove(&channel);
     }
 
-    /// P7 (T-F1) — a registry purge recreates the channel's actor; the
-    /// successor must still refuse an episode released before the purge.
     #[tokio::test]
     async fn a_recreated_actor_still_refuses_an_episode_released_before_the_purge() {
         let registry = ChannelMailboxRegistry::default();

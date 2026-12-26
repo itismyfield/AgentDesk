@@ -1,6 +1,3 @@
-//! One channel's O actor: replays the spool, follows source binds, spools captured bytes and
-//! delivers owed pieces in order. Capture goes on while the gateway is not Owned.
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -39,32 +36,20 @@ where
     native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
 
-/// After each poll the actor of a Herdr-configured channel publishes how many rotated-away
-/// sources it has not retired yet; `None` while its store cannot be read, or for other channels.
 pub type Unsettled = watch::Sender<Option<usize>>;
 
-/// What a Herdr-configured or turn-mode channel's actor still owes Discord, as its last poll
-/// read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
-    /// Derived items and pending local retries not delivered yet.
+    pub unresolved: usize,
     pub owed: usize,
-    /// Input notices included in `owed`, counting queued work and durable evidence once.
     pub notice_owed: usize,
-    /// A `Prepared` piece without a recorded result.
     pub prepared: usize,
-    /// Announced units whose sealing record is still to come.
     pub unsealed: usize,
-    /// Active sources whose spooled cursor is behind the file's length.
     pub uncaptured: usize,
     pub torn_tails: Vec<crate::services::tui_o::shadow::SourceId>,
-    /// Binds past the checkpoint not applied yet, and sources whose start waits on an operator.
     pub binding_pending: usize,
-    /// The last read that had asked when this poll began; a read takes only a poll begun after it.
     pub asked: u64,
-    /// The channel's POSTs started and not ended.
     pub posting: usize,
-    /// Each unretired, unparked source's path and how far its bytes are captured.
     pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
 }
 
@@ -75,12 +60,10 @@ struct Asks {
     wake: Notify,
 }
 
-/// Drain reads waiting on what a channel owes; its actor reads the store for them only meanwhile.
 #[derive(Clone, Debug, Default)]
 pub struct Demand(Arc<Asks>);
 
 impl Demand {
-    /// Counts one waiting read until the returned guard drops, numbered after every earlier read.
     pub fn want(&self) -> Wanting {
         self.0.waiting.fetch_add(1, Ordering::SeqCst);
         let asked = self.0.last.fetch_add(1, Ordering::SeqCst) + 1;
@@ -92,7 +75,6 @@ impl Demand {
         self.0.waiting.load(Ordering::SeqCst) > 0
     }
 
-    /// The number of the last read that asked so far.
     pub fn asked(&self) -> u64 {
         self.0.last.load(Ordering::SeqCst)
     }
@@ -101,7 +83,6 @@ impl Demand {
 pub struct Wanting(Arc<Asks>, u64);
 
 impl Wanting {
-    /// This read's number; an answer stamped lower was computed before it asked.
     pub fn asked(&self) -> u64 {
         self.1
     }
@@ -113,8 +94,6 @@ impl Drop for Wanting {
     }
 }
 
-/// After each poll in which a read waits on `demand`, a Herdr-configured channel's actor publishes
-/// what it still owes; `None` while its store or a source cannot be read.
 pub struct Owing {
     pub published: watch::Sender<Option<Undelivered>>,
     pub demand: Demand,
@@ -130,7 +109,6 @@ impl Default for Owing {
 
 pub mod native_input;
 
-// Fields stay private to this module; only test builds may name the type (see the `use` below).
 mod state {
     use super::*;
 
@@ -141,7 +119,6 @@ mod state {
         pub(super) owed: VecDeque<Derived>,
         pub(super) sources: Sources<B>,
         pub(super) bindings: Arc<B>,
-        /// The binding log's latest seq, watched once the channel first publishes what it owes.
         pub(super) notice: Option<watch::Receiver<u64>>,
         pub(super) waiting: Waiting,
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
@@ -155,7 +132,6 @@ struct Waiting {
     incident: Option<String>,
 }
 
-/// Runs until stopped; `resumed` means every non-suspended source was restored.
 pub async fn run_channel<P, L, A, B>(
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
@@ -173,7 +149,6 @@ where
     run_projecting(writer, provider, bindings, stop, resumed, unsettled).await
 }
 
-/// [`run_channel`] publishing its [`Unsettled`] count once each poll's sources are tended.
 pub async fn run_projecting<P, L, A, B>(
     writer: ChannelWriter<P, L, A>,
     provider: ShadowProvider,
@@ -233,12 +208,9 @@ where
 pub(super) mod fresh_resume;
 mod idle;
 mod notice_settlement;
-// Test builds open it to the notice tests mounted in the discord-layer test host.
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-pub mod codex_retention;
-// Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
@@ -290,7 +262,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 false
             });
-            // Retry precedes later pieces, but never a retained schema stop.
             let at = self
                 .owed
                 .iter()
@@ -353,12 +324,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .values()
             .filter(|first| now - **first > WAIT_LIMIT)
             .count();
-        // UTC restores a Prepared wait's initial age; monotonic elapsed advances that age thereafter.
         let prepared = open.as_ref().filter(|(_, _, _, at)| {
             utc.signed_duration_since(*at) > chrono::Duration::seconds(WAIT_LIMIT.as_secs() as i64)
         });
         if ready == 0 && prepared.is_none() {
-            // A fresh actor's empty queue is evidence only after its durable sources were restored.
             let incident = self.waiting.incident.take().is_some();
             if incident
                 || (restored
@@ -413,8 +382,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         false
     }
 
-    /// Delivers in order and publishes the position after each piece, so a long drain shows its
-    /// progress to health while it runs.
     async fn deliver_owed(&mut self, progress: &super::progress::Publisher, first_drain: bool) {
         use super::diagnostics;
         use tracing::Instrument as _;
@@ -617,7 +584,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
     }
 
-    /// Sources rotated away from whose cursor is not retired yet: O still reads each of them.
     fn unsettled(&mut self) -> Option<usize> {
         self.unsettled_with_cache(&mut UnsettledCache::default())
     }
@@ -626,7 +592,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.writer.store().unsettled_rotation(cache).ok()
     }
 
-    /// What this poll left owed, whether a unit waits on its seal, and the ledger position.
     fn progress(&mut self) -> super::progress::ChannelProgress {
         let (retry, unsealed) = (self.writer.has_local_retry(), self.deriver.has_unsealed());
         let owed = self.owed.len() + self.notice_debt_open() + self.deriver.tool_card_debt();
@@ -692,6 +657,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
+            unresolved: store.ledger().unresolved_count(),
             owed,
             notice_owed,
             prepared,
@@ -700,13 +666,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             torn_tails,
             binding_pending: unapplied.saturating_add(waiting.count()),
             asked,
-            // A channel no writer counted yet has started no POST in this process.
             posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
         })
     }
 
-    /// Applies new binds first, so a bound source is read in the same poll as its predecessor.
     fn read_sources(&mut self) -> Vec<UnitKey> {
         if !super::restart_end::capture_current(
             &mut self.deriver,

@@ -1,5 +1,3 @@
-//! Only an OS adapter can create the identity of an executable already mapped by a process.
-
 use super::super::super::provenance::{PeerToken, ProcessStart};
 use super::super::Unverified;
 
@@ -15,7 +13,6 @@ impl LoadedImage {
     }
 }
 
-/// Whether this platform has a loaded-image adapter; image layouts are still judged per process.
 pub(crate) const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
 
 #[cfg(target_os = "linux")]
@@ -25,7 +22,6 @@ pub(super) fn for_process(
     _generation: Option<&PeerToken>,
 ) -> Result<LoadedImage, Unverified> {
     use std::os::unix::fs::MetadataExt;
-    // The procfs magic link names the mapped executable even after its pathname is replaced.
     let mapped = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|_| Unverified::Identity)?;
     Ok(LoadedImage {
         dev: mapped.dev(),
@@ -39,12 +35,9 @@ pub(super) fn for_process(
     _start: &ProcessStart,
     _generation: Option<&PeerToken>,
 ) -> Result<LoadedImage, Unverified> {
-    // No safe vnode-identity adapter is available here; a pathname is not loaded-image evidence.
     Err(Unverified::Identity)
 }
 
-/// Every read happens between the generation reads that bracket the snapshot, so an exec of the
-/// same pid in between is caught there; the token itself fences the text-path read.
 #[cfg(target_os = "macos")]
 pub(super) fn for_process(
     pid: u32,
@@ -66,7 +59,6 @@ pub(super) fn for_process(
             protection: region.info.protection,
             path: c_bytes(region.vip.path.iter().copied()),
             text_path,
-            // st_dev is a signed dev_t; widen it the way std's MetadataExt::dev does.
             dev: stat.dev as i32 as u64,
             ino: stat.ino,
             changed: (stat.ctime, stat.ctimensec),
@@ -76,7 +68,6 @@ pub(super) fn for_process(
     )
 }
 
-/// Address the main executable's header directly when verifying this process.
 #[cfg(target_os = "macos")]
 pub(super) fn for_current_release() -> Result<LoadedImage, Unverified> {
     unsafe extern "C" {
@@ -115,7 +106,6 @@ const REGION_LIMIT: usize = 64;
 #[cfg(target_os = "macos")]
 const NANOS: i128 = 1_000_000_000;
 
-/// `struct proc_regioninfo`; only the fields read here are named.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -128,7 +118,6 @@ struct RegionInfo {
     size: u64,
 }
 
-/// `struct vinfo_stat`; only the fields read here are named.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -143,7 +132,6 @@ struct VnodeStat {
     _rest: [u64; 8],
 }
 
-/// `struct vnode_info_path` with its `vnode_info` header flattened.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -154,7 +142,6 @@ struct VnodeInfoPath {
     path: [u8; 1024],
 }
 
-/// `struct proc_regionwithpathinfo`.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -163,7 +150,6 @@ struct RegionWithPath {
     vip: VnodeInfoPath,
 }
 
-/// `struct proc_archinfo`.
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -172,7 +158,6 @@ struct ArchInfo {
     _cpusubtype: i32,
 }
 
-/// `audit_token_t`.
 #[cfg(target_os = "macos")]
 #[repr(C)]
 struct AuditToken {
@@ -188,7 +173,6 @@ unsafe extern "C" {
     ) -> libc::c_int;
 }
 
-/// What the kernel reported about one process's main image inside one generation bracket.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Mapped {
@@ -203,8 +187,6 @@ struct Mapped {
     filesystem: Vec<u8>,
 }
 
-/// Only a native arm64 single-architecture image on APFS is judged. APFS records change times in
-/// ns, and `pbi_start` truncates to µs, so the start's µs is its certain lower bound.
 #[cfg(target_os = "macos")]
 fn judge(mapped: &Mapped, start: &ProcessStart) -> Result<LoadedImage, Unverified> {
     if mapped.cputype != CPU_TYPE_ARM64
@@ -244,7 +226,6 @@ fn predates_start(
     let started = i128::from(seconds) * NANOS + i128::from(micros) * 1_000;
     let changed = i128::from(seconds_changed) * NANOS + i128::from(nanos_changed);
     if changed > started {
-        // Inside the start µs the order is unknown; past it the change came after the start.
         return Err(if changed < started + 1_000 {
             Unverified::ImageTimeAmbiguous
         } else {
@@ -254,7 +235,6 @@ fn predates_start(
     Ok(())
 }
 
-/// One `proc_pidinfo` flavor that must fill the whole plain-integer struct `T`.
 #[cfg(target_os = "macos")]
 fn pid_info<T: Copy>(pid: u32, flavor: libc::c_int, arg: u64) -> Result<T, Unverified> {
     let pid = libc::c_int::try_from(pid).map_err(|_| Unverified::Identity)?;
@@ -269,7 +249,6 @@ fn pid_info<T: Copy>(pid: u32, flavor: libc::c_int, arg: u64) -> Result<T, Unver
     Ok(unsafe { value.assume_init() })
 }
 
-/// The lowest file-backed mapping: under the arm64 page-zero nothing maps below the main image.
 #[cfg(target_os = "macos")]
 fn main_region(pid: u32) -> Result<RegionWithPath, Unverified> {
     let mut address = 0u64;
@@ -288,7 +267,6 @@ fn main_region(pid: u32) -> Result<RegionWithPath, Unverified> {
     Err(Unverified::Identity)
 }
 
-/// The type name of the mounted filesystem that holds `fsid`; unknown mounts read as empty.
 #[cfg(target_os = "macos")]
 fn filesystem_of(fsid: [i32; 2]) -> Result<Vec<u8>, Unverified> {
     // SAFETY: a null buffer asks getfsstat only for the mount count.
@@ -314,7 +292,6 @@ fn filesystem_of(fsid: [i32; 2]) -> Result<Vec<u8>, Unverified> {
     Ok(Vec::new())
 }
 
-/// The executable path of the token's exact process generation; any later exec refuses it.
 #[cfg(target_os = "macos")]
 fn text_path(token: &PeerToken) -> Result<Vec<u8>, Unverified> {
     let mut audit = AuditToken { val: token.raw };
@@ -339,7 +316,6 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Runs a test's step after the image reads and before the closing generation read.
 #[cfg(test)]
 pub(super) fn after_image_for_test() {
     AFTER_IMAGE.with(|hook| {

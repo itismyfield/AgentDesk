@@ -1,5 +1,3 @@
-//! A long drain publishes each delivered piece, so health sees it move while it runs.
-
 use std::time::Duration;
 
 use crate::services::discord::health::o_verdict_for_tests;
@@ -10,14 +8,12 @@ use crate::services::tui_o::writer::test_support::*;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// What one drain left: the POSTs started, the debt still published, and health's verdict.
 struct Drained {
     posts: usize,
     debt: usize,
     verdict: &'static str,
 }
 
-/// A startup binding log for `channel` naming every source its writer was switched over.
 fn startup_log_on(channel: u64, writer: &mut Writer) -> Arc<FakeBindings> {
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<SourceId> = writer.store().cursors().map(|c| c.source.clone()).collect();
@@ -30,8 +26,6 @@ fn startup_log_on(channel: u64, writer: &mut Writer) -> Arc<FakeBindings> {
     bindings
 }
 
-/// 400 units owed behind a busy lease until health first read that debt, then 1 s POSTs if
-/// `release`; health reads again 302 s after its first read.
 async fn drain(channel: u64, release: bool) -> Drained {
     let (harness, path, _) = switched_over_on(channel, &row("m0", "before"));
     harness.gate.acquired();
@@ -73,7 +67,6 @@ async fn drain(channel: u64, release: bool) -> Drained {
     }
 }
 
-/// Every POST of the drain succeeds, so 300 s into it the position has moved all along.
 #[tokio::test(start_paused = true)]
 async fn a_drain_posting_every_second_for_300_s_is_no_delivery_stall() {
     let drained = drain(7_333_601, true).await;
@@ -82,7 +75,6 @@ async fn a_drain_posting_every_second_for_300_s_is_no_delivery_stall() {
     assert_eq!(drained.verdict, "none");
 }
 
-/// The same backlog behind a lease held for 300 s never moves the ledger: that is the stall.
 #[tokio::test(start_paused = true)]
 async fn a_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall() {
     let drained = drain(7_333_602, false).await;

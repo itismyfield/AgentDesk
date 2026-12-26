@@ -1,5 +1,3 @@
-//! Record-only selection never enters the pane writer's adoption or body gate.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,14 +45,12 @@ impl AgySelection {
     }
 
     pub(super) fn isolate_pane_stores(&mut self, pane_states: &mut BTreeMap<u64, Adoption>) {
-        // Remove conflicts from both the shadow selection and the retained pane candidates.
         self.channels
             .retain(|channel| pane_states.remove(channel).is_none());
     }
 }
 
 impl BootChannels {
-    /// Whether this boot found preserved pane state for a configured AGY channel.
     pub fn provider_conflict(&self, channel: u64) -> bool {
         self.agy.selected.contains(&channel) && !self.agy_selected(channel)
     }
@@ -113,7 +109,6 @@ impl BootChannels {
         self.agy_thread(destination)?.created
     }
 
-    /// Only a checked Discord thread can inherit selection. A conflicting read closes the child.
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
         if !self.agy_home()

@@ -277,6 +277,34 @@ pub async fn retire_external(
         Ok(HostedCasOutcome::Stale) => return Ok(false),
         Err(error) => return Err(format!("{error:?}")),
     }
+    notify_release(tx, thread, notice, nonce).await
+}
+
+pub async fn release_thread(
+    pool: &PgPool,
+    thread: OwnerIdentity,
+    notice: &str,
+) -> Result<bool, String> {
+    use crate::services::discord::runtime_store::channel_prefs::MOVE;
+    let id = thread.raw_channel_id();
+    let Some(mut tx) = external::begin_release(pool, &thread)
+        .await
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(false);
+    };
+    crate::db::postgres::shared_config::delete_kv_meta(&mut *tx, &[&format!("{MOVE}{id}")]).await?;
+    let key = format!("bind-{id}");
+    notify_release(tx, thread, notice, &key).await
+}
+
+async fn notify_release(
+    mut tx: Transaction<'_, Postgres>,
+    thread: OwnerIdentity,
+    notice: &str,
+    nonce: &str,
+) -> Result<bool, String> {
+    let failed = |error: sqlx::Error| error.to_string();
     settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
     crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         &mut tx,

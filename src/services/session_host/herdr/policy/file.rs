@@ -1,5 +1,3 @@
-//! One file descriptor and both path resolutions must describe the same policy bytes.
-
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -69,7 +67,6 @@ impl FileToken {
         directory_identity(self.resolved_path.parent().ok_or(Unverified::File)?)
     }
 
-    /// Metadata and every symlink fence cache reuse; only mutation fences hash bytes.
     pub(crate) fn fast_unchanged(&self) -> Result<(), Unverified> {
         let (resolved, links) = resolve(&self.logical_path)?;
         let now = identity(&std::fs::metadata(&resolved).map_err(|_| Unverified::File)?)?;
@@ -113,7 +110,6 @@ pub(crate) fn read(path: &Path) -> Result<FileSnapshot, Unverified> {
     snapshot(path, Some(LIMIT), true, || {})
 }
 
-/// Executable images are hashed incrementally; their bytes are never retained as config text.
 pub fn image(path: &Path) -> Result<FileToken, Unverified> {
     snapshot(path, None, false, || {}).map(|snapshot| snapshot.token)
 }

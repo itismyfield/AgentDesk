@@ -1194,3 +1194,74 @@ mod tests {
         }
     }
 }
+
+pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool> {
+    use crate::config::test_instance::environment;
+    use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder};
+    let name = resolution.requested_binary.as_str();
+    if !environment::provider_resolution_allowed(name).ok()? {
+        return None;
+    }
+    let args = crate::domain::provider::provider_auth_check_argv(name)?.get(1..)?;
+    let mut command = if name == "claude" {
+        let binary = ClaudeBinary::from_resolution(resolution)?;
+        ClaudeCommandBuilder::for_simple(&binary, resolution)
+            .into_command()
+            .ok()?
+    } else {
+        let mut command = Command::new(resolution.resolved_path.as_deref()?);
+        apply_binary_resolution(&mut command, resolution);
+        command
+    };
+    environment::configure_version_probe(&mut command, name).ok()?;
+    match crate::services::process::reaping::quiet_status(command, args, Duration::from_secs(10))
+        .await
+    {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
+const TAILSCALE_CLI: &[&str] = &[
+    "tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/usr/bin/tailscale",
+];
+
+pub async fn tailscale_status() -> Option<serde_json::Value> {
+    for program in TAILSCALE_CLI {
+        let mut command = tokio::process::Command::new(program);
+        command.args(["status", "--json"]).kill_on_drop(true);
+        let Ok(Ok(output)) = tokio::time::timeout(TAILSCALE_TIMEOUT, command.output()).await else {
+            continue;
+        };
+        if output.status.success() {
+            return serde_json::from_slice(&output.stdout).ok();
+        }
+    }
+    None
+}
+
+pub fn tailscale_installed() -> bool {
+    TAILSCALE_CLI
+        .iter()
+        .any(|name| resolve_binary_with_login_shell(name).is_some())
+}
+
+pub fn desktop_driver_supported() -> bool {
+    (cfg!(target_os = "macos")
+        && sysinfo::System::os_version()
+            .and_then(|v| v.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 14))
+        || (cfg!(target_os = "linux")
+            && (std::env::var_os("DISPLAY").is_some()
+                || std::env::var_os("WAYLAND_DISPLAY").is_some()))
+}
+
+pub fn desktop_driver_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".local/bin/cua-driver"))
+}

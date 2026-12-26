@@ -163,6 +163,39 @@ fn korean_thread_and_agy_title_reach_the_host() {
 }
 
 #[test]
+fn rex_idle_cleanup_closes_only_the_recorded_block() {
+    use TerminateOutcome::{Closed, Refused};
+    for (provider, expected) in [
+        ("codex", Refused(HostRefusal::TargetMissing)),
+        ("agy", Closed),
+        ("claude", Closed),
+    ] {
+        let core = FakeCore::start(HostKind::Rex);
+        let host = core.host();
+        let created = with_spec("op", |spec| {
+            host.create(&CreateSpec {
+                argv: &[provider.into()],
+                labels: &[("adk_provider", provider.into())],
+                ..*spec
+            })
+        })
+        .unwrap();
+        let mut target = at(&*host, &created);
+        match provider {
+            "codex" => target.name = "session:0|block:missing",
+            "agy" => core.world().beside = true,
+            _ => core.world().sessions[0].block_label = serde_json::json!("shell"),
+        }
+        let result = host.terminate_idle(target, "op");
+        assert_eq!(result, Ok(expected), "{provider}");
+        let world = core.world();
+        assert_eq!(world.sessions[0].live, provider == "codex");
+        assert_eq!(world.sessions[0].destroyed, provider == "claude");
+        assert_eq!(world.beside, provider == "agy");
+    }
+}
+
+#[test]
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();

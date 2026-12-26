@@ -69,7 +69,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 종료의 결과·postlude | `src/services/discord/herdr_terminate.rs:37`, `:61`, `:412`, `:224` | 기존 `after_retire`에서만 보유 exclusion 사용. retire CAS stale은 Indeterminate이며 성공 아님 |
 | exact close 권한 | `src/services/termination_audit/host_terminate.rs:116`, `:126`, `:132` | live switch + terminate warrant, 일반 cancel warrant를 close로 승격하지 않음 |
 | pane·server 정체성 | `src/services/session_host/herdr_gate.rs:141`, `:455`, `:473`, `:496`, `:658` | endpoint/session/pane/nonce fence, 같은 witness 서버에만 close 전달. 숫자 pane 재조회/다른 연결 fallback 금지 |
-| exclusion 보유 범위 | `src/services/turn_orchestrator/retired_exclusion.rs:18`, `:99` | transition + old execution fence + actor/token; `disconnect_session_keeping_provider` 사용 가능 |
+| exclusion 보유 범위 | `src/services/turn_orchestrator/retired_exclusion.rs:14-23`, `:92-94` | transition + old execution fence + actor/token; `disconnect_session_keeping_provider` 사용 가능 |
 | 보존형 disconnect CAS | `src/db/dispatched_sessions/hosted_execution/http_force.rs:34`, `:45`, `:47` | retired/owner/nonce/dispatch 조건 아래 provider selector 유지. **successor Pending 설치 전에만 적용** |
 | `/clear`, `!clear` | `src/services/discord/commands/control.rs:510`, `:523`, `:552`, `:562`, `:573`, `:599` | transition 3초 timeout에도 계속 수행; queue/history/selector 폐기. restart와 의미가 다름 |
 | Herdr clear teardown | `src/services/discord/commands/control/clear_teardown.rs:70`, `:137`, `:179`, `:192` | 동일 `terminate_explicit_herdr` 서비스가 재사용 대상 |
@@ -124,7 +124,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | idle close 직후 crash의 명시 재진입 | `src/services/discord/commands/restart/herdr.rs:141`; `src/services/discord/herdr_terminate/restart_recovery.rs:32`, `:74`, `:90`, `:111`, `:134`, `:140`, `:149`, `:152` | 새 명시 요청이 Ended Bound/placed Pending을 fence 아래 다시 확인하고 retire/settle, close 재전송0. Retired는 proof(`:118`, `:125`)로 정리 재개. autonomous boot repair가 아님 |
 | captured turn 결산 | `src/services/discord/herdr_terminate.rs:314`, `:338`, `:355`, `:604`; `src/services/discord/herdr_terminate/restart_recovery.rs:152` | HostTerminated finalizer로 captured snapshot/token을 결산. restart child가 retry dispatch를 만들지 않음. tmux와 dispatch 최종 상태·재시도·게시 수 동등성은 PG 미검증 |
 | clear 우선 postlude | `src/services/discord/commands/restart/herdr.rs:206`, `:207`, `:215`, `:223`, `:229`; `src/services/herdr_launch/clear_epoch.rs:44`, `:55` | snapshot epoch을 disconnect 전후 확인. 겹친 clear면 exact retired selector CAS 삭제; 아니면 selector 보존. CAS=false만으로 종료를 실패로 돌리지 않음 |
-| selector 보존 disconnect | `src/services/turn_orchestrator/retired_exclusion.rs:102`, `:113`; `src/db/dispatched_sessions/hosted_execution/http_force.rs:34`, `:44`, `:45`, `:55` | exclusion 아래 row owner/nonce/dispatch 조건으로 disconnect. 새 세션·다른 dispatch를 지우는 권한을 추가하지 않음 |
+| selector 보존 disconnect | `src/services/turn_orchestrator/retired_exclusion.rs:92`, `:102`; `src/db/dispatched_sessions/hosted_execution/http_force.rs:30-43`, `:53-58` | exclusion 아래 row owner/nonce/dispatch 조건으로 disconnect. 새 세션·다른 dispatch를 지우는 권한을 추가하지 않음 |
 | owner hold·release wake | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:175`, `:181`, `:613`; `src/services/discord/queue_io/input_owner/restart_gate.rs:76`, `:82`, `:83` | Gate 중 front hold, 결과 cache 뒤 Gate Drop의 notify/owner wake. 원본과 대기 큐를 재생성·폐기하지 않음 |
 | `!clear`·`/clear` | `src/services/discord/commands/text_commands.rs:100`; `src/services/discord/commands/control.rs:523`, `:530`; `src/services/herdr_launch/clear_epoch.rs:65`; `src/services/discord/commands/control/clear_teardown.rs:73` | 즉시 epoch 증가/clearing, transition timeout 후에도 진행, B1 startup/effect 대기. B2a postlude는 이를 재확인 |
 | 모듈 연결 | `src/services/discord/commands/restart.rs:14`; `src/services/discord/herdr_terminate.rs:4`; `src/services/discord/queue_io/input_owner/mod.rs:15`; `src/services/turn_orchestrator.rs:125` | 작은 child 선언. 새 V2/serde·trait·Core0 |
@@ -198,7 +198,7 @@ r1(현 방향)은 restart 명령이 exclusion 안에서 lower `launch_herdr_sess
 
 | 항목 | 현 방향(r1): restart가 직접 launch | 새 방향(채택): seed를 큐 head에, launch는 owner 턴 |
 |---|---|---|
-| 흐름 | 종료(`src/services/discord/herdr_terminate.rs:400`) → disconnect(`retired_exclusion.rs:102`) → exclusion 안에서 provider 준비·`launch_herdr_session`(`src/services/herdr_launch.rs:383`)·attach → seed permit → 해제·wake | seed 원본을 큐 head에 내구 적재 → 종료 → disconnect → 해제·wake. launch는 owner 턴이 한다: `owner_input.rs:835` start_idle → `provider_dispatch.rs:337` drive → `src/services/claude/herdr_turn.rs:277` 또는 `src/services/codex/herdr_turn.rs:217` → `src/services/herdr_launch.rs:383` |
+| 흐름 | 종료(`src/services/discord/herdr_terminate.rs:400`) → disconnect(`retired_exclusion.rs:92`) → exclusion 안에서 provider 준비·`launch_herdr_session`(`src/services/herdr_launch.rs:383`)·attach → seed permit → 해제·wake | seed 원본을 큐 head에 내구 적재 → 종료 → disconnect → 해제·wake. launch는 owner 턴이 한다: `owner_input.rs:835` start_idle → `provider_dispatch.rs:337` drive → `src/services/claude/herdr_turn.rs:277` 또는 `src/services/codex/herdr_turn.rs:217` → `src/services/herdr_launch.rs:383` |
 | 이미 있는 선례 | 없음. launch를 턴 밖에서 부르는 생산 호출자가 없다 | 세션 강제 종료가 같은 모양이다: 종료 + selector 보존 disconnect(`src/services/dispatched_sessions/herdr_kill.rs`), 큐 보존, 해제 뒤 wake(`herdr_kill.rs`). 그 뒤 첫 입력이 Retired row 위에 successor를 띄운다(`src/services/herdr_launch.rs:439`~`:449`) |
 | 새로 만들 것 | lower launch용 lease accessor, Claude `launched_source`(`handoff.rs:40`) 분해, Codex composer→seed→attach 순서 재현, V2 restart intent + 부팅 census 연결, seed permit | seed 적재·철회·gate·permit 작은 child 1개, typed 연결 3곳. launch·attach·unplaced 해결·Pending 재사용은 기존 경로 그대로(`src/services/codex/herdr_turn.rs:249`~`:296`, `src/services/claude/herdr_turn.rs:397`~`:427`) |
 | B 비용 추정 | 리뷰 P2 반영 뒤 prod 14~18파일, 순증 +1050~1400. +1200을 넘겨 2분할 필요. `herdr_terminate.rs`(949줄)에 held-guard 진입점을 더하면 giant 경계(1,000줄)를 넘는다 | prod 13~15파일, 순증 +480~620. 한 리뷰 단위 |
@@ -248,7 +248,7 @@ seed 적재는 종료의 전제 조건이 아니다. 넣을 수 있으면 넣고
 7. `after_retire` postlude(exclusion 보유 중):
    - clear epoch이 3단계의 값과 다르거나 seed ticket이 clear 폐기로 끝났으면 **clear가 앞선 것**이다. selector를 clear 뜻대로 지우고
      (`clear_retired_selector_pg`, `http_force.rs:75`), 아직 큐에 있는 seed를 철회하고, superseded를 답한다(3.4).
-   - 아니면 `disconnect_session_keeping_provider`(`retired_exclusion.rs:102`)를 dispatch 조건과 함께 실행한다. clear의 queue purge·history erase·catch-up discard는 부르지 않는다.
+   - 아니면 `disconnect_session_keeping_provider`(`retired_exclusion.rs:92`)를 dispatch 조건과 함께 실행한다. clear의 queue purge·history erase·catch-up discard는 부르지 않는다.
    - commit 미확인이었던 seed는 같은 ticket으로 다시 적재를 시도해 상태를 확정한다.
    postlude가 끝나면 exclusion과 gate를 놓고 owner를 깨운다(`owner_input.rs:602`). HostTerminated 결산은 큐를 스스로 깨우지 않는다(`src/services/discord/turn_finalizer/finalize_context.rs:45`).
 8. owner가 front인 seed를 시작한다. context가 보존된 시작이라 headless 진입(`owner_input.rs:912`)을 탄다. 여기에 **seed permit**을 둔다.

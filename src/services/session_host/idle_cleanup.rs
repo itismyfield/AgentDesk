@@ -8,7 +8,6 @@ use sqlx::PgPool;
 
 pub struct IdleWorkspaceSweep<'a> {
     pub logical_key: &'a str,
-    /// Current executions' pane IDs and their launch markers.
     pub current: &'a [(String, String)],
     pub dispatch_in_flight: bool,
     pub idle_for: std::time::Duration,
@@ -19,6 +18,15 @@ pub struct IdleWorkspaceSweep<'a> {
 pub struct HostedIdlePolicy {
     pub local_execution_enabled: fn(&HostedExecution) -> bool,
     pub minimum_idle_minutes: fn() -> u64,
+}
+
+impl HostedIdlePolicy {
+    pub(super) const fn live(local_execution_enabled: fn(&HostedExecution) -> bool) -> Self {
+        Self {
+            local_execution_enabled,
+            minimum_idle_minutes: || crate::config::session_idle().close_minutes,
+        }
+    }
 }
 
 pub fn idle_cleanup_support(

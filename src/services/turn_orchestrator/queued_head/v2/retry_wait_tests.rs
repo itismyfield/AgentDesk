@@ -23,7 +23,6 @@ fn adopt(dir: &tempfile::TempDir) -> Owner {
     Owner::adopt(dir.path().join("q.json"), "retry-wait".into()).unwrap()
 }
 
-/// Admits `id` under its own ticket, as a person's input arrives.
 fn admit(owner: &mut Owner, id: u64) {
     let ticket = Ticket::new(&format!("retry-{id}")).unwrap();
     Custody::with_ticket(&item(id), ticket)
@@ -38,7 +37,6 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
     (front, owner.claim_number())
 }
 
-/// The current claim's refusal as `cause` at `now`; returns the wait number it was given.
 fn refuse(owner: &mut Owner, cause: RetryCause, now: u64) -> u64 {
     let (front, number) = claim(owner);
     let entered = owner.enter_retry_wait_claimed((&front, number), cause, now);

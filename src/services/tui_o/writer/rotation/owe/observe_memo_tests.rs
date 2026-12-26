@@ -7,7 +7,6 @@ use crate::services::tui_o::writer::input_facts::native::tests::{Fixture, close,
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
 use sha2::Digest;
 
-/// The seed authenticated over the transcript's first `through` bytes.
 fn seed(f: &Fixture, through: usize) -> Seed {
     let bytes = std::fs::read(&f.binding.source.path).unwrap();
     let hash = hex::encode(sha2::Sha256::digest(&bytes[..through]));
@@ -174,10 +173,8 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     open(&mut native, &old);
     let (first, _) = observe(&native, &old);
     assert_eq!((first.len(), observe(&native, &old).1), (1, 1));
-    // The same prefix authenticated again starts over, before any new record.
     open(&mut native, &old);
     assert_eq!(observe(&native, &old), (first.clone(), 1));
-    // A second link keeps the old inode allocated, so no replacement can be given its number.
     std::fs::hard_link(path, path.with_extension("held")).unwrap();
     for grown in [false, true] {
         let next = path.with_extension("next");
@@ -198,8 +195,6 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     }
 }
 
-/// Idle ticks of one registry generation hash it once; a registration written, or another
-/// device set, is a new generation answered at once.
 #[test]
 fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once() {
     use super::super::super::super::input_facts::native::registrations_fingerprint;

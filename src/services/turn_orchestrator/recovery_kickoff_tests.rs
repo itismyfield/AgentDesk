@@ -1,6 +1,3 @@
-//! RecoveryKickoff claims only an empty slot; an occupied slot and its
-//! finished signal stay untouched whatever the occupant's identity or state.
-
 use super::*;
 use futures::FutureExt;
 
@@ -27,7 +24,6 @@ async fn signal_latched(wait: impl Future<Output = ()>) -> bool {
         .is_ok()
 }
 
-/// Every field an occupant's release or liveness gates read back.
 #[derive(Debug, PartialEq)]
 struct Occupant {
     token: usize,

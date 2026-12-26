@@ -1,6 +1,3 @@
-//! A binding event names its source with the dev its stat read, and a reboot may renumber that
-//! dev. O keeps the identity it stored first and maps every later variant of the file onto it.
-
 use std::collections::HashMap;
 
 use super::WriterAlarm;
@@ -11,8 +8,6 @@ use crate::services::tui_o::shadow::{ShadowProvider, SourceAnomalyKind, SourceId
 use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::spool::{Cursor, source_key};
 
-/// The stored source naming `source`'s file, or `source` when none does. Two stored variants of
-/// one file are refused, not merged, even when one of them is `source` itself.
 pub(super) fn canonical<'a>(
     cursors: impl Iterator<Item = &'a Cursor>,
     source: &SourceId,
@@ -26,7 +21,6 @@ pub(super) fn canonical<'a>(
     }
 }
 
-/// Refuses a store holding two cursors for one file.
 pub(super) fn unique<'a>(cursors: impl Iterator<Item = &'a Cursor>) -> Result<(), String> {
     let mut seen: Vec<&SourceId> = Vec::new();
     for cursor in cursors {
@@ -38,7 +32,6 @@ pub(super) fn unique<'a>(cursors: impl Iterator<Item = &'a Cursor>) -> Result<()
     Ok(())
 }
 
-/// Same path and inode, with sessions equal or one of them empty.
 fn loosely_same(stored: &SourceId, source: &SourceId) -> bool {
     let (one, other) = (&stored.session_id, &source.session_id);
     let sessions = one == other || one.is_empty() || other.is_empty();
@@ -67,7 +60,6 @@ fn ambiguous(source: &SourceId) -> String {
     format!("source {path} names more than one stored source")
 }
 
-/// Replaces every source `event` names with `map` of it.
 pub(super) fn map_sources(event: &mut BindingEvent, mut map: impl FnMut(&SourceId) -> SourceId) {
     match &mut event.record {
         BindingRecord::Bound {
@@ -88,8 +80,6 @@ pub(super) fn map_sources(event: &mut BindingEvent, mut map: impl FnMut(&SourceI
     }
 }
 
-/// An O-owned copy of `events` naming each file by the first source the log gave it, so a
-/// renumbered rebind reads as the same source while the events keep their order.
 pub(super) fn first_named(mut events: Vec<BindingEvent>) -> Vec<BindingEvent> {
     let mut first: HashMap<(String, std::path::PathBuf, u64), SourceId> = HashMap::new();
     for event in &mut events {
@@ -119,7 +109,6 @@ pub(super) fn halt_if_missing(source: &SourceId, detail: impl Into<String>) -> W
     }
 }
 
-/// Why a stored source did not reopen: changed bytes halt even a retired source.
 pub(super) enum Reopen {
     Changed,
     Unread(std::io::Error),
@@ -153,16 +142,11 @@ pub(super) fn reopen(cursor: &Cursor) -> Result<SourceCapture, Reopen> {
     })
 }
 
-/// Binding events as logged and as named by the stored sources, for the baseline and history.
 pub(super) type Logged = (Vec<BindingEvent>, Vec<BindingEvent>);
 
-/// How a running writer names logged sources. A Claude hook may later fill the session a stored
-/// source was bound with empty, so that empty name also stands for one filled session.
 pub(super) struct Names {
     provider: ShadowProvider,
-    /// The one filled session each stored source with an empty session was taken for, by key.
     confirmed: HashMap<String, String>,
-    /// Unset until the whole log was read, so the confirmed sessions are not yet known.
     ready: bool,
 }
 
@@ -176,13 +160,10 @@ impl Names {
         }
     }
 
-    /// Where a read of the log past `after` starts: at 0 until the whole log was read.
     pub(super) fn from(&self, after: u64) -> u64 {
         if self.ready { after } else { 0 }
     }
 
-    /// The stored cursor of `source`'s file: the one exactly naming it, else for Claude the only
-    /// one an empty session leaves compatible, flagged as such. Two exact ones are refused.
     fn stored<'a>(
         &self,
         store: &'a ChannelStore,
@@ -204,7 +185,6 @@ impl Names {
         }
     }
 
-    /// Loosely the same file, and not a source taken for another session.
     fn compatible(&self, stored: &SourceId, source: &SourceId) -> bool {
         let taken = self.confirmed.get(&source_key(stored));
         loosely_same(stored, source) && taken.is_none_or(|taken| *taken == source.session_id)
@@ -217,14 +197,11 @@ impl Names {
         }
     }
 
-    /// The native session of a stored source: the one it was taken for when stored empty.
     pub(super) fn session<'a>(&'a self, source: &'a SourceId) -> &'a str {
         let taken = self.confirmed.get(&source_key(source));
         taken.map_or(source.session_id.as_str(), String::as_str)
     }
 
-    /// The stored name of `source`'s file as a read sees it, taking nothing; an ambiguous store
-    /// names none.
     pub(super) fn stored_name(&self, store: &ChannelStore, source: &SourceId) -> Option<SourceId> {
         match self.stored(store, source) {
             Ok(stored) => Some(stored.map_or_else(|| source.clone(), |(c, _)| c.source.clone())),
@@ -232,8 +209,6 @@ impl Names {
         }
     }
 
-    /// The stored name a bind uses. A compatible stored source is taken only once its bytes before
-    /// the cursor still read as stored; otherwise the bind halts rather than attach the file anew.
     pub(super) fn bind_name(
         &mut self,
         store: &ChannelStore,
@@ -250,8 +225,6 @@ impl Names {
         }
     }
 
-    /// `events` past `after`, raw and by stored name; a whole log first rebuilds the sessions taken
-    /// by events through `applied`, or by every event without a checkpoint.
     pub(super) fn read(
         &mut self,
         store: &ChannelStore,
@@ -282,8 +255,6 @@ impl Names {
         Ok(Some((events.collect(), named.collect())))
     }
 
-    /// Takes again, in seq order, the sessions the binds through `applied` took, as `follow` binds:
-    /// a Pending binds the source its Resolved names, and a superseded one binds nothing.
     fn rebuild(
         &mut self,
         store: &ChannelStore,
@@ -337,7 +308,6 @@ impl Names {
         if let Some(floor) = store.init().binding_floor(None) {
             return Ok(Some(floor));
         }
-        // An init with no source binds every source later, so the whole log is still ahead.
         if store.init().sources.is_empty() {
             return Ok(Some(0));
         }

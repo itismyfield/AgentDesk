@@ -1,6 +1,3 @@
-//! Sessions-row witness for the target resolver. Only a found row with no hosted record, or a
-//! retired one whose session returned to tmux, proves a legacy session; nothing else does.
-
 use super::model::HostKind;
 use super::resolve::HostWitness;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};

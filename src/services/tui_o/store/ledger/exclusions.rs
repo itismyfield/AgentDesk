@@ -1,5 +1,3 @@
-//! Exclusions share their channel, provider and kind across native keys.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::exclusion_reason::{ExclusionReason, IMAGE_ATTEMPTED, TOOL_CALL_CARD};
@@ -8,7 +6,6 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKi
 use crate::services::tui_o::size_estimate::map_bytes;
 
 type Prefix = (u64, ShadowProvider, UnitKind);
-/// Hashed, not ordered: the writer probes every piece per tick and readers collect into sets.
 type NativeExclusions = HashMap<String, ExclusionReason>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,7 +133,6 @@ impl LedgerState {
         self.excluded(key).is_some() && self.unsent_original(key, index).is_none()
     }
 
-    /// Native tools whose recorded disposition must survive a runtime switch change.
     pub fn card_tool_keys(&self) -> BTreeSet<UnitKey> {
         self.excluded
             .iter()
@@ -149,7 +145,6 @@ impl LedgerState {
             .collect()
     }
 
-    /// Historical panel tools and native tool pieces are boundaries, never card backfill.
     pub fn non_card_tool_keys(&self) -> BTreeSet<UnitKey> {
         let excluded = self
             .excluded

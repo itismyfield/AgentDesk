@@ -1,5 +1,3 @@
-//! In-memory re-post probe channel and the two-pass absence it proves.
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Mutex as StdMutex;
@@ -35,14 +33,11 @@ pub fn known() -> AttributionSnapshot {
     }
 }
 
-/// An in-memory channel. Reads take `delay` each on the tokio clock.
 #[derive(Default)]
 pub struct Fake {
     pub channel: StdMutex<BTreeMap<u64, ObservedMessage>>,
-    /// Single reads answered differently from the channel, `None` for a 404.
     pub(super) singles: BTreeMap<u64, Option<ObservedMessage>>,
     pub(super) delay: Duration,
-    /// Answers every page as if `before` were absent.
     pub(super) stuck: bool,
     pub(super) failing: std::sync::atomic::AtomicBool,
     pub(super) reads: AtomicUsize,
@@ -117,7 +112,6 @@ impl ProbeRead for Fake {
     }
 }
 
-/// Runs both passes of `scope` over a channel holding only the proof message, on a paused clock.
 pub fn absent_evidence(scope: EvidenceScope, run: RunScope) -> NotFoundEvidence {
     let probe = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()

@@ -5,6 +5,7 @@ use crate::services::session_host;
 
 pub(super) fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
     Some(EffortResume {
+        original: None,
         operation: "effort-operation".into(),
         native_session: native.into(),
         retired_nonce: retired_nonce.into(),

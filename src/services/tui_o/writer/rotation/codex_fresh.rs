@@ -1,6 +1,3 @@
-//! A Codex source an Unknown bind left `Pending{[0]}` is owed from 0 once its execution's own
-//! fresh launch context proves it is that execution's first new source and nothing read it before.
-
 use super::*;
 use crate::services::codex_tui::execution_end::identity::{self, SourceFailure};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
@@ -9,19 +6,15 @@ use crate::services::{session_host::current_tmux_owner_marker, tui_o::store::Cha
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Fresh {
     Proven,
-    /// The native file does not prove it yet; a longer capture asks again.
     Later,
-    /// Nothing this process sees can prove it.
     Refused,
 }
 
 #[cfg(test)]
 thread_local! {
-    /// Native verifications this thread has run, so a test can count re-judgments.
     static NATIVE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The boundary an Unknown bind with no parent gives a source.
 pub(super) fn held(boundary: &Boundary) -> bool {
     *boundary
         == (Boundary::Pending {
@@ -29,8 +22,6 @@ pub(super) fn held(boundary: &Boundary) -> bool {
         })
 }
 
-/// Whether two names may be one file: same path, and the same session or, with either session
-/// empty, the same inode.
 fn names_file(bound: &SourceId, source: &SourceId) -> bool {
     let unnamed = bound.session_id.is_empty() || source.session_id.is_empty();
     let session = bound.session_id == source.session_id || (unnamed && bound.ino == source.ino);
@@ -63,7 +54,6 @@ fn bound_targets(event: &BindingEvent, raw: &[BindingEvent]) -> Option<Vec<Sourc
 }
 
 impl<B: BindingEvents> Sources<B> {
-    /// A stored link the Codex judgment may decide: only a held start no resolution names yet.
     fn codex_fresh_candidate(&self, store: &ChannelStore, link: &SourceLink) -> bool {
         self.provider == ShadowProvider::Codex
             && held(&link.boundary)
@@ -73,8 +63,6 @@ impl<B: BindingEvents> Sources<B> {
             && store.ledger().boundary_resolved(&link.source).is_none()
     }
 
-    /// Judges `source`, bound at `seq`, against the raw log. `cursor` is its stored capture, whose
-    /// prefix must still read as spooled; a source not yet attached has none.
     pub(super) fn codex_fresh_start(
         &self,
         store: &ChannelStore,
@@ -118,7 +106,6 @@ impl<B: BindingEvents> Sources<B> {
         {
             return Fresh::Refused;
         }
-        // An earlier record of this execution may only name this source or one bound before it ran.
         let mut execution = raw
             .iter()
             .filter(|e| e.execution_nonce == event.execution_nonce);
@@ -146,7 +133,6 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
-        // Any earlier name of this file, attached or not, means its records may be old.
         let named = raw
             .iter()
             .filter(|e| e.seq < seq)
@@ -157,7 +143,6 @@ impl<B: BindingEvents> Sources<B> {
         }
         let mut native = source.clone();
         if let Some(cursor) = cursor {
-            // The stored prefix must still be this file before its current dev is trusted.
             let Ok(capture) = reopen(cursor) else {
                 return Fresh::Refused;
             };
@@ -178,8 +163,6 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// Resolves each proven Codex `Pending{[0]}` link, or only `only`'s, through the ledger,
-    /// deriving its retained spool when `replay`; resume derives it with the rest of the spool.
     pub(super) fn settle_codex_fresh<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,

@@ -1,6 +1,3 @@
-//! Re-post provenance beside, not in, the delivery ledger: which serials were on originals and how
-//! far their admission got. A synced entry counts; a torn tail is cut, other damage refuses replay.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -18,9 +15,10 @@ use crate::services::tui_o::store::ledger::PieceRecord;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProvenanceEntry {
-    /// Re-post turned on. Serials below `frontier` were prepared before and are never re-posted.
-    Activated { generation: u64, frontier: u64 },
-    /// An original reached its POST under the bounded transport while re-post was on.
+    Activated {
+        generation: u64,
+        frontier: u64,
+    },
     Intent {
         serial: u64,
         unit_key: UnitKey,
@@ -29,16 +27,19 @@ pub enum ProvenanceEntry {
         generation: u64,
         nonce: String,
     },
-    /// The original's result went uncertain; written before its PostgreSQL admission.
-    AdmissionPending { serial: u64 },
-    /// The admission is in PostgreSQL.
-    Admitted { serial: u64 },
-    /// Uncertain pieces reported once as never re-posted.
-    BacklogReported { generation: u64, serials: Vec<u64> },
+    AdmissionPending {
+        serial: u64,
+    },
+    Admitted {
+        serial: u64,
+    },
+    BacklogReported {
+        generation: u64,
+        serials: Vec<u64>,
+    },
 }
 
 impl ProvenanceEntry {
-    /// The intent for `record` about to be posted, or `None` when no re-post may ever cover it.
     pub fn intent(serial: u64, record: &PieceRecord, generation: u64) -> Option<Self> {
         let key = piece_of(record)?;
         let ids = RepostIds::for_piece(&marker(&key))?;
@@ -72,17 +73,14 @@ mod intent {
     pub struct Intent {
         pub(crate) key: Option<PieceKey>,
         pub(crate) payload_sha256: String,
-        /// The activation the original was sent under.
         pub(crate) generation: u64,
     }
 }
 
 pub(crate) use intent::Intent;
 
-/// The replayed sidecar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Provenance {
-    /// Every activation by generation; a later one never takes an earlier one's originals.
     activations: BTreeMap<u64, u64>,
     intents: BTreeMap<u64, Intent>,
     pending: BTreeSet<u64>,
@@ -91,7 +89,6 @@ pub struct Provenance {
 }
 
 impl Provenance {
-    /// The latest activation; none means re-post never ran here.
     pub(crate) fn activation(&self) -> Option<Activation> {
         let (&generation, &frontier) = self.activations.last_key_value()?;
         Some(Activation {
@@ -100,8 +97,6 @@ impl Provenance {
         })
     }
 
-    /// Whether `serial` was prepared within the on interval of `generation`, the activation its
-    /// intent was written under: at or past that activation's frontier.
     pub(crate) fn sent_while_on(&self, serial: u64, generation: u64) -> bool {
         self.activations
             .get(&generation)
@@ -112,7 +107,6 @@ impl Provenance {
         self.intents.get(&serial)
     }
 
-    /// Serials whose admission was started and not seen through.
     pub fn pending(&self) -> impl Iterator<Item = u64> + '_ {
         self.pending.difference(&self.admitted).copied()
     }
@@ -136,7 +130,6 @@ impl Provenance {
                 generation,
                 frontier,
             } => {
-                // The first record of a generation stands, so a conflicting one never moves it.
                 self.activations.entry(generation).or_insert(frontier);
             }
             ProvenanceEntry::Intent {
@@ -166,21 +159,16 @@ impl Provenance {
     }
 }
 
-/// The sidecar file of one channel and its replayed state.
 #[derive(Debug)]
 pub struct ProvenanceLog {
     path: PathBuf,
     state: Provenance,
-    /// Set when an append failed part way: its bytes may sit at the tail, so nothing more is
-    /// written until a reopen cuts them.
     poisoned: bool,
     #[cfg(any(test, feature = "test-support"))]
     pub fail_after: Option<usize>,
 }
 
 impl ProvenanceLog {
-    /// Opens or creates the sidecar. A damaged line is an error: without the file nothing proves
-    /// a piece was an on original, so nothing may be re-posted.
     pub fn open(path: &Path) -> io::Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -203,7 +191,6 @@ impl ProvenanceLog {
         &self.state
     }
 
-    /// Counts the entry only once it is synced.
     pub fn append(&mut self, entry: ProvenanceEntry) -> io::Result<()> {
         let line = ProvenanceLine {
             at: Utc::now(),
@@ -233,7 +220,6 @@ impl ProvenanceLog {
         file.sync_data()
     }
 
-    /// Records an observed off-to-on switch; pieces prepared before `frontier` stay out.
     pub fn activate(&mut self, frontier: u64) -> io::Result<Activation> {
         let generation = self
             .state

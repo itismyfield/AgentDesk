@@ -1,4 +1,3 @@
-//! Read the foreground list of the stored pane on the same server.
 use std::path::Path;
 
 use super::{ForegroundProcesses, HerdrTarget, HostedExecution, Reads, ServerWitness, pane_probe};
@@ -514,11 +513,12 @@ mod tests {
             println!("nothing audited: {release:?} names no local node");
             return;
         };
-        let mut config = crate::config::Config::default();
+        let path = crate::config::config_path::config_path_in(&release);
+        let mut config = crate::config::load_from_path(&path).expect("read release config");
         config.cluster.instance_id = Some(node.to_owned());
         crate::config_live_reload::install(config);
         let herdr = &boot.config().herdr;
-        let minutes = herdr.idle_workspace_minutes.unwrap_or(360);
+        let minutes = crate::config::session_idle().close_minutes;
 
         let mut verdicts = Vec::new();
         println!("session | provider | idle_minutes | claude_background | idle_cleanup({minutes})");

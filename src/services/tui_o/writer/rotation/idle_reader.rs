@@ -1,5 +1,3 @@
-//! Reader work that can become due while source and spool stamps stay unchanged.
-
 use super::*;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 
@@ -126,7 +124,6 @@ impl<B: BindingEvents> Sources<B> {
         wall: SystemTime,
     ) -> bool {
         if let Some(watch) = reader.retired_watch {
-            // An explicit transition can still hold a descriptor after its path is removed.
             return watch.expired(now)
                 || (matches!(watch, RetiredWatch::Descriptor(_)) && reader.descriptor_grew());
         }
@@ -182,7 +179,6 @@ impl<B: BindingEvents> Sources<B> {
                         HERDR_UNPROVEN_SILENCE
                     }
                     ShadowProvider::Codex => RETIRED_WATCH,
-                    // A replaced Claude writer cannot return, so a week without dialogue suffices.
                     ShadowProvider::Claude if reader.dialogue_aged(fp, wall) => RETIRED_WATCH,
                     _ => return false,
                 };

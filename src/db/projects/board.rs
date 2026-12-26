@@ -323,9 +323,21 @@ macro_rules! listed {
                          'reason', 'approval', 'text', a.text, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
                          'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition)
-                     END AS waiting) w
+                     ELSE (SELECT jsonb_build_object('reason', 'agent_question',
+                         'text', concat('담당 에이전트: ', r.evidence->'limit_review'->'recipient'->>0,
+                           E'\n질문: ', r.evidence->'limit_review'->>'topic',
+                           E'\n물은 시각: ', r.evidence->'limit_review'->>'sent_at'),
+                         'decision_request_id', NULL)
+                         FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                           AND r.revoked_at IS NULL AND r.kind = 'limit'
+                           AND r.evidence->'limit_review'->'sent' = 'true'::jsonb
+                           AND r.evidence->'limit_review'->>'escalation' IS NULL
+                           AND jsonb_typeof(r.evidence->'limit_review'->'recipient'->0) = 'string'
+                           AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
+                           AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
+                         ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting) w
                  CROSS JOIN LATERAL (SELECT CASE
-                     WHEN w.waiting IS NOT NULL
+                     WHEN w.waiting->>'reason' <> 'agent_question'
                           OR i.status NOT IN ('waiting', 'ready', 'running', 'needs_decision') THEN NULL
                      WHEN run.why = 'unknown' OR run.stage_id IS NOT NULL AND run.why IS NULL THEN run.why
                      WHEN i.status = 'waiting' THEN 'needs'
@@ -428,7 +440,8 @@ pub async fn projects(
     .await?;
     let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
     let counted: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(listed!(
-        "SELECT project_id, place, COUNT(*), COUNT(waiting), COUNT(pending) FROM listed
+        "SELECT project_id, place, COUNT(*),
+             COUNT(*) FILTER (WHERE waiting->>'reason' <> 'agent_question'), COUNT(pending) FROM listed
          WHERE project_id = ANY($1) AND eval IS NULL
          GROUP BY project_id, place ORDER BY place"
     ))

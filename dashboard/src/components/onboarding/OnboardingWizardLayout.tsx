@@ -184,7 +184,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           engineSetup={props.engineSetup}
           providerBots={providerBots}
           goToStep={goToStep}
-          isKo={isKo}
           onCheckProviders={checkProviders}
           providerStatuses={props.providerStatuses}
           providersReady={props.providersReady}
