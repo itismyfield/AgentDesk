@@ -1138,6 +1138,7 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
         world().pid = Some(shell.id());
         world().beside = case == "beside";
         world().refuse_destroy = case == "refused";
+        world().sessions[0].block_label = json!("shell");
         if case == "closed" {
             let core = CoreExecution::of(&rig.record()).unwrap();
             block_in_place(|| core.end()).unwrap();
