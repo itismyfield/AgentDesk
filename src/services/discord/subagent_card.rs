@@ -843,7 +843,8 @@ pub(super) async fn connect_card(
     }
     let name = view.lock().await.title.replace('\\', "");
     let name: String = name.chars().take(100).collect();
-    let builder = serenity::CreateThread::new(name);
+    let builder = serenity::CreateThread::new(name)
+        .auto_archive_duration(serenity::AutoArchiveDuration::OneHour);
     let thread = match admitted(channel.create_thread_from_message(http, message, builder)).await {
         Ok(thread) => thread.id,
         Err(error) => existing_thread(http, channel, message).await.ok_or(error)?,
