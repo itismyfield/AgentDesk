@@ -44,9 +44,10 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
   const data = { ...base, ...draft?.fields };
   const changed = draft && (draft.revision !== item?.revision || JSON.stringify(base) !== JSON.stringify(now));
   const controls = project.controls!;
-  const pinned = Boolean(item?.pinned_spec);
+  const pinned = item?.pipeline_revision_id != null || !!item?.pinned_spec;
+  const dependenciesLocked = pinned ? !!controls.graph_denied : controls.unknown > 0 || controls.external > 0;
   const block = locked || Boolean(controls.edit_denied);
-  const readOnly = (key: Field) => !!controls.edit_denied || (key === "id" && !!item) || (key === "depends_on" && !!controls.graph_denied)
+  const readOnly = (key: Field) => !!controls.edit_denied || (key === "id" && !!item) || (key === "depends_on" && dependenciesLocked)
     || (pinned && (key === "repo" || key === "acceptance"));
   const names = {
     id: tr("작업 ID", "Task ID"), title: tr("제목", "Title"), repo: tr("저장소", "Repository"), issue_number: tr("요구 이슈 번호", "Issue number"),
@@ -55,20 +56,21 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
   const needs = data.depends_on.trim() ? data.depends_on.split(",").map((id) => id.trim()).sort() : [];
   const rules = data.acceptance.split("\n").map((line) => line.trim());
   const issue = Number(data.issue_number);
+  const edits = (key: Field) => !item || data[key] !== base[key];
   const invalid = !/^[a-z0-9_-]{1,64}$/.test(data.id) ? tr("ID는 소문자, 숫자, -, _ 1~64자입니다.", "Use 1–64 lowercase letters, digits, - or _.")
     : !item && controls.tasks.some((t) => t.id === data.id) ? tr("이미 쓰는 ID입니다.", "Duplicate ID.")
-    : !data.title.trim() || !data.priority || (!item || data.issue_number !== base.issue_number || data.repo !== base.repo) && (!data.repo.trim() || !/^\d+$/.test(data.issue_number) || !Number.isSafeInteger(issue) || issue < 1) ? tr("제목, 저장소, 이슈 번호와 우선순위를 입력하세요.", "Enter a title, repository, positive issue number and priority.")
-    : !pinned && rules.some((line) => !line) ? tr("비어 있는 완료 기준이 있습니다.", "Each criterion needs text.")
+    : !data.title.trim() || (edits("priority") && !data.priority) || (edits("issue_number") || edits("repo")) && (!data.repo.trim() || !/^\d+$/.test(data.issue_number) || !Number.isSafeInteger(issue) || issue < 1) ? tr("제목, 저장소, 이슈 번호와 우선순위를 입력하세요.", "Enter a title, repository, positive issue number and priority.")
+    : !pinned && edits("acceptance") && rules.some((line) => !line) ? tr("비어 있는 완료 기준이 있습니다.", "Each criterion needs text.")
     : new Set(needs).size !== needs.length ? tr("중복된 선행입니다.", "Duplicate dependency.")
     : needs.some((id) => !id || !controls.tasks.some((t) => t.id === id)) ? tr("선행 ID를 확인하세요.", "Unknown dependency.")
     : null;
   const fields: Partial<ItemFields> = {};
-  if (!item || data.title !== base.title) fields.title = data.title.trim();
-  if (!pinned && (!item || data.repo !== base.repo)) fields.repo = data.repo.trim();
-  if (!item || data.issue_number !== base.issue_number) fields.issue_number = issue;
-  if (!item || data.priority !== base.priority) fields.priority = data.priority as ItemFields["priority"];
-  if (!item || data.depends_on !== base.depends_on) fields.depends_on = needs;
-  if (!pinned && (!item || data.acceptance !== base.acceptance)) {
+  if (edits("title")) fields.title = data.title.trim();
+  if (!pinned && edits("repo")) fields.repo = data.repo.trim();
+  if (edits("issue_number")) fields.issue_number = issue;
+  if (edits("priority")) fields.priority = data.priority as ItemFields["priority"];
+  if (edits("depends_on")) fields.depends_on = needs;
+  if (!pinned && edits("acceptance")) {
     const ids = new Set(item?.acceptance.map((r) => r.id));
     let n = 1;
     fields.acceptance = rules.map((text, index) => {
@@ -76,7 +78,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
       return { id: item?.acceptance[index]?.id ?? "criterion-" + n++, text };
     });
   }
-  const disabled = block || !!invalid || busy || changed || !Object.keys(fields).length || (!!controls.graph_denied && !!fields.depends_on && (!!item || !!needs.length));
+  const disabled = block || !!invalid || busy || changed || !Object.keys(fields).length || (dependenciesLocked && !!fields.depends_on && (!!item || !!needs.length));
   const followers = controls.tasks.filter((t) => t.depends_on.includes(task?.id ?? ""));
   return (
     <form className="grid gap-2 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] p-3" onSubmit={(e) => {
@@ -103,6 +105,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
           </label>;
         })}
       </div>
+      {!controls.edit_denied && dependenciesLocked && <span>{tr("진행 중인 실행이 끝나야 선행을 변경할 수 있어요.", "Dependencies are locked until active runs settle.")}</span>}
       {pinned && <span>{tr("실행에 고정한 기준", "Pinned criteria")} · {item?.pinned_spec?.acceptance.map((r) => r.text).join(" · ")}</span>}
       {draft && invalid && <span role="alert">{invalid}</span>}
       <div className="flex flex-wrap gap-2">

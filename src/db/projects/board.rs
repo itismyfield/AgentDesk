@@ -435,7 +435,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
         unsettled: activity.unsettled,
         unknown: activity.unknown,
         external: activity.external,
-        graph_denied: denied(activity.graph(&project)),
+        graph_denied: denied(activity.graph(&project, true)),
         edit_denied: denied(
             project
                 .editable()

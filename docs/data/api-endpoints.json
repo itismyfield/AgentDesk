@@ -7620,7 +7620,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item; no revision is needed. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7686,7 +7686,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {

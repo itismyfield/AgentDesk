@@ -188,9 +188,9 @@ impl Project {
         Ok(())
     }
 
-    pub(super) async fn graph_editable(&self, conn: &mut PgConnection) -> Result<()> {
-        self.editable()?;
-        Activity::read(conn, &self.id).await?.graph(self)
+    async fn graph_editable(&self, conn: &mut PgConnection, touches_runs: bool) -> Result<()> {
+        let activity = Activity::read(conn, &self.id).await?;
+        activity.graph(self, touches_runs)
     }
 
     fn check_version(&self, epoch: Option<i64>, definition: Option<i64>) -> Result<()> {
@@ -261,9 +261,9 @@ impl Activity {
         Ok(())
     }
 
-    fn graph(&self, project: &Project) -> Result<()> {
+    fn graph(&self, project: &Project, touches_runs: bool) -> Result<()> {
         project.editable()?;
-        if self.working || self.sessions > 0 {
+        if touches_runs && (self.working || self.sessions > 0) {
             return Err(conflict(
                 "project_session_live",
                 "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",

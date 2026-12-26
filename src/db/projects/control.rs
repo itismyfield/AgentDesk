@@ -162,7 +162,8 @@ pub async fn patch<'a>(
     if input.id != item.id {
         return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
     }
-    if item.repo != next.repo && item.pipeline_revision_id.is_some() {
+    let pinned = item.pipeline_revision_id.is_some();
+    if item.repo != next.repo && pinned {
         return Err(conflict(
             "item_repo_pinned",
             "고정된 작업의 저장소는 바꾸지 않습니다.",
@@ -170,14 +171,14 @@ pub async fn patch<'a>(
     }
     items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
-        project.graph_editable(&mut tx).await?;
+        project.graph_editable(&mut tx, pinned).await?;
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }
     next.revision += 1;
     items::write(&mut tx, &next).await?;
     record(&mut tx, item.at(), "item_changed", actor, changes).await?;
     items::refresh(&mut tx, &[uid], actor).await?;
-    if rewired {
+    if rewired && pinned {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
         open.case.release(|_| false);
         open.save(&mut tx, actor).await?;
@@ -349,7 +350,7 @@ async fn repin_with_scope<'a>(
     let project = lock(&mut tx, project).await?;
     project.editable()?;
     if !synced {
-        project.graph_editable(&mut tx).await?;
+        project.graph_editable(&mut tx, true).await?;
     }
     let uid = items::uid(&mut tx, &project.id, item).await?;
     if synced {
