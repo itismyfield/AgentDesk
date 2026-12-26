@@ -69,8 +69,8 @@ pub async fn clear_moved(record: &HostedExecution) {
         && crate::config::runtime_root().as_deref() == Some(owner.runtime_root.as_ref())
         && unplaced::valid_nonce(nonce)
         && !unplaced::launch_in_flight(nonce)
-        && super::herdr_endpoints().launch_host().is_some()
-        && !super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
+        && super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
+            == Some(false)
     {
         let _ = clean(owner, nonce, Some(HOST_KIND_TEMP_EXT)).await;
     }
