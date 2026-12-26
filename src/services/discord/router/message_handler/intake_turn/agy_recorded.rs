@@ -1226,9 +1226,16 @@ mod tests {
             poll_within(
                 async || {
                     let waiting = owned_inputs(shared, channel).await;
-                    (waiting.is_empty() && !drive::running_for_test(channel.get()))
-                        .then_some(())
-                        .ok_or_else(|| format!("waiting {waiting:?} received {:?}", received()))
+                    let counts = received();
+                    assert!(
+                        counts.iter().all(|&n| n <= 1),
+                        "duplicate ACP delivery {counts:?}"
+                    );
+                    (counts == [1; 3]
+                        && waiting.is_empty()
+                        && !drive::running_for_test(channel.get()))
+                    .then_some(())
+                    .ok_or_else(|| format!("waiting {waiting:?} received {counts:?}"))
                 },
                 WAIT_CAP,
                 "every stopped original reaches the ACP",
@@ -3908,7 +3915,7 @@ mod tests {
         };
         use serde_json::json;
 
-        let dir = root.join(format!("r{}", turn.id));
+        let dir = root.join(format!("r{:x}", fresh.as_u64_pair().0));
         let header = Header::new(turn.destination.get(), fresh, "fixture".into());
         let relay = Relay::create(&dir, header.clone()).unwrap();
         let child = acp_child(fresh, &["fresh answer"], &root.join("acp-received"));
