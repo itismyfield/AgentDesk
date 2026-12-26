@@ -118,3 +118,5 @@
 - **다운로드와 첫 실행** — 사본의 `com.apple.quarantine`은 rex에만 있었다. 속성을 지우지 않았다. 새로 받은 AgentDesk, hc, Rex 앱을 처음 열 때 보안 확인 창이 뜨는지, 앱 설치와 로그인 항목 등록을 묻는지 확인한다. 이번에는 창의 표시 여부를 관찰하지 않았다.
 - **로그인과 권한** — Claude의 첫 터미널 설정, `claude auth login`, `codex login`에서 키체인 접근과 브라우저 인증이 언제 필요한지 확인한다. 첫 세션의 폴더 신뢰와 권한 요청도 확인한다. 선택 도구를 쓴다면 cua-driver의 손쉬운 사용·화면 기록과 Tailscale의 네트워크 권한을 따로 확인한다.
 - **명령만으로 첫 답 받기(#11514)** — 시험 채널의 다른 호스트 사용 여부를 확인하고 두 채널의 잠금을 확보한다. 이번에는 공유 잠금과 독립된 시험 로그인을 확보하지 못해 봇을 연결하지 않았다. 웹을 열지 않고 위의 입력 예로 검사한 뒤 `apply=true`, 기억 선택, `agentdesk dcserver`, `agentdesk onboarding` 순으로 완료(0)를 확인한다. Claude와 Codex에 각각 고유한 질문을 한 번 보내고 `agentdesk discord read 채널ID --after 질문ID`로 해당 봇의 답 한 건과 글 번호를 기록한다. 재시작 후 선택한 엔진이 유지되는지도 확인한다.
+
+<!-- doc-path-refs: removed core/install.sh -->
