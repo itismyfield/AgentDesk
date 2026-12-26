@@ -177,7 +177,7 @@ pub(crate) fn tui_binding_ids(
 ) -> impl Iterator<Item = Option<u64>> + '_ {
     let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
     bindings
-        .filter(|(provider, channel)| {
+        .filter(move |(provider, channel)| {
             let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
             acp && cfg!(unix) && provider.trim().eq_ignore_ascii_case("antigravity")
                 || matches!(
