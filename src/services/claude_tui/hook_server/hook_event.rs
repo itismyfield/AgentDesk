@@ -60,8 +60,7 @@ static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(D
 
 #[derive(Clone, PartialEq)]
 pub enum ChoiceRequest {
-    Bash(String),
-    Edit(String),
+    Permission(String, String),
     Question {
         title: String,
         options: Vec<(String, String)>,
@@ -70,30 +69,34 @@ pub enum ChoiceRequest {
 
 impl ChoiceRequest {
     fn read(tool: &str, input: &Value) -> Option<Self> {
-        match tool {
-            "Bash" => Some(Self::Bash(input["command"].as_str()?.into())),
-            "Edit" => Some(Self::Edit(input["file_path"].as_str()?.into())),
-            "AskUserQuestion" => {
-                let [question] = input["questions"].as_array()?.as_slice() else {
-                    return None;
-                };
-                let options = question["options"].as_array()?;
-                if question["multiSelect"] == true || !(1..=9).contains(&options.len()) {
-                    return None;
-                }
-                let option = |it: &Value| {
-                    Some((
-                        it["label"].as_str()?.into(),
-                        it["description"].as_str().unwrap_or_default().into(),
-                    ))
-                };
-                Some(Self::Question {
-                    title: question["question"].as_str()?.into(),
-                    options: options.iter().map(option).collect::<Option<_>>()?,
-                })
-            }
-            _ => None,
+        if tool != "AskUserQuestion" {
+            let fields = input.as_object()?;
+            let target = match tool {
+                "Bash" => fields.get("command"),
+                "Edit" | "Write" | "Read" => fields.get("file_path"),
+                "WebFetch" => fields.get("url"),
+                _ if tool.starts_with("mcp__") && fields.len() == 1 => fields.values().next(),
+                _ => None,
+            }?;
+            return Some(Self::Permission(tool.into(), target.as_str()?.into()));
         }
+        let [question] = input["questions"].as_array()?.as_slice() else {
+            return None;
+        };
+        let options = question["options"].as_array()?;
+        if question["multiSelect"] == true || !(1..=9).contains(&options.len()) {
+            return None;
+        }
+        let option = |it: &Value| {
+            Some((
+                it["label"].as_str()?.into(),
+                it["description"].as_str().unwrap_or_default().into(),
+            ))
+        };
+        Some(Self::Question {
+            title: question["question"].as_str()?.into(),
+            options: options.iter().map(option).collect::<Option<_>>()?,
+        })
     }
 }
 
@@ -147,7 +150,13 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
     };
     let mut executions = executions();
     let execution = executions.entry(nonce.to_owned()).or_default();
-    if root && execution.prompt != payload["prompt_id"] {
+    if root
+        && matches!(
+            kind,
+            HookEventKind::PreToolUse | HookEventKind::PermissionRequest
+        )
+        && execution.prompt != payload["prompt_id"]
+    {
         *execution = Execution {
             prompt: payload["prompt_id"].clone(),
             ..Execution::default()
@@ -166,21 +175,23 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
         }
-        (HookEventKind::PostToolUse, Some(id)) => {
-            let Some(at) = execution
-                .calls
-                .iter()
-                .position(|(known, call)| known == id && call.root == root)
-            else {
+        (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
+            let same = |(known, call): &(String, Tool)| known == id && call.root == root;
+            let Some(at) = execution.calls.iter().position(same) else {
                 return;
             };
             let (id, call) = execution.calls.remove(at);
-            execution.asked.retain(|(_, _, asked)| *asked != call);
-            let answer = match (&call.detail, name) {
-                (ChoiceRequest::Question { title, .. }, "AskUserQuestion") => {
+            let matches_call = |(_, expected, asked): &(u64, Option<String>, Tool)| {
+                *asked == call && expected.as_ref().is_none_or(|known| known == &id)
+            };
+            if let Some(at) = execution.asked.iter().position(matches_call) {
+                execution.asked.remove(at);
+            }
+            let answer = match &call.detail {
+                ChoiceRequest::Question { title, .. } if name == "AskUserQuestion" => {
                     payload["tool_response"]["answers"][title].clone()
                 }
-                (ChoiceRequest::Bash(_), "Bash") | (ChoiceRequest::Edit(_), "Edit") => Value::Null,
+                ChoiceRequest::Permission(tool, _) if name == tool => Value::Null,
                 _ => return,
             };
             if root {
@@ -198,15 +209,9 @@ pub fn choice_request(
     shown: impl Fn(&ChoiceRequest) -> bool,
 ) -> Option<(u64, String, ChoiceRequest)> {
     let executions = executions();
-    let execution = executions.get(nonce)?;
-    let mut requests = execution
-        .asked
-        .iter()
-        .filter(|(_, _, tool)| shown(&tool.detail));
-    let mut calls = execution
-        .calls
-        .iter()
-        .filter(|(_, tool)| shown(&tool.detail));
+    let Execution { asked, calls, .. } = executions.get(nonce)?;
+    let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
+    let mut calls = calls.iter().filter(|(_, t)| shown(&t.detail));
     let (seq, expected, asked) = requests.next()?;
     let (id, call) = calls.next()?;
     (asked.root
@@ -218,17 +223,16 @@ pub fn choice_request(
 }
 
 pub fn choice_answer(nonce: &str, id: &str) -> Option<Value> {
-    let executions = executions();
-    let (_, answer) = executions
+    executions()
         .get(nonce)?
         .answers
         .iter()
-        .find(|(known, _)| known == id)?;
-    Some(answer.clone())
+        .find_map(|(known, answer)| (known == id).then(|| answer.clone()))
 }
 
-pub fn settle_choice_request(nonce: &str, seq: u64) {
-    if let Some(execution) = executions().get_mut(nonce) {
-        execution.asked.retain(|(asked, ..)| *asked != seq);
+pub fn settle_choice_request(nonce: &str, seq: u64, id: &str) {
+    if let Some(Execution { asked, calls, .. }) = executions().get_mut(nonce) {
+        asked.retain(|(known, ..)| *known != seq);
+        calls.retain(|(known, call)| !call.root || known != id);
     }
 }

@@ -38,6 +38,7 @@ const CONFIRM_EVERY: Duration = Duration::from_millis(200);
 const RETRY: Duration = Duration::from_secs(3);
 
 const RESTARTED: &str = "서버가 다시 시작돼 닫았어요. 창이 남아 있으면 새 카드를 올려요.";
+const DELIVERY_UNKNOWN: &str = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
 const MOVED: &str = "누른 답을 보내기 전에 창이 바뀌어 보내지 않았어요.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,23 +101,19 @@ fn collapsed(text: &str) -> String {
 
 fn asked_in(window: &ChoiceWindow, asked: &ChoiceRequest) -> bool {
     let record = window.record;
-    let permission = record.kind == Some(BlockedKind::Permission);
     match asked {
-        ChoiceRequest::Bash(command) => {
-            permission
-                && (record.says(&format!("approve Bash: {}", collapsed(command)))
-                    || (command.chars().count() > SHOWN_CHARS && record.says(LONG_PROMPT)))
-        }
-        ChoiceRequest::Edit(path) => {
-            permission && record.says(&format!("approve Update: {}", collapsed(path)))
+        ChoiceRequest::Permission(tool, target) => {
+            let label = if tool == "Edit" { "Update" } else { tool };
+            record.kind == Some(BlockedKind::Permission)
+                && (record.says(&format!("approve {label}: {}", collapsed(target)))
+                    || (tool == "Bash"
+                        && target.chars().count() > SHOWN_CHARS
+                        && record.says(LONG_PROMPT)))
         }
         ChoiceRequest::Question { title, options } => {
             let labels: Vec<_> = options.iter().map(|(label, _)| label.as_str()).collect();
-            record.kind == Some(BlockedKind::Question)
-                && record.says(&collapsed(&format!(
-                    "answer: {title} ({})",
-                    labels.join(" · ")
-                )))
+            let answer = format!("answer: {title} ({})", labels.join(" · "));
+            record.kind == Some(BlockedKind::Question) && record.says(&collapsed(&answer))
         }
     }
 }
@@ -140,10 +137,9 @@ fn whole(text: &str) -> (String, bool) {
 }
 
 fn describe(window: &ChoiceWindow) -> Prompt {
-    let question = window.record.kind == Some(BlockedKind::Question);
-    let title = match question {
-        true => "Claude가 질문했어요",
-        false => "Claude가 권한을 요청했어요",
+    let title = match window.record.kind {
+        Some(BlockedKind::Question) => "Claude가 질문했어요",
+        _ => "Claude가 권한을 요청했어요",
     };
     let mut prompt = Prompt {
         title: title.into(),
@@ -157,9 +153,23 @@ fn describe(window: &ChoiceWindow) -> Prompt {
         return prompt;
     };
     prompt.request = Some((seq, id));
-    let (tool, text, can_allow) = match asked {
-        ChoiceRequest::Bash(command) => ("Bash", command, true),
-        ChoiceRequest::Edit(path) => ("Edit", path, false),
+    match asked {
+        ChoiceRequest::Permission(tool, target) => {
+            let text = match tool.as_str() {
+                "WebFetch" => "주소 비공개",
+                name if name.starts_with("mcp__") => "입력 비공개",
+                _ => &target,
+            };
+            let (name, _) = whole(&tool);
+            let (shown, whole) = whole(text);
+            prompt.text = format!("{name}\n```\n{shown}\n```");
+            if whole && tool == "Bash" {
+                prompt.choices.push(Answer::AllowOnce);
+            } else {
+                prompt.note = Some("요청이 다 보이지 않아 거절만 누를 수 있어요.".into());
+            }
+            prompt.choices.push(Answer::Deny);
+        }
         ChoiceRequest::Question { title, options } => {
             let lines = options.iter().enumerate().map(|(at, (label, about))| {
                 let dash = if about.is_empty() { "" } else { " — " };
@@ -177,17 +187,8 @@ fn describe(window: &ChoiceWindow) -> Prompt {
             } else {
                 prompt.note = Some("질문이 다 보이지 않아 터미널에서만 답할 수 있어요.".into());
             }
-            return prompt;
         }
-    };
-    let (shown, whole) = whole(&text);
-    prompt.text = format!("{tool}\n```\n{shown}\n```");
-    if whole && can_allow {
-        prompt.choices.push(Answer::AllowOnce);
-    } else {
-        prompt.note = Some("요청이 다 보이지 않아 거절만 누를 수 있어요.".into());
     }
-    prompt.choices.push(Answer::Deny);
     prompt
 }
 
@@ -196,7 +197,12 @@ impl Card {
         let text = |id: &str, text: &str| json!({"id":id,"component":"Text","text":text});
         let mut children = vec![json!("text")];
         let mut nodes = vec![text("text", &self.prompt.text)];
-        if let Some(line) = self.result.as_ref().or(self.prompt.note.as_ref()) {
+        let line = if self.message == 0 && !self.prompt.choices.is_empty() {
+            Some("카드를 저장하고 있어요. 버튼이 켜지지 않으면 터미널에서 답해 주세요.")
+        } else {
+            self.result.as_deref().or(self.prompt.note.as_deref())
+        };
+        if let Some(line) = line {
             children.push(json!("line"));
             nodes.push(text("line", line));
         }
@@ -227,14 +233,8 @@ impl Card {
         );
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
             "surfaceId":"session-choice","catalogId":OPENUI,"components":nodes}}))?;
-        let id = |index: &str| {
-            format!(
-                "{PREFIX}{}:{}:{}:{index}",
-                self.nonce,
-                self.opened.simple(),
-                self.revision
-            )
-        };
+        let opened = self.opened.simple();
+        let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
         Ok(json!(surface.render_as(id, closed)?.message))
     }
@@ -297,7 +297,7 @@ impl Row {
             let (channel, message) = (ChannelId::new(card.channel), MessageId::new(card.message));
             match dispatch_channel_edit(http, channel, message, card.body()?).await {
                 Ok(_) => {}
-                Err(error) if super::http::is_unknown_message(&error) => {}
+                Err(error) if super::http::is_missing_message_or_channel(&error) => {}
                 Err(error) => return Err(error.into()),
             }
             if !self.change(pool, |card| card.shown = card.revision).await? {
@@ -403,7 +403,8 @@ enum Sent {
     Refused,
     Confirmed(String),
     Elsewhere,
-    Unconfirmed,
+    Delivered { released: bool },
+    DeliveryUnknown,
 }
 
 fn send(
@@ -441,20 +442,20 @@ fn send(
         match core.press_in(window.record, key, current) {
             None => Err(Sent::Changed),
             Some(Ok(HostMutation::Refused(_))) => Err(Sent::Refused),
-            Some(_) => Ok(core),
+            Some(sent) => Ok((core, sent == Ok(HostMutation::Confirmed))),
         }
     });
-    let core = match pressed {
-        None => return Sent::Busy,
-        Some(Err(unsent)) => return unsent,
-        Some(Ok(core)) => core,
+    let (core, delivered) = match pressed.unwrap_or(Err(Sent::Busy)) {
+        Ok(sent) => sent,
+        Err(unsent) => return unsent,
     };
     let deadline = std::time::Instant::now() + CONFIRM_WITHIN;
     let mut released = false;
     loop {
         if !released {
             let seen = core.host().observe_status(core.session());
-            released = seen != waiting && !matches!(seen, HostStatusObservation::Unavailable(_));
+            use HostStatusObservation::{Exited, Reported};
+            released = seen != waiting && matches!(seen, Reported(_) | Exited);
         }
         if released && let Some(answer) = choice_answer(&window.nonce, id) {
             match choice {
@@ -468,7 +469,11 @@ fn send(
             }
         }
         if std::time::Instant::now() >= deadline {
-            return Sent::Unconfirmed;
+            return if delivered {
+                Sent::Delivered { released }
+            } else {
+                Sent::DeliveryUnknown
+            };
         }
         std::thread::sleep(CONFIRM_EVERY);
     }
@@ -480,6 +485,7 @@ struct Worker {
     provider: ProviderKind,
     channel: u64,
     nonce: Option<String>,
+    posting: Option<String>,
     done: Option<(Uuid, Option<u64>)>,
     boot: Uuid,
 }
@@ -495,16 +501,19 @@ impl Worker {
 
     async fn step(&mut self) -> Result<Option<Duration>, Error> {
         let window = self.window();
-        let nonce = self
-            .nonce
-            .as_ref()
-            .or_else(|| window.as_ref().map(|w| &w.nonce));
+        let nonce = self.nonce.as_ref().or(window.as_ref().map(|w| &w.nonce));
         let Some(nonce) = nonce else { return Ok(None) };
+        if let Some(raw) = &self.posting {
+            sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                .bind(format!("{KEY}{nonce}"))
+                .bind(raw)
+                .execute(&self.pool)
+                .await?;
+            self.posting = None;
+        }
         let row = Row::load(&self.pool, nonce).await?;
-        let now = window.map(|window| {
-            let prompt = describe(&window);
-            (window, prompt)
-        });
+        let prompt = window.as_ref().map(describe);
+        let now = window.zip(prompt);
         let http = self.shared.serenity_http_or_token_fallback();
         let http = http.ok_or("discord client unavailable")?;
         if let Some(mut row) = row {
@@ -526,7 +535,7 @@ impl Worker {
                 && (prompt.request.is_none() || prompt.request.as_ref().map(|r| r.0) == request)
         });
         if !answered && enabled(&http, self.channel.into()).await? {
-            self.post(&http, &window, prompt).await?;
+            self.post(&http, window, prompt).await?;
             return Ok(Some(Duration::ZERO));
         }
         Ok(Some(pg_wakeup::FALLBACK))
@@ -535,7 +544,7 @@ impl Worker {
     async fn post(
         &mut self,
         http: &Http,
-        window: &ChoiceWindow,
+        window: ChoiceWindow,
         prompt: Prompt,
     ) -> Result<(), Error> {
         let mut card = Card {
@@ -543,7 +552,7 @@ impl Worker {
             node: local_node(),
             provider: self.provider.as_str().into(),
             bot: self.shared.token_hash.clone(),
-            nonce: window.nonce.clone(),
+            nonce: window.nonce,
             opened: window.opened,
             channel: self.channel,
             message: 0,
@@ -557,14 +566,8 @@ impl Worker {
         let channel = ChannelId::new(self.channel);
         let message = dispatch_channel_card(http, channel, &card.body()?).await?;
         card.message = message.id.get();
-        self.nonce = Some(card.nonce.clone());
-        self.done = Some((card.opened, card.prompt.request.as_ref().map(|r| r.0)));
-        sqlx::query("INSERT INTO kv_meta(key,value) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(format!("{KEY}{}", card.nonce))
-            .bind(serde_json::to_string(&card)?)
-            .execute(&self.pool)
-            .await?;
-        self.done = None;
+        self.posting = Some(serde_json::to_string(&card)?);
+        self.nonce = Some(card.nonce);
         Ok(())
     }
 
@@ -601,8 +604,7 @@ impl Worker {
             }
             State::Clicked => self.answer(row, window).await,
             State::Sending => {
-                let why = "답을 보냈는지 확인하지 못했어요. 터미널을 확인해 주세요.";
-                self.finish(row, why.into(), true).await?;
+                self.finish(row, DELIVERY_UNKNOWN.into(), true).await?;
                 Ok(RETRY)
             }
             State::Open | State::Closed => Ok(idle),
@@ -610,10 +612,6 @@ impl Worker {
     }
 
     async fn finish(&mut self, row: &mut Row, result: String, over: bool) -> Result<(), Error> {
-        let request = row.card.prompt.request.as_ref().map(|r| r.0);
-        if row.card.boot == self.boot {
-            self.done = Some((row.card.opened, request));
-        }
         let closed = row
             .change(&self.pool, |card| {
                 card.state = State::Closed;
@@ -621,11 +619,12 @@ impl Worker {
                 card.result = Some(result);
             })
             .await?;
-        if closed
-            && over
-            && let Some(request) = request
-        {
-            settle_choice_request(&row.card.nonce, request);
+        if closed && row.card.boot == self.boot {
+            let request = row.card.prompt.request.as_ref();
+            self.done = Some((row.card.opened, request.map(|r| r.0)));
+            if over && let Some((seq, id)) = request {
+                settle_choice_request(&row.card.nonce, *seq, id);
+            }
         }
         Ok(())
     }
@@ -665,7 +664,16 @@ impl Worker {
             Sent::Changed => MOVED.to_owned(),
             Sent::Confirmed(what) => format!("{who}: {what}"),
             Sent::Elsewhere => "다른 곳에서 먼저 답했어요.".to_owned(),
-            Sent::Unconfirmed => {
+            Sent::DeliveryUnknown => DELIVERY_UNKNOWN.into(),
+            Sent::Delivered { released: true } => {
+                let choice = match &row.card.prompt.choices[at] {
+                    Answer::Deny => "거절",
+                    Answer::AllowOnce => "이번 한 번 허용",
+                    Answer::Option(..) => "선택",
+                };
+                format!("{who}의 ‘{choice}’ 답을 보냈고 창이 닫혔어요. 결과를 확인하지 못했어요.")
+            }
+            Sent::Delivered { released: false } => {
                 format!("{who}의 답을 보냈지만 결과를 확인하지 못했어요. 터미널을 확인해 주세요.")
             }
         };
@@ -758,6 +766,7 @@ pub(super) async fn follow(shared: Weak<SharedData>, provider: ProviderKind) {
                 provider: provider.clone(),
                 channel,
                 nonce,
+                posting: None,
                 done: None,
             };
             serving.insert(workers.spawn(worker.run()).id(), channel);

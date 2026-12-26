@@ -597,14 +597,22 @@ impl CoreExecution {
         key: HostKey,
         current: impl FnOnce() -> bool,
     ) -> Option<Result<HostMutation, HostError>> {
+        use super::model::HostStatusObservation::{Exited, Reported};
+        let refused = |why| Some(Ok(HostMutation::Refused(why)));
         let send = || {
-            let expected = super::model::HostStatusObservation::Reported(window);
-            (current() && self.host.observe_status(self.session()) == expected)
-                .then(|| self.host.send_keys(self.session(), &[key]))
+            if !current() {
+                return None;
+            }
+            match self.host.observe_status(self.session()) {
+                Reported(seen) if seen == window => {
+                    Some(self.host.send_keys(self.session(), &[key]))
+                }
+                Reported(_) | Exited => None,
+                other => refused(HostRefusal::NotReady(format!("{other:?}"))),
+            }
         };
         self.admitted(self.permit(Mutation::Input), send)
-            .ok()
-            .flatten()
+            .unwrap_or_else(refused)
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {

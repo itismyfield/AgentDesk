@@ -17,21 +17,7 @@ pub struct HookBundleConfig {
     pub agentdesk_exe: String,
 }
 
-const CLAUDE_HOOK_EVENTS: &[&str] = &[
-    "SessionStart",
-    "UserPromptSubmit",
-    "Stop",
-    "StopFailure",
-    "PreToolUse",
-    "PermissionRequest",
-    "PostToolUse",
-    "PreCompact",
-    "PostCompact",
-    "Notification",
-    "SubagentStop",
-];
-
-const CODEX_HOOK_EVENTS: &[&str] = &[
+const SHARED_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "UserPromptSubmit",
     "Stop",
@@ -44,23 +30,26 @@ const CODEX_HOOK_EVENTS: &[&str] = &[
 
 pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
     let mut hooks = serde_json::Map::new();
-    for event in CLAUDE_HOOK_EVENTS {
+    let claude_only = [
+        "StopFailure",
+        "PostToolUseFailure",
+        "Notification",
+        "SubagentStop",
+    ];
+    for event in SHARED_HOOK_EVENTS.iter().copied().chain(claude_only) {
         let hook = json!({
             "type": "command",
             "command": hook_relay_command(config, event),
             "timeout": 5
         });
-        let matcher = if matches!(*event, "PreToolUse" | "PermissionRequest" | "PostToolUse") {
-            json!({
-                "matcher": "*",
-                "hooks": [hook]
-            })
-        } else {
-            json!({
-                "hooks": [hook]
-            })
-        };
-        hooks.insert((*event).to_string(), json!([matcher]));
+        let mut matcher = json!({"hooks": [hook]});
+        if matches!(
+            event,
+            "PreToolUse" | "PermissionRequest" | "PostToolUse" | "PostToolUseFailure"
+        ) {
+            matcher["matcher"] = json!("*");
+        }
+        hooks.insert(event.to_string(), json!([matcher]));
     }
 
     statusline::hook_settings(config, hooks)
@@ -69,7 +58,7 @@ pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
 pub fn render_codex_hook_config_override(config: &HookBundleConfig) -> String {
     let mut rendered = String::from("hooks={");
     let mut first_event = true;
-    for event in CODEX_HOOK_EVENTS {
+    for event in SHARED_HOOK_EVENTS {
         if !first_event {
             rendered.push(',');
         }
@@ -223,7 +212,7 @@ mod tests {
         config.provider = "codex".to_string();
         let settings = render_codex_hook_config_override(&config);
 
-        for event in CODEX_HOOK_EVENTS {
+        for event in SHARED_HOOK_EVENTS {
             assert!(settings.contains(&format!("{event}=[")), "missing {event}");
         }
         assert!(settings.starts_with("hooks={"));
