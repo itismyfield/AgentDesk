@@ -8,10 +8,11 @@ async fn consecutive_failed_runs(
     routine_id: &str,
     run_id: &str,
     limit: i64,
+    pre_delivery: bool,
 ) -> Result<(usize, Option<String>)> {
-    let runs: Vec<(String, String, Option<String>)> = sqlx::query_as(
+    let runs: Vec<(String, bool, Option<String>)> = sqlx::query_as(
         r#"
-        SELECT id, status, error
+        SELECT id, status = 'failed' AND (NOT $3 OR result_json -> 'delivery' IS NULL), error
         FROM routine_runs
         WHERE routine_id = $1
           AND status NOT IN ('running', 'interrupted')
@@ -21,6 +22,7 @@ async fn consecutive_failed_runs(
     )
     .bind(routine_id)
     .bind(limit)
+    .bind(pre_delivery)
     .fetch_all(pool)
     .await
     .map_err(|error| anyhow!("count consecutive failed routine runs {routine_id}: {error}"))?;
@@ -30,10 +32,7 @@ async fn consecutive_failed_runs(
     if latest_id != run_id {
         return Ok((0, None));
     }
-    let streak = runs
-        .iter()
-        .take_while(|(_, status, _)| status == "failed")
-        .count();
+    let streak = runs.iter().take_while(|(_, failed, _)| *failed).count();
     Ok((streak, latest_error.clone()))
 }
 
@@ -55,14 +54,23 @@ impl RoutineDiscordLogger {
         outcome: &RoutineRunOutcome,
         threshold: u32,
     ) -> LogResult {
-        if threshold == 0 || !run_attention_in_thread(store, &outcome.run_id).await? {
+        if threshold == 0 {
+            return Ok(false);
+        }
+        let attention = run_attention_target(store, &outcome.run_id).await?;
+        if attention == AttentionTarget::None {
             return Ok(false);
         }
         let limit = i64::from(threshold) + 1;
-        let (streak, stored_error) =
-            consecutive_failed_runs(&self.pool, &outcome.routine_id, &outcome.run_id, limit)
-                .await
-                .map_err(|error| error.to_string())?;
+        let (streak, stored_error) = consecutive_failed_runs(
+            &self.pool,
+            &outcome.routine_id,
+            &outcome.run_id,
+            limit,
+            attention == AttentionTarget::Channel,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
         if streak != threshold as usize {
             return Ok(false);
         }
@@ -71,7 +79,7 @@ impl RoutineDiscordLogger {
             return Ok(false);
         };
         let subject = self
-            .run_log_subject(store, &routine, &outcome.run_id)
+            .run_log_subject(store, &routine, &outcome.run_id, attention)
             .await?;
         let session_key = format!(
             "routine:{}:consecutive_failures:{}",
