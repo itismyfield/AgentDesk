@@ -1,0 +1,14 @@
+stateDiagram-v2
+    [*] --> Posting: live root permission or question
+    Posting --> [*]: server stops before saving the message ID, no active buttons
+    Posting --> Open: store message ID and revision
+    Open --> Open: enable or update choices on a successful edit
+    Open --> Clicked: one click on the displayed revision wins
+    Clicked --> Sending: check owner and claim under the composer lock
+    Clicked --> Closed: window, execution or server changed
+    Sending --> Open: host refused before sending, new revision
+    Sending --> Closed: final window check failed, no key
+    Sending --> Closed: key sent, matching result or unconfirmed after 5 s
+    Open --> Closed: terminal answered or supervision ended
+    Closed --> Closed: failed edit keeps the stored message
+    Closed --> [*]: buttons disabled or message confirmed missing
