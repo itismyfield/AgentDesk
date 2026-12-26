@@ -183,7 +183,7 @@ ALL_SOURCE_PATTERNS = {
     ),
 }
 PROCESS_PATTERN = re.compile(
-    r"(?:\b(?:kill_pid_tree|terminate_process_handle)\s*\(|\.\s*kill\s*\(\s*\))"
+    r"(?:\bkill_pid_tree\s*\(|\.\s*kill\s*\(\s*\))"
 )
 REGISTRY_PATTERNS = {
     "direct_channel_remove": re.compile(

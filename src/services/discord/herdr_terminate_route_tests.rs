@@ -557,17 +557,10 @@ fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
             local_owner_enabled: |owner| owner == herdr::NODE,
             minimum_idle_minutes: || 360,
         };
-        let logical = node.key.rsplit_once(':').unwrap().1;
-        crate::services::session_backend::insert_process_session(
-            logical,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 42,
-                alive: Arc::new(true.into()),
-            },
-        );
-        let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, Some(360), policy).await;
-        crate::services::session_backend::remove_process_session(logical);
-        let guard = guard.unwrap().unwrap();
+        let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, Some(360), policy)
+            .await
+            .unwrap()
+            .unwrap();
         rig.restore_shell();
         let request = OperatorTerminate {
             session_key: node.key.clone(),

@@ -303,16 +303,16 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L30) | protected | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 watcher backstop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_finalizer/watcher_backstop.rs#L99) | watcher_backstop_turn_is_terminal | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_presence/activity/unbound.rs:291,292,293,504` | host_scope_result / raw_evidence | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_presence/activity/unbound/live.rs:32,62` | local_trace | AObserve registry guard; 기존 process 효과 별도 |
+| `discord/turn_presence/activity/unbound/live.rs` | local_trace | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 codex tui restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/codex_tui_restore.rs#L317) | commit_live_direct_resume_fallback | AFenceContender; publisher fence |
 | [T3 이전 claude restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claude_restore.rs#L83) | claude_tui_restore_fallback_modified_since | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/host_liveness.rs` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `herdr_launch/runtime_marker.rs:34,78` | clear_owned / runtime_paths | AObserve registry guard; 기존 process 효과 별도 |
+| `herdr_launch/runtime_marker.rs` | clear_owned / runtime_paths | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [삭제 전 session probe](https://github.com/itismyfield/AgentDesk/blob/9830ec7d9c2494c00534ba416ac9444c9fb871b3/src/services/provider/session_probe.rs#L32) | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
 | `qwen/session_lifecycle.rs` (removed), former lines 378,445,469 | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `session_activity.rs:79` | resolve | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `session_backend.rs` | process_session_pid / process_session_is_alive | AObserve registry guard; 기존 process 효과 별도 |
+| `session_backend.rs` (삭제됨) | 프로세스 등록부 조회 | #7583에서 마지막 소비자와 함께 삭제되어 진입점 아님 |
 | `session_backend/auth_profiles.rs` (removed), former lines 3,12 | (module) / prepare | AObserve registry guard; 기존 process 효과 별도 |
 | [#7583 이전 process host L39, L95](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L39) | execution_pid / presence | AObserve registry guard; 기존 process 효과 별도 |
 | `session_host/resolve.rs:19,21,36,39,127,129,132,147,148,150,389,390,397,408,409,422,423` | (module) / host_votes / kind_hint / legacy_target_host / resolve_host_kind / unread | AObserve/ARecheck evidence; 기존 reader 권한 유지 |

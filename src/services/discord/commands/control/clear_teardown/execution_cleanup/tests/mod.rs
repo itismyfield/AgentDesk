@@ -21,10 +21,10 @@ async fn owner_cleanup_missing_hosted_execution_needs_operator_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
+    use crate::services::provider::cancel_token_cleanup::executor::take_requested_intents_for_test;
     use crate::services::session_host;
     use crate::services::tui_o::cutover;
     use crate::services::tui_o::ownership::execution::{tests::native_for, validate_local};
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -34,7 +34,7 @@ async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
     }
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, provider, live) in [(73369305, "codex", true), (73369306, "claude", false)] {
+    for (channel, provider) in [(73369305, "codex"), (73369306, "claude")] {
         let mut binding = native_for(channel, provider);
         validate_local(provider, channel, "mac-a", &binding).unwrap();
         binding["host"] = json!("process");
@@ -48,16 +48,6 @@ async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
         }
         let id = ChannelId::new(channel);
         discord::rebind_channel_session(&shared, id, "/tmp", "successor").await;
-        let alive = Arc::new(AtomicBool::new(true));
-        if live {
-            crate::services::session_backend::insert_process_session(
-                owner,
-                crate::services::session_backend::SessionHandle::TestProcess {
-                    pid: 7_336_906,
-                    alive: alive.clone(),
-                },
-            );
-        }
         let row = cleanup::claim(&fx.pool, &fx.row().await)
             .await
             .unwrap()
@@ -67,7 +57,7 @@ async fn owner_cleanup_process_preserves_execution_files_and_conversation_pg() {
         let retained = fx.row().await;
         assert_eq!(response, Response::NeedsOperator);
         assert_eq!(retained.routing_cleanup_attempts, 0);
-        assert!(alive.load(Ordering::SeqCst));
+        assert!(take_requested_intents_for_test().is_empty());
         assert_eq!(
             std::fs::read_to_string(marker).unwrap(),
             binding["execution_nonce"].as_str().unwrap()

@@ -264,10 +264,6 @@ async fn retired_herdr_child_holds_on_policy_owner_endpoint_or_live_witness_pg()
 }
 
 async fn assert_retired_child_holds(id: u64, named: bool) {
-    use crate::services::session_backend::{
-        SessionHandle, insert_process_session, remove_process_session,
-    };
-
     let (rig, relation, _turn) = retired_child(id, named).await;
     let name = rig.name();
     let provider = ProviderKind::Claude;
@@ -322,20 +318,12 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     std::fs::write(&marker, "claude_tui").unwrap();
     check("runtime_kind").await;
     std::fs::remove_file(marker).unwrap();
-    insert_process_session(
-        &name,
-        SessionHandle::TestProcess {
-            pid: 42,
-            alive: Arc::new(true.into()),
-        },
-    );
+    let host = marker_path(&name, "host_kind");
+    std::fs::write(&host, "process").unwrap();
+    check("host_kind").await;
+    std::fs::write(&host, "herdr").unwrap();
     let saved = reading().await;
-    assert!(remove_process_session(&name).is_some());
-    assert_eq!(
-        saved.observed.activity,
-        Activity::Idle,
-        "a test double alone held the ended child"
-    );
+    assert_eq!(saved.observed.activity, Activity::Idle);
     drop(relation);
     let unresolved = force_relation_for_test(id, Relation::Unresolved);
     assert_eq!(saved.publish_if_current(|| ()).await, None);
