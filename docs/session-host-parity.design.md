@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `b2d7d22179` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
+기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `99a3200187` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
 
 **결론: 전환은 아직 끝나지 않았다.** hc와 rex는 다섯 효과가 모두 `InteractiveSessionHost`를 지난다. Herdr는 다섯 효과 모두에 trait을 거치지 않는 길이 남아 있고, 운영 채널이 아직 그 길을 쓴다.
 
@@ -645,7 +645,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | 효과 | hc | rex | Herdr |
 |---|---|---|---|
 | 생성 | `terminal.run` `src/services/session_host/herdr_core/host.rs:79` | `session.create` `src/services/session_host/rex/host.rs:77` | `WorkspaceCreate`·`TabCreate` `src/services/session_host/herdr/launch_host/placement.rs:57`, 명령은 `PaneSendInput` `src/services/session_host/herdr/launch_host.rs:731` |
-| 만든 것 다시 찾기 | 라벨 `terminal.list` `src/services/session_host/herdr_core/host.rs:97` | `session.list`·`session.view`의 창 이름 `src/services/session_host/rex/host.rs:145` | 판의 표식을 훑는다 `src/services/herdr_launch/unplaced.rs:268` |
+| 만든 것 다시 찾기 | 라벨 `terminal.list` `src/services/session_host/herdr_core/host.rs:97` | `session.list`·`session.view`의 블록 라벨 `src/services/session_host/rex/host.rs:145` | 판의 표식을 훑는다 `src/services/herdr_launch/unplaced.rs:268` |
 | 입력 | `terminal.send` `src/services/session_host/herdr_core/host.rs:109` | `block.event` 붙여넣기 뒤 Enter `src/services/session_host/rex/host.rs:174` | `PaneSendText`·`PaneSendKeys` `src/services/session_host/submit.rs:18` |
 | 중단 | `terminal.interrupt`. 멈춤·종료·아직 도는 중을 답한다 `src/services/session_host/herdr_core/host.rs:141` | Escape 키. 늘 `SentUnverified` `src/services/session_host/rex/host.rs:208` | Escape 키 `src/services/session_host/herdr_gate.rs:659` |
 | 종료 | `terminal.kill` 뒤 `terminal.rm` `src/services/session_host/herdr_core/host.rs:165` | `session.destroy` `src/services/session_host/rex/host.rs:219` | `PaneClose` `src/services/session_host/termination.rs:10` |
