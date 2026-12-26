@@ -306,6 +306,7 @@ async fn unrecorded_pane(provider: &ProviderKind, channel: u64) -> bool {
         |socket| matches!(classify(socket, &HostOs), Presence::Absent(_)),
     )
     .await
+    .unwrap_or(false)
 }
 #[cfg(not(unix))]
 async fn unrecorded_pane(_: &ProviderKind, _: u64) -> bool {

@@ -11,7 +11,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
-    list_local_rows_pg, list_local_unplaced_pending_pg, load_hosted_execution_pg,
+    list_local_rows_pg, list_local_unplaced_pg, load_hosted_execution_pg,
 };
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::herdr_terminate::root_replaced::{
@@ -448,7 +448,7 @@ fn resolve_unplaced_rows(
     codex: bool,
 ) -> bool {
     use crate::services::herdr_launch::unplaced::{Unplaced, quiet, resolve_unplaced};
-    let rows = match runtime.block_on(list_local_unplaced_pending_pg(pool, node)) {
+    let rows = match runtime.block_on(list_local_unplaced_pg(pool, node, "pending")) {
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, "herdr unplaced: rows unreadable");

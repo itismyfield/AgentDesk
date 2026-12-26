@@ -87,13 +87,13 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
     if (broken.length) facts.push([tr("끊어진 연결", "Broken links"), broken.join(", ")]);
     const empty = connector.state === "invalid_config" ? tr("폴더 확인 실패", "Could not read folders") : tr("설정 안 함", "Not set up");
     const value = count ? tr(`연결됨 · 스킬 ${count}개`, `Connected · ${count} ${count === 1 ? "skill" : "skills"}`) : empty;
-    return statusItem(connector.id, undefined, value, { tone: broken.length ? "warn" : connectorTone(connector.state), facts }, isKo);
+    return statusItem(connector.id, undefined, value, { tone: broken.length ? "warn" : connectorTone(connector.state), prefixWarning: true, facts }, isKo);
   }
   const setup = connectorSetupSteps(connector, isKo);
   if (connector.reason && connector.state !== "ready") facts.push([tr("이유", "Reason"), connectorReason(connector.reason, tr)]);
   facts.push([tr("환경 변수", "Environment variable"), connector.env_var]);
   if (connector.source) facts.push([tr("읽는 곳", "Reads from"), connector.source]);
-  return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
+  return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), prefixWarning: true, facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
 }
 
 const METRIC_REASON = /^provider:/;
@@ -152,7 +152,7 @@ export function connectionItems({ statusRows, health, retention, connectors }: C
     const facts: Array<[string, string]> = providers.length > 0
       ? providers.map((p) => [providerDisplayName(p.name), !p.connected ? tr("끊김", "Disconnected") : p.restart_pending ? tr("연결됨 · 재시작 대기", "Connected · restart pending") : tr("연결됨", "Connected")])
       : row.detail ? [[tr("자세히", "Detail"), row.detail]] : [];
-    items.push(statusItem(ROW_KEYS[row.key], row.label, row.value, { tone: row.tone, facts }, isKo));
+    items.push(statusItem(ROW_KEYS[row.key], row.label, row.value, { tone: row.tone, prefixWarning: true, facts }, isKo));
   }
   const kept = retention.data, restartNeeded = kept?.restart_required_for_config_changes ?? true;
   items.push({

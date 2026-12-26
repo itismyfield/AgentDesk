@@ -40,6 +40,16 @@ stateDiagram-v2
     Ready --> Cancelled: cancel or finish without live process
     Deferred --> Cancelled: cancel or finish without live process
     Review --> Cancelled: cancel without live process
+    [*] --> CheckingCI: one CI input
+    CheckingCI --> CiPassed: required check passes
+    CheckingCI --> CiFailed: check fails
+    CiFailed --> CheckingCI: covered first failure, one retry by tool or server
+    CiFailed --> MainWait: retry fails while main has the same failures
+    MainWait --> CiFailed: recheck latest main without rerunning CI
+    CiFailed --> Implement: uncovered, incomplete, or retry exhausted with no wait
+    class CheckingCI,CiFailed tan
+    class MainWait blue
+    class CiPassed,Implement teal
     class Reserved,Ready,Deferred blue
     class Running,Unknown,Review,Stopping tan
     class Fallback,Passed,Errored,Cancelled teal

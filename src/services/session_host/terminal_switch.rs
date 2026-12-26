@@ -15,27 +15,29 @@ use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pending_pg,
+    HostedExecution, HostedRecord, HostedState, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
+use crate::services::herdr_launch::runtime_marker::{HOST_KIND_TEMP_EXT, clean};
+use crate::services::herdr_launch::unplaced;
 use crate::services::provider::ProviderKind;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
 
 pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
-    if local_cores().is_empty() {
+    let Some(node) = local_node().filter(|_| !local_cores().is_empty()) else {
         return Ok(());
-    }
+    };
     let saved = terminals(pool).await?.into_iter();
     let known = |(channel, host): (u64, String)| Some((channel, HostKind::from_persisted(&host)?));
     install_choices(saved.filter_map(known).collect());
-    let live = live_sessions(pool).await?;
+    let live = live_sessions(pool, &node).await?;
     for (channel, moved) in terminal_moves(pool).await? {
         let original = moved.resume.as_ref().and_then(|m| m.original.as_ref());
-        if original.is_some_and(|at| Some(&at.node) != local_node().as_ref()) {
+        if original.is_some_and(|at| at.node != node) {
             continue;
         }
         let host = HostKind::from_persisted(&moved.host);
@@ -46,18 +48,41 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
             begin_switch(channel, host, moved.resume);
         }
     }
+    for row in list_local_unplaced_pg(pool, &node, "retired").await? {
+        if let HostedRecord::Known(record) = row.record
+            && let Ok(channel) = record.owner.channel_id.parse()
+            && matches!(parent_policy(channel), PolicyHost::Hosted { endpoint, .. } if endpoint.host != HostKind::Herdr)
+        {
+            clear_moved(&record).await;
+        }
+    }
     Ok(())
+}
+
+pub async fn clear_moved(record: &HostedExecution) {
+    let (owner, nonce) = (&record.owner, &record.execution_nonce);
+    let launch = nonce.clone();
+    if record.state == HostedState::Retired
+        && record.location.is_none()
+        && record.expected.is_none()
+        && record.launch.is_none()
+        && crate::config::runtime_root().as_deref() == Some(owner.runtime_root.as_ref())
+        && unplaced::valid_nonce(nonce)
+        && !unplaced::launch_in_flight(nonce)
+        && super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
+            == Some(false)
+    {
+        let _ = clean(owner, nonce, Some(HOST_KIND_TEMP_EXT)).await;
+    }
 }
 
 async fn live_sessions(
     pool: &PgPool,
+    node: &str,
 ) -> Result<Vec<(u64, HostKind, Box<HostedExecution>)>, String> {
-    let Some(node) = local_node() else {
-        return Ok(Vec::new());
-    };
     let hosts: Vec<_> = hosted_kinds().map(HostKind::as_str).collect();
-    let mut rows = list_local_rows_pg(pool, &node, &hosts, LIVE).await?;
-    rows.extend(list_local_unplaced_pending_pg(pool, &node).await?);
+    let mut rows = list_local_rows_pg(pool, node, &hosts, LIVE).await?;
+    rows.extend(list_local_unplaced_pg(pool, node, "pending").await?);
     let mut live = Vec::new();
     for row in rows {
         if let HostedRecord::Known(record) = row.record
@@ -152,7 +177,7 @@ impl Switch {
             return Err(format!("이 채널은 {}에서 실행해요", now.execution_node));
         }
         let pool = pool.ok_or("저장소를 열 수 없어요")?;
-        let live = live_sessions(pool).await?;
+        let live = live_sessions(pool, &core.execution_node).await?;
         let running = (live.into_iter())
             .find(|(at, _, record)| *at == channel && record.owner.provider == provider.as_str())
             .and_then(|(_, _, record)| CoreExecution::of(&record));
