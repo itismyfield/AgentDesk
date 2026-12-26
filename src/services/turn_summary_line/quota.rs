@@ -259,8 +259,10 @@ pub fn record_launch(
 pub async fn publish_shared_profile_quotas(pg_pool: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     let now = chrono::Utc::now().timestamp();
     let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
-        "SELECT provider, profile_id, data, fetched_at FROM rate_limit_cache
-         WHERE provider = 'codex' OR (provider = 'claude' AND fetched_at BETWEEN $1 AND $2)",
+        "SELECT provider, profile_id, data, fetched_at FROM rate_limit_cache_sources
+         WHERE (provider = 'codex' AND source = 'direct')
+            OR (provider = 'claude' AND available AND fetched_at BETWEEN $1 AND $2)
+         ORDER BY fetched_at, source",
     )
     .bind(now - MAX_AGE_SECONDS)
     .bind(now)

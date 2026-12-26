@@ -132,7 +132,7 @@ fn bot_boot_settings() -> crate::config::Config {
 mod snapshot_reader_tests;
 
 #[cfg(unix)]
-fn agy_imessage_writer(
+pub(super) fn agy_imessage_writer(
     provider: &ProviderKind,
     destination: u64,
     logical_channel: u64,

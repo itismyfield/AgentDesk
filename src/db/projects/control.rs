@@ -15,18 +15,48 @@ use super::{
 };
 use crate::domain::pipeline::{ItemStatus, Owner, Plan, Run};
 
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Command {
+    pub reason: String,
+    pub expected_control_epoch: Option<i64>,
+    pub expected_pipeline_revision: Option<i64>,
+    pub expected_revision: Option<i64>,
+}
+
+impl From<&str> for Command {
+    fn from(reason: &str) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Command {
+    fn check(self, project: &Project) -> Result<String> {
+        project.check_version(self.expected_control_epoch, self.expected_pipeline_revision)?;
+        if let Some(expected) = self.expected_revision {
+            fresh("project", expected, project.revision)?;
+        }
+        Ok(self.reason)
+    }
+}
+
 pub async fn stop(
     pool: &PgPool,
     workspaces: &Workspaces,
     id: &str,
     mode: StopMode,
     actor: &str,
-    reason: &str,
+    command: impl Into<Command>,
 ) -> Result<(Project, Vec<Uuid>)> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
-    let hurried = (project.stop_mode, mode) == (Some(StopMode::Finish), StopMode::Immediate);
-    if project.control != Control::Running && !(hurried && project.control == Control::Stopping) {
+    let reason = command.into().check(&project)?;
+    let revived =
+        project.control == Control::Stopped && !super::sessions(&mut tx, id).await?.is_empty();
+    if !project.allows_stop(mode, revived) {
         return Err(conflict(
             "already_stopping",
             "이미 멈추는 중이거나 멈췄습니다.",
@@ -49,12 +79,19 @@ pub async fn stop(
     Ok((find(&mut *pool.acquire().await?, id).await?, cancel))
 }
 
-pub async fn resume(pool: &PgPool, id: &str, actor: &str, reason: &str) -> Result<Project> {
+pub async fn resume(
+    pool: &PgPool,
+    id: &str,
+    actor: &str,
+    command: impl Into<Command>,
+) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     if project.control != Control::Stopped {
         return Err(conflict("not_stopped", "멈춘 프로젝트만 다시 시작합니다."));
     }
+    let reason = command.into().check(&project)?;
+    project.edit_at(&mut tx, false).await?;
     project.control = Control::Running;
     project.stop_mode = None;
     project.control_epoch += 1;
@@ -116,18 +153,19 @@ pub async fn patch<'a>(
 ) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.editable()?;
     let uid = items::uid(&mut tx, &project.id, id).await?;
     let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    let rewired = patch.contains_key("depends_on");
+    let pinned = item.pipeline_revision_id.is_some();
+    project.edit_at(&mut tx, rewired && pinned).await?;
     fresh("item", expected, item.revision)?;
     let changes = json!({"changes": patch, "pinned": item.pinned_spec.is_some()});
-    let rewired = patch.contains_key("depends_on");
     let (input, mut next): (ItemInput, Item) = overlaid(&item, patch)?;
     items::valid(&mut tx, &project, &input).await?;
     if input.id != item.id {
         return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
     }
-    if item.repo != next.repo && item.pipeline_revision_id.is_some() {
+    if item.repo != next.repo && pinned {
         return Err(conflict(
             "item_repo_pinned",
             "고정된 작업의 저장소는 바꾸지 않습니다.",
@@ -135,14 +173,13 @@ pub async fn patch<'a>(
     }
     items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
-        project.graph_editable(&mut tx).await?;
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }
     next.revision += 1;
     items::write(&mut tx, &next).await?;
     record(&mut tx, item.at(), "item_changed", actor, changes).await?;
     items::refresh(&mut tx, &[uid], actor).await?;
-    if rewired {
+    if rewired && pinned {
         let mut open = open(&mut tx, uid, true, workspaces).await?;
         open.case.release(|_| false);
         open.save(&mut tx, actor).await?;
@@ -196,7 +233,12 @@ impl Action {
                 let back = [ItemStatus::Draft, ItemStatus::Running];
                 open.item.status = back[usize::from(started)];
             }
-            Self::Reopen { .. } => open.case.reopen()?,
+            Self::Reopen { .. } => {
+                open.case.reopen()?;
+                if open.item.status == ItemStatus::Failed {
+                    open.item.status = ItemStatus::Running;
+                }
+            }
         }
         Ok(Vec::new())
     }
@@ -209,12 +251,53 @@ pub async fn act<'a>(
     action: &Action,
     actor: &str,
 ) -> Result<Vec<Uuid>> {
+    act_at(pool, workspaces, (project, item), action, actor, None).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemVersion {
+    control_epoch: i64,
+    pipeline_revision: i64,
+    revision: i64,
+}
+
+pub async fn act_at<'a>(
+    pool: impl Acquire<'a, Database = Postgres>,
+    workspaces: &Workspaces,
+    (project, item): (&str, &str),
+    action: &Action,
+    actor: &str,
+    expected: Option<ItemVersion>,
+) -> Result<Vec<Uuid>> {
     if action.reason().trim().is_empty() {
         return Err(invalid("reason_missing", "이유를 적으세요."));
     }
     let mut tx = pool.begin().await?;
     let uid = items::uid(&mut tx, project, item).await?;
     let mut opened = open(&mut tx, uid, false, workspaces).await?;
+    opened.project.edit_at(&mut tx, false).await?;
+    if let Some(version) = expected {
+        fresh("item", version.revision, opened.item.revision)?;
+        opened
+            .project
+            .check_version(Some(version.control_epoch), Some(version.pipeline_revision))?;
+        if opened.project.id != project {
+            return Err(conflict(
+                "item_moved",
+                "일감이 다른 프로젝트로 옮겨졌습니다.",
+            ));
+        }
+        if matches!(action, Action::Reopen { .. })
+            && (opened.project.control != Control::Stopped
+                || opened.item.status != ItemStatus::Failed)
+        {
+            return Err(conflict(
+                "not_stopped",
+                "멈춘 뒤 실패한 작업의 재시도를 준비하세요.",
+            ));
+        }
+    }
     let apply = |open: &mut Open| {
         open.notes.push(("item_action", json!(action)));
         action.apply(open)
@@ -232,59 +315,22 @@ pub async fn repin<'a>(
     actor: &str,
     reason: &str,
 ) -> Result<Plan> {
-    repin_with_scope(
-        pool,
-        workspaces,
-        (project, item),
-        redo,
-        actor,
-        reason,
-        false,
-    )
-    .await
-}
-
-pub async fn repin_synced(
-    conn: &mut PgConnection,
-    workspaces: &Workspaces,
-    at: (&str, &str),
-    redo: Option<&Action>,
-    actor: &str,
-    reason: &str,
-) -> Result<Plan> {
-    repin_with_scope(conn, workspaces, at, redo, actor, reason, true).await
-}
-
-async fn repin_with_scope<'a>(
-    pool: impl Acquire<'a, Database = Postgres>,
-    workspaces: &Workspaces,
-    (project, item): (&str, &str),
-    redo: Option<&Action>,
-    actor: &str,
-    reason: &str,
-    synced: bool,
-) -> Result<Plan> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
     project.editable()?;
-    if !synced {
-        project.graph_editable(&mut tx).await?;
-    }
     let uid = items::uid(&mut tx, &project.id, item).await?;
-    if synced {
-        let working: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1
-                AND executor->>'type' = 'agent' AND state <> 'settled')",
-        )
-        .bind(uid)
-        .fetch_one(&mut *tx)
-        .await?;
-        if working {
-            return Err(conflict(
-                "project_session_live",
-                "이 일감의 작업이나 리뷰가 끝난 뒤 다시 고정합니다.",
-            ));
-        }
+    let working: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1
+            AND executor->>'type' = 'agent' AND state <> 'settled')",
+    )
+    .bind(uid)
+    .fetch_one(&mut *tx)
+    .await?;
+    if working {
+        return Err(conflict(
+            "project_session_live",
+            "이 일감의 작업이나 리뷰가 끝난 뒤 다시 고정합니다.",
+        ));
     }
     if let Some(redo) = redo {
         let mut open = open(&mut tx, uid, true, workspaces).await?;

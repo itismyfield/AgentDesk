@@ -206,6 +206,8 @@ from pathlib import Path
 HOME = Path(__file__).parent
 RECORDS = dict.fromkeys(("claude", "codex"), ["projects/*/{}.jsonl", "sessions/*/projects/*/{}.jsonl"])
 def records(native, provider):
+    if (HOME / "plan").read_text(encoding="utf-8") == "reinspect":
+        return []
     projects = [HOME / "projects", *(HOME / "sessions").glob("*/projects")]
     return [path for each in projects for path in each.glob(f"*/{native}.jsonl")]
 def checkout(clone, tree, branch, base):
@@ -304,7 +306,7 @@ def engine() -> None:
     if plan == "linger":
         result.write_text('{"status": "ok"}', encoding="utf-8")
         time.sleep(60)
-    if args["--acct"] == "first":
+    if args["--acct"] == "first" and plan != "reinspect":
         sys.exit(1)
     result.write_text('{"status": "ok"}', encoding="utf-8")
 
@@ -451,6 +453,9 @@ def adapter_contract(review: bool = False) -> None:
         assert again["status"] == "ok", again
         lingering = follow(str(uuid.uuid4()), "linger")
         assert lingering["status"] == "ok", lingering
+        confirmed = follow(str(uuid.uuid4()), "reinspect")
+        assert confirmed["status"] == "ok", confirmed
+        assert confirmed["handle"]["log"][-1].endswith("inspect turn=1 code=0"), confirmed
         doubted = follow(unproven, "unproven")
         assert doubted["status"] == "unknown", doubted
         stopped = call(unproven, "cancel")
