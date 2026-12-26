@@ -167,6 +167,31 @@ HOST_TERMINATE_COMMENT = (
     "baseline map; its growth needs a reviewed diff here. Fixed declaration "
     "sites use checker constants, and every other site fails regardless of this map."
 )
+CATEGORY_COMMENTS = {
+    "registry_remove": REGISTRY_REMOVE_COMMENT,
+    "identity_fence_bind": FENCE_BIND_COMMENT,
+    "delivery_fence_bind": FENCE_BIND_COMMENT,
+    "fs_unlink": (
+        "Production spellings of fs::remove_* and std::fs::remove_*; "
+        "whole test files and cfg(test) code are excluded. This lexical "
+        "count does not see aliases, wrappers, or indirect calls."
+    ),
+    "structural_candidate_apply": '#5464 T5 S6b-B: per-file structural/warrant counts are a two-sided pairing check, not no-growth; one-sided mismatch and per-file growth fail closed, while paired deletion or count-preserving relocation/replacement remain invisible. See the module docstring.',
+    "destructive_warrant_bind": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The former stale-turn sweep and its warrant consumer were retired together. See the module docstring.',
+    "discord_message_delete": (
+        "Production identifiers ending in delete_message, "
+        "delete_channel_message or delete_rollback_channel_message "
+        "followed by '('; test files and cfg(test) code are excluded. "
+        "See the module docstring for limits."
+    ),
+    "discord_message_edit": (
+        "Production identifiers ending in edit_message, "
+        "edit_channel_message, edit_outbound_message or "
+        "edit_outbound_message_classified followed by '('; same scope "
+        "and limits as discord_message_delete."
+    ),
+    "host_terminate": HOST_TERMINATE_COMMENT,
+}
 REPIN = (
     "Intentional change: run scripts/check_destructive_call_site_ratchet.py "
     "--write-baseline and commit the reviewed JSON diff."
@@ -182,6 +207,9 @@ ALL_SOURCE_PATTERNS = {
         r"store\s*\(\s*true\b"
     ),
 }
+ALL_SOURCE_CANDIDATE_PATTERN = re.compile(
+    r"kill_session|cancel\w*\s*(?:\.\s*(?:store|/[/*])|/[/*])"
+)
 PROCESS_PATTERN = re.compile(
     r"(?:\b(?:kill_pid_tree|terminate_process_handle)\s*\(|\.\s*kill\s*\(\s*\))"
 )
@@ -195,23 +223,32 @@ REGISTRY_PATTERNS = {
     ),
     "remove_locked_helper": re.compile(r"\bremove_tmux_session_locked\s*\("),
 }
-IDENTITY_FENCE_PATTERN = re.compile(r"\bunder_identity_fence\s*\(")
-DELIVERY_FENCE_PATTERN = re.compile(r"\bwith_terminal_delivery_fence\s*\(")
 FENCE_PAIR = ("identity_fence_bind", "delivery_fence_bind")
-STRUCTURAL_CANDIDATE_PATTERN = re.compile(r"(?<!fn )\bstructural_candidate_apply\s*\(")
-DESTRUCTIVE_WARRANT_PATTERN = re.compile(r"(?<!fn )\bdestructive_warrant_bind\s*\(")
 WARRANT_PAIR = ("structural_candidate_apply", "destructive_warrant_bind")
-FS_UNLINK_PATTERN = re.compile(
-    r"\b(?:(?:std\s*::\s*)?fs\s*::\s*remove_[A-Za-z_]\w*)"
-    r"\s*(?:::<|\()"
-)
-DISCORD_MESSAGE_DELETE_PATTERN = re.compile(
-    r"\w*(?:delete_message|delete_channel_message|delete_rollback_channel_message)\s*\("
-)
-DISCORD_MESSAGE_EDIT_PATTERN = re.compile(
-    r"\w*(?:edit_message|edit_channel_message|edit_outbound_message"
-    r"|edit_outbound_message_classified)\s*\("
-)
+PRODUCTION_PATTERNS = {
+    "identity_fence_bind": re.compile(r"\bunder_identity_fence\s*\("),
+    "delivery_fence_bind": re.compile(r"\bwith_terminal_delivery_fence\s*\("),
+    "structural_candidate_apply": re.compile(r"(?<!fn )\bstructural_candidate_apply\s*\("),
+    "destructive_warrant_bind": re.compile(r"(?<!fn )\bdestructive_warrant_bind\s*\("),
+    "fs_unlink": re.compile(
+        r"\b(?:(?:std\s*::\s*)?fs\s*::\s*remove_[A-Za-z_]\w*)"
+        r"\s*(?:::<|\()"
+    ),
+    "discord_message_delete": re.compile(
+        r"\w*(?:delete_message|delete_channel_message|delete_rollback_channel_message)\s*\("
+    ),
+    "discord_message_edit": re.compile(
+        r"\w*(?:edit_message|edit_channel_message|edit_outbound_message"
+        r"|edit_outbound_message_classified)\s*\("
+    ),
+}
+PRODUCTION_CANDIDATE_PATTERN = re.compile("|".join((
+    r"tmux\s*(?:::|/[/*])", r"\bfs\s*(?:::\s*(?:remove_|/[/*])|/[/*])", r"\bkill\b",
+    "run_with_budget", "run_bounded_tmux", "kill_pid_tree", "terminate_process_handle",
+    "tmux_watchers", "watcher_registry", "remove_tmux_session", "cancel_and_remove_channel",
+    "under_identity_fence", "with_terminal_delivery_fence", "structural_candidate_apply",
+    "destructive_warrant_bind", r"(?:delete|edit)_\w*message", *sorted(tmux_boundary.TMUX_COMMAND_VERBS),
+)))
 HOST_TERMINATE_OWNER = "src/services/termination_audit/host_terminate.rs"
 # Fixed model, judged leaf and test spellings need no baseline growth;
 # any additional spelling still exceeds a measured per-file ceiling.
@@ -229,6 +266,15 @@ HOST_TERMINATE_DECLARED_SITES = {
 HOST_TERMINATE_LITERAL_PATTERN = re.compile(
     r"(?i)\b(?:pane|workspace|tab|group|worktree_group)\s*\.\s*close\b"
     r"|\bserver\s*\.\s*stop\b"
+)
+LINE_CONTINUATION_PATTERN = re.compile(r"\\\n\s*")
+_LITERAL_GAP = r"(?:\s|\\[nrt])*"
+HOST_TERMINATE_CANDIDATE_PATTERN = re.compile(
+    rf"(?:pane|workspace|tab|group)(?:_?|{_LITERAL_GAP}\.{_LITERAL_GAP})close"
+    rf"|server(?:_?|{_LITERAL_GAP}\.{_LITERAL_GAP})stop"
+    r"|close_?(?:pane|workspace|tab|group|worktree)|stop_?server"
+    rf"|[\"'}}]\w*{_LITERAL_GAP}\.?{_LITERAL_GAP}(?:close|stop)\b"
+    r"|[\"'}](?:lose|ose|se|e|top|op|p)\b|\\[xu]|stringify"
 )
 # Word parts in any case style, so prefixes and suffixes (`herdr_pane_close`,
 # `RPCPaneClose`) still count while `pane_closed` and `PANE_CLOSED` do not.
@@ -597,63 +643,46 @@ def tmux_census(root: Path) -> Iterator[dict[str, str | int]]:
             }
 
 
+def _may_spell_host_terminate(source: str) -> bool:
+    text = source.casefold()
+    return bool(HOST_TERMINATE_CANDIDATE_PATTERN.search(text)) or "\\\n" in text and bool(
+        HOST_TERMINATE_CANDIDATE_PATTERN.search(LINE_CONTINUATION_PATTERN.sub("", text))
+    )
+
+
 def scan(repo_root: Path) -> tuple[dict[str, dict[str, int]], dict[str, int]]:
     root = Path(repo_root).resolve()
     counts: dict[str, dict[str, int]] = {category: {} for category in CATEGORIES}
     counts[MANAGED_TMUX_KILL_CATEGORY] = {}
     registry_subcounts = {name: 0 for name in REGISTRY_PATTERNS}
+
+    def record(category: str, rel: str, found: int) -> None:
+        if found:
+            counts[category][rel] = counts[category].get(rel, 0) + found
+
     for path, rel in rust_sources(root):
         source = path.read_text(encoding="utf-8")
-        stripped = _stripped_text(source)
-        close_found = host_terminate_count(source)
-        if close_found:
-            counts["host_terminate"][rel] = close_found
-        for category, pattern in ALL_SOURCE_PATTERNS.items():
-            found = len(pattern.findall(stripped))
-            if found:
-                counts[category][rel] = found
+        if _may_spell_host_terminate(source):
+            record("host_terminate", rel, host_terminate_count(source))
+        if ALL_SOURCE_CANDIDATE_PATTERN.search(source):
+            stripped = _stripped_text(source)
+            for category, pattern in ALL_SOURCE_PATTERNS.items():
+                record(category, rel, len(pattern.findall(stripped)))
 
-        if _is_whole_test_file(path, rel):
+        if _is_whole_test_file(path, rel) or not PRODUCTION_CANDIDATE_PATTERN.search(source):
             continue
         production = RUST_LEXER._production_text(path)
         if not tmux_boundary.is_adapter(rel):
             for category, _, _ in tmux_boundary.sites(path, source, production):
-                counts[category][rel] = counts[category].get(rel, 0) + 1
-        unlink_found = len(FS_UNLINK_PATTERN.findall(production))
-        if unlink_found:
-            counts["fs_unlink"][rel] = unlink_found
-        structural_found = len(STRUCTURAL_CANDIDATE_PATTERN.findall(production))
-        if structural_found:
-            counts["structural_candidate_apply"][rel] = structural_found
-        warrant_found = len(DESTRUCTIVE_WARRANT_PATTERN.findall(production))
-        if warrant_found:
-            counts["destructive_warrant_bind"][rel] = warrant_found
-        # Message operations are counted across src.
-        for category, pattern in (
-            ("discord_message_delete", DISCORD_MESSAGE_DELETE_PATTERN),
-            ("discord_message_edit", DISCORD_MESSAGE_EDIT_PATTERN),
-        ):
-            message_found = len(pattern.findall(production))
-            if message_found:
-                counts[category][rel] = message_found
-
+                record(category, rel, 1)
+        for category, pattern in PRODUCTION_PATTERNS.items():
+            record(category, rel, len(pattern.findall(production)))
         if rel.startswith("src/services/discord/"):
-            process_found = len(PROCESS_PATTERN.findall(production))
-            if process_found:
-                counts["process_kill"][rel] = process_found
-        registry_found = 0
+            record("process_kill", rel, len(PROCESS_PATTERN.findall(production)))
         for name, pattern in REGISTRY_PATTERNS.items():
             found = len(pattern.findall(production))
             registry_subcounts[name] += found
-            registry_found += found
-        if registry_found:
-            counts["registry_remove"][rel] = registry_found
-        fence_found = len(IDENTITY_FENCE_PATTERN.findall(production))
-        if fence_found:
-            counts["identity_fence_bind"][rel] = fence_found
-        delivery_found = len(DELIVERY_FENCE_PATTERN.findall(production))
-        if delivery_found:
-            counts["delivery_fence_bind"][rel] = delivery_found
+            record("registry_remove", rel, found)
     return counts, registry_subcounts
 
 
@@ -774,73 +803,21 @@ def _snapshot(
     registry_subcounts: Mapping[str, int],
     measured_sha: str,
 ) -> dict[str, object]:
+    boundary = (*TMUX_BOUNDARY_CATEGORIES, "host_terminate")
+    ordered = (*TMUX_BOUNDARY_CATEGORIES, *(c for c in CATEGORIES if c not in boundary), "host_terminate")
+    categories: dict[str, dict[str, object]] = {}
+    for category in ordered:
+        comment = CATEGORY_COMMENTS.get(category)
+        categories[category] = {"comment": comment} if comment else {}
+        categories[category]["files"] = {
+            path: count for path, count in sorted(counts[category].items())
+            if category != "host_terminate" or path == HOST_TERMINATE_OWNER
+        }
     return {
         "schema_version": 1,
         "measured_at_sha": measured_sha,
         "comment": WARNING,
-        "categories": {
-            **{
-                category: {"files": dict(sorted(counts[category].items()))}
-                for category in TMUX_BOUNDARY_CATEGORIES
-            },
-            "tmux_kill": {"files": dict(sorted(counts["tmux_kill"].items()))},
-            "watcher_cancel": {"files": dict(sorted(counts["watcher_cancel"].items()))},
-            "process_kill": {"files": dict(sorted(counts["process_kill"].items()))},
-            "registry_remove": {
-                "comment": REGISTRY_REMOVE_COMMENT,
-                "files": dict(sorted(counts["registry_remove"].items())),
-            },
-            "identity_fence_bind": {
-                "comment": FENCE_BIND_COMMENT,
-                "files": dict(sorted(counts["identity_fence_bind"].items())),
-            },
-            "delivery_fence_bind": {
-                "comment": FENCE_BIND_COMMENT,
-                "files": dict(sorted(counts["delivery_fence_bind"].items())),
-            },
-            "fs_unlink": {
-                "comment": (
-                    "Production spellings of fs::remove_* and std::fs::remove_*; "
-                    "whole test files and cfg(test) code are excluded. This lexical "
-                    "count does not see aliases, wrappers, or indirect calls."
-                ),
-                "files": dict(sorted(counts["fs_unlink"].items())),
-            },
-            "structural_candidate_apply": {
-                "comment": '#5464 T5 S6b-B: per-file structural/warrant counts are a two-sided pairing check, not no-growth; one-sided mismatch and per-file growth fail closed, while paired deletion or count-preserving relocation/replacement remain invisible. See the module docstring.',
-                "files": dict(sorted(counts["structural_candidate_apply"].items())),
-            },
-            "destructive_warrant_bind": {
-                "comment": '#5464 T5 S6b-B: per-file warrant/structural counts are a two-sided pairing check, not no-growth; calls do not prove result consumption, argument identity, or control-flow dominance. The former stale-turn sweep and its warrant consumer were retired together. See the module docstring.',
-                "files": dict(sorted(counts["destructive_warrant_bind"].items())),
-            },
-            "discord_message_delete": {
-                "comment": (
-                    "Production identifiers ending in delete_message, "
-                    "delete_channel_message or delete_rollback_channel_message "
-                    "followed by '('; test files and cfg(test) code are excluded. "
-                    "See the module docstring for limits."
-                ),
-                "files": dict(sorted(counts["discord_message_delete"].items())),
-            },
-            "discord_message_edit": {
-                "comment": (
-                    "Production identifiers ending in edit_message, "
-                    "edit_channel_message, edit_outbound_message or "
-                    "edit_outbound_message_classified followed by '('; same scope "
-                    "and limits as discord_message_delete."
-                ),
-                "files": dict(sorted(counts["discord_message_edit"].items())),
-            },
-            "host_terminate": {
-                "comment": HOST_TERMINATE_COMMENT,
-                "files": {
-                    path: count
-                    for path, count in sorted(counts["host_terminate"].items())
-                    if path == HOST_TERMINATE_OWNER
-                },
-            },
-        },
+        "categories": categories,
     }
 
 

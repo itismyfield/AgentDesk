@@ -7,6 +7,8 @@ import { EmptyState } from "../../kit/free/empty-state-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { TextField } from "../../kit/free/text-field-clean";
 import type { Agent } from "../../types";
+import { useWorkspaceAgentsRetry } from "../../contexts/WorkspaceContext";
+import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
 import { Cap, CardNote, CardSkeleton, KitCard, RowButton, StatusDot } from "../common/KitPrimitives";
 import { matchesAgent, type AuditState } from "./auditModel";
@@ -26,6 +28,10 @@ interface AuditWorkspaceProps {
 
 export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, children }: AuditWorkspaceProps) {
   const [query, setQuery] = useState("");
+  const retry = useWorkspaceAgentsRetry();
+  if (retry) return (
+    <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
+  );
   const { list, agent } = selection;
   const testCount = selection.testCount ?? 0;
   if (list.length === 0 && testCount === 0) {

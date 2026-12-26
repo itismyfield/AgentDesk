@@ -93,7 +93,10 @@ impl ClearReport {
             .failed
             .contains(&"queue_read_only")
             .then_some(QUEUE_READ_ONLY);
-        let other_failed = self.failed.iter().any(|what| *what != "queue_read_only");
+        let other_failed = self
+            .failed
+            .iter()
+            .any(|what| !matches!(*what, "queue_read_only" | "native_clear"));
         let saved = match (!other_failed, self.retried.is_empty()) {
             (false, _) if self.execution.is_some() => Some(HERDR_CLEANUP_UNCONFIRMED),
             (false, _) => Some(RETRY_FAILED),
@@ -202,7 +205,7 @@ impl ClearReport {
     }
 
     pub(super) fn fail(&mut self, what: &'static str, error: &str) {
-        tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed; a restart may restore discarded state");
+        tracing::error!(channel_id = self.channel_id, what, %error, "clear write not landed");
         self.failed.push(what);
     }
 

@@ -36,6 +36,7 @@ Claude Code 2.1.357과 2.1.353을 Herdr 0.9.5의 pane에서 재었다(WSL Linux,
 | 폴더 신뢰, 첫 실행 안내, 권한 우회 경고 창 | 없음(`SessionStart`가 오지 않음) | 미지원. 규칙 1대로 첫 글을 넣지 않고 대기열에 둔다. 사람이 창을 닫으면 그때 들어간다 |
 | `Session paused` 창(안전 거절. `switchModelsOnFlag: false`일 때만) | 창이 떠 있는 동안 없음 | 미지원. 첫 항목이 선택되고 글은 사라진다. 전달 확인 실패로 알린다 |
 | 쉬는 세션에서 사람이 연 메뉴(`/status`, `/resume`, `/model`, `/config`, `/permissions`, `/help`, `/hooks`, `/memory`, `/theme`) | OSC와 설정 훅은 없음. 플러그인 함수 훅 `session.state`가 6~52밀리초 뒤 `waitingFor: "dialog open"`을, 닫으면 `idle`을 낸다(macOS 2.1.358. `/status`와 `/resume`은 2.1.356, 2.1.357도 같음). WSL 2.1.353과 2.1.357에서 `/status`, `/resume`과 `/clear` 뒤의 `/status`를 다시 재니, 훅이 부른 명령까지 열 때 0.04~0.07초, 닫을 때 0.09~0.13초 걸렸다 | 글이 메뉴로 들어가 사라지므로 닫혔다는 훅이 올 때까지 기다린다. `/clear` 뒤 첫 글, `/compact`·`/effort`·`/fast`도 같다 |
+| 전체 기록 보기 화면(`Ctrl+O`) | 전용 신호 없음 | 미지원 |
 | 작업 중에 사람이 연 메뉴 | 작업이 끝날 때까지 `busy`에 가려 없음 | 미지원. 글이 메뉴로 들어간다 |
 
 입력창을 다루는 키도 재었다(2.1.357과 2.1.353).

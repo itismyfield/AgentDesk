@@ -25,8 +25,8 @@ use crate::services::tui_o::writer::{
     host::no_debt,
     input_facts::native::terminal::Tail,
     input_facts::native::{
-        Barrier as ObservedBarrier, Evidence, Observation, Registration, registrations_fingerprint,
-        with_devices,
+        Barrier as ObservedBarrier, Evidence, Observation, Registration, exact_hashes,
+        registrations_fingerprint, with_devices,
     },
     input_notices::NoticeOrigin,
 };
@@ -460,22 +460,22 @@ async fn recover_channel(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed)| {
+                .filter_map(|(id, group, cancel)| {
                     (protected.as_ref() != Some(&id)
-                        && !(keyed
+                        && !(cancel
                             && ordinary
                             && (restarting
                                 || queue.restarting(&group.0.attempt.target.execution_nonce)))
                         && queue.holds_native_group(&group))
-                    .then_some((id, keyed))
+                    .then_some((id, cancel))
                 })
                 .collect::<Vec<_>>())
         })
         .await?;
     let mut complete = true;
     let mut failure = None;
-    for (id, keyed) in ended {
-        match settle_ended(shared, owner, &id, keyed).await {
+    for (id, cancel) in ended {
+        match settle_ended(shared, owner, &id, cancel).await {
             Ok(settled) => complete &= settled,
             Err(detail) => {
                 tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
@@ -490,13 +490,13 @@ async fn recover_channel(
     }
 }
 
-async fn settle_ended(
+pub async fn settle_ended(
     shared: &Arc<SharedData>,
     owner: &ChannelOwner,
     id: &AttemptId,
-    keyed: bool,
+    cancel: bool,
 ) -> Result<bool, String> {
-    if keyed {
+    if cancel {
         cancel_captured(owner, id).await?;
     }
     NativeEffectPorts::new(shared)
@@ -1219,16 +1219,16 @@ impl EvidencePort for Port {
         input_uuid: &str,
         command_uuid: Option<&str>,
     ) -> Result<NoticeOwner, String> {
-        use sha2::{Digest, Sha256};
         let hashes =
             crate::services::tui_input::human_frame::history::v2::native::frame_hashes(prompt);
-        let exact = format!("{:x}", Sha256::digest(prompt.as_bytes()));
+        let exact = exact_hashes(prompt);
         let registrations = match self.current_notice_registrations(origin) {
             Ok(registrations) => registrations,
             Err(state) => return Ok(state),
         };
         let mut pending = false;
         for registration in registrations {
+            let same_frame = exact.contains(&registration.exact_frame_hash);
             if let Some(source) = &registration.ticket.source {
                 if origin.record.start < source.offset {
                     continue;
@@ -1239,14 +1239,13 @@ impl EvidencePort for Port {
                     .any(|row| row == input_uuid || command_uuid == Some(row.as_str()))
                     || (registration.absorbed_membership
                         == Some((origin.record.start, origin.record.end))
-                        && registration.exact_frame_hash == exact)
+                        && same_frame)
                 {
                     return Ok(NoticeOwner::Injected);
                 }
             }
             pending |= (registration.candidate || registration.barrier.is_some())
-                && (registration.exact_frame_hash == exact
-                    || hashes.iter().any(|hash| hash == &registration.frame_hash));
+                && (same_frame || hashes.iter().any(|hash| hash == &registration.frame_hash));
         }
         Ok(if pending {
             NoticeOwner::Pending

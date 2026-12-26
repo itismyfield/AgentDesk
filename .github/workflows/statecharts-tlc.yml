@@ -182,14 +182,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          title="Statecharts TLC nightly check failed"
+          title="상태 전환 규칙의 야간 검사를 복구한다"
           body="Nightly \`statecharts-tlc\` ended \`${RESULT}\` on \`${SHA}\`: ${RUN_URL}"
           number="$(gh issue list --state open --limit 1000 \
-            --json number,title --jq "map(select(.title == \"$title\")) | first | .number // empty")"
+            --json number,title --jq "map(select(.title == \"$title\" or .title == \"Statecharts TLC nightly check failed\")) | if length > 1 then error(\"duplicate TLC issue\") else .[0].number // empty end")"
           if [ -n "$number" ]; then
             gh issue comment "$number" --body "$body"
           else
-            gh issue create --title "$title" --body "$body
+            gh issue create --title "$title" --body "상태 전환 규칙의 야간 검사가 통과하지 못했습니다.
 
-          The model check found a rule set different from the expectations under \`docs/statecharts/expected/\`, or TLC could not finish. Later nightly failures comment here until this issue is closed."
+          ## 왜 하나요
+          규칙이 예상대로 동작하는지 확인할 수 없습니다.
+
+          ## 무엇이 달라지나요
+          - 차이가 난 규칙이나 검사를 중단시킨 원인을 바로잡습니다.
+
+          ## 완료 기준
+          - [ ] 야간 검사가 끝까지 실행되고 예상한 규칙과 일치합니다.
+
+          <details>
+          <summary>자세한 내용</summary>
+
+          $body
+
+          The model check found a rule set different from the expectations under \`docs/statecharts/expected/\`, or TLC could not finish. Later nightly failures comment here until this issue is closed.
+
+          </details>"
           fi

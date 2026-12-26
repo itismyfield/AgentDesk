@@ -189,3 +189,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.collect_settled(self.utc_now().into(), true);
     }
 }
+
+#[cfg(unix)]
+impl native_input::NativePort {
+    pub fn project_notice_for_test(
+        &self,
+        channel: u64,
+        record: &CapturedRecord,
+        origin: NoticeOrigin,
+    ) -> Result<Option<String>, String> {
+        let mut projection = super::super::input_notices::Projection::for_tests();
+        projection.native = Some(self.notice_lookup());
+        projection
+            .project(channel, ShadowProvider::Claude, record, Ok(origin))
+            .map(|piece| piece.map(|piece| piece.payload))
+    }
+}

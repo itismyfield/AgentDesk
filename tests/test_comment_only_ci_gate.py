@@ -1066,7 +1066,13 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
         template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
-        self.assertRegex(template.partition("## Queue Hygiene")[2].partition("\n## ")[0],
+        visible, details = template.split("<details>")
+        self.assertEqual([line for line in visible.splitlines() if line.startswith("## ")],
+                         ["## 무엇이 바뀌나요", "## 어떻게 확인했나요"])
+        self.assertNotRegex(visible, r"<!--|i\d+-|project/|[0-9a-f]{7,40}|`|Queue Hygiene")
+        self.assertTrue(details.strip().startswith("<summary>자세한 내용</summary>"))
+        self.assertTrue(details.strip().endswith("</details>"))
+        self.assertRegex(details.partition("## Queue Hygiene")[2].partition("\n## ")[0],
                          r"(?m)^- \[ \] .*에이전트가 알아야 할 동작이 바뀌었으면 .*`prompts/agentdesk-runtime-guide\.md`.*같은 PR에서 갱신했는가")
 
     def assertPublishedGreen(self, run: WorkflowSimulation) -> None:

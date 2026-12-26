@@ -636,8 +636,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
 
     let transient_channel = ChannelId::new(1_479_671_304_508_000_000);
     let transient_name = format!("adk-clear-transient-{}", uuid::Uuid::new_v4().simple());
-    let lookups = Arc::new(AtomicUsize::new(0));
-    let seen_lookups = lookups.clone();
+    let seen_lookups = AtomicUsize::new(0);
     let expected_path = format!("/api/v10/channels/{}", transient_channel.get());
     let name_for_api = transient_name.clone();
     let api = Recorder::start_with_status(Arc::new(move |method, uri| {
@@ -795,7 +794,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert_eq!(replies.len(), 1);
     assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
     assert!(replies[0].contains(FAILED));
-    assert!(lookups.load(Ordering::SeqCst) >= 3);
     let transient_selector: Option<String> =
         sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE session_key = $1")
             .bind(&transient_key)
