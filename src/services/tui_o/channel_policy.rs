@@ -633,14 +633,8 @@ impl BootChannels {
             .unwrap_or_else(PoisonError::into_inner);
         let old = self.execution(channel);
         if let (Some(old), Some(Ok(new))) = (&old, &permit)
-            && let Ok(old) = &old.permit
-            && old.same_execution(new)
-        {
-            return;
-        }
-        if let (Some(old), Some(Ok(new))) = (&old, &permit)
             && let Ok(prior) = &old.permit
-            && let Some(bound) = prior.first_binding(new)
+            && let Some(bound) = prior.refresh_binding(new)
         {
             self.execution
                 .lock()
@@ -777,12 +771,7 @@ impl BootChannels {
         let Some(prior) = old.verified() else {
             return false;
         };
-        let restored = if prior.same_execution(next) {
-            Some(prior)
-        } else {
-            prior.first_binding(next)
-        };
-        let Some(restored) = restored else {
+        let Some(restored) = prior.refresh_binding(next) else {
             return false;
         };
         if restored.gate().current().epoch().is_none() && restored.gate().reacquired().is_none() {

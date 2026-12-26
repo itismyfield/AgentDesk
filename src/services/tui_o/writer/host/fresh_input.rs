@@ -1,23 +1,24 @@
 use super::*;
 
+impl Readiness {
+    pub(crate) fn live_fresh_input(&self, channel: u64) -> Option<Result<(), &'static str>> {
+        let actors = locked(&self.live);
+        let live = actors.get(&channel)?;
+        Some(if !owned_now(&live.gate) {
+            Err("ownership_not_owned")
+        } else if *live.stopping.borrow() {
+            Err("stopping")
+        } else if !live.halted_fresh && live.resumed.has_changed().is_err() {
+            Err("actor_closed")
+        } else {
+            Ok(())
+        })
+    }
+}
+
 pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {
-    let readiness = process_readiness();
-    let actors = locked(&readiness.live);
-    let Some(live) = actors.get(&channel) else {
-        return Some("host_missing");
-    };
-    let owned = owned_now(&live.gate);
-    if !owned {
-        return Some("ownership_not_owned");
-    }
-    if *live.stopping.borrow() {
-        return Some("stopping");
-    }
-    if live.halted_fresh {
-        return None;
-    }
-    if live.resumed.has_changed().is_err() {
-        return Some("actor_closed");
-    }
-    None
+    process_readiness()
+        .live_fresh_input(channel)
+        .unwrap_or(Err("host_missing"))
+        .err()
 }

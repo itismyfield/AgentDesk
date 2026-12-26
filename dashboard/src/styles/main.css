@@ -2,9 +2,7 @@
 @import "tailwindcss";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* ── Tailwind v4 semantic color tokens ── */
 @theme {
-  /* The dashboard shell switches to the mobile layout at 900px, so sm/md stay aligned on purpose. */
   --breakpoint-sm: 56.25rem;
   --breakpoint-md: 56.25rem;
   --color-surface-subtle: var(--th-overlay-subtle);
@@ -43,11 +41,9 @@
   --r-md: 0.5rem;
   --r-lg: 0.625rem;
   --r-xl: 0.625rem;
-  /* Dark shadows; the light theme softens them below (v3 tokens). */
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.3);
   --shadow-md: 0 16px 40px -10px rgb(0 0 0 / 0.6), 0 0 0 1px var(--line);
   --ease-move: cubic-bezier(0.65, 0, 0.35, 1);
-  /* Calibrated OKLCH accents: each passes >= 4.5:1 with its paired --accent-ink in dark and light themes. */
   --accent-indigo: #4b5bd6;
   --accent-violet: oklch(0.56 0.2 307);
   --accent-amber: oklch(0.8 0.16 83);
@@ -59,7 +55,6 @@
   --color-primary: var(--accent);
 }
 
-/* Policy: raw OKLCH is the source of truth. Unsupported browsers are out of scope for our current Chromium/WebKit targets, so no sRGB fallback is intentionally shipped here. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
@@ -74,7 +69,6 @@
   --fg-faint: #8f8b84;
   --line: #3a3936;
   --line-soft: #2c2b29;
-  /* v3 accent-soft. oklab keeps the accent hue; the old oklch mix drifted toward the background hue 250. */
   --accent-soft: color-mix(in oklab, var(--accent) 20%, var(--bg-1));
   --ok: #5cba86;
   --warn: #d8a443;
@@ -122,13 +116,7 @@
   --th-accent-info: var(--info);
   --th-accent-warn: var(--warn);
   --th-accent-danger: var(--err);
-  /* `--th-accent-success` was missing from the theme tokens, so callers like
-     HomeMetricTile that referenced it for the API-cost sparkline accent
-     resolved to an empty string and stroked nothing. Map it to the existing
-     `--ok` green so the cost graph appears alongside the token graph. */
   --th-accent-success: var(--ok);
-  /* Badge fills are the v3 *-soft colors. Text mixes in oklab so amber stays amber
-     (an oklch mix with the bluish fg turned it olive). */
   --ok-soft: #22301f;
   --warn-soft: #34291a;
   --err-soft: #38211e;
@@ -161,7 +149,6 @@
   --fg-faint: #726e67;
   --line: #dad7d0;
   --line-soft: #e9e7e2;
-  /* oklab: an oklch mix with white swung the hue toward 0 and painted it pink. */
   --accent-soft: color-mix(in oklab, var(--accent) 10%, var(--bg-2) 90%);
   --th-focus-ring: var(--accent-indigo);
   --shadow-sm: 0 1px 2px rgb(28 25 20 / 0.05);
@@ -174,7 +161,6 @@
   --warn-fg: color-mix(in oklab, var(--warn) 70%, var(--fg));
   --err-fg: color-mix(in oklab, var(--err) 74%, var(--fg));
   --info-fg: color-mix(in oklab, var(--info) 74%, var(--fg));
-  /* 44% keeps every accent preset (amber, lime included) above 4.5:1 on light surfaces and status pills. */
   --accent-fg: color-mix(in oklab, var(--accent) 44%, var(--fg));
   --th-badge-sky-bg: var(--info-soft);
   --th-badge-sky-text: var(--info-fg);
@@ -189,11 +175,6 @@
   --th-overlay-light: color-mix(in oklch, black 5%, transparent);
   --th-overlay-medium: color-mix(in oklch, black 7%, transparent);
   --th-overlay-strong: color-mix(in oklch, black 10%, transparent);
-  /* Provider colors: lower L by ~0.18 and slightly bump C so the same hue stays
-     legible against the near-white bg. Soft variants use the white surface (bg-2)
-     as the mix anchor for consistent badge contrast. Per issue #1202 follow-up
-     spec: provider palette must stay consistent across light/dark via oklch
-     L/C tweaks. */
   --claude: oklch(0.59 0.18 71);
   --claude-soft: color-mix(in oklch, var(--claude) 14%, var(--bg-2) 86%);
   --codex: oklch(0.56 0.14 214);
@@ -206,9 +187,7 @@
   --antigravity-soft: color-mix(in oklch, var(--antigravity) 14%, var(--bg-2) 86%);
   --api: oklch(0.5 0.02 250);
   --api-soft: color-mix(in oklch, var(--api) 12%, var(--bg-2) 88%);
-  /* Semantic accents also need a darker L on light bg so badge text passes AA. */
   --ok: #25754b;
-  /* 0.55 L keeps warning text above 4.5:1 on white (0.62 was 3.7:1). */
   --warn: #8f5e0e;
   --err: #b23c30;
   --info: #3570c4;
@@ -216,9 +195,6 @@
   --stage-repair: #c0612b;
 }
 
-/* Accent swatch buttons (Tweaks panel). Keyboard focus must surface a clear
-   ring so accessibility audits pass — the inactive swatch state otherwise
-   has no focus indicator distinct from its hover state. */
 .dash-accent-swatch:focus-visible {
   outline: 2px solid var(--th-focus-ring, var(--th-accent-primary, var(--accent)));
   outline-offset: 2px;
@@ -377,7 +353,6 @@ body {
   body { overflow-x: hidden; overflow-y: auto; }
 }
 
-/* iOS Safari zooms into fields under 16px on focus, so phones keep them at 16px; narrow viewports also keep 44px touch targets. */
 @media (max-width: 899px), (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,
@@ -404,7 +379,6 @@ body {
   font-family: var(--font-display);
 }
 
-/* Scrollbar */
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 3px; }
@@ -432,7 +406,6 @@ body {
   color: var(--fg-muted) !important;
 }
 
-/* ── Shared status/freshness animations ── */
 @keyframes adkStatusPulse {
   0% {
     box-shadow: 0 0 0 0 currentColor;
