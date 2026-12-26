@@ -119,7 +119,6 @@ impl PrimaryBot<'_> {
         let mut config = load_onboarding_config(&path)?;
         configure_onboarding_core(
             &mut config,
-            self.provider,
             self.engine,
             crate::services::session_host::registry::onboarding_core,
         )?;

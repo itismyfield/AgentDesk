@@ -758,9 +758,12 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     if let Some(readiness) = cli_init_provider_readiness_line(provider) {
         println!("  {readiness}");
     }
-    let engine = matches!(provider, "claude" | "codex")
-        .then(choose_engine)
-        .flatten();
+    let needs_engine = matches!(provider, "claude" | "codex");
+    let engine = needs_engine.then(choose_engine).flatten();
+    if needs_engine && engine.is_none() {
+        println!("  터미널 엔진을 고르지 않았어요. 쓸 수 있는 엔진이 없으면 봇이 답하지 못해요.");
+        println!("  `agentdesk doctor`로 확인한 뒤 `agentdesk reconfigure`로 고르세요.");
+    }
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =

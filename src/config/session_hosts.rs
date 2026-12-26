@@ -62,11 +62,10 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 
 pub fn configure_onboarding_core(
     config: &mut Config,
-    provider: &str,
     choice: Option<&str>,
     probe: impl FnOnce(HostKind, &[ChannelEndpoint]) -> Option<PathBuf>,
 ) -> Result<(), String> {
-    let Some(choice) = choice.filter(|_| matches!(provider, "claude" | "codex")) else {
+    let Some(choice) = choice else {
         return Ok(());
     };
     let kind = HostKind::from_label(choice).ok_or("unknown terminal engine")?;

@@ -194,11 +194,14 @@ impl MementoBackend {
             .ok_or_else(|| "memento initialize succeeded without MCP-Session-Id header".into())
     }
 
-    pub async fn verify_connection(endpoint: &str, access_key: &str) -> Result<String, String> {
+    pub async fn verify_connection(
+        endpoint: &str,
+        access_key: Option<&str>,
+    ) -> Result<String, String> {
         use crate::services::mcp_config::catalog;
         let url = mcp_url(endpoint);
-        let key = access_key.trim();
-        if key.is_empty()
+        let key = access_key.map(str::trim);
+        if key.is_some_and(str::is_empty)
             || !reqwest::Url::parse(&url).is_ok_and(|u| {
                 matches!(u.scheme(), "http" | "https")
                     && u.username().is_empty()
@@ -207,7 +210,10 @@ impl MementoBackend {
         {
             return Err("Enter an HTTP server address and access key".into());
         }
-        let entry = json!({"serverUrl":url, "headers":{"Authorization":format!("Bearer {key}")}});
+        let mut entry = json!({"serverUrl":url});
+        if let Some(key) = key {
+            entry["headers"] = json!({"Authorization":format!("Bearer {key}")});
+        }
         let tools = catalog::tools(&catalog::client()?, &entry).await?;
         if !tools.contains("remember") || !tools.contains("recall") {
             return Err("MCP tools/list must include remember and recall".into());

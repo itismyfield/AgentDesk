@@ -22,6 +22,17 @@ struct ResolvedMcpServer {
     bearer_token_env_var: Option<String>,
 }
 
+impl ResolvedMcpServer {
+    fn bearer(&self) -> Result<Option<String>, String> {
+        let Some(name) = &self.bearer_token_env_var else {
+            return Ok(None);
+        };
+        let key = crate::config::read_secret(name);
+        key.map(Some)
+            .ok_or_else(|| format!("Cannot read the access key of MCP server {}", self.name))
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct McpSyncState {
     #[serde(default)]
@@ -100,12 +111,10 @@ fn sync_provider_file(
     let access: ServerAccess = resolved
         .into_values()
         .map(|server| {
-            let key = server
-                .bearer_token_env_var
-                .and_then(|name| crate::config::read_secret(&name));
-            (server.name, (server.url, key))
+            let key = server.bearer()?;
+            Ok((server.name, (server.url, key)))
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     let failed = |error| format!("Failed to update {provider} MCP servers: {error}");
     std::fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
     crate::utils::secret_file::update_private_config(path, Duration::from_secs(2), |raw| {

@@ -237,11 +237,8 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
     let mut desired = BTreeMap::new();
     for (name, server) in resolved_mcp_servers(config) {
         let mut entry = json!({"disabled":false,"serverUrl":server.url});
-        if let Some(token) = server
-            .bearer_token_env_var
-            .and_then(|name| crate::config::read_secret(&name))
-        {
-            entry["headers"] = json!({"Authorization":format!("Bearer {}", token.trim())});
+        if let Some(token) = server.bearer()? {
+            entry["headers"] = json!({"Authorization":format!("Bearer {token}")});
         }
         desired.insert(name, entry);
     }

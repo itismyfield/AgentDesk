@@ -8,6 +8,7 @@ use crate::services::memory::MementoBackend;
 
 use super::init::onboarding_config_path;
 
+const CREDENTIAL_PREFIX: &str = "anchormind-";
 const AGENT_INSTALL_PROMPT: &str = include_str!("../../../docs/data/anchormind-install.txt");
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -35,10 +36,13 @@ pub struct OnboardingMemoryResponse {
     pub first_message: Option<&'static str>,
 }
 
-fn configured(config: &Config) -> Option<(&str, String)> {
+fn configured(config: &Config) -> Option<(&str, Option<String>)> {
     MEMORY_SERVERS.iter().find_map(|name| {
         let server = config.mcp_servers.get(*name)?;
-        let key = crate::config::read_secret(server.auth.as_ref()?.token_env_var.as_deref()?)?;
+        let key = match &server.auth {
+            Some(auth) => Some(crate::config::read_secret(auth.token_env_var.as_deref()?)?),
+            None => None,
+        };
         Some((server.url.as_str(), key))
     })
 }
@@ -47,7 +51,9 @@ pub async fn status() -> OnboardingMemoryResponse {
     let config = super::saved_config().unwrap_or_default();
     let (connected, error) = match configured(&config) {
         Some((url, key)) => {
-            let error = MementoBackend::verify_connection(url, &key).await.err();
+            let error = MementoBackend::verify_connection(url, key.as_deref())
+                .await
+                .err();
             (error.is_none(), error)
         }
         None => (false, None),
@@ -75,18 +81,19 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
     let path = onboarding_config_path(&root);
     let url = match body.choice {
         MemoryChoice::Connect => {
-            Some(MementoBackend::verify_connection(&body.url, &body.key).await?)
+            Some(MementoBackend::verify_connection(&body.url, Some(&body.key)).await?)
         }
         _ => None,
     };
     let mut config = super::saved_config().map_err(|_| "Cannot load memory configuration")?;
     let memory = config.memory.get_or_insert_default();
     let mut staged = None;
+    let mut replaced = None;
     if let Some(url) = url {
         use std::io::Write;
         crate::runtime_layout::ensure_credential_layout(&root)?;
         let mut file = tempfile::Builder::new()
-            .prefix("anchormind-")
+            .prefix(CREDENTIAL_PREFIX)
             .rand_bytes(16)
             .tempfile_in(crate::runtime_layout::credential_dir(&root))
             .map_err(|_| "Cannot create memory credential")?;
@@ -109,7 +116,8 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
                 token_env_var: Some(reference.clone()),
             }),
         };
-        config.mcp_servers.insert(name.into(), server);
+        replaced = (config.mcp_servers.insert(name.into(), server))
+            .and_then(|server| server.auth?.token_env_var);
         memory.backend = "memento".into();
         memory.mcp = McpMemoryConfig {
             endpoint: url,
@@ -121,6 +129,17 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
     crate::config::save_to_path(&path, &config).map_err(|_| "Cannot save memory configuration")?;
     if let Some(mut file) = staged {
         file.disable_cleanup(true);
+    }
+    let in_use = |reference: &String| {
+        let mut auths = config.mcp_servers.values().filter_map(|s| s.auth.as_ref());
+        auths.any(|auth| auth.token_env_var.as_ref() == Some(reference))
+    };
+    if let Some(reference) = replaced.filter(|reference| !in_use(reference))
+        && let Some(file) = reference.strip_prefix("file:")
+        && file.starts_with(CREDENTIAL_PREFIX)
+        && crate::utils::secret_file::is_valid_bot_name(file)
+    {
+        let _ = std::fs::remove_file(crate::runtime_layout::credential_dir(&root).join(file));
     }
     Ok(())
 }

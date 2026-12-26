@@ -1521,7 +1521,6 @@ fn write_agentdesk_config(
     let mut config = load_onboarding_config(&config_path)?;
     crate::config::session_hosts::configure_onboarding_core(
         &mut config,
-        provider,
         body.engine.as_deref(),
         crate::services::session_host::registry::onboarding_core,
     )?;

@@ -102,7 +102,7 @@ export function SetupFollowUp({ channel, inputStyle, button, tr }: { channel?: s
             <>
               <ol className="m-0 pl-5 text-[13px] leading-6">
                 <li>{tr("서버를 재시작하세요: ", "Restart the server: ")}<code>agentdesk restart-dcserver</code></li>
-                <li>{tr(`#${channel} 채널에 아래 글을 붙여 넣으세요.`, `Paste the text below into #${channel}.`)}</li>
+                <li>{tr(`${channel ? `#${channel}` : "에이전트"} 채널에 아래 글을 붙여 넣으세요.`, `Paste the text below into ${channel ? `#${channel}` : "the agent's channel"}.`)}</li>
               </ol>
               <CopyWell title={tr("첫 메시지", "First message")} value={memory.first_message} tr={tr} />
             </>

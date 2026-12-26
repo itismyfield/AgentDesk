@@ -1,4 +1,7 @@
+import { clearOnboardingDraft } from "../onboardingDraft";
+import { SettingsNotice } from "../settings/SettingsPrimitives";
 import { StepStatusRail } from "./OnboardingWizardSections";
+import { SetupFollowUp } from "./SetupFollowUp";
 import { Step1BotConnection } from "./Step1BotConnection";
 import { Step2ProviderVerification } from "./Step2ProviderVerification";
 import { Step3AgentSelection } from "./Step3AgentSelection";
@@ -273,7 +276,6 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           hasExistingSetup={hasExistingSetup}
           inputStyle={inputStyle}
           notifyToken={notifyToken}
-          onComplete={onComplete}
           ownerId={ownerId}
           selectedGuild={selectedGuild}
           setConfirmRerunOverwrite={setConfirmRerunOverwrite}
@@ -284,6 +286,28 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           tr={tr}
         />
       )}
+
+      {completionChecklist && props.engineSetup && !props.engineSetup.engine ? (
+        <SettingsNotice tone="warn">
+          {tr("터미널 엔진이 정해지지 않아 Claude·Codex 봇이 답하지 못할 수 있어요. 터미널에서 agentdesk doctor로 확인해 주세요.", "No terminal engine is set, so Claude and Codex bots may not answer. Check with agentdesk doctor in a terminal.")}
+        </SettingsNotice>
+      ) : null}
+      {hasExistingSetup || completionChecklist ? (
+        <SetupFollowUp channel={completionChecklist ? channelAssignments[0]?.channelName : undefined} inputStyle={inputStyle} button={btnSecondary} tr={tr} />
+      ) : null}
+      {completionChecklist ? (
+        <div className={actionRow}>
+          <button type="button"
+            onClick={() => {
+              clearOnboardingDraft();
+              onComplete();
+            }}
+            className={btnPrimary}
+          >
+            {tr("대시보드로 돌아가기", "Return to dashboard")}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

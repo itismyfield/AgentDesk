@@ -125,6 +125,7 @@ pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io:
 }
 
 const CONFIG_LOCK_RETRY: Duration = Duration::from_millis(10);
+const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
 
 pub(crate) struct ConfigLock(PathBuf);
 
@@ -138,6 +139,11 @@ impl ConfigLock {
                 Err(error)
                     if error.kind() == io::ErrorKind::AlreadyExists && started.elapsed() < wait =>
                 {
+                    let held = fs::metadata(&path).and_then(|lock| lock.modified());
+                    let held = held.ok().and_then(|since| since.elapsed().ok());
+                    if held.is_some_and(|held| held > CONFIG_LOCK_STALE) {
+                        let _ = fs::remove_dir(&path);
+                    }
                     std::thread::sleep(CONFIG_LOCK_RETRY);
                 }
                 Err(error) => return Err(error),
