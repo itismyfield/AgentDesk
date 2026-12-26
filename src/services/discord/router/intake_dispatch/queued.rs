@@ -87,6 +87,7 @@ pub(crate) async fn start_owner_front(
     let mut submission = queued_submission(provider, channel_id, intervention, at);
     match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
+            submission.request.intake_outbox_id = permit.delivery;
             submission.owner = Some(owner);
             finish_admitted_local(deps, permit, submission)
                 .await

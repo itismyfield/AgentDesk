@@ -15,6 +15,8 @@ pub struct RetryPromptContext {
     pub selected: Preludes,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     routed_live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake_outbox_id: Option<i64>,
 }
 
 impl RetryPromptContext {
@@ -25,6 +27,7 @@ impl RetryPromptContext {
             raw,
             selected: Preludes::default(),
             routed_live: false,
+            intake_outbox_id: None,
         }
     }
 
