@@ -20,10 +20,7 @@ pub(in crate::services::discord) async fn fail_unstartable_front(
     if !crate::services::tui_input::input_key::is_discord_key(input) {
         return None;
     }
-    let resend_requested = match resend_requested(shared, provider, channel, input).await {
-        Ok(requested) => requested,
-        Err(error) => return Some(Err(error)),
-    };
+    let resend_requested = resend_requested(shared, provider, channel, input).await;
     if !resend_requested && !super::intake_route::startup_failed(provider.as_str(), channel) {
         return None;
     }
@@ -80,7 +77,7 @@ pub(crate) async fn start_owner_front(
     let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     if intervention.text == owner.front().1.text
-        && turn_completed(deps, channel_id, intervention.message_id).await?
+        && turn_completed(deps, channel_id, intervention.message_id).await
     {
         owner.complete_locally().await;
         return Ok(super::super::IntakeExecution::Executed);
@@ -100,11 +97,9 @@ pub(crate) async fn start_owner_front(
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::ConsumedToHold => {
-            release.arm("queued_route_released");
-            Err(held(Cause::CustodyRetry, "existing_custody_held"))
-        }
-        IntakeAdmission::Forwarded { .. } | IntakeAdmission::SkippedDuplicate => {
+        IntakeAdmission::Forwarded { .. }
+        | IntakeAdmission::SkippedDuplicate
+        | IntakeAdmission::ConsumedToHold => {
             owner.complete_locally().await;
             Ok(super::super::IntakeExecution::Executed)
         }
@@ -127,26 +122,23 @@ async fn turn_completed(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     channel_id: serenity::ChannelId,
     message_id: serenity::MessageId,
-) -> Result<bool, Failure> {
+) -> bool {
     let Some(pool) = deps.shared.pg_pool.as_ref() else {
-        return Ok(false);
+        return false;
     };
     if !crate::services::tui_input::input_key::is_discord_key(message_id.get()) {
-        return Ok(false);
+        return false;
     }
     let turn_id = super::super::turn_start::discord_turn_id(channel_id, message_id);
     match crate::db::turns::turn_completed(pool, &turn_id).await {
         Ok(true) => {
             tracing::info!(channel_id = channel_id.get(), %turn_id, "owner front retired: its recorded turn already completed");
-            Ok(true)
+            true
         }
-        Ok(false) => Ok(false),
+        Ok(false) => false,
         Err(error) => {
-            tracing::warn!(channel_id = channel_id.get(), %turn_id, %error, "owner front completion unread; keeping it held");
-            Err(Failure::veto(NoKey::new(
-                Cause::CustodyRetry,
-                "turn_completion_unread",
-            )))
+            tracing::warn!(channel_id = channel_id.get(), %turn_id, %error, "owner front completion unread; starting it");
+            false
         }
     }
 }
@@ -157,20 +149,17 @@ async fn resend_requested(
     provider: &ProviderKind,
     channel: u64,
     message: u64,
-) -> Result<bool, Failure> {
+) -> bool {
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return Ok(false);
+        return false;
     };
     match crate::db::intake_outbox::exhausted_notice_sent(pool, provider.as_str(), channel, message)
         .await
     {
-        Ok(sent) => Ok(sent),
+        Ok(sent) => sent,
         Err(error) => {
-            tracing::warn!(channel_id = channel, user_msg_id = message, %error, "owner front resend notice unread; keeping it held");
-            Err(Failure::veto(NoKey::new(
-                Cause::CustodyRetry,
-                "resend_notice_unread",
-            )))
+            tracing::warn!(channel_id = channel, user_msg_id = message, %error, "owner front resend notice unread; starting it");
+            false
         }
     }
 }
