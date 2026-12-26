@@ -469,16 +469,7 @@ async fn rowless_pane(
         context = launched_for("abcdef0123456789abcdef0123456789", runner);
     }
     let context = named(rig.root.path(), context);
-    let snapshot = serde_json::json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
-        "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{NONCE}"),
-            "pane_count": 1, "tab_count": 1}],
-        "tabs": [{"workspace_id": "w1", "tab_id": "w1:1", "label": tab, "pane_count": 1}],
-        "panes": [{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
-            "focused": false, "agent_status": "idle", "revision": 7}]});
-    herdr.answer(
-        "session.snapshot",
-        serde_json::json!({"type": "session_snapshot", "snapshot": snapshot}),
-    );
+    herdr.show_launch(NONCE, tab);
     let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
     let endpoint = session_host::HerdrEndpoint::new_for_test(
         &at.execution_node,

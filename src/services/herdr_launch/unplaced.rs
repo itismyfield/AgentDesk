@@ -95,7 +95,7 @@ enum Label<'a> {
     Marked(&'a str),
 }
 
-fn valid_nonce(nonce: &str) -> bool {
+pub(crate) fn valid_nonce(nonce: &str) -> bool {
     nonce.len() == 32
         && nonce
             .bytes()
