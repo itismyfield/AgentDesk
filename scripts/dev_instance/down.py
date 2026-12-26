@@ -110,7 +110,7 @@ def _crashed_keeper_owner(owner):
                 and str(uuid.UUID(owner['nonce'])) == owner['nonce']
                 and type(owner.get('keeper_pid')) is int and owner['keeper_pid'] > 1
                 and type(owner.get('resources')) is list
-                and sorted(child['kind'] for child in owner['resources']) in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])
+                and sorted(child['kind'] for child in owner['resources']) in (['hc', 'postgres'], ['hc', 'postgres', 'tmux'])
                 and all(type(child['pid']) is int and child['pid'] > 1 for child in owner['resources'])
                 and not lifecycle._pid_alive(owner['keeper_pid']))
     except (KeyError, TypeError, ValueError):
@@ -126,7 +126,9 @@ def _terminate_resources(root, owner, deadline):
         grace = min(5, max(.01, deadline-time.monotonic()))
         if child['kind'] == 'postgres':
             lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
-        elif child['kind'] in ('tmux', 'herdr') and lifecycle._pid_alive(child['pid']):
+        elif child['kind'] in ('tmux', 'hc') and lifecycle._pid_alive(child['pid']):
+            if child['kind'] == 'hc' and host.process_start(child['pid']) != owner.get('hc', {}).get('start_identity'):
+                raise lifecycle.CleanupPending(None)
             panes = resources._descendants(child['pid'])
             lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:

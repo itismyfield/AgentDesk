@@ -116,11 +116,11 @@ def _socket_witnesses(root, live_sockets):
     try:
         declaration = json.loads(read_regular_text(root / "manifest.json"))
         port = declaration["postgres"]["port"]
-        herdr = Path(declaration["hosts"]["herdr"]["socket"])
-        if type(port) is not int or port not in range(25432, 25448) or herdr != root / "runtime/herdr/socket":
+        hc = Path(declaration["hosts"]["herdr"]["socket"])
+        if type(port) is not int or port not in range(25432, 25448) or hc != root / "runtime/herdr/socket":
             raise ValueError()
         allowed = {root / "postgres/socket" / f".s.PGSQL.{port}", root / f".s.PGSQL.{port}",
-                   herdr, Path(str(herdr) + "-client.sock"), root / "runtime/keeper.sock",
+                   hc, root / "runtime/keeper.sock",
                    root / "runtime/tmux/socket"}
         result = {}
         for value, identity in live_sockets.items():
