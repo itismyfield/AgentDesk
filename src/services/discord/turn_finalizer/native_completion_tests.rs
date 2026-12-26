@@ -641,6 +641,7 @@ mod work_dispatch {
                 let mut note = TerminalMove {
                     host: HostKind::Herdr.as_str().into(),
                     resume: Some(EffortResume {
+                        original: None,
                         operation: "terminal-switch".into(),
                         native_session: "native".into(),
                         retired_nonce: herdr::EXECUTION.into(),

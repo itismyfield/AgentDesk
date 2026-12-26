@@ -47,6 +47,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 /// read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
+    pub unresolved: usize,
     /// Derived items and pending local retries not delivered yet.
     pub owed: usize,
     /// Input notices included in `owed`, counting queued work and durable evidence once.
@@ -698,6 +699,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
+            unresolved: store.ledger().unresolved_count(),
             owed,
             notice_owed,
             prepared,

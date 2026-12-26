@@ -5,14 +5,16 @@ use crate::services::claude_command::{ClaudeBinary, ClaudeCommandBuilder};
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(super) async fn listed(
+pub async fn listed(
     session_id: &str,
     channel_id: Option<u64>,
     tmux_name: &str,
+    original: Option<Option<std::path::PathBuf>>,
 ) -> Option<bool> {
+    let interactive = original.is_some();
     let tmux_name = tmux_name.to_string();
     let lookup = async {
-        let prepare = move || agents_command(channel_id, &tmux_name);
+        let prepare = move || agents_command(channel_id, &tmux_name, original);
         let mut command = tokio::task::spawn_blocking(prepare)
             .await
             .map_err(|error| format!("lookup task failed: {error}"))??;
@@ -26,6 +28,7 @@ pub(super) async fn listed(
         lists_background(
             &list.map_err(|error| format!("unreadable list: {error}"))?,
             session_id,
+            interactive,
         )
     };
     let reason = match tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await {
@@ -33,21 +36,22 @@ pub(super) async fn listed(
         Ok(Err(reason)) => reason,
         Err(_) => format!("timed out after {LOOKUP_TIMEOUT:?}"),
     };
-    tracing::warn!(
-        session_id,
-        reason,
-        "claude background session lookup unavailable; resuming without it"
-    );
+    tracing::warn!(session_id, reason, "claude agents lookup unavailable");
     None
 }
 
 fn agents_command(
     channel_id: Option<u64>,
     tmux_name: &str,
+    original: Option<Option<std::path::PathBuf>>,
 ) -> Result<tokio::process::Command, String> {
     let claude = crate::services::provider::ProviderKind::Claude;
-    let home =
-        crate::services::discord::org_schema::predicted_launch_home(claude, channel_id, tmux_name)?;
+    let home = match original {
+        Some(home) => home,
+        None => crate::services::discord::org_schema::predicted_launch_home(
+            claude, channel_id, tmux_name,
+        )?,
+    };
     let (binary, resolution) = ClaudeBinary::resolve()?;
     let mut builder = ClaudeCommandBuilder::for_agents(&binary, &resolution);
     let command = builder.command_mut();
@@ -58,7 +62,11 @@ fn agents_command(
     Ok(tokio::process::Command::from(builder.into_command()?))
 }
 
-fn lists_background(list: &serde_json::Value, session_id: &str) -> Result<bool, String> {
+fn lists_background(
+    list: &serde_json::Value,
+    session_id: &str,
+    interactive: bool,
+) -> Result<bool, String> {
     let entries = list.as_array().ok_or("the list is not an array")?;
     let mut listed = false;
     for entry in entries {
@@ -66,7 +74,8 @@ fn lists_background(list: &serde_json::Value, session_id: &str) -> Result<bool, 
         let (Some(kind), Some(id)) = (field("kind"), field("sessionId")) else {
             return Err("a list entry lacks kind or sessionId".to_string());
         };
-        listed |= kind == "background" && id.trim().eq_ignore_ascii_case(session_id);
+        listed |= (kind == "background" || interactive && kind == "interactive")
+            && id.trim().eq_ignore_ascii_case(session_id);
     }
     Ok(listed)
 }
@@ -84,10 +93,10 @@ mod login_tests {
                 .unwrap()
                 .unwrap()
                 .root;
-            assert!(super::agents_command(None, "fixture").is_err());
+            assert!(super::agents_command(None, "fixture", None).is_err());
             let runtime = tokio::runtime::Runtime::new().unwrap();
             assert_eq!(
-                runtime.block_on(super::listed("fixture", None, "fixture")),
+                runtime.block_on(super::listed("fixture", None, "fixture", None)),
                 None
             );
             assert!(!root.join("runtime/provider-started").exists());
@@ -114,12 +123,15 @@ mod tests {
             {"kind":"interactive","sessionId":"the-target"},
             {"kind":"background","sessionId":"another-session"}
         ]);
-        assert_eq!(lists_background(&foreground, "the-target"), Ok(false));
+        assert_eq!(
+            lists_background(&foreground, "the-target", false),
+            Ok(false)
+        );
         let background = json!([
             {"kind":"interactive","sessionId":"the-target"},
             {"kind":"background","sessionId":" THE-TARGET "}
         ]);
-        assert_eq!(lists_background(&background, "the-target"), Ok(true));
-        assert!(lists_background(&json!([{"kind":"background"}]), "the-target").is_err());
+        assert_eq!(lists_background(&background, "the-target", false), Ok(true));
+        assert!(lists_background(&json!([{"kind":"background"}]), "the-target", false).is_err());
     }
 }

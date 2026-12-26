@@ -776,6 +776,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 let note = TerminalMove {
                     host: "rex".into(),
                     resume: Some(crate::domain::host_observation::EffortResume {
+                        original: None,
                         native_session: id.clone(),
                         operation: "terminal-switch".into(),
                         retired_nonce: "expired".into(),

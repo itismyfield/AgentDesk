@@ -16,7 +16,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::EXTERNAL_OWNED;
 use poise::serenity_prelude::ChannelId;
 
-mod background;
+use adk_runtime::services::session_resume::background;
 pub mod catalog;
 
 mod errors;
@@ -379,7 +379,8 @@ impl crate::services::discord::health::health_port::HostedResumeRequest {
 
     pub async fn target_is_background(&self, native: &str, logical: &str) -> bool {
         self.provider == ProviderKind::Claude
-            && background::listed(native, Some(self.channel.get()), logical).await == Some(true)
+            && background::listed(native, Some(self.channel.get()), logical, None).await
+                == Some(true)
     }
 }
 

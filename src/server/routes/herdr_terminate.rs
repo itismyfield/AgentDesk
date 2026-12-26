@@ -250,7 +250,21 @@ pub(super) async fn adopt(
             return refused(StatusCode::BAD_REQUEST, "bad_request", &error.body_text());
         }
     };
-    if let Err(refusal) = request.check() {
+    if request.pid.is_some() {
+        if is_forwarded_request(&caller.headers)
+            || request.node.is_some()
+            || request.endpoint.is_some()
+            || request.pane_id.is_some()
+            || request.session_id.is_some()
+            || request.thread_id.is_some()
+        {
+            return refused(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "bind from this process only",
+            );
+        }
+    } else if let Err(refusal) = request.check() {
         return reply(Err(refusal));
     }
     let node = request.node.clone();
@@ -258,9 +272,10 @@ pub(super) async fn adopt(
         .as_deref()
         .map(str::trim)
         .filter(|node| !node.is_empty());
-    if let Some(answer) = caller
-        .forwarded(node, (Method::POST, ROUTE), Some(&request))
-        .await
+    if request.pid.is_none()
+        && let Some(answer) = caller
+            .forwarded(node, (Method::POST, ROUTE), Some(&request))
+            .await
     {
         return answer;
     }
@@ -290,6 +305,7 @@ pub(super) async fn list(
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct UnbindQuery {
+    pid: Option<u32>,
     #[serde(default)]
     force_offline: bool,
 }
@@ -299,7 +315,7 @@ pub(super) async fn unbind(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
-    thread: Result<Path<u64>, PathRejection>,
+    thread: Result<Path<String>, PathRejection>,
     query: Result<Query<UnbindQuery>, QueryRejection>,
 ) -> Reply {
     let force_offline = query.as_ref().is_ok_and(|Query(query)| query.force_offline);
@@ -307,7 +323,16 @@ pub(super) async fn unbind(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
-    let (Ok(Path(thread @ 1..)), Ok(_)) = (thread, query) else {
+    if let (Ok(Path(key)), Ok(Query(q))) = (&thread, &query)
+        && let Some(pid) = q.pid
+        && !force_offline
+        && key == "self"
+        && !is_forwarded_request(&caller.headers)
+    {
+        return reply(external_adopt::binding::release_self(caller.pool, pid).await);
+    }
+    let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
+    let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None, .. }))) = (thread, query) else {
         return refused(
             StatusCode::BAD_REQUEST,
             "bad_request",
@@ -317,6 +342,9 @@ pub(super) async fn unbind(
     let channel = ChannelId::new(thread);
     if force_offline {
         return reply(external_adopt::unbind_offline(caller.pool, channel).await);
+    }
+    if let Some(result) = external_adopt::binding::request(caller.pool, &thread.to_string()).await {
+        return reply(result);
     }
     let record = match external_adopt::adopted_row(caller.pool, channel).await {
         Ok((_, record)) => record,
