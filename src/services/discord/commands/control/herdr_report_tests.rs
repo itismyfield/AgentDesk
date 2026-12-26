@@ -114,10 +114,14 @@ fn an_unrelated_write_warning_keeps_the_verified_queue_count() {
 fn failed_clear_reports_the_running_turn_and_retry() {
     let report = ClearReport {
         native_completion: Some(false),
+        failed: vec!["native_clear"],
         turn_continues: true,
         ..Default::default()
     };
     let reply = report.reply();
+    let reason = report.warning().unwrap();
+    assert!(reason.contains("/clear"));
+    assert!(!reason.contains("복원될 수 있어요"));
     assert!(reply.contains("현재 턴이 계속 실행 중"));
     assert!(reply.contains("/clear"));
     assert!(!reply.contains(SESSION_CLEARED_RESPONSE));

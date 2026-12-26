@@ -1973,6 +1973,213 @@ use crate::services::turn_orchestrator::queued_head::v2::Fault;
 use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
+async fn assert_join_not_replayed(
+    node: &Node,
+    original: crate::services::turn_orchestrator::PendingQueueItem,
+) {
+    let admitted = node
+        .shared
+        .mailbox(channel())
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .unwrap()
+                .enqueue(&original)
+                .map_err(String::from)
+        })
+        .await
+        .unwrap();
+    assert!(!admitted);
+    assert!(items(node).await.is_empty());
+    assert!(retained(node).await.is_empty());
+    assert!(!writer_check(node).await);
+}
+
+#[test]
+fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
+    use crate::services::discord::commands::control::native::{AFTER_CLEAR_CAPTURE, clear_ports};
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::prepare_steered_group;
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+
+    let name =
+        "restart_channel_tests::codex_clear_finishes_when_the_second_input_joins_during_capture_pg";
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let provider = ProviderKind::Codex;
+        let state = herdr::HostedState::Bound;
+        let node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
+        install_owner(&node).await;
+        let shared = &node.shared;
+        let http = Arc::new(serenity::Http::new(""));
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let namespace = format!("codex/{}", shared.token_hash);
+        let active = ActivationRoot::activate(&authority, &root, &namespace, || Ok(())).unwrap();
+        let owners = ChannelOwners::new(active)
+            .unwrap()
+            .with_clear_ports(clear_ports());
+        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        let record = rig.record_as((&shared.token_hash, &node.key), state, "codex");
+        let at = record.location.unwrap();
+        let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
+            "execution_nonce":record.execution_nonce});
+        let receipt = prepare_steered_group(shared, &root, CHANNEL, target, "", &["second"]).await;
+        let original = shared
+            .mailbox(channel())
+            .v2_request(|slot| {
+                Ok(slot.as_ref().unwrap().snapshot.retained_inputs[0]
+                    .input
+                    .original
+                    .clone())
+            })
+            .await
+            .unwrap();
+        let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
+        let report = AFTER_CLEAR_CAPTURE
+            .scope(std::cell::Cell::new(Some(receipt)), clear)
+            .await
+            .unwrap();
+        assert!(
+            shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .any(|op| op.target.message_id.get() == CHANNEL + 2 && op.emoji == '➕' && op.add)
+        );
+        assert!(report.confirmed(), "{report:?}");
+        assert_eq!(report.discarded_count(), Some(0));
+        assert_eq!(
+            rig.writes(),
+            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+        );
+        assert_join_not_replayed(&node, original).await;
+        node.finish().await;
+    });
+}
+
+#[test]
+fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
+    recover_receipted_join(
+        "restart_channel_tests::codex_clear_recovers_a_receipted_join_after_restart_pg",
+        true,
+    );
+}
+
+#[test]
+fn codex_writer_releases_a_receipted_join_after_exit_pg() {
+    recover_receipted_join(
+        "restart_channel_tests::codex_writer_releases_a_receipted_join_after_exit_pg",
+        false,
+    );
+}
+
+fn recover_receipted_join(name: &str, clear: bool) {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_group;
+    use crate::services::discord::herdr_terminate::terminate_explicit_herdr_for_test;
+
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let provider = ProviderKind::Codex;
+        let state = herdr::HostedState::Bound;
+        let mut node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        install_owner(&node).await;
+        let http = Arc::new(serenity::Http::new(""));
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let persistence =
+            crate::services::discord::queue_persistence_context(&node.shared, &provider, channel());
+        node.shared
+            .mailbox(channel())
+            .v2_request(move |slot| {
+                let queue = slot.as_mut().unwrap();
+                let (proof, settled) =
+                    queue.capture_native_clear(&persistence, channel(), |_| true)?;
+                queue.remove_native_clear(
+                    &persistence,
+                    channel(),
+                    uuid::Uuid::new_v4(),
+                    &proof,
+                    &settled,
+                )
+            })
+            .await
+            .unwrap();
+        let record = rig.record_as((&node.shared.token_hash, &node.key), state, "codex");
+        let at = record.location.unwrap();
+        let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
+            "execution_nonce":record.execution_nonce});
+        steered_group(&node.shared, &root, CHANNEL, target, "second", &["second"]).await;
+        let request = OperatorTerminate {
+            session_key: node.key.clone(),
+            execution_nonce: record.execution_nonce,
+        };
+        assert_eq!(
+            terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await,
+            TerminationResult::Retired
+        );
+        node.registry = Arc::new(HealthRegistry::new());
+        node.shared = stored.restart(node.shared);
+        install_owner(&node).await;
+        let snapshot = node
+            .shared
+            .mailbox(channel())
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert!(snapshot["native_clear"].is_array());
+        assert_eq!(snapshot["items"], json!([]));
+        let kept = &snapshot["retained_inputs"][0];
+        assert_eq!(kept["input"]["phase"], "may_have_sent");
+        assert_eq!(kept["disposition"], "native_held");
+        assert_eq!(kept["reason"]["kind"], "unconfirmed");
+        if clear {
+            let report =
+                clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
+                    .await
+                    .unwrap();
+            assert!(report.confirmed(), "{report:?}");
+            assert_eq!(report.discarded_count(), Some(0));
+        } else {
+            assert!(writer_check(&node).await);
+        }
+        assert!(retained(&node).await.is_empty());
+        node.shared = stored.restart(node.shared);
+        install_owner(&node).await;
+        let owners = node.shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(CHANNEL).await.unwrap();
+        assert_eq!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .clear_fence()
+                .map(|progress| progress.confirmed()),
+            clear.then_some(true)
+        );
+        let original = serde_json::from_value(kept["input"]["original"].clone()).unwrap();
+        assert_join_not_replayed(&node, original).await;
+        assert_eq!(
+            rig.writes(),
+            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+        );
+        node.finish().await;
+    });
+}
+
 async fn steer_inputs(
     node: &Node,
     root: &std::path::Path,
