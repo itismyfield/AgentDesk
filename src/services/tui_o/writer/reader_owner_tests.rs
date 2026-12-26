@@ -191,18 +191,57 @@ fn codex_reset_five_times(parent: Option<(u64, RuntimeHandoffKind)>) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn codex_five_hosted_relaunches_drain_late_reply_and_clear_retention() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _host = root.set_value("AGENTDESK_INSTANCE_ID", "local");
+    codex_drain_and_reopen(true).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
+    codex_drain_and_reopen(false).await;
+}
+
+async fn codex_drain_and_reopen(relaunch: bool) {
     use crate::services::claude_tui::hook_server::HookEventKind;
     use crate::services::tui_o::writer::{
         rotation::RETIRE_QUIET, test_support::transition::hop_at,
     };
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
 
     for parent in [None, Some((812810, RuntimeHandoffKind::CodexTui))] {
         let (harness, ids, bindings) = fixture_for_parent(1, parent);
+        let launch = || {
+            if !relaunch {
+                return "one-execution".to_owned();
+            }
+            let policy = parent.map(|(id, _)| BindingContext::thread_parent_policy("codex", id));
+            PreparedIncarnation::prepare_pinned(
+                "codex",
+                "tmux",
+                Some(CHANNEL),
+                None,
+                false,
+                ids[0].path.parent().map(Path::to_owned),
+                (None, policy),
+            )
+            .unwrap()
+            .context
+            .execution_nonce
+        };
+        let runs: Vec<_> = (0..6).map(|_| launch()).collect();
+        let mut unavailable = (relaunch && parent.is_some()).then(|| {
+            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_ROOT_DIR",
+                harness._runtime.path(),
+            )
+        });
         {
             let mut events = bindings.events.lock().unwrap();
             events[0].provider = ShadowProvider::Codex;
-            events[0].execution_nonce = "one-execution".into();
+            events[0].execution_nonce = runs[0].clone();
         }
         let initial = ids[0].clone();
         let (mut sources, (mut writer, health, counts), mut deriver) =
@@ -216,17 +255,21 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
             let text = format!("reply {seq}");
             std::fs::write(&path, body(&id, &text)).unwrap();
             let new = source_id_for(&id, &path).unwrap();
-            let mut clear = hop_at(
+            let mut next = hop_at(
                 seq,
                 "tmux",
                 Some(&old),
                 &new,
-                BindingCause::Clear,
+                if relaunch {
+                    BindingCause::Startup
+                } else {
+                    BindingCause::Clear
+                },
                 HookEventKind::SessionStart.as_str(),
             );
-            clear.provider = ShadowProvider::Codex;
-            clear.execution_nonce = "one-execution".into();
-            bindings.commit(clear);
+            next.provider = ShadowProvider::Codex;
+            next.execution_nonce = runs[seq as usize - 1].clone();
+            bindings.commit(next);
             sources.follow(&mut writer).unwrap();
             sources
                 .capture(&mut writer, &mut deriver, &mut owed)
@@ -247,6 +290,25 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
             tokio::time::advance(RETIRE_QUIET).await;
             sources.tend(&mut writer).unwrap();
             previous.push(old);
+            let alarm = format!("tui_o:reader_retention_stalled:{CHANNEL}");
+            if relaunch && seq < 6 {
+                old = new;
+                continue;
+            }
+            if let Some(missing) = unavailable.take() {
+                assert!(active(&health).contains(&alarm));
+                drop(missing);
+                sources = Sources::new(CHANNEL, ShadowProvider::Codex, bindings.clone());
+                deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Codex);
+                sources
+                    .resume(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
+                sources.follow(&mut writer).unwrap();
+                sources.tend(&mut writer).unwrap();
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend(&mut writer).unwrap();
+            }
+            assert!(!active(&health).contains(&alarm));
             assert!(
                 previous
                     .iter()
@@ -254,9 +316,6 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
             );
             assert!(!writer.store().cursor(&new).unwrap().retired);
             assert_eq!(counts.lock().unwrap().last(), Some(&1));
-            assert!(
-                !active(&health).contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}"))
-            );
             old = new;
         }
         let mut resume = hop_at(
