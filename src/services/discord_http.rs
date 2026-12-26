@@ -1,10 +1,10 @@
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::{
     ChannelId, MessageFlags,
     http::{ErrorResponse, HttpError, LightMethod, Request, Route},
 };
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -20,34 +20,41 @@ pub fn admitted<F: Future>(request: F) -> impl Future<Output = F::Output> {
     rest_admission::admitted(std::any::type_name::<F>(), request)
 }
 
-pub async fn discord_request(
-    http: &serenity::Http,
-    request: Request<'_>,
+pub fn discord_request<'a>(
+    http: &'a serenity::Http,
+    request: Request<'a>,
     kind: &'static str,
-) -> serenity::Result<reqwest::Response> {
+) -> BoxFuture<'a, serenity::Result<reqwest::Response>> {
     static CLIENT: std::sync::LazyLock<reqwest::Client> =
         std::sync::LazyLock::new(build_discord_reqwest_client);
-    let method = request.method_ref().reqwest_method();
-    let target = (http, &*CLIENT, http.proxy.as_deref());
-    let response =
-        rest_admission::execute(target, request, kind, http.ratelimiter.is_some()).await?;
-    if response.status().is_success() {
-        Ok(response)
-    } else {
-        Err(
-            HttpError::UnsuccessfulRequest(ErrorResponse::from_response(response, method).await)
-                .into(),
-        )
-    }
+    Box::pin(async move {
+        let method = request.method_ref().reqwest_method();
+        let target = (http, &*CLIENT, http.proxy.as_deref());
+        let retry = http.ratelimiter.is_some();
+        let response = rest_admission::execute(target, request, kind, retry).await?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let error = ErrorResponse::from_response(response, method).await;
+        Err(HttpError::UnsuccessfulRequest(error).into())
+    })
 }
 
-pub async fn channel(
-    http: &serenity::Http,
+pub fn discord_json<'a, T: serde::de::DeserializeOwned + Send + 'a>(
+    http: &'a serenity::Http,
+    request: Request<'a>,
+    kind: &'static str,
+) -> BoxFuture<'a, serenity::Result<T>> {
+    Box::pin(async move { Ok(discord_request(http, request, kind).await?.json().await?) })
+}
+
+pub fn channel<'a>(
+    http: &'a serenity::Http,
     channel_id: ChannelId,
     kind: &'static str,
-) -> serenity::Result<serenity::Channel> {
+) -> BoxFuture<'a, serenity::Result<serenity::Channel>> {
     let request = Request::new(Route::Channel { channel_id }, LightMethod::Get);
-    Ok(discord_request(http, request, kind).await?.json().await?)
+    discord_json(http, request, kind)
 }
 
 pub async fn typing(http: &serenity::Http, channel_id: ChannelId) -> Result<(), String> {
@@ -171,17 +178,14 @@ pub struct HttpOutbound {
     pub discord_api_base: String,
 }
 
-pub(crate) type Deliver =
-    fn(HttpOutbound, OutboundIntent) -> Pin<Box<dyn Future<Output = DeliveryResult> + Send>>;
+pub(crate) type Deliver = fn(HttpOutbound, OutboundIntent) -> BoxFuture<'static, DeliveryResult>;
 
 pub type Edit = for<'a> fn(
     HttpOutbound,
     &'a str,
     &'a str,
     &'a str,
-) -> Pin<
-    Box<dyn Future<Output = Result<String, DispatchMessagePostError>> + Send + 'a>,
->;
+) -> BoxFuture<'a, Result<String, DispatchMessagePostError>>;
 
 struct HttpOutboundPort {
     deliver: Deliver,

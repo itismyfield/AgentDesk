@@ -1,7 +1,10 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
-use adk_runtime::services::discord_http::{discord_request, rest_admission::admitted};
+use adk_runtime::services::discord_http::{
+    discord_json, discord_request, rest_admission::admitted,
+};
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 use serenity::http::{LightMethod, Request, Route};
 use serenity::{
@@ -266,8 +269,7 @@ pub async fn channel_message_value(
         channel_id,
         message_id,
     };
-    let read = Request::new(route, LightMethod::Get);
-    Ok(discord_request(http, read, "read").await?.json().await?)
+    discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
 pub async fn dispatch_channel_card(
@@ -278,13 +280,14 @@ pub async fn dispatch_channel_card(
     post_message(http, channel_id, without_link_previews(card)?).await
 }
 
-pub(super) async fn post_message(
-    http: &serenity::Http,
+pub(super) fn post_message<'a>(
+    http: &'a serenity::Http,
     channel_id: ChannelId,
     message: impl serde::Serialize,
-) -> serenity::Result<Message> {
+) -> BoxFuture<'a, serenity::Result<Message>> {
     let request = Request::new(Route::ChannelMessages { channel_id }, LightMethod::Post);
-    write_message(http, request, serde_json::to_value(message)?).await
+    let payload = serde_json::to_value(message);
+    Box::pin(async move { write_message(http, request, payload?).await })
 }
 
 fn text_flags(
@@ -319,7 +322,7 @@ pub async fn dispatch_channel_edit(
         message_id,
     };
     let request = Request::new(route, LightMethod::Patch);
-    write_message(http, request, without_link_previews(edit)?).await
+    Box::pin(write_message(http, request, without_link_previews(edit)?)).await
 }
 
 async fn write_message(
@@ -336,7 +339,7 @@ async fn write_message(
         }
     }
     let request = request.body(Some(serde_json::to_vec(&payload)?));
-    Ok(discord_request(http, request, "post").await?.json().await?)
+    discord_json(http, request, "post").await
 }
 
 pub async fn delete_channel_message(

@@ -125,17 +125,11 @@ pub(crate) async fn post_hook(
 }
 
 pub(crate) async fn bucket(http: &serenity::Http, request: &Request<'_>) -> Arc<Mutex<Ratelimit>> {
-    match http.ratelimiter.as_ref() {
-        Some(limiter) => Arc::clone(
-            limiter
-                .routes()
-                .write()
-                .await
-                .entry(request.route_ref().ratelimiting_bucket())
-                .or_default(),
-        ),
-        None => Arc::default(),
-    }
+    let Some(limiter) = http.ratelimiter.as_ref() else {
+        return Arc::default();
+    };
+    let key = request.route_ref().ratelimiting_bucket();
+    Arc::clone(limiter.routes().write().await.entry(key).or_default())
 }
 
 pub(crate) async fn execute(

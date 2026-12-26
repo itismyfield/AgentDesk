@@ -395,7 +395,7 @@ impl RepostHttp {
 
     async fn request_once(&self, request: Request<'_>) -> Result<reqwest::Response, String> {
         let target = (&*self.http, &self.client, self.base.as_deref());
-        execute(target, request, "repost", false)
+        Box::pin(execute(target, request, "repost", false))
             .await
             .map_err(|error| error.to_string())
     }
