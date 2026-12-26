@@ -13,7 +13,9 @@ use crate::services::session_host::model::{
     HostLiveness, HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome,
     Osc7501Record, Osc7501State, SubmitAck, TerminateOutcome,
 };
-use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
+use crate::services::session_host::traits::{
+    HostOscEventStream, InteractiveSessionHost, SessionProcesses,
+};
 
 use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
 const OPERATION_LABEL: &str = "adk_op";
@@ -223,8 +225,20 @@ impl InteractiveSessionHost for HerdrCoreHost {
         }))
     }
 
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
+    fn sessions(&self) -> Result<Vec<String>, HostError> {
+        let reply = self.socket.call("terminal.list", json!({}), READ_WAIT)?;
+        let listed = reply["terminals"].as_array().and_then(|all| {
+            let live = all.iter().filter(|record| record["state"] == "live");
+            live.map(|record| Some(created(record)?.handle)).collect()
+        });
+        listed.ok_or_else(|| HostError::Protocol("terminal.list named no terminals".into()))
+    }
+
+    fn processes(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<SessionProcesses>, HostError> {
         let record = self.record(session)?;
-        Ok(record.and_then(|record| record["pid"].as_u64()?.try_into().ok()))
+        Ok(record.and_then(|record| SessionProcesses::of(&record, &record["foreground"])))
     }
 }

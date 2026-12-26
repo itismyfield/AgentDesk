@@ -54,9 +54,10 @@ pub(super) fn check_saved_model(
     }
     if level == "ultra" || matches!(provider, ProviderKind::Codex) {
         capability.supports(level).map_err(|reason| {
-            io::Error::other(format!(
-                "저장된 effort(`{level}`) 때문에 모델을 바꾸지 않았습니다: {reason}"
-            ))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("저장된 effort(`{level}`) 때문에 모델을 바꾸지 않았습니다: {reason}"),
+            )
         })?;
     }
     Ok(false)

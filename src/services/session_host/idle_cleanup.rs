@@ -66,7 +66,7 @@ pub fn idle_cleanup_support(
                         !matches!(
                             read_host_kind_marker(&name),
                             HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
-                        ) || crate::services::session_backend::process_session_pid(&name).is_some()
+                        )
                     })
                 })
             {

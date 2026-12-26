@@ -1,4 +1,5 @@
 session-lifecycle/HerdrExternalAdoption.cfg	HerdrExternalAdoption	-	-
+session-lifecycle/HerdrExternalAdoptionCore.cfg	HerdrExternalAdoption	-	-
 session-lifecycle/HerdrExternalAdoptionNoClaimLock.cfg	HerdrExternalAdoption	SingleBinding,PostedAtMostOnce	-
 session-lifecycle/HerdrExternalAdoptionNoFence.cfg	HerdrExternalAdoption	NoWriteAfterClosing,RetiredDrained	-
 session-lifecycle/HerdrExternalAdoptionNoOwnership.cfg	HerdrExternalAdoption	NeverTerminated	-
