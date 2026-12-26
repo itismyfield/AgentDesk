@@ -88,6 +88,15 @@ def _pid_alive(pid):
         raise CleanupPending(None) from None
 
 
+def wait_gone(pid, deadline):
+    if type(pid) is not int or pid <= 1 or pid == os.getpid():
+        raise CleanupPending(None)
+    while _pid_alive(pid):
+        if time.monotonic() >= deadline:
+            raise CleanupPending(None)
+        time.sleep(.02)
+
+
 def _process_root(pid):
     try:
         if sys.platform.startswith('linux'):
@@ -239,9 +248,10 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     manifest = validate(base, instance_id, ambient, check_ports=False)
     if measurement is not None:
         root = Path(manifest["root"])
+        host_dirs = {Path(h["socket"]).parent.name for h in manifest["hosts"].values()}
         if (resources is None or control_stream is not None
                 or {"claude_login", "codex_login"}.intersection(manifest) or any((root / "credential").iterdir())
-                or {item.name for item in (root / "runtime").iterdir()} != {"tmux", "herdr"}):
+                or {item.name for item in (root / "runtime").iterdir()} != host_dirs):
             raise InstanceError("measurement requires fresh dedicated resources")
     if "codex_login" in manifest and resources is None:
         raise InstanceError('a Codex login requires owned runtime resources')

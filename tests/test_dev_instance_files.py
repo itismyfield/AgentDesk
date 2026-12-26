@@ -170,7 +170,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         return function(self.root, "runtime/resources-owner.json", data, **kwargs)
 
     def test_live_socket_requires_matching_explicit_witness(self):
-        path, identity = self.bind("runtime/herdr/socket")
+        path, identity = self.bind("hc")
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root)
         self.positive(files.validate_tree, self.root, live_sockets={path: identity})
@@ -178,10 +178,10 @@ class InstanceLiveFilesTests(unittest.TestCase):
             files.validate_tree(self.root, live_sockets={path: (identity[0], identity[1] + 1)})
         self.assertTrue(path.is_socket())
 
-    def test_only_declared_pg_herdr_and_keeper_paths_are_allowed(self):
+    def test_only_declared_pg_hc_and_keeper_paths_are_allowed(self):
         paths = [self.bind(relative) for relative in
-                 ("postgres/socket/.s.PGSQL.25432", ".s.PGSQL.25432", "runtime/herdr/socket",
-                  "runtime/herdr/socket-client.sock", "runtime/keeper.sock")]
+                 ("postgres/socket/.s.PGSQL.25432", ".s.PGSQL.25432", "hc",
+                  "runtime/keeper.sock")]
         witnesses = dict(paths)
         self.positive(files.validate_tree, self.root, live_sockets=witnesses)
         wrong, identity = self.bind("postgres/socket/.s.PGSQL.25433")
@@ -217,9 +217,9 @@ class InstanceLiveFilesTests(unittest.TestCase):
             files.validate_tree(self.root, live_sockets={path: (metadata.st_dev, metadata.st_ino)})
 
     def test_socket_replacement_private_ancestor_and_uid_are_checked(self):
-        path, identity = self.bind("runtime/herdr/socket")
+        path, identity = self.bind("hc")
         path.unlink()
-        _, replacement = self.bind("runtime/herdr/socket")
+        _, replacement = self.bind("hc")
         self.assertNotEqual(identity, replacement)
         with self.assertRaises(files.InstanceError):
             files.validate_tree(self.root, live_sockets={path: identity})
@@ -239,15 +239,15 @@ class InstanceLiveFilesTests(unittest.TestCase):
         external = outside / "socket"
         listener.bind(str(external))
         external_identity = external.stat()
-        self.root.joinpath("runtime/herdr/socket").symlink_to(external)
+        self.root.joinpath("hc").symlink_to(external)
         with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, live_sockets={self.root / "runtime/herdr/socket":
+            files.validate_tree(self.root, live_sockets={self.root / "hc":
                                 (external_identity.st_dev, external_identity.st_ino)})
-        self.root.joinpath("runtime/herdr/socket").unlink()
-        self.root.joinpath("runtime/herdr").rmdir()
-        self.root.joinpath("runtime/herdr").symlink_to(outside, target_is_directory=True)
+        self.root.joinpath("hc").unlink()
+        self.root.joinpath("runtime/tmux").rmdir()
+        self.root.joinpath("runtime/tmux").symlink_to(outside, target_is_directory=True)
         with self.assertRaises(files.InstanceError):
-            files.validate_tree(self.root, live_sockets={self.root / "runtime/herdr/socket":
+            files.validate_tree(self.root, live_sockets={self.root / "runtime/tmux/socket":
                                 (external_identity.st_dev, external_identity.st_ino)})
         self.assertTrue(external.is_socket())
 
@@ -417,23 +417,23 @@ class InstanceLiveFilesTests(unittest.TestCase):
         tmux = self.base / "tmux"
         tmux.touch(mode=0o700)
         value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 3, "pg_pool": 4, "pg_reserve": 1}
-        for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
+        for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
             path = self.base / key
             path.write_text("#!/bin/sh\nexit 0\n")
             os.chmod(path, 0o700)
             value[key] = str(path)
         self.assertEqual(function(value), value)
-        variants = [{**value, "extra": "unknown"}, {key: item for key, item in value.items() if key != "herdr_bin"}]
+        variants = [{**value, "extra": "unknown"}, {key: item for key, item in value.items() if key != "hc_bin"}]
         for key, bad in [("postgres_bin", "postgres"), ("max_aux", 2), ("pg_pool", 5), ("pg_reserve", 0),
                          ("startup_timeout", True), ("startup_timeout", 601), ("startup_timeout", 10**1000),
                          ("startup_timeout", float("nan")), ("startup_timeout", float("inf")),
-                         ("herdr_bin", "bad\0path"),
+                         ("hc_bin", "bad\0path"),
                          ("stop_grace", 0), ("stop_grace", 31)]:
             variants.append({**value, key: bad})
         for variant in variants:
             with self.subTest(variant=variant), self.assertRaises(files.InstanceError):
                 function(variant)
-        binary = Path(value["herdr_bin"])
+        binary = Path(value["hc_bin"])
         os.chmod(binary, 0o600)
         with self.assertRaises(files.InstanceError):
             function(value)
@@ -441,7 +441,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         alias = self.base / "binary-link"
         alias.symlink_to(binary)
         with self.assertRaises(files.InstanceError):
-            function({**value, "herdr_bin": str(alias)})
+            function({**value, "hc_bin": str(alias)})
 
 
 
