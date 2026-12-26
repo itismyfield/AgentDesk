@@ -112,7 +112,9 @@ mod scenario {
                     self.root.path().join("logs/dcserver.stdout.log"),
                     self.evidence.join("runtime.log"),
                 );
-                let screen = self.terminal_list().unwrap_or_else(|e| e.to_string());
+                let screen = self
+                    .hc_call("terminal.list", json!({}))
+                    .unwrap_or_else(|e| e.to_string());
                 let _ = fs::write(self.evidence.join("hc-terminals.json"), screen);
             }
             self.server.take();
@@ -163,14 +165,14 @@ mod scenario {
     }
 
     impl Scenario {
-        fn terminal_list(&self) -> std::io::Result<String> {
+        fn hc_call(&self, method: &str, params: Value) -> std::io::Result<String> {
             use std::io::{BufRead, BufReader, Write};
             let mut stream = UnixStream::connect(self.root.path().join("run/hc.sock"))?;
             stream.set_read_timeout(Some(Duration::from_millis(500)))?;
             writeln!(
                 stream,
                 "{}",
-                json!({"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}})
+                json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
             )?;
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line)?;
@@ -269,6 +271,9 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data")},"database":{"enabled":true}
             });
+            if name == "scheduled-prompt" {
+                config["routines"] = json!({"enabled": true, "tick_interval_secs": 1, "startup_grace_secs": 0, "dir": r.join("routines")});
+            }
             if kind == "antigravity" {
                 config["discord"]["bots"]["provider"]["provider"] = json!(kind);
                 config["agy_acp"] = json!({"enabled":true});
@@ -632,7 +637,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         fn snapshot(&self) -> Value {
-            let reply = self.terminal_list().unwrap();
+            let reply = self.hc_call("terminal.list", json!({})).unwrap();
             serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
         }
 
@@ -663,6 +668,79 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 FAKE_E2E_WAIT_CAP,
                 "first turn session persisted",
             ).await.unwrap();
+            pool.close().await;
+        }
+
+        pub(crate) async fn scheduled_prompt(missing: bool) {
+            let t = Self::start(
+                "scheduled-prompt",
+                json!({
+                    "warm8484":{"answer":"ready8484"},
+                    "scheduled8484":{"answer":"delivered8484"}
+                }),
+            )
+            .await;
+            let warm = t.send("warm8484");
+            t.visible("ready8484").await;
+            t.completed(&warm).await;
+            t.assert_bound_session().await;
+            let nonce = t.receipts("starts")[0]["nonce"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if missing {
+                let snapshot = t.snapshot();
+                let terminal = snapshot["terminals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["labels"]["adk_op"] == nonce)
+                    .unwrap();
+                let reply = t
+                    .hc_call("terminal.kill", json!({"terminal":terminal["address"]}))
+                    .unwrap();
+                let killed: Value = serde_json::from_str(&reply).unwrap();
+                assert!(killed["result"].is_object(), "{killed}");
+                assert_ne!(killed["result"]["state"], "live");
+            }
+            let origin = t.health_url.strip_suffix("/api/health").unwrap();
+            let response = reqwest::Client::builder().no_proxy().build().unwrap()
+                .post(format!("{origin}/api/routines"))
+                .header(reqwest::header::ORIGIN, origin)
+                .json(&json!({"agent_id":"scenario","prompt":"scheduled8484","next_due_at":"2000-01-01T00:00:00Z"}))
+                .send().await.unwrap();
+            let status = response.status();
+            let created: Value = response.json().await.unwrap();
+            assert_eq!(status, reqwest::StatusCode::CREATED, "{created}");
+            let id = created["routine"]["id"].as_str().unwrap();
+            let pool = sqlx::PgPool::connect(&t.database.url).await.unwrap();
+            poll_within(
+                async || {
+                    let runs = sqlx::query_scalar::<_, String>(
+                        "SELECT status FROM routine_runs WHERE routine_id=$1",
+                    )
+                    .bind(id)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                    (runs == ["succeeded"])
+                        .then_some(())
+                        .ok_or_else(|| format!("{runs:?}"))
+                },
+                FAKE_E2E_WAIT_CAP,
+                "scheduled prompt accepted",
+            )
+            .await
+            .unwrap();
+            t.visible("delivered8484").await;
+            t.assert_bound_session().await;
+            t.assert_inputs(&["warm8484", "scheduled8484"]);
+            let starts = t.receipts("starts");
+            assert_eq!(starts.len(), 1 + usize::from(missing));
+            let bound = sqlx::query_scalar::<_,String>("SELECT hosted_execution->>'execution_nonce' FROM sessions WHERE identity_kind='discord_channel' AND channel_id=$1 AND provider=$2 AND hosted_execution->>'state'='bound'")
+                .bind(t.channel.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
+            assert_eq!(starts.last().unwrap()["nonce"], bound);
+            assert_eq!(bound != nonce, missing);
             pool.close().await;
         }
 

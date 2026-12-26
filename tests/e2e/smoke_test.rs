@@ -612,6 +612,16 @@ mod fake_discord {
     use crate::scenario::{FAKE_E2E_OUTER_CAP as WAIT_CAP, Scenario, executable};
     use adk_test_support::test_support::wait::await_within;
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scheduled_prompt_starts_a_missing_session_and_delivers_once_pg() {
+        await_within(Scenario::scheduled_prompt(true), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn scheduled_prompt_reuses_the_live_session_once_pg() {
+        await_within(Scenario::scheduled_prompt(false), WAIT_CAP).await;
+    }
+
     async fn relay_thread_body(body: &str, lose_tail: bool) -> Vec<(Vec<String>, bool)> {
         use crate::discord_mock::{self, BOT_ID, CHANNEL_ID, DiscordMockState};
         use adk_discord::services::discord::outbound::o_writer_io::GatewayPort;
