@@ -3,6 +3,7 @@
 #[path = "../src/config/runtime_root_guard/test_process.rs"]
 mod test_runtime_process;
 
+use adk_test_support::test_support::wait::await_within;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -17,15 +18,9 @@ fn onboarding_private_input_resumes_without_echoing_secrets_or_touching_settings
     let root = dir.path();
     let secret = format!("synthetic-{}", uuid::Uuid::new_v4());
     let run = |args: &[&str], input: &str, code| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agentdesk"))
+        let mut child = isolated_command(root)
             .arg("onboarding")
             .args(args)
-            .env_clear()
-            .env("HOME", root)
-            .env("AGENTDESK_ROOT_DIR", root)
-            .env("AGENTDESK_TEST_RUNTIME", "1")
-            .env("PATH", root)
-            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -87,4 +82,161 @@ fn onboarding_private_input_resumes_without_echoing_secrets_or_touching_settings
     assert_eq!(fs::read_to_string(&draft).unwrap(), stored);
     assert_eq!(run(&stdin, &payload, 2)["field"], "command_token");
     assert!(!root.join("config/agentdesk.yaml").exists());
+}
+
+fn isolated_command(root: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_agentdesk"));
+    command
+        .env_clear()
+        .env("HOME", root)
+        .env("AGENTDESK_ROOT_DIR", root)
+        .env("AGENTDESK_TEST_RUNTIME", "1")
+        .env("RUST_MIN_STACK", "8388608")
+        .env("PATH", root)
+        .current_dir(root);
+    command
+}
+
+fn first_run(root: &std::path::Path) -> Command {
+    let mut command = isolated_command(root);
+    command.env("AGENTDESK_CONFIG", root.join("first-run.yaml"));
+    command
+}
+
+async fn start_server(
+    root: &std::path::Path,
+    db: &adk_runtime::db::test_postgres_db::TestPostgresDb,
+    port: u16,
+) -> (tokio::process::Child, String) {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    fs::write(
+        root.join("first-run.yaml"),
+        format!("server:\n  port: {port}\ndatabase:\n  enabled: true\n"),
+    )
+    .unwrap();
+    let (read, write) = std::os::unix::net::UnixStream::pair().unwrap();
+    read.set_nonblocking(true).unwrap();
+    let mut lines = BufReader::new(tokio::net::UnixStream::from_std(read).unwrap()).lines();
+    let write = std::os::fd::OwnedFd::from(write);
+    let server = tokio::process::Command::from(first_run(root))
+        .arg("dcserver")
+        .env("DATABASE_URL", &db.database_url)
+        .kill_on_drop(true)
+        .stdout(write.try_clone().unwrap())
+        .stderr(write)
+        .spawn()
+        .unwrap();
+    let mut log = String::new();
+    await_within(
+        async {
+            while let Some(line) = lines.next_line().await.unwrap() {
+                log.push_str(&line);
+                if line.contains("HTTP server error")
+                    || line.contains("server.port")
+                    || line.contains("onboarding mode unavailable")
+                    || line.contains("continuing in onboarding mode")
+                {
+                    return;
+                }
+            }
+            panic!("dcserver exited before startup notice");
+        },
+        std::time::Duration::from_secs(60),
+    )
+    .await;
+    (server, log)
+}
+
+#[tokio::test]
+async fn first_run_occupied_port_reports_recovery_without_listening_pg() {
+    let root = tempfile::tempdir().unwrap();
+    let db = adk_runtime::db::test_postgres_db::TestPostgresDb::create().await;
+    let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let (mut server, log) = start_server(root.path(), &db, port).await;
+    assert!(!log.contains("listening") && !log.contains("agentdesk onboarding"));
+    let status = await_within(server.wait(), std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    db.drop().await;
+    assert!(
+        log.contains(&port.to_string()) && log.contains("사용 중") && log.contains("server.port")
+    );
+}
+
+#[tokio::test]
+async fn first_run_botless_setup_matches_cli_and_web_pg() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let db = adk_runtime::db::test_postgres_db::TestPostgresDb::create().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let (mut server, log) = start_server(root, &db, port).await;
+    let base = format!("http://127.0.0.1:{port}/");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let get = |path: &str| client.get(format!("{base}api/{path}")).send();
+    let status = get("onboarding/status")
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(status["setup_mode"], "fresh");
+    let cli = first_run(root).arg("onboarding").output().unwrap();
+    assert_eq!(cli.status.code(), Some(3));
+    let reply: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let required = reply["required"].as_array().unwrap();
+    assert!(required.contains(&json!("provider_bots")));
+    let path = root.join("first-run.yaml");
+    let before = fs::read(&path).unwrap();
+    let skip = json!({"choice":"skip"});
+    let mut cli = first_run(root)
+        .args(["onboarding", "--input", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(cli.stdin.take().unwrap(), &json!({"memory":skip})).unwrap();
+    let result = cli.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    let rejection: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(rejection["field"], "draft");
+    let web = client
+        .post(format!("{base}api/onboarding/memory"))
+        .json(&skip)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let health = get("health").await.unwrap().status();
+    server.kill().await.unwrap();
+    db.drop().await;
+    assert_eq!(health, 503);
+    assert_eq!(
+        (
+            log.contains(&base)
+                && log.contains("agentdesk onboarding")
+                && log.contains(&format!("listening on 127.0.0.1:{port}")),
+            required.contains(&json!("confirm_rerun_overwrite")),
+            web["error"] == rejection["action"],
+            fs::read(path).unwrap() == before
+        ),
+        (true, false, true, true),
+        "setup guidance, overwrite required, matching rejection, unchanged settings"
+    );
 }

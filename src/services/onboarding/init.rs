@@ -8,10 +8,6 @@ use crate::utils::secret_file::{
     audit_or_harden_secret_file, replace_secret_file, write_secret_file_preserving_parent_mode,
 };
 
-pub fn has_existing_configuration(root: &Path) -> bool {
-    onboarding_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
-}
-
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

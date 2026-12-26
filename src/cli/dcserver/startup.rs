@@ -102,18 +102,40 @@ pub(super) fn recover_worktree_branch_workspaces() {
     }
 }
 
-pub(super) async fn announce_onboarding_once_http_ready(api_port: u16, settings_display: &str) {
-    let health_url = crate::config::local_api_url(api_port, "/api/health");
-    for _ in 0..15 {
-        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-        if let Ok(resp) = reqwest::get(&health_url).await
-            && resp.status().is_success()
-        {
-            println!("  ⚠ continuing in onboarding mode (HTTP only) — {settings_display}");
-            return;
+pub(super) async fn announce_onboarding_once_http_ready(
+    addr: std::net::SocketAddr,
+    auth_token: Option<String>,
+) {
+    let base = if addr.ip().is_unspecified() {
+        crate::config::local_api_url(addr.port(), "/")
+    } else {
+        format!("http://{addr}/")
+    };
+    let status_url = format!("{base}api/onboarding/status");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    if let Ok(client) = client {
+        for _ in 0..15 {
+            tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+            let mut request = client.get(&status_url);
+            if let Some(token) = &auth_token {
+                request = request.bearer_auth(token);
+            }
+            if let Ok(resp) = request.send().await
+                && resp.status().is_success()
+            {
+                println!(
+                    "  ▸ continuing in onboarding mode (HTTP only) — 설정 화면 {base} 또는 agentdesk onboarding 명령으로 봇을 설정하세요."
+                );
+                return;
+            }
         }
     }
-    eprintln!("  ✗ HTTP server not reachable at {health_url} — onboarding mode unavailable");
+    eprintln!(
+        "  ✗ {status_url} 응답을 확인하지 못했습니다. 서버 로그를 확인하거나 agentdesk onboarding 명령으로 설정하세요."
+    );
 }
 
 pub(crate) fn spawn_skill_manifest_audit(config: &crate::config::Config, pool: &sqlx::PgPool) {
