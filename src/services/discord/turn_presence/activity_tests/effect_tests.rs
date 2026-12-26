@@ -1,7 +1,7 @@
 use super::*;
-use crate::services::discord::mailbox_snapshot;
-use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
@@ -27,32 +27,29 @@ async fn gate(shared: &Arc<SharedData>, provider: &ProviderKind, channel: u64, i
     let channel = ChannelId::new(channel);
     let first = channel.get() + 1_000_000;
     let context = crate::services::discord::queue_persistence_context(shared, provider, channel);
-    shared
-        .mailbox(channel)
-        .replace_queue(vec![queued(first), queued(first + 1)], context)
-        .await;
-    let take = mailbox_take_next_automatic_intervention(shared, provider, channel).await;
-    assert_eq!(
-        take.intervention.as_ref().map(|i| i.message_id.get()),
-        idle.then_some(first)
-    );
-    assert_eq!(
-        take.dispatch_lease.is_some(),
-        idle,
-        "eligible promotion must own its lease"
-    );
-    assert!(take.persistence_error.is_none());
-    let snapshot = mailbox_snapshot(shared, channel).await;
-    assert_eq!(snapshot.intervention_queue.len(), if idle { 1 } else { 2 });
-    assert_eq!(
-        snapshot.intervention_queue[0].message_id.get(),
-        if idle { first + 1 } else { first }
-    );
-    assert_eq!(
-        snapshot.pending_user_dispatch.map(|id| id.get()),
-        idle.then_some(first)
-    );
-    assert_eq!(snapshot.pending_user_dispatch_lease_held_by_caller, idle);
+    let mailbox = shared.mailbox(channel);
+    for id in [first, first + 1] {
+        admit_v2_fixture(&mailbox, channel, queued(id), &context)
+            .await
+            .unwrap();
+    }
+    let supervisor = LiveSupervisor::new(shared.clone(), provider.clone(), channel.get());
+    supervisor.tick().await;
+    assert_eq!(supervisor.woken_head(), idle.then_some(first));
+    let ids: Vec<u64> = mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect())
+        })
+        .await
+        .unwrap();
+    assert_eq!(ids, [first, first + 1]);
 }
 fn codex_event(kind: &str, id: Option<&str>) -> serde_json::Value {
     let mut row = json!({"type":"event_msg","payload":{"type":kind}});
@@ -76,7 +73,9 @@ async fn s1_tail_effects_require_current_complete_closed_evidence() {
         (4, vec![], false),
     ] {
         let channel = 69_183_000 + index;
-        let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Claude)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let _limits =
             tail::overrides::Guard::new(channel, 0, if rows.is_empty() { 0 } else { 4096 }, 37, 59);
@@ -110,7 +109,9 @@ async fn s1_codex_boundary_proof_crosses_actual_worker_install_and_resume() {
         ),
     ] {
         let channel = 69_183_100 + index;
-        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 19);
         let path = rig.root.path().join(format!("{channel}.jsonl"));
@@ -157,7 +158,9 @@ async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
     .enumerate()
     {
         let channel = 69_183_200 + index as u64;
-        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 35);
         let path = rig.root.path().join(format!("{channel}.jsonl"));
@@ -188,7 +191,9 @@ async fn s1_anonymous_or_foreign_boundary_cannot_reuse_closed_a_at_effect() {
 #[tokio::test(flavor = "current_thread")]
 async fn s1_partial_eof_and_append_after_snapshot_hold_effects() {
     let channel = 69_183_300;
-    let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Claude)
+        .await
+        .with_owner_wake_probe();
     let shared = rig.shared.clone();
     let _limits = tail::overrides::Guard::new(channel, 1, 4096, 7, 31);
     let path = rig.root.path().join("partial.jsonl");
@@ -225,7 +230,9 @@ async fn s1_partial_eof_and_append_after_snapshot_hold_effects() {
 async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
     for (index, tamper, shrink) in [(0, false, false), (1, true, false), (2, false, true)] {
         let channel = 69_183_400 + index;
-        let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Codex)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 4096);
         let path = rig.root.path().join(format!("{channel}.jsonl"));
@@ -298,7 +305,9 @@ async fn s1_snapshot_shrink_and_resume_tamper_hold_actual_effects() {
 async fn s1_append_after_bootstrap_snapshot_cannot_release_old_closed_fact() {
     for (index, append) in [false, true].into_iter().enumerate() {
         let channel = 69_183_910 + index as u64;
-        let rig = Rig::hosted_for(channel, &ProviderKind::Claude).await;
+        let rig = Rig::hosted_for(channel, &ProviderKind::Claude)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let path = rig.root.path().join(format!("{channel}.jsonl"));
         write(&path, &[prompt("A"), end()]);
@@ -346,7 +355,9 @@ async fn s1_new_binding_source_cannot_reuse_previous_codex_opener() {
         TuiRuntimeBinding, binding_events as p5, register_tmux_runtime_binding,
     };
     let channel = 69_183_920;
-    let rig = Rig::hosted_for(channel, &ProviderKind::Codex).await;
+    let rig = Rig::hosted_for(channel, &ProviderKind::Codex)
+        .await
+        .with_owner_wake_probe();
     let shared = rig.shared.clone();
     let _limits = tail::overrides::Guard::new(channel, 1, 4096, 4096, 31);
     let old = rig.root.path().join("old.jsonl");

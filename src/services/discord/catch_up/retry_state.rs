@@ -477,12 +477,14 @@ pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_back
     channel_id: ChannelId,
 ) -> ClearChannelResult {
     let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
-    discard_cleared_backlog(
-        shared,
-        provider,
-        channel_id,
-        cleared.discarded_message_ids.iter().map(|id| id.get()),
-    );
+    if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
+        discard_cleared_backlog(
+            shared,
+            provider,
+            channel_id,
+            cleared.discarded_message_ids.iter().map(|id| id.get()),
+        );
+    }
     cleared
 }
 

@@ -37,7 +37,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
         return Response::Busy;
     };
     let mailbox = discord::mailbox_snapshot(shared, channel_id).await;
-    if mailbox.cancel_token.is_some() || mailbox.pending_user_dispatch.is_some() {
+    if mailbox.cancel_token.is_some() {
         return Response::Busy;
     }
     #[cfg(unix)]

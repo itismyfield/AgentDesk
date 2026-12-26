@@ -166,10 +166,6 @@ async fn ended(node: &Node, rig: &herdr::P11TerminationRig, closes: usize, greet
         dispatches("dispatched", "dispatched"),
         "these two dispatch rows are not the captured turn's dispatch"
     );
-    assert!(
-        effects.queued.is_empty(),
-        "the legacy queue view holds nothing"
-    );
     if greeting {
         assert_eq!(
             items(node).await,
@@ -1682,7 +1678,6 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
                 logical: Some(logical),
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         )
@@ -3066,7 +3061,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
             && let Some(mailbox) = node.shared.mailbox_peek(ChannelId::new(parent))
         {
             let state = mailbox.snapshot().await;
-            assert!(state.intervention_queue.is_empty());
+            assert_eq!(state.queue_depth(), 0);
             assert!(state.active_user_message_id.is_none());
         }
 

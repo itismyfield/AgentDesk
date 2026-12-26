@@ -9,19 +9,11 @@ use crate::services::turn_orchestrator::EnqueueRefusalReason;
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum IntakeQueueCommitSource {
-        BusyActiveTurn => "busy_active_turn",
         ReconcileGate => "reconcile_gate",
         DrainMode => "drain_mode",
-        IdleBacklog => "idle_backlog",
     }
     fn as_str(self) -> &'static str
 );
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IntakeQueueIdleKickoffPolicy {
-    Never,
-    AlwaysAfterAttempt,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum IntakeQueuePendingReactionPolicy {
@@ -39,16 +31,6 @@ pub(super) struct PendingReactionRepair {
 pub(super) struct IntakeQueueCommitOptions {
     pub(super) pending_reaction: IntakeQueuePendingReactionPolicy,
     pub(super) advance_checkpoint: bool,
-    pub(super) idle_kickoff: IntakeQueueIdleKickoffPolicy,
-}
-
-impl IntakeQueueCommitOptions {
-    pub(super) fn idle_backlog() -> Self {
-        Self {
-            idle_kickoff: IntakeQueueIdleKickoffPolicy::AlwaysAfterAttempt,
-            ..Self::default()
-        }
-    }
 }
 
 impl Default for IntakeQueueCommitOptions {
@@ -56,7 +38,6 @@ impl Default for IntakeQueueCommitOptions {
         Self {
             pending_reaction: IntakeQueuePendingReactionPolicy::QueueState,
             advance_checkpoint: true,
-            idle_kickoff: IntakeQueueIdleKickoffPolicy::Never,
         }
     }
 }
@@ -138,13 +119,6 @@ pub(super) trait IntakeQueueCommitEffects {
         intervention: SoftInterventionSpec,
     ) -> BoxFuture<'_, MailboxEnqueueOutcome>;
 
-    fn apply_pending_reaction(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-        emoji: char,
-    ) -> BoxFuture<'_, bool>;
-
     fn repair_queued_source_pending_reaction(
         &mut self,
         channel_id: serenity::ChannelId,
@@ -163,8 +137,6 @@ pub(super) trait IntakeQueueCommitEffects {
         channel_id: serenity::ChannelId,
         message_id: serenity::MessageId,
     ) -> u64;
-
-    fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize>;
 }
 
 pub(super) async fn commit_soft_intervention_transaction<E>(
@@ -209,20 +181,7 @@ where
     if outcome.mailbox_outcome.enqueued {
         steps.push("mailbox_enqueued");
     }
-    let repair = if accepted {
-        let emoji = match options.pending_reaction {
-            IntakeQueuePendingReactionPolicy::QueueState => {
-                super::super::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
-            }
-            IntakeQueuePendingReactionPolicy::Static(emoji) => emoji,
-        };
-        Some(PendingReactionRepair {
-            emoji,
-            delivered: effects
-                .apply_pending_reaction(channel_id, message_id, emoji)
-                .await,
-        })
-    } else if !failed && duplicate {
+    let repair = if accepted || (!failed && duplicate) {
         effects
             .repair_queued_source_pending_reaction(channel_id, message_id, options.pending_reaction)
             .await
@@ -253,11 +212,6 @@ where
         outcome.checkpoint_advanced_to = Some(effects.advance_checkpoint(channel_id, message_id));
         steps.push("checkpoint_advanced");
     }
-    if options.idle_kickoff == IntakeQueueIdleKickoffPolicy::AlwaysAfterAttempt {
-        effects.schedule_idle_kickoff().await;
-        steps.push("idle_kickoff_scheduled");
-    }
-
     let committed_steps = if steps.is_empty() {
         "none".to_string()
     } else {
@@ -312,7 +266,6 @@ pub(super) mod tests {
         repair_reaction: Option<char>,
         fallback_notices: Vec<(serenity::ChannelId, serenity::MessageId)>,
         checkpoints: Vec<(serenity::ChannelId, serenity::MessageId)>,
-        idle_kickoffs: usize,
         operations: Vec<&'static str>,
     }
 
@@ -325,7 +278,6 @@ pub(super) mod tests {
                 repair_reaction: None,
                 fallback_notices: Vec::new(),
                 checkpoints: Vec::new(),
-                idle_kickoffs: 0,
                 operations: Vec::new(),
             }
         }
@@ -341,19 +293,6 @@ pub(super) mod tests {
                 let outcome = self.enqueue_outcome.clone();
                 drop(intervention);
                 outcome
-            })
-        }
-
-        fn apply_pending_reaction(
-            &mut self,
-            channel_id: serenity::ChannelId,
-            message_id: serenity::MessageId,
-            emoji: char,
-        ) -> BoxFuture<'_, bool> {
-            Box::pin(async move {
-                self.operations.push("reaction");
-                self.reactions.push((channel_id, message_id, emoji));
-                self.reaction_succeeds
             })
         }
 
@@ -397,19 +336,11 @@ pub(super) mod tests {
             self.checkpoints.push((channel_id, message_id));
             message_id.get()
         }
-
-        fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize> {
-            Box::pin(async move {
-                self.operations.push("kickoff");
-                self.idle_kickoffs += 1;
-                self.idle_kickoffs
-            })
-        }
     }
 
     fn request(options: IntakeQueueCommitOptions) -> SoftInterventionCommitRequest {
         SoftInterventionCommitRequest {
-            source: IntakeQueueCommitSource::BusyActiveTurn,
+            source: IntakeQueueCommitSource::DrainMode,
             intervention: SoftInterventionSpec {
                 channel_id: serenity::ChannelId::new(42),
                 author_id: serenity::UserId::new(7),
@@ -452,17 +383,18 @@ pub(super) mod tests {
                     ..Default::default()
                 },
                 reaction_succeeds,
+                repair_reaction: Some('📬'),
                 ..Default::default()
             };
             let outcome =
                 commit_soft_intervention_transaction(&mut effects, request(options)).await;
 
             let (notices, operations) = if reaction_succeeds {
-                (vec![], vec!["enqueue", "reaction", "checkpoint"])
+                (vec![], vec!["enqueue", "repair", "checkpoint"])
             } else {
                 (
                     vec![(channel, message)],
-                    vec!["enqueue", "reaction", "notice", "checkpoint"],
+                    vec!["enqueue", "repair", "notice", "checkpoint"],
                 )
             };
             assert!(outcome.accepted());
@@ -504,7 +436,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn idle_backlog_duplicate_repairs_reaction_then_kicks_without_checkpoint() {
+    async fn queued_duplicate_repairs_reaction_without_advancing_checkpoint() {
         for delivered in [true, false] {
             let mut effects = FakeEffects {
                 enqueue_outcome: MailboxEnqueueOutcome {
@@ -517,7 +449,7 @@ pub(super) mod tests {
             };
             let outcome = commit_soft_intervention_transaction(
                 &mut effects,
-                request(IntakeQueueCommitOptions::idle_backlog()),
+                request(IntakeQueueCommitOptions::default()),
             )
             .await;
             assert!(!outcome.accepted());
@@ -532,14 +464,13 @@ pub(super) mod tests {
                 )]
             );
             assert!(effects.checkpoints.is_empty());
-            assert_eq!(effects.idle_kickoffs, 1);
             assert_eq!(effects.fallback_notices.len(), usize::from(!delivered));
             assert_eq!(
                 effects.operations,
                 if delivered {
-                    vec!["enqueue", "repair", "kickoff"]
+                    vec!["enqueue", "repair"]
                 } else {
-                    vec!["enqueue", "repair", "notice", "kickoff"]
+                    vec!["enqueue", "repair", "notice"]
                 }
             );
         }
@@ -552,11 +483,10 @@ pub(super) mod tests {
         };
         let outcome = commit_soft_intervention_transaction(
             &mut effects,
-            request(IntakeQueueCommitOptions::idle_backlog()),
+            request(IntakeQueueCommitOptions::default()),
         )
         .await;
         assert!(outcome.failed());
-        assert_eq!(effects.operations, ["enqueue", "kickoff"]);
-        assert_eq!(effects.idle_kickoffs, 1);
+        assert_eq!(effects.operations, ["enqueue"]);
     }
 }

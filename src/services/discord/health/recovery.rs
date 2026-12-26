@@ -3,10 +3,8 @@ use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::discord::mailbox_finish::legacy_restitution_refusal;
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 
 use super::HealthRegistry;
 pub(crate) mod self_watchdog;
@@ -109,8 +107,8 @@ mod hard_stop_completion_event_tests {
     use super::super::HealthRegistry;
     use super::HardStopRuntimeResult;
     use crate::config::TestEnvVarGuard;
+    use crate::services::discord::SharedData;
     use crate::services::provider::{CancelToken, ProviderKind};
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
     #[derive(Clone)]
     struct CapturingWriter {
@@ -164,23 +162,27 @@ mod hard_stop_completion_event_tests {
         )
     }
 
-    fn intervention(id: u64, text: &str) -> Intervention {
-        Intervention {
-            author_id: UserId::new(id),
-            author_is_bot: false,
-            message_id: MessageId::new(id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
+    async fn seed_owner(
+        shared: &SharedData,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        id: u64,
+        text: &str,
+    ) {
+        let mailbox = shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
+            .await
+            .unwrap();
+        let item = serde_json::from_value(serde_json::json!({
+            "author_id": id, "message_id": id, "source_message_ids": [id],
+            "channel_id": channel.get(), "queued_generation": 1, "text": text,
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(item, format!("recovery-{id}"))
+            .await
+            .unwrap();
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -191,13 +193,6 @@ mod hard_stop_completion_event_tests {
         let registry = HealthRegistry::new();
         let shared = super::super::super::make_shared_data_for_tests();
         let channel = ChannelId::new(4_048_230);
-        shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_231, "pending after hard stop")],
-                super::super::super::queue_persistence_context(&shared, &provider, channel),
-            )
-            .await;
         assert!(
             super::super::super::mailbox_try_start_turn(
                 &shared,
@@ -208,6 +203,14 @@ mod hard_stop_completion_event_tests {
             )
             .await
         );
+        seed_owner(
+            &shared,
+            &provider,
+            channel,
+            4_048_231,
+            "pending after hard stop",
+        )
+        .await;
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
@@ -243,13 +246,6 @@ mod hard_stop_completion_event_tests {
         let channel = ChannelId::new(4_048_248);
         let token = Arc::new(CancelToken::new());
 
-        second
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_249, "pending after cancelled finish")],
-                super::super::super::queue_persistence_context(&second, &provider, channel),
-            )
-            .await;
         assert!(
             super::super::super::mailbox_try_start_turn(
                 &second,
@@ -260,6 +256,14 @@ mod hard_stop_completion_event_tests {
             )
             .await
         );
+        seed_owner(
+            &second,
+            &provider,
+            channel,
+            4_048_249,
+            "pending after cancelled finish",
+        )
+        .await;
         token.cancelled.store(true, Ordering::Relaxed);
         first.restart.global_active.store(1, Ordering::Relaxed);
         second.restart.global_active.store(1, Ordering::Relaxed);
@@ -299,14 +303,14 @@ mod hard_stop_completion_event_tests {
             .snapshot()
             .await;
         assert!(second_snapshot.cancel_token.is_none());
-        assert_eq!(second_snapshot.intervention_queue.len(), 1);
+        assert_eq!(second_snapshot.queue_depth(), 1);
         let global_snapshot =
             crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
                 .expect("global mirror should retain the owning sibling mailbox")
                 .snapshot()
                 .await;
         assert!(global_snapshot.cancel_token.is_none());
-        assert_eq!(global_snapshot.intervention_queue.len(), 1);
+        assert_eq!(global_snapshot.queue_depth(), 1);
         let event = tokio::time::timeout(Duration::from_secs(1), second_rx.recv())
             .await
             .expect("owning sibling completion event should not time out")
@@ -335,13 +339,6 @@ mod hard_stop_completion_event_tests {
             first.mailbox_peek(channel).is_none(),
             "first registered runtime must not own the test channel"
         );
-        second
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_251, "pending on owning runtime")],
-                super::super::super::queue_persistence_context(&second, &provider, channel),
-            )
-            .await;
         assert!(
             super::super::super::mailbox_try_start_turn(
                 &second,
@@ -352,11 +349,19 @@ mod hard_stop_completion_event_tests {
             )
             .await
         );
+        seed_owner(
+            &second,
+            &provider,
+            channel,
+            4_048_251,
+            "pending on owning runtime",
+        )
+        .await;
         let global_before =
             crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
                 .expect("owning runtime should publish global handle");
         assert_eq!(
-            global_before.snapshot().await.intervention_queue.len(),
+            global_before.snapshot().await.queue_depth(),
             1,
             "test setup must leave a queued item on the owning runtime"
         );
@@ -407,12 +412,12 @@ mod hard_stop_completion_event_tests {
             .snapshot()
             .await;
         assert!(second_snapshot.cancel_token.is_none());
-        assert_eq!(second_snapshot.intervention_queue.len(), 1);
+        assert_eq!(second_snapshot.queue_depth(), 1);
         let global_after =
             crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
                 .expect("global handle should still point at the owning mailbox");
         assert_eq!(
-            global_after.snapshot().await.intervention_queue.len(),
+            global_after.snapshot().await.queue_depth(),
             1,
             "global handle must not be overwritten by an empty first-runtime mailbox"
         );
@@ -428,13 +433,6 @@ mod hard_stop_completion_event_tests {
         let owner = super::super::super::make_shared_data_for_tests();
         let channel = ChannelId::new(4_048_240);
         let token = Arc::new(CancelToken::new());
-        owner
-            .mailbox(channel)
-            .replace_queue(
-                vec![intervention(4_048_241, "pending without runtime")],
-                super::super::super::queue_persistence_context(&owner, &provider, channel),
-            )
-            .await;
         assert!(
             super::super::super::mailbox_try_start_turn(
                 &owner,
@@ -445,6 +443,14 @@ mod hard_stop_completion_event_tests {
             )
             .await
         );
+        seed_owner(
+            &owner,
+            &provider,
+            channel,
+            4_048_241,
+            "pending without runtime",
+        )
+        .await;
         registry
             .register(provider.as_str().to_string(), non_owner.clone())
             .await;
@@ -470,7 +476,7 @@ mod hard_stop_completion_event_tests {
             .snapshot()
             .await;
         assert!(owner_snapshot.cancel_token.is_some());
-        assert_eq!(owner_snapshot.intervention_queue.len(), 1);
+        assert_eq!(owner_snapshot.queue_depth(), 1);
         assert!(
             logs.contains("raw hard_stop fallback could not resolve the owning runtime"),
             "strand warning message missing from logs: {logs}"
@@ -538,8 +544,6 @@ mod owning_runtime_http_tests {
 mod post_cancel_drain_tests {
     use super::*;
     use crate::services::discord::health::test_support::isolated_runtime_root;
-    use crate::services::discord::health::test_support::queued;
-    use crate::services::turn_orchestrator::save_channel_queue;
 
     #[tokio::test]
     async fn queue_truth_drain_distinguishes_unreachable_from_empty() {
@@ -566,27 +570,40 @@ mod post_cancel_drain_tests {
         let shared = discord::make_shared_data_for_tests();
         let registry = HealthRegistry::new();
         let channel = ChannelId::new(6_038_701);
-        let obsolete = ChannelId::new(6_038_702);
         let provider = ProviderKind::Claude;
         registry
             .register(provider.as_str().to_string(), shared.clone())
             .await;
-        assert!(
-            shared
-                .mailbox(channel)
-                .snapshot()
-                .await
-                .intervention_queue
-                .is_empty()
-        );
-        save_channel_queue(
-            &provider,
-            &shared.token_hash,
+        let (path, namespace) = crate::services::turn_orchestrator::v2_queue(
+            &shared.queue_persistence_context(&provider),
             channel,
-            &[queued(6_038_703)],
-            Some(obsolete.get()),
         )
         .unwrap();
+        let item = serde_json::json!({
+            "author_id": 7, "message_id": 6_038_703, "source_message_ids": [6_038_703],
+            "channel_id": channel.get(), "queued_generation": 1, "text": "pending on disk",
+        });
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "version": 2, "items": [item], "namespace": namespace,
+                "head_injection": null, "retained_inputs": [], "terminal_identities": [],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        #[cfg(not(unix))]
+        let before = std::fs::read(&path).unwrap();
+        assert!(shared.mailbox_peek(channel).is_none());
+        #[cfg(unix)]
+        let completion =
+            discord::queue_io::cancel_backstop_test_support::KickoffCompletion::install(channel);
+        #[cfg(unix)]
+        let previous = discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel,
+            Some(Arc::new(|| {})),
+        );
         let result = schedule_pending_queue_drain_after_cancel(
             &registry,
             provider.as_str(),
@@ -594,18 +611,38 @@ mod post_cancel_drain_tests {
             "test_drain",
         )
         .await;
-        assert_eq!(result.queue_depth_after, Some(1));
-        let snapshot = shared.mailbox(channel).snapshot().await;
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(snapshot.intervention_queue[0].message_id.get(), 6_038_703);
-        let (saved, stale) =
-            crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-                &provider,
-                &shared.token_hash,
-                channel,
+        #[cfg(unix)]
+        {
+            assert_eq!(result.queue_depth_after, Some(1));
+            assert_eq!(shared.mailbox(channel).snapshot().await.queue_depth(), 1);
+            let ids = shared
+                .mailbox(channel)
+                .v2_request(|slot| {
+                    Ok(slot
+                        .as_ref()
+                        .unwrap()
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.message_id)
+                        .collect::<Vec<_>>())
+                })
+                .await
+                .unwrap();
+            assert_eq!(ids, [6_038_703]);
+            completion
+                .processed(0, std::time::Duration::from_secs(1))
+                .await;
+            discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+                channel, previous,
             );
-        assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].message_id.get(), 6_038_703);
-        assert_eq!(stale, None);
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(result.queue_depth_after, None);
+            assert!(shared.mailbox(channel).snapshot().await.v2_queue.is_none());
+        }
+        #[cfg(not(unix))]
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 }

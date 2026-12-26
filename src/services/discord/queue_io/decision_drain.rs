@@ -17,7 +17,6 @@ use crate::services::turn_orchestrator::{
 };
 
 mod approved;
-pub mod queued;
 pub use approved::{approved_origin, carrying, is_approved, preserved_frame, turn_input};
 
 pub fn self_declared(source: Option<&str>, metadata: Option<&serde_json::Value>) -> bool {

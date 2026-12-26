@@ -6,7 +6,7 @@ pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
+pub use router_ports::{PortFuture, PromoteBlockedFuture, RouterPorts};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -264,7 +264,6 @@ impl ShutdownReader {
 pub enum RestartWork {
     History,
     Queue,
-    Dispatch,
     Owner,
 }
 

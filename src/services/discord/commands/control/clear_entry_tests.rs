@@ -10,14 +10,16 @@ use serde_json::Value;
 use serenity::{ChannelId, MessageId, UserId};
 
 use super::super::SESSION_CLEARED_RESPONSE;
+use super::clear_persist_failure_tests::fail_queue_writes;
 use super::clear_persist_failure_tests::{Trap, trap_boundary_writes};
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
+use crate::services::discord::runtime_store::rename_fault;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::test_support::fail_queue_saves;
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
     registry_purge::MailboxPurgeOutcome,
@@ -39,7 +41,6 @@ enum Entry {
 enum Fault {
     Clean,
     CorruptMarker,
-    MarkerRemoval { times: usize, after: bool },
     CorruptSnapshot,
     UnreadableSnapshot,
     ExternalMeta,
@@ -51,32 +52,20 @@ enum Fault {
 impl Fault {
     fn warning(self) -> Option<&'static str> {
         match self {
-            Self::MarkerRemoval { times: 1, .. } | Self::Publish(1) => Some(LANDED),
+            Self::Publish(1) => Some(LANDED),
             Self::Boundary(Trap::First) => Some(LANDED),
-            Self::MarkerRemoval { .. } | Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
-            Self::UnreadableSnapshot => Some(FAILED),
+            Self::Publish(_) | Self::Boundary(_) => Some(FAILED),
+            Self::UnreadableSnapshot | Self::CorruptSnapshot | Self::ExternalMeta => Some(FAILED),
             Self::ActiveMarker("herdr") => None,
             Self::ActiveMarker(_) => Some(STOP),
-            Self::Clean | Self::CorruptMarker | Self::CorruptSnapshot | Self::ExternalMeta => None,
+            Self::Clean | Self::CorruptMarker => None,
         }
     }
 }
 
-const FAULTS: [Fault; 15] = [
+const FAULTS: [Fault; 12] = [
     Fault::Clean,
     Fault::CorruptMarker,
-    Fault::MarkerRemoval {
-        times: 1,
-        after: false,
-    },
-    Fault::MarkerRemoval {
-        times: 1,
-        after: true,
-    },
-    Fault::MarkerRemoval {
-        times: 2,
-        after: false,
-    },
     Fault::CorruptSnapshot,
     Fault::UnreadableSnapshot,
     Fault::ExternalMeta,
@@ -96,7 +85,7 @@ struct Rig {
     pool: sqlx::PgPool,
     db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
-    starting: std::sync::Mutex<Vec<Arc<crate::services::turn_orchestrator::DispatchLease>>>,
+    faults: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
@@ -128,7 +117,7 @@ impl Rig {
             pool,
             db,
             gateway,
-            starting: Default::default(),
+            faults: Default::default(),
             _root: root,
         }
     }
@@ -178,11 +167,6 @@ impl Rig {
             .execute(&self.pool)
             .await
             .expect("stored provider session");
-        let mailbox = self.shared().mailbox(channel);
-        for (offset, author) in [(1, 7), (2, 8)] {
-            let input = input(MessageId::new(channel.get() + offset), author);
-            assert!(mailbox.enqueue(input, self.persistence()).await.enqueued);
-        }
         let mut token = None;
         if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
@@ -198,30 +182,44 @@ impl Rig {
             crate::services::discord::increment_global_active(self.shared(), "other channel");
             crate::services::discord::increment_global_active(self.shared(), "cleared turn");
             token = Some(active);
-        } else {
-            let taken = mailbox.take_next_soft(self.persistence()).await;
-            assert!(taken.intervention.is_some(), "the first input is dequeued");
-            let lease = taken.dispatch_lease.unwrap();
-            self.starting.lock().unwrap().push(lease);
+        }
+        let mailbox = self.shared().mailbox(channel);
+        for (offset, author) in [(1, 7), (2, 8)] {
+            let input = input(MessageId::new(channel.get() + offset), author);
+            admit_v2_fixture(&mailbox, channel, input, &self.persistence())
+                .await
+                .unwrap();
+        }
+        if token.is_none() {
+            mailbox
+                .v2_reserve_head_for_tests("clear-starting", false)
+                .await
+                .unwrap();
         }
         let arm = crate::services::discord::catch_up::retry_state::arm_catch_up_retry_for_tests;
         arm(self.shared(), channel, channel.get());
         let (queue, marker) = (self.file(channel, "json"), self.file(channel, "dispatch"));
-        let registry = ChannelMailboxRegistry::fail_clear_removals;
         match fault {
             Fault::CorruptMarker => std::fs::write(&marker, "{").unwrap(),
-            Fault::MarkerRemoval { times, after } => registry(channel, true, times, after),
             Fault::CorruptSnapshot => std::fs::write(&queue, "{not json").unwrap(),
             Fault::UnreadableSnapshot => {
                 std::fs::remove_file(&queue).unwrap();
                 std::fs::create_dir(&queue).unwrap();
             }
             Fault::ExternalMeta => {
-                let record = r#"{"version":1,"items":[],"terminal_identities":[{"primary":5,
+                let record = r#"{"version":2,"items":[],"terminal_identities":[{"primary":5,
                     "queued_generation":1,"sources":[{"message_id":5,"queued_generation":1}]}]}"#;
                 std::fs::write(&queue, record).unwrap();
             }
-            Fault::Publish(times) => fail_queue_saves(channel, times),
+            Fault::Publish(times) => {
+                let fault: Box<dyn std::any::Any + Send> = if times == 1 {
+                    Box::new(rename_fault::Armed::new(&queue))
+                } else {
+                    let token = &self.shared().token_hash;
+                    Box::new(fail_queue_writes(&self.data.provider, token, channel))
+                };
+                self.faults.lock().unwrap().push(fault);
+            }
             Fault::Boundary(trap) => trap_boundary_writes(&self.pool, trap).await,
             Fault::Clean | Fault::ActiveMarker(_) => {}
         }
@@ -307,102 +305,116 @@ async fn run_matrix(entry: Entry) {
 
         let replies = rig.clear(entry, channel).await;
 
-        let notice = match fault {
+        let failed_queue = matches!(
+            fault,
             Fault::CorruptMarker
-            | Fault::UnreadableSnapshot
-            | Fault::MarkerRemoval { times: 2, .. }
-            | Fault::Publish(2) => {
-                "대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요."
-                    .to_string()
-            }
-            Fault::ActiveMarker(_) => {
-                format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.")
-            }
-            _ => format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요."),
-        };
-        let expected = match fault.warning() {
-            Some(warning) => format!("{notice}\n{warning}"),
-            None => notice,
-        };
-        assert_eq!(replies, [expected], "{case}: one notice, one warning line");
-        let shared = rig.shared();
-        let live = shared.mailbox(channel).snapshot().await;
-        assert!(live.intervention_queue.is_empty(), "{case}: queue");
-        assert_eq!(live.pending_user_dispatch, None, "{case}: reservation");
-        assert!(live.cancel_token.is_none(), "{case}: active anchor");
-        assert!(
-            !shared.catch_up_retry_pending.contains_key(&channel),
-            "{case}: retry"
+                | Fault::CorruptSnapshot
+                | Fault::UnreadableSnapshot
+                | Fault::ExternalMeta
+                | Fault::Publish(2)
         );
-        let checkpoint = shared.last_message_ids.get(&channel).map(|id| *id);
-        assert!(
-            checkpoint >= Some(channel.get() + 2),
-            "{case}: {checkpoint:?}"
-        );
-        let core = shared.core.lock().await;
-        let session = &core.sessions[&channel];
-        assert_eq!(
-            (session.session_id.as_deref(), session.cleared),
-            (None, true),
-            "{case}"
-        );
-        drop(core);
-        assert_eq!(
-            rig.stored_selector(channel).await,
-            None,
-            "{case}: nothing to resume"
-        );
-        if let Some(token) = token {
+        assert_eq!(replies.len(), 1, "{case}: {replies:?}");
+        if failed_queue {
             assert!(
-                token.cancelled.load(Ordering::SeqCst),
-                "{case}: the turn is stopped"
+                !replies[0].contains("대기 메시지 2건을 비웠어요."),
+                "{case}: no false clear count {replies:?}"
             );
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::SeqCst),
-                1,
-                "{case}"
-            );
-            shared.restart.global_active.store(0, Ordering::SeqCst);
-        }
-        let removed = shared.mailboxes.remove_idle_entry(channel).await;
-        assert_eq!(removed, MailboxPurgeOutcome::Removed, "{case}");
-        let successor = shared.mailbox(channel);
-        let hydrated = successor
-            .hydrate_pending_queue_from_disk(rig.persistence())
-            .await;
-        assert_eq!(
-            hydrated.absorbed, 0,
-            "{case}: the successor restores nothing"
-        );
-        let taken = successor.take_next_soft(rig.persistence()).await;
-        assert!(taken.intervention.is_none(), "{case}: nor takes anything");
-        if let Fault::ExternalMeta = fault {
-            let kept: Value =
-                serde_json::from_slice(&std::fs::read(rig.file(channel, "json")).unwrap()).unwrap();
-            assert_eq!(
-                kept["terminal_identities"][0]["primary"], 5,
-                "{case}: submitted sources kept"
-            );
-        }
-        if !matches!(fault, Fault::UnreadableSnapshot) {
-            let fresh = input(MessageId::new(channel.get() + 5), 7);
+            let live = rig.shared().mailbox(channel).snapshot().await;
             assert!(
-                successor.enqueue(fresh, rig.persistence()).await.enqueued,
-                "{case}: new input"
+                live.v2_queue.is_some_and(|(_, held)| held),
+                "{case}: V2 custody retained"
             );
+            if let Fault::CorruptMarker = fault {
+                assert_eq!(std::fs::read(rig.file(channel, "dispatch")).unwrap(), b"{");
+            }
+            if let Fault::CorruptSnapshot = fault {
+                assert_eq!(
+                    std::fs::read(rig.file(channel, "json")).unwrap(),
+                    b"{not json"
+                );
+            }
+            if let Fault::UnreadableSnapshot = fault {
+                assert!(rig.file(channel, "json").is_dir());
+            }
+            if let Fault::ExternalMeta = fault {
+                let kept: Value =
+                    serde_json::from_slice(&std::fs::read(rig.file(channel, "json")).unwrap())
+                        .unwrap();
+                assert_eq!(kept["terminal_identities"][0]["primary"], 5);
+            }
+        } else {
+            let notice = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.");
+            let expected = match fault.warning() {
+                Some(warning) => format!("{notice}\n{warning}"),
+                None => notice,
+            };
+            assert_eq!(replies, [expected], "{case}");
+            let shared = rig.shared();
+            let live = shared.mailbox(channel).snapshot().await;
+            assert!(
+                live.v2_queue.is_some_and(|(depth, _)| depth == 0),
+                "{case}: queue"
+            );
+            assert!(live.cancel_token.is_none(), "{case}: active anchor");
+            assert!(
+                !shared.catch_up_retry_pending.contains_key(&channel),
+                "{case}: retry"
+            );
+            assert!(shared.last_message_ids.get(&channel).map(|id| *id) >= Some(channel.get() + 2));
+            let core = shared.core.lock().await;
+            assert_eq!(
+                (
+                    core.sessions[&channel].session_id.as_deref(),
+                    core.sessions[&channel].cleared
+                ),
+                (None, true)
+            );
+            drop(core);
+            assert_eq!(rig.stored_selector(channel).await, None);
+            if let Some(token) = token {
+                assert!(token.cancelled.load(Ordering::SeqCst));
+                assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
+                shared.restart.global_active.store(0, Ordering::SeqCst);
+            }
+            assert_eq!(
+                shared.mailboxes.remove_idle_entry(channel).await,
+                MailboxPurgeOutcome::Removed
+            );
+            let successor = shared.mailbox(channel);
+            successor
+                .v2_ensure_channel(&rig.persistence(), channel)
+                .await
+                .unwrap();
+            assert_eq!(
+                successor.snapshot().await.v2_queue.map(|(depth, _)| depth),
+                Some(0)
+            );
+            admit_v2_fixture(
+                &successor,
+                channel,
+                input(MessageId::new(channel.get() + 5), 7),
+                &rig.persistence(),
+            )
+            .await
+            .unwrap();
             let restart = ChannelMailboxRegistry::default().handle(channel);
-            restart
-                .hydrate_pending_queue_from_disk(rig.persistence())
-                .await;
-            let restored = restart.snapshot().await.intervention_queue;
-            let discarded = [channel.get() + 1, channel.get() + 2].map(MessageId::new);
-            let revived = restored.iter().flat_map(|item| &item.source_message_ids);
-            let revived = revived.into_iter().any(|id| discarded.contains(id));
-            let allowed = fault.warning() == Some(FAILED);
-            assert!(
-                !revived || allowed,
-                "{case}: only a twice-failed write lets a restart restore"
-            );
+            let (path, namespace) =
+                crate::services::turn_orchestrator::v2_queue(&rig.persistence(), channel).unwrap();
+            restart.v2_adopt(path, namespace).await.unwrap();
+            let ids = restart
+                .v2_request(|slot| {
+                    Ok(slot
+                        .as_ref()
+                        .unwrap()
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.message_id)
+                        .collect::<Vec<_>>())
+                })
+                .await
+                .unwrap();
+            assert_eq!(ids, [channel.get() + 5], "{case}: no resurrection");
         }
         if let Fault::Boundary(_) = fault {
             trap_boundary_writes(&rig.pool, Trap::Off).await;
@@ -536,11 +548,14 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     assert_eq!(rig.stored_selector(channel).await, None);
     let fresh = input(MessageId::new(channel.get() + 5), 7);
     assert!(
-        rig.shared()
-            .mailbox(channel)
-            .enqueue(fresh, rig.persistence())
-            .await
-            .enqueued
+        admit_v2_fixture(
+            &rig.shared().mailbox(channel),
+            channel,
+            fresh,
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
     );
 
     rig.pool.close().await;
@@ -563,9 +578,17 @@ async fn clear_audit_recovers_original_actor_without_repeating_clear_pg() {
     restarted.close().await;
     let mailbox = ChannelMailboxRegistry::default().handle(channel);
     mailbox
-        .hydrate_pending_queue_from_disk(rig.persistence())
-        .await;
-    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+        .v2_ensure_channel(&rig.persistence(), channel)
+        .await
+        .unwrap();
+    assert_eq!(
+        mailbox
+            .snapshot()
+            .await
+            .v2_queue
+            .map_or(0, |(depth, _)| depth),
+        1
+    );
     rig.finish().await;
 
     assert_eq!(
@@ -604,10 +627,10 @@ async fn slash_clear_spools_a_stalled_audit_insert_and_discards_queue_pg() {
         assert_eq!(replies.len(), 1);
         assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
         let mailbox = rig.shared().mailbox(channel);
-        assert!(mailbox.snapshot().await.intervention_queue.is_empty());
+        assert!(mailbox.snapshot().await.v2_queue.is_some_and(|(depth, _)| depth == 0));
         let restarted = ChannelMailboxRegistry::default().handle(channel);
-        restarted.hydrate_pending_queue_from_disk(rig.persistence()).await;
-        assert!(restarted.snapshot().await.intervention_queue.is_empty());
+        restarted.v2_ensure_channel(&rig.persistence(), channel).await.unwrap();
+        assert!(restarted.snapshot().await.v2_queue.is_some_and(|(depth, _)| depth == 0));
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_logs WHERE action = 'reset'")
             .fetch_one(&rig.pool)
@@ -680,18 +703,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .execute(&rig.pool)
     .await
     .unwrap();
-    for (offset, author) in [(1, 7), (2, 8)] {
-        assert!(
-            rig.shared()
-                .mailbox(outage_channel)
-                .enqueue(
-                    input(MessageId::new(outage_channel.get() + offset), author),
-                    rig.persistence(),
-                )
-                .await
-                .enqueued
-        );
-    }
     let active = Arc::new(CancelToken::new());
     assert!(
         crate::services::discord::mailbox_try_start_turn(
@@ -704,6 +715,18 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .await
     );
     crate::services::discord::increment_global_active(rig.shared(), "outage clear turn");
+    for (offset, author) in [(1, 7), (2, 8)] {
+        assert!(
+            admit_v2_fixture(
+                &rig.shared().mailbox(outage_channel),
+                outage_channel,
+                input(MessageId::new(outage_channel.get() + offset), author),
+                &rig.persistence()
+            )
+            .await
+            .is_ok()
+        );
+    }
 
     sqlx::query(
         "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
@@ -715,7 +738,7 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     assert_eq!(replies.len(), 1);
     assert!(replies[0].starts_with(SESSION_CLEARED_RESPONSE));
     let snapshot = rig.shared().mailbox(outage_channel).snapshot().await;
-    assert!(snapshot.intervention_queue.is_empty());
+    assert!(snapshot.v2_queue.is_some_and(|(depth, _)| depth == 0));
     assert!(snapshot.cancel_token.is_none());
     assert_eq!(rig.stored_selector(outage_channel).await, None);
 
@@ -779,14 +802,14 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .await
     .unwrap();
     assert!(
-        rig.shared()
-            .mailbox(transient_channel)
-            .enqueue(
-                input(MessageId::new(transient_channel.get() + 1), 9),
-                rig.persistence()
-            )
-            .await
-            .enqueued
+        admit_v2_fixture(
+            &rig.shared().mailbox(transient_channel),
+            transient_channel,
+            input(MessageId::new(transient_channel.get() + 1), 9),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
     );
     trap_boundary_writes(&rig.pool, Trap::Every).await;
     let replies = rig.clear(Entry::Slash, transient_channel).await;
@@ -820,14 +843,14 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .await
     .unwrap();
     assert!(
-        rig.shared()
-            .mailbox(locked_sessions_channel)
-            .enqueue(
-                input(MessageId::new(locked_sessions_channel.get() + 1), 10),
-                rig.persistence(),
-            )
-            .await
-            .enqueued
+        admit_v2_fixture(
+            &rig.shared().mailbox(locked_sessions_channel),
+            locked_sessions_channel,
+            input(MessageId::new(locked_sessions_channel.get() + 1), 10),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
     );
     let mut sessions_lock_tx = locker.begin().await.unwrap();
     sqlx::query("LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE")
@@ -844,15 +867,21 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
                         .mailbox(locked_sessions_channel)
                         .snapshot()
                         .await
-                        .intervention_queue
-                        .is_empty();
+                        .v2_queue
+                        .is_some_and(|(depth, _)| depth == 0);
                     if live_empty {
                         let restart =
                             ChannelMailboxRegistry::default().handle(locked_sessions_channel);
                         restart
-                            .hydrate_pending_queue_from_disk(rig.persistence())
-                            .await;
-                        if restart.snapshot().await.intervention_queue.is_empty() {
+                            .v2_ensure_channel(&rig.persistence(), locked_sessions_channel)
+                            .await
+                            .unwrap();
+                        if restart
+                            .snapshot()
+                            .await
+                            .v2_queue
+                            .is_some_and(|(depth, _)| depth == 0)
+                        {
                             break;
                         }
                     }
@@ -882,14 +911,14 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .await
     .unwrap();
     assert!(
-        rig.shared()
-            .mailbox(row_locked_channel)
-            .enqueue(
-                input(MessageId::new(row_locked_channel.get() + 1), 11),
-                rig.persistence(),
-            )
-            .await
-            .enqueued
+        admit_v2_fixture(
+            &rig.shared().mailbox(row_locked_channel),
+            row_locked_channel,
+            input(MessageId::new(row_locked_channel.get() + 1), 11),
+            &rig.persistence()
+        )
+        .await
+        .is_ok()
     );
     let mut row_lock_tx = locker.begin().await.unwrap();
     sqlx::query("SELECT id FROM sessions WHERE session_key = $1 FOR UPDATE")
@@ -941,17 +970,17 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .unwrap();
     for (offset, author) in [(1, 12), (2, 13)] {
         assert!(
-            rig.shared()
-                .mailbox(lock_contended_channel)
-                .enqueue(
-                    input(
-                        MessageId::new(lock_contended_channel.get() + offset),
-                        author
-                    ),
-                    rig.persistence(),
-                )
-                .await
-                .enqueued
+            admit_v2_fixture(
+                &rig.shared().mailbox(lock_contended_channel),
+                lock_contended_channel,
+                input(
+                    MessageId::new(lock_contended_channel.get() + offset),
+                    author
+                ),
+                &rig.persistence()
+            )
+            .await
+            .is_ok()
         );
     }
     let mut contended_tx = locker.begin().await.unwrap();
@@ -971,19 +1000,20 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             .mailbox(lock_contended_channel)
             .snapshot()
             .await
-            .intervention_queue
-            .is_empty()
+            .v2_queue
+            .is_some_and(|(depth, _)| depth == 0)
     );
     let contended_restart = ChannelMailboxRegistry::default().handle(lock_contended_channel);
     contended_restart
-        .hydrate_pending_queue_from_disk(rig.persistence())
-        .await;
+        .v2_ensure_channel(&rig.persistence(), lock_contended_channel)
+        .await
+        .unwrap();
     assert!(
         contended_restart
             .snapshot()
             .await
-            .intervention_queue
-            .is_empty()
+            .v2_queue
+            .is_some_and(|(depth, _)| depth == 0)
     );
     contended_tx.rollback().await.unwrap();
 
@@ -1637,6 +1667,13 @@ async fn run_v2_clear(entry: Entry) {
         let mailbox = rig.shared().mailbox(channel);
         let prepared = mailbox.clear(rig.persistence()).await;
         assert!(prepared.persistence.failed.is_empty());
+        mailbox
+            .v2_request(|slot| {
+                *slot = None;
+                Ok(())
+            })
+            .await
+            .unwrap();
         let path = rig.file(channel, "json");
         let before = v2_snapshot(channel);
         std::fs::write(&path, serde_json::to_vec_pretty(&before).unwrap()).unwrap();
@@ -1696,15 +1733,15 @@ async fn a_clear_without_a_pool_commits_and_warns_through_both_entries_pg() {
     for (n, entry) in [Entry::Slash, Entry::Text].into_iter().enumerate() {
         let (channel, _) = rig.channel(20 + n as u64, Fault::Clean).await;
         let replies = rig.clear(entry, channel).await;
-        let expected = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요.\n{FAILED}");
+        let expected = format!("{SESSION_CLEARED_RESPONSE}\n대기 메시지 2건을 비웠어요.\n{FAILED}");
         assert_eq!(replies, [expected], "{entry:?}");
         assert!(
             rig.shared()
                 .mailbox(channel)
                 .snapshot()
                 .await
-                .intervention_queue
-                .is_empty()
+                .v2_queue
+                .is_some_and(|(depth, _)| depth == 0)
         );
     }
     rig.finish().await;
@@ -1796,7 +1833,7 @@ mod safety_refusal_choice {
 
     async fn queued(rig: &Rig, channel: ChannelId) -> usize {
         let snapshot = rig.shared().mailbox(channel).snapshot().await;
-        snapshot.intervention_queue.len()
+        snapshot.v2_queue.map_or(0, |(depth, _)| depth)
     }
 
     #[tokio::test]
@@ -1814,7 +1851,7 @@ mod safety_refusal_choice {
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("유지"));
         assert_eq!(WOKEN.swap(0, Ordering::SeqCst), kept.get());
         assert_eq!(rig.stored_selector(kept).await.as_deref(), Some("sid"));
-        assert_eq!(queued(&rig, kept).await, 1);
+        assert_eq!(queued(&rig, kept).await, 2);
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
         assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());
@@ -1941,10 +1978,10 @@ async fn slash_and_text_clear_refuse_foreign_owner_before_discard_pg() {
         );
         let after = mailbox.snapshot().await;
         assert_eq!(
-            after.intervention_queue.len(),
-            before.intervention_queue.len()
+            after.v2_queue.map_or(0, |(depth, _)| depth),
+            before.v2_queue.map_or(0, |(depth, _)| depth)
         );
-        assert_eq!(after.pending_user_dispatch, before.pending_user_dispatch);
+        assert_eq!(after.v2_queue, before.v2_queue);
         assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
         assert!(rig.shared().catch_up_retry_pending.contains_key(&channel));
         let core = rig.shared().core.lock().await;
@@ -2118,7 +2155,7 @@ async fn clear_ignores_retired_execution_of_an_online_former_node_pg() {
     assert_eq!(replies.len(), 1, "{replies:?}");
     assert!(replies[0].contains("대화는 초기화했어요."), "{replies:?}");
     let queue = rig.shared().mailbox(channel).snapshot().await;
-    assert!(queue.intervention_queue.is_empty());
+    assert!(queue.v2_queue.is_some_and(|(depth, _)| depth == 0));
     assert_eq!(rig.stored_selector(channel).await, None);
     rig.finish().await;
 }
@@ -2151,8 +2188,12 @@ async fn host_policy_clear_refuses_foreign_canonical_execution_pg() {
             "{relation:?}/{direct_herdr}: {replies:?}"
         );
         assert_eq!(
-            mailbox.snapshot().await.intervention_queue.len(),
-            before.intervention_queue.len()
+            mailbox
+                .snapshot()
+                .await
+                .v2_queue
+                .map_or(0, |(depth, _)| depth),
+            before.v2_queue.map_or(0, |(depth, _)| depth)
         );
         assert_eq!(rig.stored_selector(channel).await.as_deref(), Some("sid"));
     }
@@ -2173,8 +2214,12 @@ async fn clear_does_not_discard_on_durable_owner_query_failure_pg() {
         "{replies:?}"
     );
     assert_eq!(
-        mailbox.snapshot().await.intervention_queue.len(),
-        before.intervention_queue.len()
+        mailbox
+            .snapshot()
+            .await
+            .v2_queue
+            .map_or(0, |(depth, _)| depth),
+        before.v2_queue.map_or(0, |(depth, _)| depth)
     );
     assert_eq!(
         rig.shared().core.lock().await.sessions[&channel]

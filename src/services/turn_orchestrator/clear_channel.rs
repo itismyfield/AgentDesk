@@ -1,31 +1,9 @@
-use std::path::Path;
-
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use super::pending_queue_persistence::{
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
-    pending_queue_file_path, remove_channel_pending_dispatch_marker,
-};
 use super::{
-    ChannelMailboxState, ClearChannelResult, QueueExitEvent, QueueExitKind,
-    QueuePersistenceContext, queued_head, release_active_turn_anchor,
+    ChannelMailboxState, ClearChannelResult, QueuePersistenceContext, queued_head,
+    release_active_turn_anchor,
 };
-use crate::services::discord::runtime_store::{AtomicWriteContext, critical_publish};
-
-use super::clear_pending_user_dispatch;
-
-impl ChannelMailboxState {
-    pub(super) fn discard_dispatch(&mut self) {
-        clear_pending_user_dispatch(self);
-        self.recently_valve_cleared_dispatch = None;
-    }
-
-    pub(super) fn begin_queue_clear(&mut self, persistence: &QueuePersistenceContext) {
-        self.discard_dispatch();
-        queued_head::release_for_clear(self, persistence);
-        self.remint_fence.begin_clear();
-    }
-}
 
 pub(super) fn clear_and_signal(
     state: &mut ChannelMailboxState,
@@ -68,48 +46,12 @@ pub(super) fn refused(reason: &'static str) -> ClearChannelResult {
     }
 }
 
-impl ClearPersistence {
-    pub(super) fn attempt(
-        &mut self,
-        what: &'static str,
-        mut write: impl FnMut() -> Result<(), String>,
-    ) -> bool {
-        let Err(first) = write() else {
-            return true;
-        };
-        tracing::warn!(what, error = %first, "clear write failed; retrying once");
-        match write() {
-            Ok(()) => self.retried.push(what),
-            Err(error) => self.fail(what, &error),
-        }
-        self.retried.last() == Some(&what)
-    }
-
-    fn fail(&mut self, what: &'static str, error: &str) {
-        tracing::error!(what, %error, "clear write failed twice; a restart may restore discarded state");
-        self.failed.push(what);
-    }
-}
-
 pub(super) fn clear_channel_state(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
 ) -> ClearChannelResult {
-    if let Some(path) =
-        pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
-        && let Ok(raw) = std::fs::read_to_string(path)
-        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw)
-        && value.is_object()
-        && value.get("version").and_then(serde_json::Value::as_u64) != Some(1)
-        && !matches!(
-            queued_head::compat::inspect(&raw),
-            Ok(queued_head::compat::SnapshotRead::ReadOnlyV2(_))
-        )
-    {
-        return refused("queue_read_only");
-    }
     if active == ActivePolicy::Release
         && let Err(error) = state.permit_ordinary_release()
     {
@@ -119,87 +61,19 @@ pub(super) fn clear_channel_state(
     if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
         return result;
     }
-    state.last_persistence = Some(persistence.clone());
-    let namespace = super::remint_fence::namespace(&persistence);
-    let disk_trusted = state.remint_fence.trusts_queue(&namespace);
-    let read = (state.remint_fence.trusts_marker(&namespace))
-        .then(|| dequeued_input(state, channel_id, &persistence))
-        .transpose();
-    let marker_unreadable = read.is_err();
-    let marker = read.ok().flatten().flatten();
-    let disk = if active == ActivePolicy::Preserve && disk_trusted {
-        load_channel_pending_queue_checked(
-            &persistence.provider,
-            &persistence.token_hash,
-            channel_id,
-        )
-        .map(|(items, _)| items)
-    } else {
-        Ok(Vec::new())
-    };
-    let queue_unreadable = disk.is_err();
-    let protected = running_turn_ids(
+    let mut result = ClearChannelResult::default();
+    result.persistence.not_waiting = running_turn_ids(
         state.active_user_message_id,
         &state.active_absorbed_source_ids,
     );
-    let mut not_waiting = protected.clone();
-    let mut discarded_message_ids = Vec::new();
-    let removed_token = if active == ActivePolicy::Release {
-        not_waiting.extend(state.pending_user_dispatch);
-        not_waiting.extend(state.pending_user_dispatch_source_ids.iter().copied());
-        discarded_message_ids.extend(state.active_user_message_id);
-        release_active_turn_anchor(state, channel_id, Some(&persistence.provider))
-    } else {
-        None
-    };
-    discarded_message_ids.extend(reserved_ids(
-        state.pending_user_dispatch,
-        &state.pending_user_dispatch_source_ids,
-    ));
-    let mut waiting: Vec<_> = marker
-        .into_iter()
-        .chain(state.intervention_queue.drain(..))
-        .chain(disk.unwrap_or_default())
-        .collect();
-    if active == ActivePolicy::Preserve {
-        let seen = std::cell::RefCell::new(
-            protected
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>(),
-        );
-        super::active_source_dedup::purge_sources_from_queue(&mut waiting, |_, id| {
-            !seen.borrow_mut().insert(id)
-        });
+    if active == ActivePolicy::Release {
+        result
+            .discarded_message_ids
+            .extend(state.active_user_message_id);
+        result.removed_token =
+            release_active_turn_anchor(state, channel_id, Some(&persistence.provider));
     }
-    let queue_exit_events: Vec<QueueExitEvent> = waiting
-        .into_iter()
-        .map(|intervention| QueueExitEvent::new(intervention, QueueExitKind::Superseded))
-        .collect();
-    for event in &queue_exit_events {
-        let item = &event.intervention;
-        discarded_message_ids.push(item.message_id);
-        discarded_message_ids.extend(item.source_message_ids.iter().copied());
-    }
-    if active == ActivePolicy::Preserve {
-        discarded_message_ids.retain(|id| !protected.contains(id));
-        state.remint_fence.note_discarded(&discarded_message_ids);
-    }
-    state.begin_queue_clear(&persistence);
-    let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
-    persistence.not_waiting = not_waiting;
-    persistence.count_unknown = marker_unreadable || queue_unreadable;
-    let removed_inputs = (queue_exit_events.iter())
-        .map(|event| event.intervention.clone())
-        .collect();
-    ClearChannelResult {
-        removed_token,
-        queue_exit_events,
-        discarded_message_ids,
-        retained_message_ids: Vec::new(),
-        persistence,
-        removed_inputs,
-    }
+    result
 }
 
 pub(super) fn running_turn_ids(
@@ -207,168 +81,6 @@ pub(super) fn running_turn_ids(
     absorbed: &[MessageId],
 ) -> Vec<MessageId> {
     active.into_iter().chain(absorbed.iter().copied()).collect()
-}
-
-fn reserved_ids(
-    pending: Option<MessageId>,
-    sources: &[MessageId],
-) -> impl Iterator<Item = MessageId> + '_ {
-    pending.into_iter().chain(sources.iter().copied())
-}
-
-impl super::ChannelMailboxSnapshot {
-    pub fn preserve_clear_takes_anything(&self) -> bool {
-        let protected = running_turn_ids(
-            self.active_user_message_id,
-            &self.active_absorbed_source_ids,
-        );
-        let queued = (self.intervention_queue.iter()).flat_map(|item| {
-            std::iter::once(item.message_id).chain(item.source_message_ids.iter().copied())
-        });
-        let reserved = reserved_ids(
-            self.pending_user_dispatch,
-            &self.pending_user_dispatch_source_ids,
-        );
-        queued.chain(reserved).any(|id| !protected.contains(&id))
-    }
-}
-
-fn dequeued_input(
-    state: &ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: &QueuePersistenceContext,
-) -> Result<Option<super::Intervention>, String> {
-    let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
-    let marker = load_channel_pending_dispatch_marker_checked(provider, token_hash, channel_id)
-        .inspect_err(|error| tracing::warn!(%error, "clear could not read the dispatch marker"))?;
-    let Some((mut marker, _)) = marker else {
-        return Ok(None);
-    };
-    let held = |id: &MessageId| {
-        state.active_user_message_id == Some(*id)
-            || state
-                .intervention_queue
-                .iter()
-                .any(|item| item.message_id == *id || item.source_message_ids.contains(id))
-    };
-    let mut ids = marker.source_message_ids.clone();
-    if !ids.contains(&marker.message_id) {
-        ids.push(marker.message_id);
-    }
-    let held: Vec<MessageId> = ids.iter().copied().filter(held).collect();
-    if held.len() == ids.len() {
-        return Ok(None);
-    }
-    for id in held {
-        super::active_source_dedup::strip_source_message_id_from_intervention(&mut marker, id);
-    }
-    Ok(Some(marker))
-}
-
-fn write_cleared_files(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: &QueuePersistenceContext,
-    disk_trusted: bool,
-) -> ClearPersistence {
-    let mut report = ClearPersistence::default();
-    let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
-    let Some(path) = pending_queue_file_path(provider, token_hash, channel_id) else {
-        report.fail("queue_files", "pending queue root unavailable");
-        return report;
-    };
-    if disk_trusted {
-        queued_head::keep_disk_terminal(state, &path);
-    }
-    let unlinked = report.attempt("queue_unlink", || {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(after) = take_fault(channel_id, Op::Queue) {
-            if after {
-                let _ = std::fs::remove_file(&path);
-            }
-            return Err(format!("injected removal failure {}", path.display()));
-        }
-        unlink(&path)
-    });
-    let marker_removed = report.attempt("marker_unlink", || {
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(after) = take_fault(channel_id, Op::Marker) {
-            if after {
-                remove_channel_pending_dispatch_marker(provider, token_hash, channel_id)?;
-            }
-            return Err("injected dispatch marker removal failure".to_string());
-        }
-        remove_channel_pending_dispatch_marker(provider, token_hash, channel_id)
-    });
-    let meta = Some(&state.queued_head.meta).filter(|meta| meta.is_set());
-    let snapshot =
-        queued_head::snapshot_json(Vec::new(), meta).unwrap_or_else(|_| "[]".to_string());
-    let published = report.attempt("queue_publish", || {
-        #[cfg(any(test, feature = "test-support"))]
-        if super::pending_queue_persistence::save_fault::take(channel_id) {
-            return Err(format!(
-                "injected pending queue save failure {}",
-                path.display()
-            ));
-        }
-        let context = AtomicWriteContext::new("discord_pending_queue")
-            .provider(provider.as_str())
-            .token_hash(token_hash)
-            .channel_id(channel_id.get());
-        critical_publish(&path, &snapshot, context)
-    });
-    let namespace = super::remint_fence::namespace(persistence);
-    if published {
-        state.record_queue_write();
-    } else if unlinked {
-        state.remint_fence.trust_queue(&namespace);
-    }
-    if marker_removed {
-        state.remint_fence.trust_marker(&namespace);
-    }
-    report
-}
-
-fn unlink(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => crate::domain::file_sync::fsync_parent_dir(path)
-            .map_err(|error| format!("sync after removing {}: {error}", path.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!("remove {}: {error}", path.display())),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Queue,
-    Marker,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static FAULTS: std::sync::Mutex<Vec<(ChannelId, Op, bool)>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(any(test, feature = "test-support"))]
-fn take_fault(channel: ChannelId, op: Op) -> Option<bool> {
-    let mut armed = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-    let index = armed
-        .iter()
-        .position(|(c, o, _)| *c == channel && *o == op)?;
-    Some(armed.remove(index).2)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl super::ChannelMailboxRegistry {
-    pub fn fail_clear_removals(
-        channel: ChannelId,
-        marker: bool,
-        times: usize,
-        after_removal: bool,
-    ) {
-        let op = if marker { Op::Marker } else { Op::Queue };
-        let mut armed = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-        armed.extend(std::iter::repeat_n((channel, op, after_removal), times));
-    }
 }
 
 #[cfg(all(test, unix))]

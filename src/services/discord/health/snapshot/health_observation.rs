@@ -160,14 +160,6 @@ pub(super) async fn channel_entries<'s>(
             channel,
             snapshot,
             &session,
-            provider_kind.as_ref().is_some_and(|provider| {
-                discord::queue_dispatch::only_parked_inputs(
-                    &entry.shared,
-                    provider,
-                    channel,
-                    snapshot,
-                )
-            }),
             (session.tmux_session.clone(), None),
         );
         let frontier_provenance = FrontierProvenanceReport {
@@ -205,7 +197,6 @@ pub(super) fn channel_relay_health(
     channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
     session: &SessionEnrichment,
-    queue_parked: bool,
     host: (Option<String>, Option<bool>),
 ) -> crate::services::discord::relay_health::RelayHealthSnapshot {
     build_relay_health_snapshot(RelayHealthBuildInput {
@@ -219,7 +210,7 @@ pub(super) fn channel_relay_health(
             .turn_started_at
             .map(|started_at| started_at.timestamp_millis()),
         queue_depth: snapshot.queue_depth(),
-        queue_parked,
+        queue_parked: false,
         watcher_attached: session.attached,
         watcher_attached_stale: session.watcher_attached_stale,
         watcher_owner_channel_id: session.watcher_owner_channel_id,

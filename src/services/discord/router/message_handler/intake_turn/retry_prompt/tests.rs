@@ -3,7 +3,8 @@ use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::make_shared_data_for_tests_with_storage;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::turn_orchestrator::retry_prompt_codec::Preludes;
-use crate::services::turn_orchestrator::{load_channel_pending_queue_checked, save_channel_queue};
+use crate::services::turn_orchestrator::{read_channel_queue, test_support::admit_v2_fixture};
+use std::sync::Arc;
 
 fn queued(context: Option<String>, text: &str) -> Intervention {
     build_race_requeued_intervention(
@@ -129,9 +130,20 @@ async fn a_borrowed_reminder_survives_six_requeues_and_a_disk_restart_pg() {
             restored
         };
         let item = queued(requeued, body);
-        save_channel_queue(&provider, "prelude-tests", channel, &[item], None).unwrap();
-        let (restored, _) =
-            load_channel_pending_queue_checked(&provider, "prelude-tests", channel).unwrap();
+        let mut queue_shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let token = format!("prelude-tests-{attempt}");
+        Arc::get_mut(&mut queue_shared)
+            .unwrap()
+            .set_token_hash_for_test(&token);
+        let persistence = queue_shared.queue_persistence_context(&provider);
+        admit_v2_fixture(&queue_shared.mailbox(channel), channel, item, &persistence)
+            .await
+            .unwrap();
+        drop(queue_shared);
+        let restored = read_channel_queue(&provider, &token, channel)
+            .unwrap()
+            .unwrap()
+            .into_items();
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].text, body);
         context = ingress(restored[0].reply_context.clone(), true, false);

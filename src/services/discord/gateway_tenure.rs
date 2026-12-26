@@ -83,16 +83,6 @@ fn gate_lost(tenure: &Tenure, provider: &ProviderKind) -> bool {
             .is_none()
 }
 
-pub(in crate::services::discord) fn retry_may_take(
-    shared: &SharedData,
-    provider: &ProviderKind,
-) -> bool {
-    match cell(shared).as_ref() {
-        None => true,
-        Some(tenure) => !gate_lost(tenure, provider) && tenure.settled,
-    }
-}
-
 pub fn credited_reference(
     shared: &SharedData,
     reference: DateTime<Utc>,

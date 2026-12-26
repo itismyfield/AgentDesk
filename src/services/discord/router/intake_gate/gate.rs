@@ -98,14 +98,40 @@ pub(super) async fn parent_owns_message(
 ) -> bool {
     let Some(parent) = parent else { return false };
     let read = crate::logging::intake_stage::Span::start(message.get(), "dedup_actor");
-    let snapshot = mailbox_snapshot(shared, parent).await;
-    let owns = snapshot.active_user_message_id == Some(message)
-        || snapshot
-            .intervention_queue
-            .iter()
-            .any(|item| item.message_id == message || item.source_message_ids.contains(&message));
+    let owns = parent_holds(shared, parent, message).await;
     read.finish(if owns { "parent_owned" } else { "not_owned" });
     owns
+}
+
+async fn parent_holds(
+    shared: &SharedData,
+    parent: serenity::ChannelId,
+    message: serenity::MessageId,
+) -> bool {
+    use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
+    if let Some(mailbox) = shared.mailbox_peek(parent) {
+        let running = mailbox.snapshot().await;
+        if running.active_user_message_id == Some(message)
+            || running.active_absorbed_source_ids.contains(&message)
+        {
+            return true;
+        }
+        match mailbox.v2_input_location(message.get()).await {
+            Ok(InputLocation::Queued | InputLocation::Held) => return true,
+            Ok(InputLocation::Left) => return false,
+            Ok(InputLocation::Unobserved) | Err(_) => {}
+        }
+    }
+    crate::services::turn_orchestrator::read_channel_queue(
+        &shared.provider,
+        &shared.token_hash,
+        parent,
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(%parent, message_id = %message, %error, "parent queue unreadable; thread input runs");
+        None
+    })
+    .is_some_and(|queue| queue.held_sources().owed.contains(&message.get()))
 }
 
 pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
@@ -117,12 +143,6 @@ pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
     };
     tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
     true
-}
-
-pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
-    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
-        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
-    })
 }
 
 #[derive(Debug)]

@@ -1,7 +1,7 @@
 use super::*;
-use crate::services::discord::mailbox_snapshot;
-use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
+use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
@@ -40,9 +40,11 @@ fn queued(id: u64) -> Intervention {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn s1_large_default_limits_reads_idle_and_dequeues_exact_head() {
+async fn s1_large_default_limits_reads_idle_and_wakes_exact_head() {
     for (index, large) in [false, true].into_iter().enumerate() {
-        let rig = Rig::new(69_182_200 + index as u64, true, false).await;
+        let rig = Rig::new(69_182_200 + index as u64, true, false)
+            .await
+            .with_owner_wake_probe();
         let shared = rig.shared.clone();
         let channel = rig.channel;
         let provider = ProviderKind::Claude;
@@ -60,54 +62,32 @@ async fn s1_large_default_limits_reads_idle_and_dequeues_exact_head() {
         let first = channel.get() + 1_000_000;
         let context =
             crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![queued(first), queued(first + 1)], context)
-            .await;
+        let mailbox = shared.mailbox(channel);
+        for id in [first, first + 1] {
+            admit_v2_fixture(&mailbox, channel, queued(id), &context)
+                .await
+                .unwrap();
+        }
         if large {
             assert_eq!(
                 settled_reason(&shared, &provider, channel.get()).await,
                 "closed"
             );
         }
-        let taken = mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
-        assert_eq!(
-            taken.intervention.as_ref().map(|i| i.message_id.get()),
-            Some(first),
-            "large={large}: actual automatic promotion never consumed its eligible head"
-        );
-        assert!(taken.dispatch_lease.is_some());
-        assert!(taken.persistence_error.is_none());
-        let snapshot = mailbox_snapshot(&shared, channel).await;
-        assert_eq!(
-            snapshot.pending_user_dispatch.map(|id| id.get()),
-            Some(first)
-        );
-        assert!(snapshot.pending_user_dispatch_lease_held_by_caller);
-        assert_eq!(
-            snapshot
-                .intervention_queue
-                .iter()
-                .map(|i| i.message_id.get())
-                .collect::<Vec<_>>(),
-            vec![first + 1]
-        );
-        let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-            &provider,
-            &shared.token_hash,
-            channel,
-        );
-        assert_eq!(
-            disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
-            vec![first + 1]
-        );
-        let pending = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
+        let supervisor = LiveSupervisor::new(shared.clone(), provider.clone(), channel.get());
+        supervisor.tick().await;
+        assert_eq!(supervisor.woken_head(), Some(first));
+        let disk = crate::services::turn_orchestrator::read_channel_queue(
             &provider,
             &shared.token_hash,
             channel,
         )
+        .unwrap()
         .unwrap();
-        assert_eq!(pending.0.message_id.get(), first);
+        assert_eq!(
+            disk.items.iter().map(|i| i.message_id).collect::<Vec<_>>(),
+            vec![first, first + 1]
+        );
     }
 }
 

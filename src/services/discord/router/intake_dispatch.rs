@@ -10,19 +10,6 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use poise::serenity_prelude as serenity;
 
-#[derive(Debug)]
-pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
-    pub(in crate::services::discord::router) held_channel: Option<serenity::ChannelId>,
-    pub(in crate::services::discord::router) owned_uploads:
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-}
-impl std::fmt::Display for QueuedTransitionBusyHandoff {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("queued intake transition busy")
-    }
-}
-impl std::error::Error for QueuedTransitionBusyHandoff {}
-
 use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
 
 mod admission;
@@ -39,9 +26,6 @@ mod local_turn;
 mod notice;
 mod policy_channel;
 mod queued;
-tokio::task_local! {
-    pub(super) static QUEUED_START_ORIGINS: Vec<String>;
-}
 mod writer_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;
@@ -61,11 +45,7 @@ pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer
 use notice::{BlockedNotice, notify_blocked_intake};
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_unstartable_front;
-pub(in crate::services::discord::router) use queued::hand_back_race_lost;
-pub(crate) use queued::{
-    QueuedAdmissionDisposition, admit_queued_intake, finish_admitted_queued_intake,
-    start_owner_front,
-};
+pub(crate) use queued::start_owner_front;
 pub(crate) use skill::dispatch_skill_intake;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,14 +150,6 @@ pub(crate) async fn dispatch_text_intake(
     finish_admission(deps, admission, submission).await
 }
 
-pub(crate) fn live_checkpoint_waits(
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-) -> bool {
-    *provider == ProviderKind::Codex
-        && crate::services::tui_o::cutover::turn_selected(channel_id.get())
-}
-
 pub(crate) fn dispatch_live_text_intake<'a>(
     deps: &'a IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -187,43 +159,7 @@ pub(crate) fn dispatch_live_text_intake<'a>(
         let admission = admit_text_intake(deps, &submission).await;
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boot_probe::after_preflight(&submission).await;
-        let waits = admission_waits_for_custody(&admission);
-        let waits = waits
-            || super::super::queue_io::input_owner::ingress::adopt(
-                deps.shared,
-                &submission.provider,
-                submission.request.channel_id,
-            )
-            .await
-                != Ok(false);
-        if !waits {
-            checkpoint();
-            Box::pin(finish_admission(deps, admission, submission)).await?;
-            return Ok(());
-        }
         finish_deferred(deps, admission, submission, checkpoint).await
-    })
-}
-
-pub(crate) fn dispatch_o_hold_intake<'a>(
-    deps: &'a IntakeDeps<'_>,
-    submission: IntakeSubmission,
-    checkpoint: Box<dyn FnOnce() + Send + 'a>,
-) -> BoxedIntake<'a> {
-    Box::pin(async move {
-        let admission = admit_text_intake(deps, &submission).await;
-        if matches!(
-            &admission,
-            IntakeAdmission::DeferredWriterBoot(..)
-                | IntakeAdmission::Transient(..)
-                | IntakeAdmission::WriterBlocked { .. }
-        ) {
-            finish_deferred(deps, admission, submission, checkpoint).await
-        } else {
-            checkpoint();
-            finish_admission(deps, admission, submission).await?;
-            Ok(())
-        }
     })
 }
 
@@ -254,16 +190,6 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
         );
     };
     finish_deferred(deps, admission, submission, checkpoint).await
-}
-
-fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
-    matches!(
-        admission,
-        IntakeAdmission::ReplayDeferred(_)
-            | IntakeAdmission::DeferredWriterBoot(..)
-            | IntakeAdmission::Transient(..)
-            | IntakeAdmission::WriterBlocked { .. }
-    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -393,6 +319,35 @@ pub(crate) async fn finish_admitted_local(
         )
         .await
     {
+        use crate::services::turn_orchestrator::EnqueueRefusalReason;
+        let loss = match &intake {
+            ingress::Intake::Unpublished(reason) | ingress::Intake::Rejected(reason) => {
+                Some(crate::services::discord::MailboxEnqueueOutcome {
+                    persistence_error: Some(reason.clone()),
+                    ..Default::default()
+                })
+            }
+            ingress::Intake::Refused(EnqueueRefusalReason::RecoveryQueueFull) => {
+                Some(crate::services::discord::MailboxEnqueueOutcome {
+                    refusal_reason: Some(EnqueueRefusalReason::RecoveryQueueFull),
+                    ..Default::default()
+                })
+            }
+            _ => None,
+        };
+        if let Some(outcome) = loss {
+            super::enqueue_loss::notify_if_lost(
+                deps.http,
+                deps.shared,
+                (
+                    submission.request.channel_id,
+                    submission.request.user_msg_id,
+                ),
+                &outcome,
+                "owner_admission_unpublished",
+            )
+            .await;
+        }
         return intake.live();
     }
     local_turn::run(deps, submission).await
@@ -436,10 +391,7 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
 fn live_enqueue_committed(outcome: &super::super::MailboxEnqueueOutcome) -> bool {
     let duplicate = matches!(
         outcome.refusal_reason,
-        Some(
-            crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-        )
+        Some(crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued)
     );
     (outcome.enqueued || outcome.merged || duplicate) && outcome.persistence_error.is_none()
 }

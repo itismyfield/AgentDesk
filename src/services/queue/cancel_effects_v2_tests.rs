@@ -92,7 +92,7 @@ async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_qu
     let channel = ChannelId::new(7_904_003);
     let handle = ChannelMailboxRegistry::default().handle(channel);
     assert!(handle.try_capture_v2().await.unwrap().is_none());
-    assert!(handle.snapshot().await.intervention_queue.is_empty());
+    assert!(handle.try_capture_v2().await.unwrap().is_none());
     let counts = force_purge_and_settle(
         None::<&Arc<HealthRegistry>>,
         &target(channel),
@@ -109,7 +109,7 @@ async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_qu
         ),
         (0, Some(0), None)
     );
-    assert!(handle.snapshot().await.intervention_queue.is_empty());
+    assert!(handle.try_capture_v2().await.unwrap().is_none());
     pool.close().await;
     db.drop().await;
 }
@@ -213,7 +213,7 @@ async fn an_input_after_purge_capture_is_preserved_with_a_refusal_reason() {
             .unwrap();
     };
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "owner-token", None);
-    let (purge, reason) = purge_v2(&handle, persistence, captured)
+    let (purge, reason, _) = purge_v2(&handle, persistence, captured)
         .await
         .unwrap()
         .unwrap();
@@ -320,6 +320,20 @@ async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg()
         "a committed receipt is no longer owed"
     );
 
+    let dropped = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM relay_dead_letter WHERE kind='cancel_queue_discard' AND channel_id=$1 AND message_id=$2")
+            .bind(channel.get().to_string()).bind(id.to_string()).fetch_one(&pool).await.unwrap()
+    };
+    assert_eq!(dropped().await, 1);
+    assert_eq!(
+        force_purge_and_settle(Some(&registry), &target, None, Some(&pool))
+            .await
+            .unwrap()
+            .drained,
+        0
+    );
+    assert_eq!(dropped().await, 1);
+
     let channels = [crate::services::agents::input_result::OriginChannel {
         provider: "claude".into(),
         channel_id: channel.get(),
@@ -383,7 +397,7 @@ async fn a_stop_settle_on_either_side_of_the_purge_capture_resends_nothing() {
             let stopper = handle.clone();
             let settled = move || async move { settle(stopper).await.unwrap() };
             let stale = purge_v2(&handle, persistence.clone(), settled).await;
-            let kept = (stale.as_ref().and_then(Option::as_ref)).map(|(purge, _)| {
+            let kept = (stale.as_ref().and_then(Option::as_ref)).map(|(purge, _, _)| {
                 (
                     purge.queued_head_refused,
                     purge.drained,
@@ -561,8 +575,7 @@ async fn a_purge_on_an_owner_whose_last_save_is_pending_answers_no_depth() {
         "a pending save is no confirmed depth: {purged:?}"
     );
     let witness = CancelRemovalWitness::Purge(purged.clone());
-    let reason = "queue_api_cancel_turn_force";
-    let loss = record_queue_loss_after_cancel(&target, &capture, None, witness, reason).await;
+    let loss = record_queue_loss_after_cancel(&target, &capture, witness).await;
     let remaining = (loss.queue_depth_after).or(purged.and_then(|counts| counts.queue_len_after));
     assert_eq!(remaining, None, "queued_remaining stays null");
     let recovered = handle.v2_admit_ticket(input.clone(), ticket()).await;

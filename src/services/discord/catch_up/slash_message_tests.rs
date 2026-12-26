@@ -6,6 +6,8 @@ async fn check_slash_sweep(phase2: bool) {
     let shared = discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_154_001 + u64::from(phase2));
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);
@@ -55,12 +57,12 @@ async fn check_slash_sweep(phase2: bool) {
         .with_utility_bot_ids(Some(ANNOUNCE_BOT_ID), Some(NOTIFY_BOT_ID));
     for sweep in 1..=2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
-        let queued: Vec<_> = discord::mailbox_snapshot(&shared, channel)
-            .await
-            .intervention_queue
-            .iter()
-            .map(|row| row.message_id)
-            .collect();
+        let queued: Vec<_> =
+            crate::services::discord::catch_up::queued_items_for_tests(&shared, channel)
+                .await
+                .iter()
+                .map(|row| row.message_id)
+                .collect();
         assert_eq!(
             queued,
             vec![unknown, longer_name, spaced],

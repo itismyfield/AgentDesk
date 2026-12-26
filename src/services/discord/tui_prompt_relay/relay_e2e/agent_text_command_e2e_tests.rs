@@ -74,7 +74,7 @@ async fn a_clear_stays_a_command_and_never_reaches_chat() {
     assert_eq!(session_id(&harness).await, None, "the clear ran");
     let mailbox = harness.mailbox().await;
     assert!(mailbox.cancel_token.is_none(), "no turn started");
-    assert!(mailbox.intervention_queue.is_empty(), "nothing queued");
+    assert!(mailbox.queue_depth() == 0, "nothing queued");
     assert_eq!(replies_to(&harness, clear).len(), 1);
     assert_no_unhandled(&harness);
 }
@@ -95,6 +95,6 @@ async fn announce_bot_restart_without_a_verified_terminal_does_not_seed_a_turn()
     assert!(result.contains("재시작하지 않았어요"), "{replies:?}");
     let mailbox = harness.mailbox().await;
     assert!(mailbox.cancel_token.is_none(), "no turn started");
-    assert!(mailbox.intervention_queue.is_empty(), "nothing queued");
+    assert!(mailbox.queue_depth() == 0, "nothing queued");
     assert_no_unhandled(&harness);
 }

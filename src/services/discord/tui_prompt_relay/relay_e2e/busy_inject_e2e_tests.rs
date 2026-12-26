@@ -49,7 +49,6 @@ async fn runtime() -> Runtime {
 impl Runtime {
     async fn finish(&self) {
         let channel = ChannelId::new(CHANNEL_ID);
-        crate::services::turn_orchestrator::test_support::queue_save_faults(channel, true);
         let context = crate::services::discord::queue_persistence_context;
         let persistence = context(&self.h.shared, &ProviderKind::Claude, channel);
         self.h.shared.mailbox(channel).clear(persistence).await;
@@ -70,9 +69,9 @@ impl Runtime {
     }
 
     async fn queue(&self) -> Vec<String> {
-        crate::services::discord::mailbox_snapshot(&self.h.shared, ChannelId::new(CHANNEL_ID))
+        self.h
+            .queue_items()
             .await
-            .intervention_queue
             .iter()
             .map(|item| item.text.clone())
             .collect()

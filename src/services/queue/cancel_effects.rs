@@ -5,33 +5,18 @@ use poise::serenity_prelude::ChannelId;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::discord::health::health_port::QueueCancelPort;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_cancel_queue_guard::PurgeCounts;
+use crate::services::turn_cancel_queue_guard::{PurgeCounts, ownerless_empty};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PurgeQueueResult, QueuePersistenceContext,
 };
 
-#[cfg(any(test, feature = "test-support"))]
 use crate::services::turn_orchestrator::Intervention;
 #[cfg(any(test, feature = "test-support"))]
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
 };
-
-#[cfg(any(test, feature = "test-support"))]
-type PrePurgeHooks = HashMap<ChannelId, (Vec<Intervention>, String)>;
-
-#[cfg(any(test, feature = "test-support"))]
-static PRE_PURGE_HOOK_FOR_TESTS: LazyLock<Mutex<PrePurgeHooks>> = LazyLock::new(Default::default);
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_pre_purge_hook_for_test(channel: ChannelId, items: Vec<Intervention>, token: &str) {
-    PRE_PURGE_HOOK_FOR_TESTS
-        .lock()
-        .unwrap()
-        .insert(channel, (items, token.into()));
-}
 
 #[cfg(any(test, feature = "test-support"))]
 type PrePurgeProbe = Box<dyn FnOnce() -> futures::future::BoxFuture<'static, ()> + Send>;
@@ -49,20 +34,10 @@ pub fn set_pre_purge_probe_for_test(channel: ChannelId, probe: PrePurgeProbe) {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-async fn run_pre_purge_hook_for_test(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    handle: &ChannelMailboxHandle,
-) {
+async fn run_pre_purge_hook_for_test(channel: ChannelId) {
     let probe = PRE_PURGE_PROBE_FOR_TESTS.lock().unwrap().remove(&channel);
     if let Some(probe) = probe {
         probe().await;
-    }
-    let entry = PRE_PURGE_HOOK_FOR_TESTS.lock().unwrap().remove(&channel);
-    if let Some((items, token)) = entry {
-        handle
-            .replace_queue(items, QueuePersistenceContext::new(provider, &token, None))
-            .await;
     }
 }
 
@@ -80,35 +55,35 @@ pub(crate) async fn schedule_post_cancel_queue_drain<R: QueueCancelPort>(
         .await
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
     health_registry: Option<&Arc<R>>,
     target: &TurnLifecycleTarget,
     session_key: Option<&str>,
+) -> Option<PurgeCounts> {
+    force_purge(health_registry, target, session_key, None).await
+}
+
+async fn force_purge<R: QueueCancelPort>(
+    health_registry: Option<&Arc<R>>,
+    target: &TurnLifecycleTarget,
+    session_key: Option<&str>,
+    pool: Option<&sqlx::PgPool>,
 ) -> Option<PurgeCounts> {
     let provider = target.provider.as_ref()?;
     let channel_id = target.channel_id?;
     let Some(handle) =
         crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel_id)
     else {
-        let disk_files_removed =
-            crate::services::turn_orchestrator::remove_channel_pending_queue_files_all_tokens(
-                provider, channel_id,
-            );
-        tracing::info!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            disk_files_removed,
-            "force purge found no live mailbox handle"
-        );
-        return Some(PurgeCounts {
+        return ownerless_empty(provider, channel_id).then(|| PurgeCounts {
             drained: 0,
-            disk_files_removed,
-            own_files_removed: Some(0),
+            disk_files_removed: 0,
             queue_len_after: None,
             refused_reason: None,
+            loss: None,
         });
     };
-    let (purge, refused_reason) = purge_on(
+    let (purge, refused_reason, receipt) = purge_on(
         &handle,
         provider,
         channel_id,
@@ -117,6 +92,21 @@ pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
         true,
     )
     .await?;
+    let loss = if refused_reason.is_none() {
+        Some(
+            crate::services::turn_cancel_queue_guard::record_purge_receipt(
+                target,
+                &receipt,
+                true,
+                Some(purge.queue_len_after),
+                pool,
+                "queue_api_cancel_turn_force",
+            )
+            .await,
+        )
+    } else {
+        None
+    };
     let finish = QueueCancelPort::finish_cancelled_provider_channel_mailbox(
         health_registry.map(Arc::as_ref),
         Some(provider.as_str()),
@@ -136,6 +126,7 @@ pub async fn force_purge_channel_mailbox<R: QueueCancelPort>(
     }
     Some(PurgeCounts {
         refused_reason,
+        loss,
         ..purge.into()
     })
 }
@@ -146,7 +137,7 @@ pub async fn force_purge_and_settle<R: QueueCancelPort>(
     session_key: Option<&str>,
     pool: Option<&sqlx::PgPool>,
 ) -> Option<PurgeCounts> {
-    let purged = force_purge_channel_mailbox(health_registry, target, session_key).await;
+    let purged = force_purge(health_registry, target, session_key, pool).await;
     if let (Some(provider), Some(channel)) = (&target.provider, target.channel_id)
         && let Some(handle) =
             crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(channel)
@@ -163,7 +154,7 @@ async fn purge_on<R: QueueCancelPort>(
     session_key: Option<&str>,
     health_registry: Option<&R>,
     clear_cancelled_active_anchor: bool,
-) -> Option<(PurgeQueueResult, Option<String>)> {
+) -> Option<(PurgeQueueResult, Option<String>, Vec<Intervention>)> {
     let mut token_hash = session_key
         .and_then(SessionIdentity::parse)
         .and_then(|identity| identity.token_hash)
@@ -176,10 +167,13 @@ async fn purge_on<R: QueueCancelPort>(
     }
     let persistence = QueuePersistenceContext::new(provider, &token_hash, None);
     #[cfg(any(test, feature = "test-support"))]
-    run_pre_purge_hook_for_test(provider, channel_id, handle).await;
+    run_pre_purge_hook_for_test(channel_id).await;
     #[cfg(unix)]
     if let Some(purge) = purge_v2(handle, persistence.clone(), || std::future::ready(())).await {
         return purge;
+    }
+    if !ownerless_empty(provider, channel_id) {
+        return None;
     }
     let purge = handle
         .try_purge_queue(persistence, clear_cancelled_active_anchor)
@@ -202,7 +196,7 @@ async fn purge_on<R: QueueCancelPort>(
         session_key,
         "force purged channel mailbox queue"
     );
-    Some((purge, None))
+    Some((purge, None, Vec::new()))
 }
 
 #[cfg(unix)]
@@ -210,7 +204,7 @@ pub async fn purge_v2<F: std::future::Future<Output = ()>>(
     handle: &ChannelMailboxHandle,
     persistence: QueuePersistenceContext,
     captured: impl FnOnce() -> F,
-) -> Option<Option<(PurgeQueueResult, Option<String>)>> {
+) -> Option<Option<(PurgeQueueResult, Option<String>, Vec<Intervention>)>> {
     let expected = match handle.try_capture_v2().await {
         Ok(Some(expected)) => expected,
         Ok(None) => return None,
@@ -232,7 +226,11 @@ pub async fn purge_v2<F: std::future::Future<Output = ()>>(
             queue_len_after: purge.queue_len_after?,
             ..Default::default()
         };
-        Some((result, purge.failed.map(|(_, reason)| reason)))
+        Some((
+            result,
+            purge.failed.map(|(_, reason)| reason),
+            purge.receipt,
+        ))
     }))
 }
 
@@ -250,8 +248,9 @@ pub(super) mod herdr {
     };
     use crate::services::turn_cancel_queue_guard::{CancelQueueLoss, record_purge_receipt_on};
     use crate::services::turn_lifecycle::cleanup_policy_observability_surface;
-    use crate::services::turn_orchestrator::checked_purge::ExpectedQueue;
-    use crate::services::turn_orchestrator::{Released, RetiredExclusion};
+    use crate::services::turn_orchestrator::{
+        Released, RetiredExclusion, checked_purge::CheckedPurge,
+    };
 
     pub(in crate::services::queue) const HERDR_TERMINATE: &str = "herdr-terminate";
 
@@ -344,30 +343,30 @@ pub(super) mod herdr {
         let token = SessionIdentity::parse(session_key).and_then(|identity| identity.token_hash);
         let persistence =
             QueuePersistenceContext::new(provider, token.as_deref().unwrap_or_default(), None);
-        let captured = actor.try_capture_v2().await;
-        let v2 = matches!(captured, Ok(Some(_)));
-        let capture = match (captured, token.as_deref() == exclusion.owner_token()) {
-            (Ok(Some(expected)), _) => Ok(expected),
-            (Err(why), _) => Err(format!("queue capture: {why}")),
-            (Ok(None), true) => match actor.try_capture_own_queue(persistence.clone()).await {
-                Ok(captured) => captured.map_err(|why| format!("queue hydrate: {why}")),
-                Err(_) => Err("queue hydrate: the mailbox actor did not answer".to_string()),
+        let captured = async {
+            if token.as_deref() == exclusion.owner_token() {
+                actor.v2_adopt_kept_file(&persistence, channel).await?;
             }
-            .map(|snapshot| ExpectedQueue::of(&snapshot)),
-            (Ok(None), false) => (actor.try_snapshot().await)
-                .map(|snapshot| ExpectedQueue::of(&snapshot))
-                .map_err(|_| "queue capture: the mailbox actor did not answer".to_string()),
+            actor.try_capture_v2().await
         };
-        let checked = match capture {
-            Ok(expected) => {
+        let checked = match captured.await {
+            Ok(Some(expected)) => {
                 #[cfg(any(test, feature = "test-support"))]
-                super::run_pre_purge_hook_for_test(provider, channel, actor).await;
+                super::run_pre_purge_hook_for_test(channel).await;
                 let purge = actor.try_purge_queue_if_unchanged(persistence, expected);
                 purge
                     .await
                     .map_err(|_| "queue purge: the mailbox actor did not answer".to_string())
             }
-            Err(why) => Err(why),
+            Ok(None) => match actor.try_purge_queue(persistence, false).await {
+                Ok(purge) if !purge.queued_head_refused => Ok(CheckedPurge {
+                    receipt: Vec::new(),
+                    failed: None,
+                    queue_len_after: Some(purge.queue_len_after),
+                }),
+                _ => Err("queue capture: V2 owner unavailable".to_string()),
+            },
+            Err(why) => Err(format!("queue capture: {why}")),
         };
         let receipt = checked
             .as_ref()
@@ -380,12 +379,13 @@ pub(super) mod herdr {
         };
         let reason = "queue_api_cancel_turn_force";
         let complete = failed.is_none();
-        let loss = record_purge_receipt_on(actor, &target, receipt, complete, Some(pool), reason);
-        let mut loss = loss.await;
-        if v2 {
-            loss.queue_depth_after =
-                (checked.as_ref().ok()).and_then(|purge| purge.queue_len_after);
-        }
+        let loss =
+            record_purge_receipt_on(actor, &target, receipt, complete, Some(pool), reason).await;
+        let mut loss = loss;
+        loss.queue_depth_after = checked
+            .as_ref()
+            .ok()
+            .and_then(|purge| purge.queue_len_after);
         crate::services::queue::settle_v2_drops(Some(pool), actor, provider.as_str(), channel)
             .await;
         let purge = checked.as_ref().ok().map(|purge| QueuePurge {
