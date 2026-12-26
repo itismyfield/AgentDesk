@@ -36,7 +36,7 @@ fn retired_legacy_shapes_are_refused_without_changing_original_bytes() {
     for (n, raw) in shapes.into_iter().enumerate() {
         let channel = 727_500 + n as u64;
         let file = seed(channel, &raw);
-        assert!(super::super::compat::inspect(&raw).is_err());
+        assert!(super::super::super::compat::inspect(&raw).is_err());
         assert!(Owner::adopt(file.clone(), format!("migration-{channel}")).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
         let marker = file.with_extension("dispatch");

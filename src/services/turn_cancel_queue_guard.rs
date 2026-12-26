@@ -368,7 +368,6 @@ fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'sta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::health::HealthRegistry;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
 
@@ -416,57 +415,6 @@ mod tests {
             CancelRemovalWitness::Preserve { disk_lost },
         )
         .await
-    }
-
-    #[tokio::test]
-    async fn queue_truth_purge_requires_a_complete_no_removal_witness() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let registry = ChannelMailboxRegistry::default();
-        for (index, mode) in ["empty", "memory", "foreign", "unsupported"]
-            .into_iter()
-            .enumerate()
-        {
-            let channel = ChannelId::new(6038760 + index as u64);
-            let handle = registry.handle(channel);
-            let target = target(channel);
-            let capture = capture_queue_before_cancel(&target).await;
-            if mode == "memory" {
-                fixture(&registry, channel, &[42]).await;
-            } else if mode != "empty" {
-                let path = crate::services::turn_orchestrator::pending_queue_file_path(
-                    &ProviderKind::Claude,
-                    "other",
-                    channel,
-                )
-                .unwrap();
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, b"[]").unwrap();
-            }
-            let purge = crate::services::queue::force_purge_channel_mailbox(
-                None::<&std::sync::Arc<HealthRegistry>>,
-                &target,
-                None,
-            )
-            .await;
-            let loss = record_queue_loss_after_cancel(
-                &target,
-                &capture,
-                CancelRemovalWitness::Purge(purge),
-            )
-            .await;
-            assert_eq!(
-                loss.loss_recorded(),
-                match mode {
-                    "empty" => Some(true),
-                    "memory" if cfg!(unix) => Some(false),
-                    _ => None,
-                }
-            );
-            if mode != "empty" && mode != "memory" {
-                assert!(handle.v2_request(|slot| Ok(slot.is_none())).await.unwrap());
-            }
-            registry.remove_fixture_for_test(channel);
-        }
     }
 
     #[test]

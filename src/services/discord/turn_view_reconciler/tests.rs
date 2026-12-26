@@ -278,10 +278,14 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
         view.native_marker(&shared, channel, message, TurnViewState::Queued)
             .await;
         assert_eq!(view.ops().len(), before);
-        let enqueued = mailbox
-            .enqueue(human(message.get(), 1, "returned"), persistence)
-            .await;
-        assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel,
+            human(message.get(), 1, "returned"),
+            &persistence,
+        )
+        .await
+        .unwrap();
         assert!(mailbox.v2_input_location(message.get()).await == Ok(InputLocation::Queued));
         assert!(
             view.native_marker(&shared, channel, message, TurnViewState::Queued)

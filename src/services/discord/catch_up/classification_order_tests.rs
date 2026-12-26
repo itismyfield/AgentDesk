@@ -1499,6 +1499,8 @@ async fn forwarded_inputs_recovered_once_pg() {
     shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(8_113_930);
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
     let bot = message_id_with_age(1, Duration::from_secs(120));
     write_checkpoint(root.path(), &provider, channel, bot.get());
     let messages = forwarded_inputs(discord_message(
@@ -1520,9 +1522,7 @@ async fn forwarded_inputs_recovered_once_pg() {
     for _ in 0..2 {
         run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
     }
-    let rows = super::super::mailbox_snapshot(&shared, channel)
-        .await
-        .intervention_queue;
+    let rows = crate::services::discord::catch_up::queued_items_for_tests(&shared, channel).await;
     pool.close().await;
     db.drop().await;
     assert_eq!(rows.len(), 3);

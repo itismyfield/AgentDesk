@@ -315,7 +315,7 @@ impl TestGeneration {
     }
 
     fn generation(&self, load: impl FnOnce() -> u64) -> u64 {
-        self.pin.unwrap_or_else(load)
+        self.pin.unwrap_or_else(|| load().max(1))
     }
 
     fn binding(

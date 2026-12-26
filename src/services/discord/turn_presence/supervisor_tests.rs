@@ -15,6 +15,20 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
+async fn leave_queue_on_disk(token_hash: &str, channel: u64, message: u64) {
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, test_support};
+    let earlier = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(channel);
+    test_support::admit_v2_fixture(
+        &earlier.mailbox(channel),
+        channel,
+        crate::services::discord::health::test_support::queued_at_generation(message, 1),
+        &QueuePersistenceContext::new(&ProviderKind::Claude, token_hash, None),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
     let interval = TYPING_EVERY.as_secs();
@@ -246,20 +260,17 @@ async fn an_unchanged_head_is_noticed_without_a_second_wake() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_marker_left_on_disk_alone_is_woken_on_transition() {
+async fn a_queue_left_on_disk_alone_is_woken_on_transition() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let marker = crate::services::discord::health::test_support::queued(31);
-    let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
-    let (provider, id) = (ProviderKind::Claude, ChannelId::new(channel));
-    save(&provider, &shared.token_hash, id, &marker, None).unwrap();
+    leave_queue_on_disk(&shared.token_hash, channel, 31).await;
     let fake = Fake::new(&[channel], BUSY);
     *lock(&fake.live_mailbox) = Some(shared.clone());
     let run = supervise(&fake);
     wait(10).await;
-    assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the marker");
+    assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the queue");
     fake.set(channel, IDLE);
     wait(65).await;
     run.abort();
@@ -348,18 +359,9 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let (bare, marked, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
-    let marker = crate::services::discord::health::test_support::queued(41);
-    let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
+    let (bare, stored, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
     let provider = ProviderKind::Claude;
-    save(
-        &provider,
-        &shared.token_hash,
-        ChannelId::new(marked),
-        &marker,
-        None,
-    )
-    .unwrap();
+    leave_queue_on_disk(&shared.token_hash, stored, 41).await;
     let mailbox = shared.mailbox(ChannelId::new(owned));
     let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let file = dir.join(format!("claude/presence-read/{owned}.json"));
@@ -377,14 +379,14 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
         provider,
     };
     let mut observed = Vec::new();
-    for channel in [bare, marked, owned] {
+    for channel in [bare, stored, owned] {
         let read = effects.mailbox(channel).await;
         let present = shared.mailbox_peek(ChannelId::new(channel)).is_some();
         observed.push((channel, read, present));
     }
     let expected = [
         (bare, (false, None, false), false),
-        (marked, (false, Some(41), false), false),
+        (stored, (false, Some(41), false), false),
         (owned, (false, Some(62_000_331), true), true),
     ];
     assert_eq!(observed, expected, "(channel, read, registry entry)");

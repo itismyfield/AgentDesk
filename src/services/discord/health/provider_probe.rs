@@ -532,14 +532,14 @@ mod tests {
         shared.restart.reconcile_done.store(true, Ordering::Relaxed);
         registry.register("codex".to_string(), shared.clone()).await;
         let channel = ChannelId::new(NEXT_STANDBY_TEST_CHANNEL.fetch_add(1, Ordering::Relaxed));
-        let queued = crate::services::discord::mailbox_enqueue_intervention(
-            &shared,
-            &crate::services::provider::ProviderKind::Codex,
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &shared.mailbox(channel),
             channel,
-            crate::services::discord::health::test_support::queued(channel.get() + 1),
+            crate::services::discord::health::test_support::queued_for_process(channel.get() + 1),
+            &shared.queue_persistence_context(&crate::services::provider::ProviderKind::Codex),
         )
-        .await;
-        assert!(queued.enqueued);
+        .await
+        .unwrap();
 
         let json = serde_json::to_value(build_health_snapshot(&registry).await).unwrap();
 

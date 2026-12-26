@@ -177,7 +177,7 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
 
 #[test]
 fn empty_v2_recovery_is_silent() {
-    use super::super::queued_head::v2::Owner;
+    use super::super::super::queued_head::v2::Owner;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;

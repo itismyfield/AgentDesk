@@ -190,12 +190,19 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     .unwrap()
     .unwrap();
     assert_eq!(bound.origin_id, GUID);
-    let stored = crate::services::turn_orchestrator::load_pending_queues(
+    let stored = crate::services::turn_orchestrator::read_channel_queue(
         &ProviderKind::Antigravity,
         fixture.shared.queue_fixture_parts().1,
+        poise::serenity_prelude::ChannelId::new(fixture.destination),
+    )
+    .unwrap()
+    .unwrap()
+    .into_items();
+    let entry = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+        stored[0].clone(),
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
     );
-    let channel = poise::serenity_prelude::ChannelId::new(fixture.destination);
-    let entry = &stored[&channel][0];
     assert_eq!(entry.message_id.get(), message);
     assert_eq!(
         entry.source_message_queued_generations[0]

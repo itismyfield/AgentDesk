@@ -15,6 +15,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn local_admission_config_after_shared_test_env_lock(
+    root: &std::path::Path,
+) -> crate::config::TestEnvVarGuard {
+    crate::config::test_env_lock::assert_shared_test_env_lock_held();
+    let config = crate::runtime_layout::config_file_path(root);
+    std::fs::create_dir_all(config.parent().expect("config dir")).expect("create config dir");
+    std::fs::write(&config, "server: {}\ndata: {dir: data}\n").expect("write config");
+    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config)
+}
+
 fn item(id: u64) -> Intervention {
     Intervention {
         author_id: UserId::new(1),
@@ -92,7 +102,7 @@ impl Fixture {
             "ADK_INTAKE_ROUTING_MODE",
             "disabled".as_ref(),
         );
-        let config = super::local_admission_config_after_shared_test_env_lock(root.path());
+        let config = local_admission_config_after_shared_test_env_lock(root.path());
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let herdr = HerdrReadyChannel::codex(channel);

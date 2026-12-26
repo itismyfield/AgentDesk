@@ -190,24 +190,21 @@ async fn ready_thread_writer(f: &mut Fixture) -> serenity::ChannelId {
 
 #[derive(Clone, Copy)]
 enum Stall {
-    Direct(usize, bool),
+    Direct(usize),
     Thread(usize),
     Parent(usize),
     Cold,
 }
 
 async fn check_stall(f: &mut Fixture, stall: Stall) {
-    use crate::services::discord::{
-        queue_io::input_owner::ingress, runtime_store, session_runtime,
-    };
+    use crate::services::discord::{runtime_store, session_runtime};
     let _host = ready_gateway(f).await;
     let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let mut starts = boot_probe::observe_turn_starts();
     let serenity::FullEvent::Message { mut new_message } = gateway_message(f) else {
         unreachable!()
     };
-    let owned = matches!(stall, Stall::Direct(_, true));
-    if !matches!(stall, Stall::Direct(..)) {
+    if !matches!(stall, Stall::Direct(_)) {
         let thread = ready_thread_writer(f).await;
         let ctx = f.shared.http.cached_serenity_ctx.get().unwrap();
         new_message.channel_id = thread;
@@ -234,7 +231,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     let reads = discord_mock::hang_channel_reads(
         channel,
         match stall {
-            Stall::Direct(n, _) | Stall::Thread(n) => n,
+            Stall::Direct(n) | Stall::Thread(n) => n,
             Stall::Parent(_) => 0,
             Stall::Cold => 2,
         },
@@ -249,8 +246,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     let event = serenity::FullEvent::Message {
         new_message: new_message.clone(),
     };
-    let mut intake =
-        Box::pin(ingress::ADOPTS.scope(owned, router::handle_event(ctx, &event, &data)));
+    let mut intake = Box::pin(router::handle_event(ctx, &event, &data));
     tokio::select! {
         started = tokio::time::timeout(Duration::from_secs(5), hung.1.entered.notified()) => started.expect("the first channel read actually stalled"),
         r = &mut intake => panic!("admission finished before stalled read: {r:?}"),
@@ -281,7 +277,7 @@ async fn check_stall(f: &mut Fixture, stall: Stall) {
     let started = tokio::time::timeout_at(end, starts.recv())
         .await
         .unwrap_or_else(|_| panic!("turn did not start: {posts:?}"));
-    assert_eq!(started, Some((channel, f.message, owned)));
+    assert_eq!(started, Some((channel, f.message, true)));
     assert!(
         reads.1.reaction_count(f.message) > 0,
         "no first reaction at dispatch"
@@ -324,9 +320,8 @@ async fn registered_gateway_read_timeout_has_one_intake_budget_pg() {
         return;
     }
     for (channel, stall) in [
-        (73_369_882, Stall::Direct(usize::MAX, false)),
-        (73_369_883, Stall::Direct(1, false)),
-        (73_369_887, Stall::Direct(usize::MAX, true)),
+        (73_369_883, Stall::Direct(1)),
+        (73_369_887, Stall::Direct(usize::MAX)),
     ] {
         scenario(CASE, channel, "mac-a", |f| Box::pin(check_stall(f, stall))).await;
     }

@@ -336,11 +336,14 @@ impl Node {
             &ProviderKind::Claude,
             channel(),
         );
-        let queued = shared
-            .mailbox(channel())
-            .enqueue(intervention(id, text), persistence)
-            .await;
-        assert!(queued.enqueued, "{text} queued");
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &shared.mailbox(channel()),
+            channel(),
+            intervention(id, text),
+            &persistence,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{text} queued: {error}"));
     }
 
     async fn effects(&self, rig: &herdr::P11TerminationRig) -> Effects {

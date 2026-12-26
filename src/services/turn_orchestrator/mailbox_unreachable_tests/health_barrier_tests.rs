@@ -150,57 +150,6 @@ impl ChannelMailboxRegistry {
         make_intervention(message_id, "queued", std::time::Instant::now())
     }
 
-    pub fn insert_snapshot_only_for_test(
-        &self,
-        channel: ChannelId,
-        snapshot: super::ChannelMailboxSnapshot,
-        refusal: super::registry_purge::MailboxRefusal,
-    ) {
-        self.insert_snapshot_fixture(channel, snapshot, refusal, false)
-    }
-
-    pub fn insert_idle_snapshot_for_test(
-        &self,
-        channel: ChannelId,
-        snapshot: super::ChannelMailboxSnapshot,
-        refusal: super::registry_purge::MailboxRefusal,
-    ) {
-        self.insert_snapshot_fixture(channel, snapshot, refusal, true)
-    }
-
-    fn insert_snapshot_fixture(
-        &self,
-        channel: ChannelId,
-        snapshot: super::ChannelMailboxSnapshot,
-        refusal: super::registry_purge::MailboxRefusal,
-        observed_idle: bool,
-    ) {
-        let (sender, mut receiver) = mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            while let Some(msg) = receiver.recv().await {
-                match msg {
-                    super::ChannelMailboxMsg::CancelToken { reply } if observed_idle => {
-                        let _ = reply.send(None);
-                    }
-                    super::ChannelMailboxMsg::Snapshot { reply } => {
-                        let _ = reply.send(snapshot.clone());
-                    }
-                    super::ChannelMailboxMsg::HydratePendingQueueFromDisk { reply, .. } => {
-                        if refusal == super::registry_purge::MailboxRefusal::Closed {
-                            reply.refuse("hydrate");
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-        let handle = ChannelMailboxHandle {
-            sender,
-            recovery_done: Arc::new(RecoveryDoneSignal::new()),
-        };
-        self.insert_fixture(channel, handle);
-    }
-
     pub fn insert_unreachable_for_test(&self, channel_id: ChannelId) {
         let handle = closed_handle();
         self.insert_fixture(channel_id, handle);

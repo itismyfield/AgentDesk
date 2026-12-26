@@ -125,6 +125,63 @@ fn force_purge_reaches_queue_hydrated_by_dedup_replay() {
     });
 }
 
+#[test]
+fn queue_truth_purge_requires_a_complete_no_removal_witness() {
+    use crate::services::turn_cancel_queue_guard::{
+        CancelRemovalWitness, capture_queue_before_cancel, record_queue_loss_after_cancel,
+    };
+    use crate::services::turn_orchestrator::queued_head::root_test_support::{root, run};
+
+    let _root = root();
+    run(async {
+        let provider = ProviderKind::Claude;
+        let registry = ChannelMailboxRegistry::default();
+        for (index, mode) in ["empty", "memory", "foreign", "unsupported"]
+            .into_iter()
+            .enumerate()
+        {
+            let channel = ChannelId::new(6_038_760 + index as u64);
+            let handle = registry.handle(channel);
+            let target = TurnLifecycleTarget {
+                provider: Some(provider.clone()),
+                channel_id: Some(channel),
+                tmux_name: String::new(),
+            };
+            let capture = capture_queue_before_cancel(&target).await;
+            if mode == "memory" {
+                let persistence = QueuePersistenceContext::new(&provider, "", None);
+                handle
+                    .v2_ensure_channel(&persistence, channel)
+                    .await
+                    .unwrap();
+                let late = durable_item(channel, 42, "late");
+                handle.v2_admit_ticket(late, "late".into()).await.unwrap();
+            } else if mode != "empty" {
+                let path = pending_queue_file_path(&provider, "other", channel).unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"[]").unwrap();
+            }
+            let purge =
+                force_purge_channel_mailbox(None::<&Arc<HealthRegistry>>, &target, None).await;
+            let witness = CancelRemovalWitness::Purge(purge);
+            let loss = record_queue_loss_after_cancel(&target, &capture, witness).await;
+            assert_eq!(
+                loss.loss_recorded(),
+                match mode {
+                    "empty" => Some(true),
+                    "memory" if cfg!(unix) => Some(false),
+                    _ => None,
+                },
+                "{mode}"
+            );
+            if mode != "empty" && mode != "memory" {
+                assert!(handle.v2_request(|slot| Ok(slot.is_none())).await.unwrap());
+            }
+            registry.remove_fixture_for_test(channel);
+        }
+    });
+}
+
 mod actorless_purge {
     use std::sync::{Arc, atomic::Ordering};
 

@@ -223,14 +223,3 @@ fn queued_submission(
 mod decision_tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod transition_busy_tests;
-
-#[cfg(all(test, unix))]
-fn local_admission_config_after_shared_test_env_lock(
-    root: &std::path::Path,
-) -> crate::config::TestEnvVarGuard {
-    crate::config::test_env_lock::assert_shared_test_env_lock_held();
-    let config = crate::runtime_layout::config_file_path(root);
-    std::fs::create_dir_all(config.parent().expect("config dir")).expect("create config dir");
-    std::fs::write(&config, "server: {}\ndata: {dir: data}\n").expect("write config");
-    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config)
-}
