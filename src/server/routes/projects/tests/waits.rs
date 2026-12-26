@@ -6,7 +6,10 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use super::world::{PASSED, SOON, World, draft, finish_turn, headless, pending, reasons, thread};
+use super::world::{
+    PASSED, SOON, World, answer_limit, decision, draft, finish_turn, headless, pending, reasons,
+    thread,
+};
 use super::*;
 use crate::config_live_reload::install;
 use crate::db::decisions::discussion::Admission;
@@ -53,9 +56,9 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
         )
         .await;
     let context = world.request(&asked[0]).await.context;
-    assert!(
-        !context.contains("/Users/") && !context.contains("private_build"),
-        "{context}"
+    assert_eq!(
+        context,
+        "실패했습니다.\n멈췄습니다.\n다음 작업에 필요합니다.\n재시도를 권합니다."
     );
     world.add("code", "free", "초안").await;
     assert_eq!(world.steps("code", "free").await, PASSED);
@@ -143,25 +146,8 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
         let limit = runs.iter().find(|run| run["kind"] == "limit").unwrap();
         let run_id = limit["id"].as_str().unwrap();
         assert!(turn.origin.starts_with(&format!("project-limit:{run_id}:")));
-        assert!(
-            turn.prompt.contains("제목")
-                && turn.prompt.contains("retry")
-                && turn.prompt.contains("escalate")
-        );
-        assert_eq!(turn.channel, turn.parent);
-        for text in [
-            "구현 단계",
-            "3번 떨어졌어요",
-            "권고:",
-            "시도 1회차",
-            "시도 2회차",
-            "시도 3회차",
-            "이전 지적을 전달하여 단계 실행",
-            "제목이 빠졌습니다",
-        ] {
-            assert!(turn.prompt.contains(text), "{}", turn.prompt);
-        }
-        assert!(!turn.prompt.contains("src/check.rs"));
+        assert_ne!(turn.channel, turn.parent);
+        assert_eq!(turn.parent, 4242);
         let asked = || {
             sqlx::query_scalar::<_, i64>(
                 "SELECT count(*) FROM decision_requests WHERE stage_run_id=$1",
@@ -181,13 +167,20 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             world.status("code", id, "needs_decision").await;
             world.add("code", "witness", "초안").await;
             world.status("code", "witness", "done").await;
-            assert!(world.quiet());
+            let next = world.turn().await;
+            assert!(
+                answer_limit(&world.site.pool, &next, "retry", "lab-agent")
+                    .await
+                    .is_err()
+            );
+            world.answer_limit(&next, "escalate").await;
             let question = world.question("code", id).await;
             assert_ne!(question["id"], limit["id"]);
             assert_eq!(rejected(&world.runs(&item).await), 6);
             let calls = world.called("lane-retry", 6).await;
-            let mut feedback = calls.iter().flat_map(|call| reasons(&call["runs"][0]));
-            assert!(feedback.any(|reason| reason.contains("src/a.rs")));
+            let feedback = reasons(&calls[3]["runs"][0]);
+            assert!(feedback.contains(&"제목이 빠졌습니다"));
+            assert!(feedback.iter().any(|reason| reason.contains("src/a.rs")));
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
             world.decide(&question, Some("stop")).await;
             world.status("code", id, "failed").await;
@@ -196,26 +189,18 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             let question = world.question("code", id).await;
             assert_eq!(question["id"], limit["id"]);
             let context = world.request(&question).await.context;
-            for text in [
-                "구현 단계",
-                "3번 떨어졌어요",
-                "권고:",
-                "시도 1회차",
-                "시도 2회차",
-                "시도 3회차",
-                "이전 지적을 전달하여 단계 실행",
-                "제목이 빠졌습니다",
-                "입력/출력 기준 누락",
-            ] {
-                assert!(context.contains(text), "{context}");
-            }
-            for hidden in ["src/a.rs", "file://", "sig=demo-only", "drafts"] {
-                assert!(!context.contains(hidden), "{context}");
-            }
+            assert_eq!(
+                context,
+                "실패했습니다.\n멈췄습니다.\n다음 작업에 필요합니다.\n재시도를 권합니다."
+            );
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 1);
         } else {
             if id == "foreign" {
-                world.foreign_limit(&turn).await;
+                assert!(
+                    answer_limit(&world.site.pool, &turn, "retry", "fixture-other-agent")
+                        .await
+                        .is_err()
+                );
             }
             let witness = format!("free-{id}");
             world.add("code", &witness, "초안").await;
@@ -287,18 +272,16 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
-    for (outcome, minutes, choice) in [
-        (TerminalOutcome::Failed, 0, None),
-        (TerminalOutcome::Cancelled, 0, None),
-        (TerminalOutcome::Completed, 3, None),
-        (TerminalOutcome::Completed, 0, Some("accept")),
+    for (outcome, minutes) in [
+        (TerminalOutcome::Failed, 0),
+        (TerminalOutcome::Cancelled, 0),
+        (TerminalOutcome::Completed, 3),
     ] {
         let turn = world.turn().await;
         let ended_at = Utc::now() - TimeDelta::minutes(minutes);
-        let ended = finish_turn(&world.site.pool, &turn, outcome, "lab-agent", ended_at).await;
-        if let Some(choice) = choice {
-            world.record_choice(&turn, &ended.unwrap(), choice).await;
-        }
+        finish_turn(&world.site.pool, &turn, outcome, "lab-agent", ended_at)
+            .await
+            .unwrap();
         let item = world.waits("code", "fix", "retry_after").await;
         let ended = world.runs(&item).await.pop().unwrap();
         assert_eq!(ended["outcome"], "errored");
@@ -319,20 +302,51 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
 }
 
 #[tokio::test]
-async fn an_owner_answer_recorded_after_its_receipt_is_followed_pg() {
+async fn an_owner_must_complete_the_decision_and_repeated_submissions_post_once_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
     let turn = world.turn().await;
-    let ended = world.finish_turn(&turn, TerminalOutcome::Completed).await;
-    world.add("code", "free", "초안").await;
-    world.status("code", "free", "done").await;
-    world.record_choice(&turn, &ended, "retry").await;
-    let item = world.status("code", "fix", "done").await;
-    let runs = world.runs(&item).await;
-    assert!(runs.iter().all(|run| run["outcome"] != "errored"));
-    assert!(world.quiet());
+    let run = world.site.get(&turn.run()).await["run"].take();
+    let options = run["input"]["ask"]["options"].as_array().unwrap();
+    let mut spec = decision(options.len());
+    let submit = async |spec: &Value| {
+        let file = world.file("decision.json", &json!({"decision":spec}).to_string());
+        world
+            .cli(&turn.told("run submit").replace("<JSON 파일>", &file))
+            .await
+    };
+    spec["recommend"] = Value::Null;
+    let (status, reply) = submit(&spec).await;
+    assert_eq!(status, 422);
+    assert!(reply.to_string().contains("recommend"));
+    spec["recommend"] = json!("가".repeat(1401));
+    assert_eq!(submit(&spec).await.0, 422);
+    spec = decision(options.len());
+    spec["options"][0]["key"] = json!("foreign");
+    assert_eq!(submit(&spec).await.0, 422);
+    let count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM decision_requests WHERE stage_run_id IS NOT NULL",
+        )
+        .fetch_one(&world.site.pool)
+    };
+    assert_eq!(count().await.unwrap(), 0);
+    let spec = decision(options.len());
+    for _ in 0..3 {
+        let (status, reply) = submit(&spec).await;
+        assert_eq!(status, 200, "{reply}");
+        assert!(reply["request_id"].is_string());
+    }
+    assert_eq!(count().await.unwrap(), 1);
+    let request = world.request(&run).await;
+    assert_eq!(request.options[0].detail, "결과 1");
+    for (stored, original) in request.options.iter().zip(options) {
+        assert_eq!(json!(stored.key), original["key"]);
+    }
+    world.decide(&run, Some("retry")).await;
+    world.status("code", "fix", "done").await;
     world.close(server).await;
 }
 
@@ -361,10 +375,10 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
     let first = world.turn().await;
-    assert_eq!(first.channel, 4242);
+    assert_eq!(first.parent, 4242);
     let patch = json!({"expected_revision":1, "decision_agent":"loose"});
     world.site.done("PATCH", "/projects/code", patch).await;
-    assert_eq!(world.turn().await.channel, 4343);
+    assert_eq!(world.turn().await.parent, 4343);
     sqlx::query("UPDATE agents SET provider = 'codex' WHERE id = 'loose'")
         .execute(&world.site.pool)
         .await
@@ -377,18 +391,26 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
     install(config);
     let switched = world.turn().await;
     assert_eq!(
-        (switched.channel, switched.provider.as_str()),
+        (switched.parent, switched.provider.as_str()),
         (4343, "codex")
     );
-    world.answer_limit(&first, "escalate").await;
+    assert!(
+        answer_limit(&world.site.pool, &first, "escalate", "lab-agent")
+            .await
+            .is_err()
+    );
     let patch = json!({"expected_revision":2, "decision_agent":"lab-agent"});
     world.site.done("PATCH", "/projects/code", patch).await;
     let back = world.turn().await;
-    assert_eq!(back.channel, 4242);
+    assert_eq!(back.parent, 4242);
     world.channels(json!({"claude":"4444"})).await;
     let moved = world.turn().await;
-    assert_eq!(moved.channel, 4444);
-    world.answer_limit(&back, "retry").await;
+    assert_eq!(moved.parent, 4444);
+    assert!(
+        answer_limit(&world.site.pool, &back, "retry", "lab-agent")
+            .await
+            .is_err()
+    );
     world.answer_limit(&moved, "escalate").await;
     let question = world.question("code", "fix").await;
     let request = world.request(&question).await;
@@ -456,37 +478,14 @@ async fn a_limit_answer_loses_authority_when_the_channel_moves_before_approval_p
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
     let turn = world.turn().await;
-    drop(server);
-    world.answer_limit(&turn, "retry").await;
-    let mut change = world.site.pool.begin().await.unwrap();
-    sqlx::query("SELECT uid FROM project_items WHERE id = 'fix' FOR UPDATE")
-        .execute(&mut *change)
-        .await
-        .unwrap();
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *change)
-        .await
-        .unwrap();
-    let server = world.serve(SOON);
-    let held = async || {
-        let query = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-            WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))";
-        let blocked: bool = sqlx::query_scalar(query)
-            .bind(pid)
-            .fetch_one(&world.site.pool)
-            .await
-            .unwrap();
-        blocked
-            .then_some(())
-            .ok_or_else(|| "item not yet locked".to_owned())
-    };
-    poll_within(held, WAIT_CAP, "approval blocked by item update")
-        .await
-        .unwrap();
     world.channels(json!({"claude":"4444"})).await;
-    change.commit().await.unwrap();
+    assert!(
+        answer_limit(&world.site.pool, &turn, "retry", "lab-agent")
+            .await
+            .is_err()
+    );
     let current = world.turn().await;
-    assert_eq!(current.channel, 4444);
+    assert_eq!(current.parent, 4444);
     world.answer_limit(&current, "escalate").await;
     let question = world.question("code", "fix").await;
     assert_eq!(world.request(&question).await.target_channel_id, "4444");
@@ -511,8 +510,7 @@ async fn run_show_names_the_round_of_every_result_taken_below_the_bar_pg() {
     world.shaped("code", headless(), approved).await;
     world.add("code", "fix", "제목").await;
     let question = world.question("code", "fix").await;
-    let context = world.request(&question).await.context;
-    assert!(context.contains("- 구현: 1회차"), "{context}");
+
     let id = question["id"].as_str().unwrap();
     let (_, shown) = world.cli(&format!("agentdesk project run show {id}")).await;
     assert_eq!(
@@ -664,26 +662,14 @@ async fn a_person_decides_a_stage_the_coordinator_started_pg() {
 
 #[tokio::test]
 async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
-    use crate::services::discord::decisions::ask_for_run;
-    use crate::services::project_engine::Engine;
-    use std::sync::atomic::AtomicUsize;
-
     let mut world = World::open().await;
     world.project("code", headless()).await;
-    let posts = Arc::new(AtomicUsize::new(0));
-    let engine = || {
-        let (pool, asking) = (world.site.pool.clone(), world.site.pool.clone());
-        let posts = posts.clone();
-        Engine {
-            pool,
-            node: world.node.to_owned(),
-            bots: Some(world.bots()),
-            post: Box::new(move |question| {
-                posts.fetch_add(1, Ordering::SeqCst);
-                let pool = asking.clone();
-                Box::pin(async move { ask_for_run(&pool, question).await })
-            }),
-        }
+    let engine = || tick_engine(&world, Some(world.bots()));
+    let posts = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM decision_requests WHERE stage_run_id IS NOT NULL",
+        )
+        .fetch_one(&world.site.pool)
     };
     let cases = ["expired", "chosen", "pending", "closed"];
     for id in cases {
@@ -706,7 +692,7 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
         assert!(request.record_only);
         questions.push(question);
     }
-    assert_eq!(posts.load(Ordering::SeqCst), cases.len());
+    assert_eq!(posts().await.unwrap() as usize, cases.len());
     world.decide(&questions[1], Some("stop")).await;
     world.dismiss(&questions[3]).await;
     let expire = "UPDATE decision_requests SET expires_at = NOW() - INTERVAL '1 hour'
@@ -767,7 +753,7 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
         } else {
             first = Some(settled);
         }
-        assert_eq!(posts.load(Ordering::SeqCst), cases.len());
+        assert_eq!(posts().await.unwrap() as usize, cases.len());
         let requests: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_requests")
             .fetch_one(&world.site.pool)
             .await
@@ -1528,10 +1514,13 @@ async fn a_tool_in_doubt_is_left_alone_and_a_stop_ends_it_even_unregistered_pg()
     world.project("code", headless()).await;
     world.add("code", "fix", "초안").await;
     let question = world.question("code", "fix").await;
-    let request = world.request(&question).await;
-    let (title, asked) = (request.title, request.context);
-    assert!(title.contains("초안"), "{title}");
-    assert!(asked.contains("주문이 들어갔는지 모릅니다"), "{asked}");
+    let id = question["id"].as_str().unwrap();
+    let shown = world.site.get(&format!("/project-runs/{id}")).await;
+    assert!(
+        shown["work"]["why"]
+            .to_string()
+            .contains("주문이 들어갔는지 모릅니다")
+    );
     world.add("code", "probe", "초안").await;
     assert_eq!(world.steps("code", "probe").await, PASSED);
     world.called("land-fix", 1).await;

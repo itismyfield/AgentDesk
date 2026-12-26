@@ -197,45 +197,6 @@ impl Case {
         place.trim_start().to_owned()
     }
 
-    pub fn posted(
-        &self,
-        run: &Run,
-        reasons: Vec<String>,
-        link: &str,
-        fits: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        let asked = &run.input.ask.as_ref()?.question;
-        let decides = run.kind == Kind::Work;
-        let taken = decides.then(|| self.taken_as_best(&run.input));
-        let taken = taken.unwrap_or_default();
-        let listed = |whole: bool| {
-            let stages = taken.iter().map(|(stage, runs)| {
-                let places = runs.iter().map(|run| self.place(run));
-                let shown = match whole {
-                    true => places.collect::<Vec<_>>().join(", "),
-                    false => format!("{}곳", runs.len()),
-                };
-                format!("\n- {}: {shown}", stage.name)
-            });
-            stages.collect::<String>()
-        };
-        let text = |question: &str, whole: bool, kept: usize| {
-            let mut text = question.to_owned();
-            if !taken.is_empty() {
-                text += "\n\n기준에 못 미쳤지만 가장 나은 결과로 채운 곳:";
-                text += &listed(whole);
-            }
-            text += "\n\n";
-            text.extend(reasons[..kept].iter().map(|by| format!("- {by}\n")));
-            if !whole || kept < reasons.len() || question.len() < asked.len() {
-                let id = run.id;
-                text += &format!("줄인 내용 전체: `agentdesk project run show {id}`\n");
-            }
-            text + link
-        };
-        crate::domain::decision_options::shorten(asked, reasons.len(), text, fits)
-    }
-
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {
         if run.stage_id == BUDGET_STAGE {
             return self.budget(board).is_none();

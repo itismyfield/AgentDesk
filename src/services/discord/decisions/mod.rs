@@ -2,14 +2,13 @@ pub(crate) mod discussion;
 pub(crate) mod followup;
 pub(crate) mod images;
 pub(crate) mod ingress;
+pub(crate) mod project;
 pub(crate) mod publication;
 mod recommendation;
 pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -18,14 +17,13 @@ use uuid::Uuid;
 use crate::db::campaigns::{stale::blocked_until, validate_id};
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
-use crate::services::project_engine::Question;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
     pub channel_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(crate) struct Ask {
     pub agent_id: String,
     #[serde(default)]
@@ -109,6 +107,21 @@ pub(crate) enum AskError {
 pub(crate) async fn store(
     pool: &PgPool,
     ask: &Ask,
+    scope: (u64, u64),
+    capability_sha256: &str,
+) -> Result<(Uuid, bool, Publication), AskError> {
+    let mut tx = pool.begin().await.map_err(AskError::Storage)?;
+    let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
+    tx.commit().await.map_err(AskError::Storage)?;
+    if stored.1 && !ask.multiple {
+        recommendation::fill(pool, stored.0, (&ask.title, &ask.context), &ask.options).await;
+    }
+    Ok(stored)
+}
+
+async fn store_on(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
@@ -149,7 +162,7 @@ pub(crate) async fn store(
     }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let expires_at = match &campaign_wait {
-        Some(wait) => blocked_until(pool, &serde_json::json!(wait))
+        Some(wait) => blocked_until(tx, &serde_json::json!(wait))
             .await
             .map_err(AskError::Storage)?,
         None => None,
@@ -174,49 +187,12 @@ pub(crate) async fn store(
         recipient: ask.recipient(),
         stage_run_id: ask.stage_run_id,
     };
-    match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => {
-            recommendation::fill(pool, id, &new).await;
-            Ok((id, true, Publication::default()))
-        }
+    match requests::store_once(tx, &new).await {
+        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
         Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
-}
-
-pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
-    let images = tokio::task::spawn_blocking(move || {
-        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
-        let placed = question.images.iter().filter(read).map(|(key, bytes)| {
-            serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
-        });
-        placed.collect()
-    });
-    let ask = Ask {
-        agent_id: question.agent_id,
-        target: None,
-        record_only: true,
-        multiple: false,
-        provider_hint: None,
-        recipient: None,
-        request_ref: question.run_id.to_string(),
-        idempotency_key: None,
-        title: question.title,
-        context: question.context,
-        images: images.await.map_err(|error| error.to_string())?,
-        options: question.options,
-        campaign_wait: None,
-        stage_run_id: Some(question.run_id),
-    };
-    let channels = (question.channel_id, question.channel_id);
-    let capability = hex::encode(rand::random::<[u8; 32]>());
-    let stored = store(pool, &ask, channels, &capability).await;
-    let (_, created, _) = stored.map_err(|error| format!("{error:?}"))?;
-    if created {
-        runtime::wake();
-    }
-    Ok(())
 }
 
 #[cfg(test)]
