@@ -4956,7 +4956,7 @@
     "example": {
       "request": {
         "path": {
-          "group": "automation"
+          "segment": "automation"
         }
       },
       "response": {
@@ -4974,14 +4974,14 @@
     },
     "method": "GET",
     "params": {
-      "group": {
-        "description": "Group name such as runtime, automation, or integrations",
+      "segment": {
+        "description": "Group name, legacy category name, or api-friction-markers",
         "location": "path",
         "required": true,
         "type": "string"
       }
     },
-    "path": "/api/docs/{group}",
+    "path": "/api/docs/{segment}",
     "subcategory": "docs"
   },
   {
@@ -5358,6 +5358,124 @@
       }
     },
     "path": "/api/sessions/{session_key}/reconcile-stale-turn",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Create a private link to one macOS window from a direct, non-browser loopback client. Supply exactly one of resume_prompt or routine_wait. Returns 201 with url and expires_at. A prompt link lasts ten minutes. A routine link uses the wait deadline.",
+    "method": "POST",
+    "params": {
+      "agent_id": {
+        "description": "Agent to resume or owner of the routine wait.",
+        "location": "body",
+        "required": true,
+        "type": "string"
+      },
+      "channel_id": {
+        "description": "Target channel for resume_prompt. Omit for routine_wait.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "pid": {
+        "description": "Process ID of the window owner.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      },
+      "provider": {
+        "description": "Target provider for resume_prompt. Omit for routine_wait.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "resume_prompt": {
+        "description": "Instructions to send to the agent on completion. After trimming, the prompt must be nonempty and at most 8192 bytes.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "routine_wait": {
+        "description": "Pending screen wait with run_id, generation and handoff_ref. Requires the server bearer token.",
+        "location": "body",
+        "required": false,
+        "type": "object"
+      },
+      "window_id": {
+        "description": "ID of the window to capture and control.",
+        "location": "body",
+        "required": true,
+        "type": "integer"
+      }
+    },
+    "path": "/api/handoffs",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Return the number of unexpired desktop handoffs on this node in the active field. The response contains no links or window details.",
+    "method": "GET",
+    "path": "/api/handoffs",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Fetch the latest JPEG and native dimensions (x-px-w, x-px-h) over a direct loopback or tailnet connection. The first successful fetch claims the link and sets the handoff_viewer cookie. Subsequent requests for this handoff require that cookie.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoff/{id}/screen",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Upgrade to a WebSocket for binary JPEG frames using the handoff_viewer cookie from screen. Connect directly over loopback or the tailnet. Browser requests must be same-origin. A new stream replaces the previous stream for this handoff.",
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoff/{id}/stream",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Use the handoff_viewer cookie over direct loopback or the tailnet to send one JSON action to the window. Supply u and v for a click, start_x, start_y, end_x, end_y and duration_ms for a drag, text for typing (1–4096 bytes), or key for a keystroke (Return, Delete, Tab, Escape, Up, Down, Left, Right). Coordinates range from 0 to 1. Returns 204 on success.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoff/{id}/input",
+    "subcategory": "sessions"
+  },
+  {
+    "category": "dispatches",
+    "description": "Finish the handoff using the handoff_viewer cookie over direct loopback or the tailnet. Close the capture and driver session and complete the routine wait or send the resume prompt to the agent. Check resume_status (delivered, unconfirmed, or failed) and resume_error even when ok is true.",
+    "method": "POST",
+    "params": {
+      "id": {
+        "description": "Private handoff ID from the link returned by POST /api/handoffs.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/handoff/{id}/done",
     "subcategory": "sessions"
   },
   {
