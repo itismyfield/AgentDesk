@@ -836,32 +836,29 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .unwrap();
     let locked_clear = rig.clear(Entry::Slash, locked_sessions_channel);
     let verify_discard_while_locked = async {
-        crate::test_support::wait::await_within(
-            async {
-                loop {
-                    let live_empty = rig
-                        .shared()
-                        .mailbox(locked_sessions_channel)
-                        .snapshot()
-                        .await
-                        .intervention_queue
-                        .is_empty();
-                    if live_empty {
-                        let restart =
-                            ChannelMailboxRegistry::default().handle(locked_sessions_channel);
-                        restart
-                            .hydrate_pending_queue_from_disk(rig.persistence())
-                            .await;
-                        if restart.snapshot().await.intervention_queue.is_empty() {
-                            break;
-                        }
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        crate::test_support::wait::poll_within(
+            async || {
+                let live = rig.shared().mailbox(locked_sessions_channel);
+                if !live.snapshot().await.intervention_queue.is_empty() {
+                    return Err("live queue still occupied".into());
                 }
+                let restart = ChannelMailboxRegistry::default().handle(locked_sessions_channel);
+                restart
+                    .hydrate_pending_queue_from_disk(rig.persistence())
+                    .await;
+                restart
+                    .snapshot()
+                    .await
+                    .intervention_queue
+                    .is_empty()
+                    .then_some(())
+                    .ok_or_else(|| "persisted queue still occupied".into())
             },
             std::time::Duration::from_secs(5),
+            "clear discards both queues while sessions is locked",
         )
-        .await;
+        .await
+        .unwrap();
         sessions_lock_tx.rollback().await.unwrap();
     };
     let (locked_replies, ()) = tokio::join!(locked_clear, verify_discard_while_locked);
@@ -1191,12 +1188,9 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .execute(&mut *lock_for_spool)
         .await
         .unwrap();
-    let release_spool = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(2_200)).await;
-        lock_for_spool.rollback().await.unwrap();
-    });
+    let spill_limit = std::time::Duration::from_millis(1_900);
     let spooled_started = std::time::Instant::now();
-    let spooled_outcome = crate::db::discord_audit::stage(
+    let stage = crate::db::discord_audit::stage(
         &restarted,
         crate::db::discord_audit::Event {
             key: "reset:live-spool-on-lock",
@@ -1206,19 +1200,20 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
             actor: &owner,
             detail: partial,
         },
-    )
-    .await
-    .unwrap();
+    );
+    let spooled_outcome = crate::test_support::wait::await_within(stage, spill_limit)
+        .await
+        .unwrap();
     assert_eq!(
         spooled_outcome,
         crate::db::discord_audit::StageOutcome::Spooled
     );
     assert!(
-        spooled_started.elapsed() < std::time::Duration::from_millis(1_900),
+        spooled_started.elapsed() < spill_limit,
         "live stage with writable spool must spill within lock timeout, took {:?}",
         spooled_started.elapsed()
     );
-    release_spool.await.unwrap();
+    lock_for_spool.rollback().await.unwrap();
     crate::db::discord_audit::publish_pending(&restarted, Some("reset:live-spool-on-lock"))
         .await
         .unwrap();
