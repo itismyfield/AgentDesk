@@ -228,6 +228,52 @@ mod movement_tests {
     use adk_discord::services::discord::shared_state::IdleClear;
     use serde_json::json;
 
+    use crate::db::intake_outbox as outbox;
+    use crate::services::cluster::intake_router_hook::owner_record::{cleanup, custody, output};
+
+    async fn spawn(pool: &sqlx::PgPool, node: &str, provider: &str) -> outbox::IntakeOutboxRow {
+        let row = outbox::claim_pending_for_target(pool, node, provider, "worker")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(outbox::mark_accepted(pool, row.id, "worker").await.unwrap());
+        assert!(outbox::mark_spawned(pool, row.id, "worker").await.unwrap());
+        row
+    }
+
+    async fn answer(
+        shared: &Arc<SharedData>,
+        node: &str,
+        delivery: i64,
+        reply: impl FnOnce(),
+    ) -> (output::Scope, output::Artifact) {
+        use discord::router::message_handler::worker_replay_admission;
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let row = spawn(pool, node, shared.provider.as_str()).await;
+        assert_eq!(row.id, delivery);
+        let request = crate::services::cluster::intake_worker::test_executor::request(&row);
+        assert!(
+            worker_replay_admission(shared, &request).await.is_none(),
+            "worker refused its own spawned delivery"
+        );
+        reply();
+        assert!(worker_replay_admission(shared, &request).await.is_some());
+        assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
+        let scope = output::Scope {
+            pool: pool.clone(),
+            provider: row.provider,
+        };
+        let generation = row.owner_generation.unwrap();
+        let proof = scope
+            .seal_reply(&row.channel_id, &row.user_msg_id, generation, "answer")
+            .await
+            .unwrap()
+            .unwrap();
+        let guard = scope.acquire_for_test(&row.channel_id, "answer", Some(&proof));
+        drop(guard.await.unwrap());
+        (scope, proof)
+    }
+
     const B: &str = "desk-b";
 
     fn local(node: &str) -> TestEnvVarGuard {
@@ -362,6 +408,33 @@ mod movement_tests {
         crate::config_live_reload::install(config.clone());
         let _a = boot(&config);
         let (http, shared, _root) = runtime(&rig.pool, &provider);
+        sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)")
+            .bind(provider.as_str())
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        let post = async |pool: &sqlx::PgPool, node: &str, message: &str| {
+            let mut payload = output::tests::payload(&channel.to_string(), message, NODE);
+            payload.provider = provider.as_str().into();
+            let revision = if node == B { 1 } else { 2 };
+            let generation = revision - 1;
+            let delivery = custody::stage(
+                pool,
+                custody::StageRequest {
+                    payload: &payload,
+                    home_revision: if child.is_some() { 0 } else { revision },
+                    wait_generation: Some(generation),
+                    grace_seconds: 0,
+                },
+            )
+            .await
+            .unwrap();
+            let owner = Some((node, generation));
+            let ready = custody::SwitchReadiness::Wait;
+            let promoted = custody::promote(pool, delivery, node, owner, ready).await;
+            assert!(promoted.unwrap());
+            delivery
+        };
         let mut pick = NodePickerPending {
             owner: 42.into(),
             target_channel_id: parent.into(),
@@ -429,6 +502,7 @@ mod movement_tests {
         }
         boot_snapshot().unwrap().record_child_fixture(&stale);
         let gate = shared.dispatch.admission_gate(channel);
+        let (scope, previous);
         {
             let mut cleared = false;
             let outbound = pick.clone();
@@ -442,6 +516,7 @@ mod movement_tests {
             assert!(matches!(moving.await.unwrap(), WriteOutcome::Applied(_)));
             let admitted = incoming.await;
             placement(&rig.pool, &pick, channel, B).await;
+            let delivery = post(&rig.pool, B, "811").await;
             config.cluster.instance_id = Some(B.into());
             let _b = boot(&config);
             let _id = local(B);
@@ -452,7 +527,18 @@ mod movement_tests {
                 .unwrap();
             rig.on_local_node();
             rig.answers_on(&other);
-            assert_eq!(rig.turn(), Ok(()));
+            (scope, previous) =
+                answer(&shared, B, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
+            let (_registry, worker) =
+                discord::health::owner_runtime_for_tests::registered(provider.as_str()).await;
+            worker.settings.write().await.allowed_channel_ids = vec![parent];
+            let fresh = parent + 400;
+            register_thread(parent, fresh);
+            for destination in [channel, fresh] {
+                discord::health::resolve_intake_worker_runtime(&worker, destination.into())
+                    .await
+                    .unwrap();
+            }
             let second = rig.record();
             assert_eq!(second.owner.owner_node, B);
             assert_ne!(second.execution_nonce, first.execution_nonce);
@@ -486,13 +572,20 @@ mod movement_tests {
             assert!(matches!(result.unwrap(), WriteOutcome::Applied(_)));
         }
         placement(&rig.pool, &pick, channel, NODE).await;
+        let raw = channel.to_string();
+        let stale = scope.acquire_for_test(&raw, "answer", Some(&previous));
+        assert!(matches!(
+            stale.await,
+            Err(output::AcquireError::Withheld(_))
+        ));
         execution::read_observation(&rig.pool, &pick.provider, channel, NODE)
             .await
             .map_err(|e| e.reason)
             .unwrap()
             .unwrap();
         rig.on_local_node();
-        assert_eq!(rig.turn(), Ok(()));
+        let delivery = post(&rig.pool, NODE, "812").await;
+        answer(&shared, NODE, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
         assert_eq!(rig.record().owner.owner_node, NODE);
         let world = rig.core(kind).world();
         assert_eq!(
@@ -513,6 +606,7 @@ mod movement_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_input_waits_for_selection_and_failed_return_keeps_custody_pg() {
         exercise(Rex, Codex, 7930702, None, true).await;
+        exercise(Rex, Codex, 7930720, None, false).await;
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn busy_child_blocks_parent_then_reopens_at_inherited_home_pg() {
@@ -521,7 +615,6 @@ mod movement_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sender_moves_a_thread_known_only_from_its_completed_input_pg() {
-        use crate::db::intake_outbox as outbox;
         use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
         let (parent, child, empty) = (7930708_u64, 7930709_u64, 7930711_u64);
         let _root = RuntimeRoot::new();
@@ -529,21 +622,7 @@ mod movement_tests {
         let fixture = Fixture::new(&parent.to_string()).await;
         let pool = &fixture.pool;
         let delivery = execution::tests::thread_admission(&fixture, child, "mac-b").await;
-        let row = outbox::claim_pending_for_target(pool, "mac-b", "claude", "worker")
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.id, delivery);
-        assert!(
-            outbox::mark_accepted(pool, delivery, "worker")
-                .await
-                .unwrap()
-        );
-        assert!(
-            outbox::mark_spawned(pool, delivery, "worker")
-                .await
-                .unwrap()
-        );
+        assert_eq!(spawn(pool, "mac-b", "claude").await.id, delivery);
 
         let mut config = boot_config(("mac-a", &parent.to_string(), &Claude), HerdrCore, &[]);
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
@@ -591,6 +670,26 @@ mod movement_tests {
         placement(pool, &pick, child, "mac-b").await;
         placement(pool, &pick, empty, "mac-b").await;
         assert_only_parent_cleared(pool, parent).await;
+        let _id = local("mac-b");
+        let fresh = execution::tests::thread_admission(&fixture, parent + 19, "mac-b").await;
+        answer(&shared, "mac-b", fresh, || {}).await;
+        let waiting = execution::tests::thread_admission(&fixture, parent + 20, "mac-b").await;
+        assert_eq!(spawn(pool, "mac-b", "claude").await.id, waiting);
+        let pending = execution::tests::thread_admission(&fixture, parent + 21, "mac-b").await;
+        let pick = NodePickerPending {
+            revision: 1,
+            operation: Uuid::new_v4(),
+            ..pick
+        };
+        let moved = movement::apply(runtime, &pick, Some("mac-a"), &mut cleared).await;
+        assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
+        drop(_id);
+        cleanup::advance_pending(pool, "claude").await.unwrap();
+        for id in [waiting, pending] {
+            answer(&shared, "mac-a", id, || {}).await;
+        }
+        let stale = outbox::claim_pending_for_target(pool, "mac-b", "claude", "stale").await;
+        assert!(stale.unwrap().is_none());
         fixture.finish().await;
     }
 

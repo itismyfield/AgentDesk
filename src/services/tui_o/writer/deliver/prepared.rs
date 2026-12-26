@@ -1,5 +1,6 @@
 use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
+use crate::services::tui_o::ownership::GatewayOwnership;
 use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::PostConfirmation;
 use crate::services::tui_o::store::ledger::exclusion_reason::IMAGE_ATTEMPTED;
@@ -144,9 +145,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.reply_anchors = Some(anchors);
     }
 
-    pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
+    pub(super) async fn reply_for(
+        &mut self,
+        piece: &PieceWork,
+        origin: &mut Option<Artifact>,
+    ) -> Result<Option<u64>, Step> {
         let ledger = self.store.ledger();
         if let Some((serial, _)) = ledger.unsent_original(&piece.unit_key, piece.index) {
+            *origin = ledger.output_origin(serial).cloned();
             return Ok(ledger.reply_to(serial));
         }
         let (coord, can_reply) = match &piece.reply {
@@ -179,28 +185,38 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             }
             Reply::To {
                 binding,
-                record: false,
+                record,
                 marks,
                 inputs,
-            } => (binding, marks, inputs),
-            Reply::To {
-                binding,
-                marks,
-                inputs,
-                ..
             } => {
-                if let Err(error) = self.store.record_anchor(&binding) {
-                    tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
-                    return Err(super::super::diagnostics::before_prepare(
-                        piece,
-                        "reply_anchor_write",
-                        Step::LeaseBusy,
-                    ));
+                if record {
+                    self.store.record_anchor(&binding).map_err(|error| {
+                        tracing::warn!(channel = self.channel, %error, "[tui_o] reply anchor held");
+                        super::super::diagnostics::before_prepare(
+                            piece,
+                            "reply_anchor_write",
+                            Step::LeaseBusy,
+                        )
+                    })?;
+                    anchors.pinned([binding.clone()]);
                 }
-                anchors.pinned([binding.clone()]);
                 (binding, marks, inputs)
             }
         };
+        if origin.is_none()
+            && let Some(scope) = self.port.output_scope()
+            && let GatewayOwnership::ExecutionOwned { generation, .. } = self.gate.current()
+        {
+            *origin = scope
+                .seal_reply(
+                    &self.channel.to_string(),
+                    &binding.anchor.to_string(),
+                    generation,
+                    &piece.payload,
+                )
+                .await
+                .map_err(|_| Step::LeaseBusy)?;
+        }
         for message in marks {
             self.port.mark_joined(self.channel, message).await;
         }

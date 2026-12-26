@@ -1,9 +1,18 @@
 # 채널 실행 노드를 바꾼 뒤 첫 메시지 (#9307, #8486)
 
-기준은 `31658ab9369708197ce6f0cfa0d90ff681abce33`이다. [상태도](channel-home-move.chart.mmd)는
+초기 모델의 기준은 `31658ab9369708197ce6f0cfa0d90ff681abce33`이다. [상태도](channel-home-move.chart.mmd)는
 [ChannelHomeMove](ChannelHomeMove.tla)의 정상 설정을 그린다. [ExecutionAuthority](ExecutionAuthority.tla)의
 한 채널, permit, gate, install, admission, 첫 게시를 두 실행 노드에 걸쳐 추적한다.
 설정 저장 성공, 실행 권한 인수, Discord 본문 게시를 구분한다.
+
+## 미시작 입력과 되돌리기 (#11394)
+
+워커가 가져간 글도 접수 기록이 미시작이면 같은 글을 옮길 수 있다. `held`와
+`spawned` 모두 옛 권한을 회수한 뒤 현재 세션에 연결한다. `Start`는 새 소유자와
+세션이 일치할 때 한 번 열린다. 시작 뒤에는 게시까지 이동할 수 없다.
+`owner_record/input_start.rs`와 `commands/node/movement.rs`가 같은 채널 잠금으로
+시작과 이동을 직렬화한다. Codex 채널 이동과 스레드 복귀를 추가했다. 변경 후 기본 cfg의 TLC 결과는
+생성 258개, 서로 다른 상태 204개, 대기 0개, `STEP_RC=0`이다.
 
 ## 같은 입력에서의 반례와 정상 경로
 
@@ -15,6 +24,7 @@ Claude 채널에 `worker`, 에이전트에 `gateway`를 지정한다. gateway �
 | `Resolve → NextMessage` | 채널 우선, 입력 보류 | 동일 |
 | `Retire` | gateway gate가 owned로 남음 | gateway gate가 closed |
 | `Transfer → Install` | worker 세대 1, 새 nonce | 동일 |
+| `Start` | 현재 세대에서 실행 시작 | 동일 |
 | `FirstPost` | gateway가 먼저 쓰면 `NoOldReply` 위반 | worker만 쓸 수 있음 |
 | 늦은 `FirstPost` | worker가 먼저 쓴 뒤 gateway가 쓰면 서로 다른 답 2개로 `OneReply` 위반 | 남은 게시자 0, 답 1개, 거절 0개 |
 
@@ -22,7 +32,7 @@ Claude 채널에 `worker`, 에이전트에 `gateway`를 지정한다. gateway �
 가정이다. 실제 `owner_record/output.rs:102–116`은 게시 전에 활성 세대와 binding을
 재검사한다. 이 반례로 현재 제품의 중복 게시를 주장할 수 없다.
 
-기본 설정의 전이식을 8개 입력 × 3개 호스트로 나누면 이동 12개, 제자리 6개,
+기본 설정의 전이식을 10개 입력 × 3개 호스트로 나누면 이동 18개, 제자리 6개,
 부팅 거부 6개다. 이동 시 `Retire` 뒤 `Old`가 게시자에서 빠지고 `Transfer`가 세대를 올린다.
 gateway로 돌아올 때에는 기존 worker 세대 1과 gateway에 남은 세대 0의 세션을 각각
 `Install` 후보로 둔다. 둘 다 새 gateway 세대 2와 다르므로 새 nonce가 필요하다.
@@ -61,7 +71,7 @@ gateway로 돌아올 때에는 기존 worker 세대 1과 gateway에 남은 세�
 
 새 검증은 범주 ⑥ TLC 한 모델이다. 기대 결과는
 `docs/statecharts/expected/execution-authority/ChannelHomeMove.tsv`에 모든 규칙 통과로 등록했다.
-`scripts/ci/statecharts_tlc.py`로 이 cfg만 골라 실행해 통과했다(`STEP_RC=0`, 서로 다른 상태 120개).
+`scripts/ci/statecharts_tlc.py`로 이 cfg만 골라 실행해 통과했다(`STEP_RC=0`, 초기 모델에서 서로 다른 상태 120개).
 아래 재현에서 `red.cfg`는 `NoOldReply`, `duplicate.cfg`는 `OneReply` 위반으로 끝났다(종료 12).
 
 재현은 `docs/statecharts/execution-authority`에서 이 모델만 대상으로 한다.
