@@ -43,6 +43,9 @@ impl BusyPane {
                 let _ = client.set_nonblocking(false);
                 let mut request = String::new();
                 let _ = std::io::BufReader::new(&client).read_line(&mut request);
+                if request.is_empty() {
+                    continue;
+                }
                 let parsed: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
                 let mut reply = String::new();
                 if parsed["method"] == "pane.read" {
@@ -359,7 +362,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "outcome": "herdr", "intent": "recorded", "delivery": "sent", "turn_status": "stopping",
         "turn_completed_at": null, "inflight_cleared": false, "dispatch_cancelled": null,
     });
-    assert_eq!(claims, stopping);
+    assert_eq!(claims, stopping, "{answer}");
 
     tokio::time::sleep(Duration::from_secs(3)).await;
     let current = harness.mailbox().await.cancel_token;
