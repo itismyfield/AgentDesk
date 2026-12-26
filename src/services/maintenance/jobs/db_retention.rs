@@ -667,6 +667,10 @@ mod tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('reader', 'Reader')")
+            .execute(&pool)
+            .await
+            .unwrap();
         let confirmed_at = (chrono::Utc::now() - chrono::Duration::days(91)).trunc_subsecs(0);
         let started_at = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
         for (turn_id, late_duration_ms) in [("measured-late", Some(9_000)), ("unmeasured", None)] {

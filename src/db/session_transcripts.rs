@@ -947,6 +947,9 @@ mod tests {
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('reader', 'Reader')")
+            .execute(&pool)
+            .await?;
         let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 600_000).unwrap();
         let started = "2026-09-21T14:13:15Z".to_owned();
         let transcript = async |turn: &str, duration_ms: Option<i64>| {
