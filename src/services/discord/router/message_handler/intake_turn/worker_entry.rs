@@ -79,7 +79,15 @@ pub(in crate::services::discord) async fn worker_replay_admission(
     let protected = Some((IntakeExecution::ConsumedProtected, "protected"));
     match admission::preflight_source(pool, &input).await {
         ReplayPreflight::Defer(admission::ReplayDefer::UnstartedReceipt) => {
-            match admit_source(pool, &input, Some((delivery, queued)), None).await {
+            match admit_source(
+                pool,
+                &input,
+                Some((delivery, queued)),
+                None,
+                crate::services::tui_o::cutover::intake_route::input_writer,
+            )
+            .await
+            {
                 Ok(Some(row)) if row.local => None,
                 Ok(Some(row)) if row.done => protected,
                 _ => Some((IntakeExecution::Deferred, "deferred_custody")),

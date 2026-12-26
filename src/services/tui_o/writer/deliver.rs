@@ -568,6 +568,28 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
         let ledger = self.store.ledger();
         let origin = match ledger.latest_piece(&piece.unit_key, piece.index) {
+            Some((serial, prior))
+                if prior.needs_origin() && ledger.output_origin(serial).is_none() =>
+            {
+                let Some(scope) = self
+                    .port
+                    .output_scope()
+                    .filter(|scope| scope.execution.is_some())
+                else {
+                    return Step::NoGateway;
+                };
+                let Some(anchor) = ledger.reply_to(serial) else {
+                    return Step::Withheld;
+                };
+                match scope
+                    .reply_origin(self.channel, anchor, &prior.payload)
+                    .await
+                {
+                    Ok(Some(origin)) => Some(origin),
+                    Ok(None) => return self.record_stale(&piece.unit_key, settled_coord),
+                    Err(_) => return Step::LeaseBusy,
+                }
+            }
             Some((serial, _)) => ledger.output_origin(serial).cloned(),
             None => self.port.output_scope().and_then(|scope| scope.stamp()),
         };

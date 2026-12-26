@@ -398,6 +398,9 @@ impl HostIo for GatewayHost {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
         };
+        if let Some(Ok(permit)) = self.execution_permit(channel) {
+            super::super::pg_wakeup::wake_intake(&permit.pool, &permit.executor, provider.as_str());
+        }
         super::super::queue_io::schedule_writer_ready_queue_kick(
             self.shared.clone(),
             provider,

@@ -153,7 +153,13 @@ pub fn start_managed<I: HostIo>(
         let authorized = match &execution {
             Some(Ok(_)) => true,
             Some(Err(_)) => false,
-            None => pg_gateway,
+            None => {
+                pg_gateway
+                    && cutover::with_boot_channels(|boot| {
+                        boot.and_then(|snapshot| snapshot.execution(channel))
+                            .is_none()
+                    })
+            }
         };
         let root = match (authorized, &runtime_root) {
             (false, _) => Err("no PG gateway lease"),
@@ -175,7 +181,7 @@ pub fn start_managed<I: HostIo>(
         };
         let generation = claim.generation;
         let settled = Arc::clone(&claim.settled);
-        let (stop, stopping) = watch::channel(false);
+        let (stop, stopping) = locked(&readiness.hosted)[&channel].stop.clone();
         let retired_stop = stop.clone();
         let io = Arc::clone(&io);
         let wake = claim.prioritize_boot(provider, stopping.clone());
