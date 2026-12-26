@@ -1,6 +1,12 @@
 use super::{IntakeRoute, RemoteWriter, RuntimeHandoffKind, TransientIntake};
 use crate::services::tui_o::writer::host;
 
+const FRESH_REFUSAL: &str = "O writer refused fresh input";
+
+fn fresh_input_refused(detail: &str) -> bool {
+    detail.starts_with(FRESH_REFUSAL)
+}
+
 pub async fn for_input_placement(provider: &str, channel: u64) -> IntakeRoute {
     classify_input_placement(provider, channel)
         .await
@@ -59,6 +65,9 @@ pub fn transient_placement(
 }
 
 pub fn check_hold(provider: &str, channel: u64, detail: &str) -> Result<(), &'static str> {
+    if fresh_input_refused(detail) {
+        return Err("fresh_input_refused");
+    }
     let seen = super::Observed::now(provider, channel);
     seen.hold()?;
     let for_writer = IntakeRoute::Hold(detail.into()) == super::writer_unready(channel);
@@ -220,7 +229,7 @@ fn judge_at(
             .or_else(|| crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).err());
         if let Some(refusal) = refusal {
             reason = refusal;
-            return super::writer_unready(channel);
+            return IntakeRoute::Hold(format!("{FRESH_REFUSAL} on channel {channel}: {refusal}"));
         }
         IntakeRoute::Gateway
     });
