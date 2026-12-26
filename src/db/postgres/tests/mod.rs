@@ -1859,6 +1859,27 @@ async fn postgres_startup_advisory_lock_serializes_concurrent_startup_sections()
 }
 
 #[tokio::test]
+async fn open_fixture_pool_still_fails_after_five_seconds_pg() {
+    use futures::FutureExt;
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = connect_test_pool(&db.database_url, "open fixture")
+        .await
+        .unwrap();
+    let check = AssertUnwindSafe(db.assert_disconnected()).catch_unwind();
+    let started = std::time::Instant::now();
+    let result = check.await;
+    let elapsed = started.elapsed();
+    pool.close().await;
+    db.drop().await;
+    let message = panic_message(result.unwrap_err());
+    assert!(elapsed >= Duration::from_secs(5), "{elapsed:?}: {message}");
+    for field in ["application_name=", "state=", "query="] {
+        assert!(message.contains(field), "{message}");
+    }
+}
+
+#[tokio::test]
 async fn locked_fixture_drop_abandons_after_one_attempt_pg() {
     let target = TestDatabase::create().await;
     let stats = TestDatabase::create().await;
