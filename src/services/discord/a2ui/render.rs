@@ -308,10 +308,18 @@ pub(super) fn message<'a>(
     let line = match phase {
         Phase::Pressed(word, index) if index < mounted.len() => {
             let (node, button) = &mounted[index];
-            let sent = mounted.iter().filter(|m| sends(node, &m.0["value"]));
-            let options = sent.filter_map(|(_, menu)| menu["options"].as_array());
-            let chosen = options.flatten().filter(|option| option["default"] == true);
-            let mut names: Vec<_> = chosen.filter_map(|o| o["label"].as_str()).collect();
+            let mut names = Vec::new();
+            for (menu, payload) in &mounted {
+                let path = menu["value"]["@path"].as_str().unwrap_or_default();
+                let options = payload["options"].as_array();
+                let chosen = options.and_then(|_| surface.model.pointer(path)?.as_array());
+                for (i, value) in chosen.into_iter().flatten().enumerate() {
+                    let mut options = options.into_iter().flatten();
+                    let option = options.find(|option| option["value"] == *value);
+                    let sent = option.filter(|_| sends(node, &format!("{path}/{i}/")));
+                    names.extend(sent.and_then(|option| option["label"].as_str()));
+                }
+            }
             let name = button["label"].as_str().filter(|_| names.is_empty());
             names.extend(name);
             format!("{word} · {}", names.join(", ").replace('\n', " "))
@@ -337,19 +345,16 @@ pub(super) fn message<'a>(
     })
 }
 
-fn sends(node: &Value, menu: &Value) -> bool {
+fn sends(node: &Value, choice: &str) -> bool {
     let context = &node["action"]["event"]["context"];
     let bound = context.as_object().into_iter().flat_map(Map::values);
     let own = node["selections"].as_array().into_iter().flatten();
     let bound = bound.chain(own.map(|own| &own["value"]));
-    let mut sources = bound.chain([&node["value"]]);
-    let menu = menu["@path"].as_str().unwrap_or_default().to_owned() + "/";
-    let referenced = sources.any(|source| {
-        let path = source["@path"].as_str().map(|p| p.trim_end_matches('/'));
-        let path = path.map(|path| format!("{path}/"));
-        path.is_some_and(|path| menu.starts_with(&path) || path.starts_with(&menu))
-    });
-    referenced || (node["component"] == "Button" && context.is_null())
+    let paths = bound
+        .chain([&node["value"]])
+        .filter_map(|v| v["@path"].as_str());
+    let mut rests = paths.filter_map(|p| choice.strip_prefix(if p == "/" { "" } else { p }));
+    rests.any(|rest| rest.starts_with('/')) || (node["component"] == "Button" && context.is_null())
 }
 
 type Take<'r, 'a> = &'r mut (dyn FnMut(&str) -> Result<&'a Value, SurfaceError> + 'r);
