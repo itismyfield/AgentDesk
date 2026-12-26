@@ -187,7 +187,8 @@ async fn record_choice(
     agent: &str,
 ) -> anyhow::Result<()> {
     let id = turn.origin.split(':').nth(1).unwrap();
-    let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다";
+    let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///home/demo/note \
+        https://example.test/blob?sig=demo-only C:\\Users\\demo";
     let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
