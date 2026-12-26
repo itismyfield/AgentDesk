@@ -407,22 +407,30 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                 eligible += usize::from(event.queue_is_eligible());
             }
             assert_eq!((released, eligible), (1, 1));
-            let taken = mailbox
+            let front = mailbox
                 .v2_request(|slot| {
                     let owner = slot.as_mut().unwrap();
                     let front = owner.front().expect("next input");
                     assert!(owner.grant_front(&front)?);
-                    assert!(owner.claim_turn(front.1.message_id, &front).is_some());
-                    owner
-                        .hand_off_claimed((&front, owner.claim_number()), owner.followers().len())
-                        .map_err(String::from)?;
-                    Ok(front.1)
+                    Ok(owner.claim_turn(front.1.message_id, &front).unwrap())
                 })
                 .await
                 .unwrap();
-            assert_eq!(taken.message_id, next_id);
-            assert_eq!(taken.text, "next input");
-            let next = start_rowless(&shared, channel, next_id, None).await;
+            assert_eq!(front.1.message_id, next_id);
+            assert_eq!(front.1.text, "next input");
+            let next = Arc::new(CancelToken::new());
+            assert!(
+                super::super::queue_io::mailbox_try_start_turn_behind_queue(
+                    &shared,
+                    channel,
+                    next.clone(),
+                    UserId::new(7),
+                    MessageId::new(next_id),
+                    Some(front),
+                )
+                .await
+            );
+            super::super::bot_runtime::increment_global_active(&shared, "termination regression");
             begin_reaction_cleanup_recording();
             assert_eq!(
                 settle_captured(&shared, &provider, duplicate).await,

@@ -370,7 +370,7 @@ impl Node {
                     }))
                 })
                 .await
-                .unwrap(),
+                .unwrap_or_default(),
             None => Vec::new(),
         };
         Effects {

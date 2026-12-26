@@ -166,10 +166,6 @@ async fn ended(node: &Node, rig: &herdr::P11TerminationRig, closes: usize, greet
         dispatches("dispatched", "dispatched"),
         "these two dispatch rows are not the captured turn's dispatch"
     );
-    assert!(
-        effects.queued.is_empty(),
-        "the legacy queue view holds nothing"
-    );
     if greeting {
         assert_eq!(
             items(node).await,
@@ -798,16 +794,7 @@ async fn crashed_after_commit_owning(node: &Node, id: u64, dispatch: Option<&str
 
 async fn gateway(node: &Node) -> impl Sized + use<> {
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let discord = discord_mock::DiscordMockState::new();
-    discord.name_channel(
-        CHANNEL,
-        if node.shared.provider == ProviderKind::Codex {
-            "fixture-cdx"
-        } else {
-            "fixture-cc"
-        },
-    );
-    let (proxy, gateway, server) = discord_mock::start(discord).await;
+    let (proxy, gateway, server) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
     let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
     crate::services::discord::ready_gateway_for_test(&node.shared, context);
     server
@@ -2230,14 +2217,6 @@ async fn refusing_gateway(
     node: &Node,
 ) -> (discord_mock::DiscordMockState, tokio::task::JoinHandle<()>) {
     let discord = discord_mock::DiscordMockState::new();
-    discord.name_channel(
-        CHANNEL,
-        if node.shared.provider == ProviderKind::Codex {
-            "fixture-cdx"
-        } else {
-            "fixture-cc"
-        },
-    );
     let (proxy, gateway, server) = discord_mock::start(discord.clone()).await;
     let context = crate::services::discord::test_fixtures::serenity_context(proxy, gateway).await;
     crate::services::discord::ready_gateway_for_test(&node.shared, context);

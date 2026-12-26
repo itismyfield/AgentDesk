@@ -1698,7 +1698,7 @@ pub mod test_queue {
                 }))
             })
             .await
-            .unwrap()
+            .unwrap_or_default()
     }
 }
 

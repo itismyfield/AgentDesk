@@ -96,7 +96,7 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
         (0, Some(b"{".as_slice()), false),
         (0, None, false),
         (1, None, true),
-        (0, Some(br#"{"version":2,"items":[{"author_id":7,"message_id":9761,"text":"unowned","queued_generation":1}],"retained_inputs":[],"head_injection":null}"#.as_slice()), false),
+        (0, Some(br#"{"version":2,"items":[{"author_id":7,"message_id":9761,"text":"unowned","queued_generation":1}],"retained_inputs":[],"head_injection":null,"terminal_identities":[]}"#.as_slice()), false),
     ];
     for (n, (v2_items, raw, attempted)) in cases.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_299_835_000_000 + n as u64);

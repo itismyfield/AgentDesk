@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -6,21 +7,19 @@ use poise::serenity_prelude::MessageId;
 
 use super::relay_e2e::{self, RelayE2eHarness};
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::SharedData;
+use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::mailbox_finish::unwind_unstarted_turn;
 use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
+use crate::services::discord::router::boot_probe::override_boot_effect_for_tests;
 
 const A_MESSAGE_ID: u64 = 940_487_400_000_011;
 const B_MESSAGE_ID: u64 = 940_487_400_000_012;
 
-fn started(shared: &Arc<SharedData>, least: usize) -> impl FnMut() -> BoxFuture<'static, bool> {
-    let shared = shared.clone();
+fn started(starts: &Arc<AtomicUsize>, least: usize) -> impl FnMut() -> BoxFuture<'static, bool> {
+    let starts = starts.clone();
     move || {
-        let ops = shared.turn_view_reconciler.ops();
-        let of_b = ops
-            .iter()
-            .filter(|op| op.add && op.emoji == '⏳' && op.target.message_id.get() == B_MESSAGE_ID);
-        Box::pin(std::future::ready(of_b.count() >= least))
+        let reached = starts.load(Ordering::SeqCst) >= least;
+        Box::pin(std::future::ready(reached))
     }
 }
 
@@ -63,6 +62,13 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
     assert_eq!(durable_b[0].message_id, MessageId::new(B_MESSAGE_ID));
 
     harness.cache_relay_transport();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let ran = starts.clone();
+    let _effect = override_boot_effect_for_tests(move |request| {
+        assert_eq!(request.user_msg_id, MessageId::new(B_MESSAGE_ID));
+        ran.fetch_add(1, Ordering::SeqCst);
+        Ok(IntakeExecution::Executed)
+    });
     let (kicked, resume) = install_owner_race_pause(channel_id, "owner_wake_before_dispatch");
     assert!(unwind_unstarted_turn(&shared, channel_id, &a).await);
     assert!(
@@ -110,11 +116,11 @@ async fn local_model_observation_wakes_idle_durable_queue_through_production_wor
         .expect("local /model coalesces with the pending owner wake");
     resume.notify_one();
     assert!(
-        relay_e2e::wait_until(Duration::from_secs(10), started(&shared, 1)).await,
+        relay_e2e::wait_until(Duration::from_secs(10), started(&starts, 1)).await,
         "the local /model observation must start B"
     );
     assert!(
-        !relay_e2e::wait_until(Duration::from_secs(3), started(&shared, 2)).await,
+        !relay_e2e::wait_until(Duration::from_secs(3), started(&starts, 2)).await,
         "coalesced two-half wake must not dispatch B twice"
     );
     assert!(harness.durable_queue().is_empty(), "B left the queue once");

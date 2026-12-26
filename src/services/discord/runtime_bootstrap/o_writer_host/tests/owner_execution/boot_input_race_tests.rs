@@ -125,10 +125,12 @@ async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
-    scenario(
+    scenario_with(
         "race_tests::writer_boot_original_survives_new_runtime_queue_restore_pg",
         73_369_534,
         "mac-a",
+        None,
+        false,
         |f| {
             Box::pin(async move {
                 f.live(ProviderKind::Claude).await.unwrap();
@@ -142,6 +144,8 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 let pool = old.pg_pool.as_ref().unwrap().clone();
                 let (restored_registry, restored) =
                     runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;
+                #[cfg(unix)]
+                native_boot(&restored);
                 assert_eq!(old.token_hash, restored.token_hash);
                 assert!(
                     restored
@@ -244,7 +248,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                 f.live(ProviderKind::Claude).await.unwrap();
                 one_original(f);
                 f.shared.register_restart_recovery([
-                    (id, RestartWork::Queue),
+                    (id, RestartWork::Owner),
                     (id, RestartWork::History),
                 ]);
                 let http = f
@@ -261,7 +265,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     &ProviderKind::Claude,
                 )
                 .await;
-                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Queue));
+                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Owner));
                 assert!(f.shared.channel_restart_recovery_pending(id));
 
                 f.release.add_permits(1);

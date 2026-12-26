@@ -1524,7 +1524,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 resumed["resume_status"].as_str(),
                 resumed["resume_error"].as_str()
             ),
-            (Some("failed"), Some("runtime_unavailable"))
+            (Some("failed"), Some("invalid_target"))
         );
         assert_eq!(active().await, 0);
         let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;

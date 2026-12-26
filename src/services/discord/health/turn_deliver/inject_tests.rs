@@ -163,7 +163,6 @@ pub(crate) async fn claim_kinded(
 }
 
 pub(crate) struct BusyChannel {
-    #[cfg(unix)]
     _herdr: Option<HerdrReadyChannel>,
     _gateway: crate::services::discord::health::test_support::ReadyGatewayForTests,
     _active: Arc<CancelToken>,
@@ -171,14 +170,17 @@ pub(crate) struct BusyChannel {
 
 pub(crate) async fn hold_busy_channel(shared: &SharedData, channel: u64) -> BusyChannel {
     use crate::services::discord::health::test_support::gateway_ready_for_tests;
+    use crate::services::discord::host_defer_gate::tests::map_channel;
     let gateway = gateway_ready_for_tests(shared, &[channel]).await;
-    start_without_gateway(channel);
+    map_channel(shared, ChannelId::new(channel), "busy").await;
     BusyChannel {
-        #[cfg(unix)]
         _herdr: match &shared.provider {
             ProviderKind::Claude => Some(HerdrReadyChannel::claude(channel)),
             ProviderKind::Codex => Some(HerdrReadyChannel::codex(channel)),
-            _ => None,
+            _ => {
+                start_without_gateway(channel);
+                None
+            }
         },
         _gateway: gateway,
         _active: claim_kinded(shared, channel, ActiveTurnKind::UserOrAgent).await,

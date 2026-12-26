@@ -397,8 +397,10 @@ async fn cold_thread_recovery_preserves_gateway_order_pg() {
                 }
                 hung.1.release.notify_waiters();
                 tokio::join!(a, b);
-                assert_eq!(rx.try_recv().unwrap(), f.message);
-                assert_eq!(rx.try_recv().unwrap(), f.message + 1);
+                for expected in [f.message, f.message + 1] {
+                    let ran = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+                    assert_eq!(ran, Ok(Some(expected)));
+                }
                 assert!(rx.try_recv().is_err());
             })
         },
@@ -1638,11 +1640,12 @@ async fn writer_boot_native_gateway_and_inflight_catchup_keep_one_original_pg() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
-    scenario_with_lock_timeout(
+    scenario_with(
         "boot_input_gateway_tests::ready_v2_writer_retries_locked_channel_home_with_custody_pg",
         73_369_549,
         "mac-a",
         Some("100ms"),
+        true,
         |f| {
             Box::pin(async move {
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
@@ -1937,7 +1940,7 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
         (73_369_553, true, true),
         (73_369_554, false, true),
     ] {
-        scenario_with_lock_timeout(CASE, channel_id, "mac-a", Some("100ms"), move |f| {
+        scenario_with(CASE, channel_id, "mac-a", Some("100ms"), true, move |f| {
             Box::pin(async move {
                 use crate::services::discord::{queue_io, runtime_store};
                 use crate::services::turn_orchestrator::pending_queue_file_path;

@@ -165,9 +165,9 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     server.abort();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
-    #[cfg(unix)]
     use crate::services::discord::queue_io::input_owner::drive::{self, Drive};
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use crate::services::discord::shared_data::test_fixture::{ROUTER_PORTS, RUNTIME_PORTS};
@@ -175,7 +175,6 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let ports = RouterPorts {
-        #[cfg(unix)]
         owner_wake: |shared, channel| {
             let mailbox = shared.mailbox(channel);
             let runtime = shared.clone();
@@ -188,6 +187,9 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
                 handoff: Arc::new(move |front| {
                     let (shared, mailbox) = (runtime.clone(), mailbox.clone());
                     Box::pin(async move {
+                        let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
+                            .await?
+                            .expect("the owner's grant was spent after resume");
                         let started = mailbox_try_start_turn_behind_queue(
                             &shared,
                             channel,
@@ -197,11 +199,14 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
                             Some(front.clone()),
                         )
                         .await;
-                        assert!(started, "the owner's grant was spent after resume");
-                        mailbox.v2_request(move |slot| {
+                        assert!(started, "the claimed input starts its turn");
+                        let handed_off = mailbox.v2_request(move |slot| {
                             let owner = slot.as_mut().unwrap();
-                            owner.hand_off_claimed((&front, owner.claim_number()), 0).map_err(String::from)
-                        }).await.map_err(crate::services::discord::queue_io::input_owner::refusal::Failure::from)
+                            owner
+                                .hand_off_claimed((&front, claim.number()), 0)
+                                .map_err(String::from)
+                        });
+                        Ok(handed_off.await?)
                     })
                 }),
             }));
@@ -242,51 +247,27 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
     assert!(!mailbox.has_active_turn().await.unwrap());
     shared.restart.input_grants.set_stopped(false);
     queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
-    #[cfg(unix)]
-    {
-        crate::test_support::wait::poll_within(
-            async || {
-                let after = mailbox.snapshot().await;
-                (after.queue_depth() == 0
-                    && after.active_user_message_id == Some(MessageId::new(42011)))
-                .then_some(())
-                .ok_or_else(|| "owner has not completed handoff".into())
-            },
-            Duration::from_secs(1),
-            "input resumes once",
-        )
-        .await
-        .unwrap();
-        let after = mailbox.snapshot().await;
-        let token = after.cancel_token.unwrap();
-        queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
-        assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
-        assert!(Arc::ptr_eq(
-            &token,
-            &mailbox.cancel_token().await.unwrap().unwrap()
-        ));
-    }
-    #[cfg(not(unix))]
-    {
-        let after = mailbox.snapshot().await;
-        assert_eq!(after.queue_depth(), 1);
-        assert!(after.cancel_token.is_none());
-        let waiting = crate::services::turn_orchestrator::read_channel_queue(
-            &provider,
-            &shared.token_hash,
-            channel,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            waiting
-                .items
-                .iter()
-                .map(|item| item.message_id)
-                .collect::<Vec<_>>(),
-            [42011]
-        );
-    }
+    crate::test_support::wait::poll_within(
+        async || {
+            let after = mailbox.snapshot().await;
+            (after.queue_depth() == 0
+                && after.active_user_message_id == Some(MessageId::new(42011)))
+            .then_some(())
+            .ok_or_else(|| "owner has not completed handoff".into())
+        },
+        Duration::from_secs(1),
+        "input resumes once",
+    )
+    .await
+    .unwrap();
+    let after = mailbox.snapshot().await;
+    let token = after.cancel_token.unwrap();
+    queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+    assert!(Arc::ptr_eq(
+        &token,
+        &mailbox.cancel_token().await.unwrap().unwrap()
+    ));
 }
 
 #[tokio::test]

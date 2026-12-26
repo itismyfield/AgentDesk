@@ -460,6 +460,8 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
     let _probe = boot_probe::boot_input_effect_probe_for_tests(runs.clone(), done.clone());
     let _ready = crate::services::discord::health::HerdrReadyChannel::claude(channel.get());
     let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+    let token = &fx.shared.http.cached_bot_token;
+    token.set("fixture".into()).unwrap();
     crate::services::discord::router::wake_installed_owner(&fx.shared, channel).await;
     tokio::time::timeout(Duration::from_secs(5), done.notified())
         .await

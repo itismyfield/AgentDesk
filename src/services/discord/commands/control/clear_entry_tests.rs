@@ -14,7 +14,7 @@ use super::clear_persist_failure_tests::fail_queue_writes;
 use super::clear_persist_failure_tests::{Trap, trap_boundary_writes};
 use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
-use crate::services::discord::runtime_store::durable_probe::Watch;
+use crate::services::discord::runtime_store::rename_fault;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
@@ -85,7 +85,7 @@ struct Rig {
     pool: sqlx::PgPool,
     db: crate::db::test_postgres_db::TestPostgresDb,
     gateway: tokio::task::JoinHandle<()>,
-    watches: std::sync::Mutex<Vec<Watch>>,
+    faults: std::sync::Mutex<Vec<Box<dyn std::any::Any + Send>>>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
@@ -117,7 +117,7 @@ impl Rig {
             pool,
             db,
             gateway,
-            watches: Default::default(),
+            faults: Default::default(),
             _root: root,
         }
     }
@@ -167,13 +167,6 @@ impl Rig {
             .execute(&self.pool)
             .await
             .expect("stored provider session");
-        let mailbox = self.shared().mailbox(channel);
-        for (offset, author) in [(1, 7), (2, 8)] {
-            let input = input(MessageId::new(channel.get() + offset), author);
-            admit_v2_fixture(&mailbox, channel, input, &self.persistence())
-                .await
-                .unwrap();
-        }
         let mut token = None;
         if let Fault::ActiveMarker(kind) = fault {
             let active = Arc::new(CancelToken::new());
@@ -189,7 +182,15 @@ impl Rig {
             crate::services::discord::increment_global_active(self.shared(), "other channel");
             crate::services::discord::increment_global_active(self.shared(), "cleared turn");
             token = Some(active);
-        } else {
+        }
+        let mailbox = self.shared().mailbox(channel);
+        for (offset, author) in [(1, 7), (2, 8)] {
+            let input = input(MessageId::new(channel.get() + offset), author);
+            admit_v2_fixture(&mailbox, channel, input, &self.persistence())
+                .await
+                .unwrap();
+        }
+        if token.is_none() {
             mailbox
                 .v2_reserve_head_for_tests("clear-starting", false)
                 .await
@@ -210,12 +211,15 @@ impl Rig {
                     "queued_generation":1,"sources":[{"message_id":5,"queued_generation":1}]}]}"#;
                 std::fs::write(&queue, record).unwrap();
             }
-            Fault::Publish(times) => self.watches.lock().unwrap().push(fail_queue_writes(
-                &self.data.provider,
-                &self.shared().token_hash,
-                channel,
-                times,
-            )),
+            Fault::Publish(times) => {
+                let fault: Box<dyn std::any::Any + Send> = if times == 1 {
+                    Box::new(rename_fault::Armed::new(&queue))
+                } else {
+                    let token = &self.shared().token_hash;
+                    Box::new(fail_queue_writes(&self.data.provider, token, channel))
+                };
+                self.faults.lock().unwrap().push(fault);
+            }
             Fault::Boundary(trap) => trap_boundary_writes(&self.pool, trap).await,
             Fault::Clean | Fault::ActiveMarker(_) => {}
         }
@@ -699,18 +703,6 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
     .execute(&rig.pool)
     .await
     .unwrap();
-    for (offset, author) in [(1, 7), (2, 8)] {
-        assert!(
-            admit_v2_fixture(
-                &rig.shared().mailbox(outage_channel),
-                outage_channel,
-                input(MessageId::new(outage_channel.get() + offset), author),
-                &rig.persistence()
-            )
-            .await
-            .is_ok()
-        );
-    }
     let active = Arc::new(CancelToken::new());
     assert!(
         crate::services::discord::mailbox_try_start_turn(
@@ -723,6 +715,18 @@ async fn clear_survives_audit_outage_and_transient_lookup_pg() {
         .await
     );
     crate::services::discord::increment_global_active(rig.shared(), "outage clear turn");
+    for (offset, author) in [(1, 7), (2, 8)] {
+        assert!(
+            admit_v2_fixture(
+                &rig.shared().mailbox(outage_channel),
+                outage_channel,
+                input(MessageId::new(outage_channel.get() + offset), author),
+                &rig.persistence()
+            )
+            .await
+            .is_ok()
+        );
+    }
 
     sqlx::query(
         "ALTER TABLE audit_logs ADD CONSTRAINT reject_reset_stage CHECK (action <> 'reset') NOT VALID",
@@ -1847,7 +1851,7 @@ mod safety_refusal_choice {
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("유지"));
         assert_eq!(WOKEN.swap(0, Ordering::SeqCst), kept.get());
         assert_eq!(rig.stored_selector(kept).await.as_deref(), Some("sid"));
-        assert_eq!(queued(&rig, kept).await, 1);
+        assert_eq!(queued(&rig, kept).await, 2);
         assert!(click(&rig, kept, &proceed, OWNER).await.contains("만료"));
         assert_eq!(WOKEN.load(Ordering::SeqCst), 0);
         assert!(refused(kept.get(), "after", Some(rig.api.http.clone())).is_none());

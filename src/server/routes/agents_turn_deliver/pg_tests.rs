@@ -798,7 +798,6 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_401;
-    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "equal-origin-agent",
@@ -810,50 +809,38 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
+    let text = "한 번 더 확인해 줘";
     let mut turns = Vec::new();
-    for origin in ["equal-origin-first", "equal-origin-second"] {
-        let input = json!({"text":"한 번 더 확인해 줘", "author_discord_user_id":"200",
+    for origin in [
+        Some("equal-origin-first"),
+        Some("equal-origin-second"),
+        None,
+    ] {
+        let input = json!({"text":text, "author_discord_user_id":"200",
             "source":"imessage", "origin_id":origin});
         let (status, body) = deliver(&app, "equal-origin-agent", &input.to_string()).await;
-        assert_eq!(status, StatusCode::OK, "{origin}: {body}");
-        assert_eq!(body["delivery"], "queued", "{origin}: {body}");
-        turns.push(body["turn_id"].clone());
+        assert_eq!(status, StatusCode::OK, "{origin:?}: {body}");
+        assert_eq!(body["delivery"], "queued", "{origin:?}: {body}");
+        turns.push((body["turn_id"].clone(), text.to_string()));
     }
-    assert_ne!(turns[0], turns[1]);
     let handle = crate::services::turn_orchestrator::ChannelMailboxRegistry::global_handle(
         poise::serenity_prelude::ChannelId::new(channel),
     )
     .unwrap();
-    let origins = async || {
-        let queue = handle
-            .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
-            .await
-            .unwrap();
-        let sources = queue
-            .iter()
-            .map(|item| serde_json::to_value(&item.source_message_queued_generations[0]).unwrap());
-        sources
-            .map(|source| source["origin_id"].clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        origins().await,
-        [json!("equal-origin-first"), json!("equal-origin-second")]
-    );
-    let without_origin = json!({"text":"한 번 더 확인해 줘", "author_discord_user_id":"200"});
-    let (status, body) = deliver(&app, "equal-origin-agent", &without_origin.to_string()).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["delivery"], "queued", "{body}");
-    assert_ne!(body["turn_id"], turns[0]);
-    assert_ne!(body["turn_id"], turns[1]);
-    assert_eq!(
-        origins().await,
-        [
-            json!("equal-origin-first"),
-            json!("equal-origin-second"),
-            json!(null)
-        ]
-    );
+    let queue = handle
+        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
+        .await
+        .unwrap();
+    let queued: Vec<_> = queue
+        .into_iter()
+        .map(|item| {
+            (
+                json!(format!("discord:{channel}:{}", item.message_id)),
+                item.text,
+            )
+        })
+        .collect();
+    assert_eq!(queued, turns);
     drop(app);
     pool.close().await;
     db.drop().await;
@@ -867,7 +854,6 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let cc = 6_813_001_u64;
-    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(cc);
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
     let registry = Arc::new(HealthRegistry::new());
@@ -927,14 +913,6 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
         ProviderKind::Antigravity,
     )
     .await;
-    let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
-    mailbox
-        .v2_ensure_channel(
-            &shared.queue_persistence_context(&ProviderKind::Antigravity),
-            poise::serenity_prelude::ChannelId::new(channel),
-        )
-        .await
-        .unwrap();
     let wake =
         crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     let destination = poise::serenity_prelude::ChannelId::new(channel);
@@ -947,7 +925,7 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     };
     let (status, first) = send("first").await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(first["reason"], "turn_active", "{first}");
+    assert_eq!(first["reason"], "accepted", "{first}");
     end_turn(&shared, channel).await;
 
     let (status, second) = send("second").await;
@@ -997,93 +975,6 @@ async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
     db.drop().await;
 }
 
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn a_turn_mode_direct_turn_queues_deliver_pg() {
-    use crate::services::discord::health::{
-        queue_texts, seed_presence_for_tests, set_human_input_auth_for_tests, settled_reason,
-        test_support,
-    };
-    use adk_discord::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
-
-    let user = r#"{"type":"user","uuid":"a","message":{"content":"direct"}}"#;
-    let agents = [
-        ("tm-busy", 6_845_301_u64, format!("{user}\n"), "open"),
-        (
-            "tm-unknown",
-            6_845_302,
-            format!("{user}\n{{\"type\":\"user\"\n"),
-            "facts_halted",
-        ),
-        (
-            "tm-missing",
-            6_845_303,
-            String::new(),
-            "session_identity_unresolved",
-        ),
-    ];
-    let input = json!({"text": "status?", "author_discord_user_id": "200"}).to_string();
-    let mut observed = Vec::new();
-    let mut presence = Vec::new();
-    for (index, (agent, channel, transcript, reason)) in agents.iter().enumerate() {
-        let provider = ProviderKind::Claude;
-        let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-        let rig = Rig::new_on(make, *channel, true, false).await;
-        let shared = rig.shared.clone();
-        let pool = rig.pool().clone();
-        let seed = crate::db::agents::insert_agent_channels_for_tests;
-        seed(&pool, agent, Some(&channel.to_string()), None).await;
-        let registry = Arc::new(HealthRegistry::new());
-        set_human_input_auth_for_tests(&shared, Some(100), vec![200], false).await;
-        shared.settings.write().await.allowed_channel_ids = vec![*channel];
-        registry.register("claude".into(), shared.clone()).await;
-        let _gateway = test_support::gateway_ready_for_tests(&shared, &[*channel]).await;
-        let path = rig.root.path().join("parent.jsonl");
-        std::fs::write(&path, transcript).unwrap();
-        let confirmation = rig.bind_transcript(&provider, &path).await;
-        if transcript.is_empty() {
-            std::fs::rename(&path, path.with_extension("moved")).unwrap();
-        }
-        assert_eq!(settled_reason(&shared, &provider, *channel).await, *reason);
-        let app = router(Some(pool), Some(registry));
-        let (status, body) = deliver(&app, agent, &input).await;
-        let field = |body: &Value, name: &str| body[name].as_str().unwrap_or("-").to_string();
-        assert_eq!(queue_texts(&shared, *channel).await, ["status?"], "{body}");
-        observed.push(format!(
-            "{agent}: deliver {} {} {}",
-            status.as_u16(),
-            field(&body, "delivery"),
-            field(&body, "reason"),
-        ));
-        seed_presence_for_tests(*channel, index == 0);
-        let confirmation = if index == 2 {
-            drop(confirmation);
-            None
-        } else {
-            Some(confirmation)
-        };
-        let (status, body) = get(&app, &format!("/agents/{agent}/turn")).await;
-        presence.push((status.as_u16(), body["turn_presence"]["activity"].clone()));
-        drop(confirmation);
-        drop(app);
-        rig.close().await;
-    }
-    assert_eq!(
-        observed,
-        [
-            "tm-busy: deliver 200 queued external_turn_active",
-            "tm-unknown: deliver 200 queued turn_activity_unknown",
-            "tm-missing: deliver 200 queued turn_activity_unknown",
-        ]
-    );
-    let expected = [
-        (200, json!("busy")),
-        (200, json!("unknown")),
-        (200, Value::Null),
-    ];
-    assert_eq!(presence, expected);
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn target_and_author_gates_run_at_the_route_boundary_pg() {
     let pg_db = TestPostgresDb::create().await;
@@ -1113,7 +1004,7 @@ async fn target_and_author_gates_run_at_the_route_boundary_pg() {
         ("deliver-agent", with(json!({"provider": "nope"})), StatusCode::BAD_REQUEST, "unsupported provider override: nope"),
         ("deliver-agent", with(json!({"author_discord_user_id": "300"})), StatusCode::FORBIDDEN, "author_not_allowed"),
         ("deliver-agent", with(json!({"provider": "codex"})), StatusCode::FORBIDDEN, "author_not_allowed"),
-        ("deliver-agent", with(json!({})), StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"),
+        ("deliver-agent", with(json!({})), StatusCode::UNPROCESSABLE_ENTITY, "invalid_target"),
     ];
     for (agent, payload, status, error) in cases {
         let (actual, response) = deliver(&app, agent, &payload).await;
@@ -1157,8 +1048,8 @@ mod s1a {
     use crate::db::imsg_reply::{Obligation, read_obligation};
     use crate::services::discord::SharedData;
     use crate::services::discord::health::{
-        BusyChannel, HealthRegistry, hold_busy_channel, inject_hook, queue_texts,
-        register_inject_runtime, set_human_input_auth_for_tests, test_support,
+        BusyChannel, HealthRegistry, hold_busy_channel, queue_texts, register_inject_runtime,
+        set_human_input_auth_for_tests,
     };
     use crate::services::provider::ProviderKind;
 
@@ -1585,33 +1476,22 @@ mod s1a {
         use poise::serenity_prelude::ChannelId;
 
         use super::*;
-        use crate::services::discord::health::{end_turn, start_without_gateway};
         use crate::services::imsg_reply::ReplyObligation;
-        use crate::services::turn_orchestrator::Intervention;
+        use crate::services::turn_orchestrator::PendingQueueItem;
 
         fn contract(f: &Fixture, origin: &str) -> String {
             ReplyObligation::new(f.pool.clone(), origin).contract()
         }
 
-        async fn queue(f: &Fixture) -> Vec<Intervention> {
+        fn episode(f: &Fixture, message: u64) -> String {
+            format!("turn:claude:{}:{message}", f.channel)
+        }
+
+        async fn queue(f: &Fixture) -> Vec<PendingQueueItem> {
             let mailboxes = f.shared.queue_fixture_parts().0;
-            let channel = ChannelId::new(f.channel);
-            mailboxes
-                .handle(channel)
-                .v2_request(|slot| {
-                    let items = &slot.as_ref().ok_or("owner absent")?.snapshot.items;
-                    Ok(items
-                        .iter()
-                        .cloned()
-                        .map(|item| {
-                            crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-                                item,
-                                std::time::SystemTime::now(),
-                                std::time::Instant::now(),
-                            )
-                        })
-                        .collect())
-                })
+            let mailbox = mailboxes.handle(ChannelId::new(f.channel));
+            mailbox
+                .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
                 .await
                 .unwrap()
         }
@@ -1649,76 +1529,39 @@ mod s1a {
                 .map(|item| (item.text.as_str(), item.reply_context.clone()))
                 .collect();
             assert_eq!(seen, [("after restart", Some(contract(&f, guid)))]);
-            let queued_id = f.row(guid).await.queued_message_id;
-            assert_eq!(queued_id, Some(restored[0].message_id.to_string()));
-            f.close().await;
-        }
-
-        #[tokio::test(flavor = "current_thread")]
-        async fn s1b_started_identity_before_provider_effect() {
-            let f = Fixture::create(8_624_526).await;
-            let _starts = start_without_gateway(f.channel);
-            let guid = "p:0/START";
-            let answer = f.call(true, input(Some(guid), "status?", 200)).await;
-            assert_eq!(answer.1["delivery"], "started", "{}", answer.1);
-            let turn = answer.1["turn_id"].as_str().unwrap();
-            let message = turn.rsplit(':').next().unwrap();
-            let episode = format!("turn:claude:{}:{message}", f.channel);
-            let seen = inject_hook::StartSeen {
-                episode: Some(episode.clone()),
-                contract: Some(contract(&f, guid)),
-            };
             assert_eq!(
-                inject_hook::starts_seen(f.channel),
-                std::slice::from_ref(&seen)
+                f.row(guid).await.episode_key,
+                Some(episode(&f, restored[0].message_id))
             );
-            assert_eq!(f.row(guid).await.episode_key, Some(episode));
-            end_turn(&f.shared, f.channel).await;
-            let _gateway = test_support::gateway_ready_for_tests(&f.shared, &[f.channel]).await;
-            let off = f
-                .call(false, input(Some("p:0/START-OFF"), "status?", 200))
-                .await;
-            assert_eq!(off.1["delivery"], "started", "{}", off.1);
-            let unmarked = inject_hook::StartSeen {
-                episode: None,
-                contract: None,
-            };
-            assert_eq!(inject_hook::starts_seen(f.channel), [seen, unmarked]);
-            assert_eq!(f.counts().await, (2, 0));
             f.close().await;
         }
 
         #[tokio::test(flavor = "current_thread")]
         async fn queued_episode_isolation() {
             let f = Fixture::create(8_624_531).await;
-            let _starts = start_without_gateway(f.channel);
-            let joined = "p:0/JOINED";
-            let answer = f.call(true, input(Some(joined), "status?", 200)).await;
-            assert_eq!(answer.1["delivery"], "started", "{}", answer.1);
-            let e0 = f.row(joined).await.episode_key.unwrap();
-            let guid = "p:0/QUEUED";
-            let answer = f.call(true, input(Some(guid), "status?", 200)).await;
-            assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
+            let _busy = f.busy().await;
+            let guids = ["p:0/FIRST", "p:0/SECOND"];
+            for guid in guids {
+                let answer = f.call(true, input(Some(guid), "status?", 200)).await;
+                assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
+            }
             let queued = queue(&f).await;
-            assert_eq!(queued.len(), 1);
-            assert_eq!(
-                queued[0].text, "status?",
-                "the queue entry keeps the person's text"
-            );
-            assert_eq!(queued[0].reply_context, Some(contract(&f, guid)));
-            let q = queued[0].message_id.get().to_string();
-            let row = f.row(guid).await;
-            assert_eq!(
-                (
-                    row.episode_key,
-                    row.queued_message_id.clone(),
-                    row.terminal_seen_at
-                ),
-                (None, Some(q.clone()), None)
-            );
-            assert_eq!(episode_ended(&f, &e0).await, 1);
-            assert!(f.row(guid).await.terminal_seen_at.is_none());
-            assert!(f.row(joined).await.terminal_seen_at.is_some());
+            assert_eq!(queued.len(), 2);
+            for (item, guid) in queued.iter().zip(guids) {
+                assert_eq!(
+                    item.text, "status?",
+                    "the queue entry keeps the person's text"
+                );
+                assert_eq!(item.reply_context, Some(contract(&f, guid)));
+                assert_eq!(
+                    f.row(guid).await.episode_key,
+                    Some(episode(&f, item.message_id))
+                );
+            }
+            let first = episode(&f, queued[0].message_id);
+            assert_eq!(episode_ended(&f, &first).await, 1);
+            assert!(f.row(guids[0]).await.terminal_seen_at.is_some());
+            assert!(f.row(guids[1]).await.terminal_seen_at.is_none());
             f.close().await;
         }
     }

@@ -1788,11 +1788,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     let frames = root.join("unused-registry.json");
     let old = receipt_fixture(&owner, &older, &frames).await;
     slot_rows(&mut transcript);
-    let baseline = probe::owner_wakes(channel);
     let completion = probe::KickoffCompletion::install(channel);
     discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
-    assert_eq!(probe::owner_wakes(channel), baseline);
+    let baseline = probe::owner_wakes(channel);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     absorption_rows(&mut transcript, &pasted_frame());

@@ -67,9 +67,7 @@ mod shared_state_rest_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_rest {
     pub(super) use super::shared_state_rest_hook_tests::current;
-    pub use super::shared_state_rest_hook_tests::{
-        Guard, install, recording_mock, recording_mock_for_provider,
-    };
+    pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
 }
 
 pub struct SessionOverrideState {

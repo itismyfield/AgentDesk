@@ -23,6 +23,7 @@ pub(super) fn register_channel(harness: &RelayE2eHarness) {
 }
 
 pub(super) fn kick_off(harness: &RelayE2eHarness) {
+    harness.cache_relay_transport();
     queue_io::schedule_deferred_idle_queue_kickoff_immediate(
         harness.shared.clone(),
         ProviderKind::Claude,

@@ -46,9 +46,9 @@ fn boot(config: &crate::config::Config, channel: u64) -> cutover::test_override:
 
 #[tokio::test(flavor = "current_thread")]
 async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once_pg() {
-    scenario(
+    scenario_with(
         "boot_input_gateway_tests::unbound_gateway_tests::unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once_pg",
-        73_369_543, "mac-a", |f| Box::pin(async move {
+        73_369_543, "mac-a", None, false, |f| Box::pin(async move {
             let subscriber = tracing_subscriber::fmt().with_test_writer()
                 .with_max_level(tracing::Level::INFO).with_ansi(false).finish();
             let _trace = tracing::subscriber::set_default(subscriber);
@@ -99,6 +99,8 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 .await.unwrap().unwrap();
             cutover::boot_snapshot().unwrap().install_execution(f.channel, Some(Ok(permit)));
             let (registry, shared) = runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;
+            #[cfg(unix)]
+            native_boot(&shared);
             f.shared = shared;
             let server = gateway_context(&f.shared, f.channel).await;
             prepare_gateway(f).await;

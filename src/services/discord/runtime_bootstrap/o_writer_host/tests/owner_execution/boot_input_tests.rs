@@ -144,6 +144,8 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
         })
         .unwrap();
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
+    #[cfg(unix)]
+    native_boot(&shared);
     let server = gateway_context(&shared, channel).await;
     let discord = Discord::new().await;
     let entered = Arc::new(tokio::sync::Notify::new());

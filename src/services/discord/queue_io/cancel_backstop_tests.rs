@@ -633,7 +633,7 @@ mod waiting_input_cancel {
             (
                 StatusCode::OK,
                 &serde_json::json!("claude"),
-                &serde_json::json!(1)
+                &serde_json::json!(MERGED.len())
             ),
             "{listed}"
         );

@@ -57,8 +57,9 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
         .join(&fx.shared.token_hash)
         .join(format!("{channel_id}.json"));
     let handle = fx.shared.mailbox(channel_id);
+    let persistence = fx.shared.queue_persistence_context(&fx.provider);
     handle
-        .v2_adopt(path.clone(), fx.shared.token_hash.clone())
+        .v2_ensure_channel(&persistence, channel_id)
         .await
         .unwrap();
     let request = live_request(channel_id, q, reply);

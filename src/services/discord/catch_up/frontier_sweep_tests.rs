@@ -222,7 +222,9 @@ impl CatchUpDiscordApi for StrictApi {
                     owner_pending: false,
                 },
                 Some(Hook::PreQueue) => {
-                    queue(shared, provider, channel_id, message_id).await;
+                    let live = discord::mailbox_enqueue_intervention;
+                    let first = live(shared, provider, channel_id, intervention.clone()).await;
+                    assert!(first.enqueued);
                     enqueue(intervention).await
                 }
                 Some(Hook::AbsorbInto(primary)) => {

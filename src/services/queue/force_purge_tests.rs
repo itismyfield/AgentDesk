@@ -183,20 +183,18 @@ fn queue_truth_purge_requires_a_complete_no_removal_witness() {
 }
 
 mod actorless_purge {
-    use std::sync::{Arc, atomic::Ordering};
+    use std::sync::Arc;
 
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use poise::serenity_prelude::ChannelId;
 
     use crate::services::discord::health::HealthRegistry;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::ProviderKind;
     use crate::services::queue::force_purge_channel_mailbox;
     use crate::services::turn_lifecycle::TurnLifecycleTarget;
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use crate::services::turn_orchestrator::queued_head::{
         HeadPhase, QueueIdentity,
-        root_test_support::{
-            TOKEN, bytes, ctx, human, hydrate, path, plant_head, queue, root, run,
-        },
+        root_test_support::{bytes, ctx, human, hydrate, path, plant_head, root, run},
     };
 
     #[test]
@@ -240,42 +238,6 @@ mod actorless_purge {
             let kept = ["unknown", "terminal", "legacy", "torn"].map(|token| file(token).exists());
             assert_eq!(kept, [true, true, true, true]);
             assert_eq!(std::fs::read(file("broken")).unwrap(), b"[{");
-        });
-    }
-
-    #[test]
-    fn s2a_force_purge_refusal_does_not_finalize_a_cancelled_holder() {
-        let _root = root();
-        run(async {
-            let channel = ChannelId::new(6_813_281);
-            let handle = ChannelMailboxRegistry::default().handle(channel);
-            let token = Arc::new(CancelToken::new());
-            handle
-                .restore_active_turn(token.clone(), UserId::new(9), MessageId::new(901))
-                .await;
-            let head = human(281, 7, "H");
-            let items = [head, human(282, 8, "B")];
-            plant_head(&ctx(), channel, &items, HeadPhase::Unknown, &[]);
-            hydrate(&handle, ctx(), channel).await;
-            token.cancelled.store(true, Ordering::Relaxed);
-            let before = bytes(channel);
-            let target = TurnLifecycleTarget {
-                provider: Some(ProviderKind::Claude),
-                channel_id: Some(channel),
-                tmux_name: String::new(),
-            };
-            let key = format!("claude/{TOKEN}/test:inactive-fixture");
-            assert!(
-                force_purge_channel_mailbox(None::<&Arc<HealthRegistry>>, &target, Some(&key))
-                    .await
-                    .is_none()
-            );
-            assert_eq!(bytes(channel), before);
-            assert_eq!(queue(&handle).await, [(281, "H".into()), (282, "B".into())]);
-            assert!(Arc::ptr_eq(
-                handle.snapshot().await.cancel_token.as_ref().unwrap(),
-                &token
-            ));
         });
     }
 

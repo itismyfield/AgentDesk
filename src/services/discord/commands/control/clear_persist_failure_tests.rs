@@ -1,6 +1,6 @@
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
@@ -62,19 +62,14 @@ pub(super) async fn seed_backlog(
     .unwrap();
 }
 
-pub(super) fn fail_queue_writes(
-    provider: &ProviderKind,
-    token: &str,
-    channel: ChannelId,
-    times: usize,
-) -> Watch {
+pub(super) fn fail_queue_writes(provider: &ProviderKind, token: &str, channel: ChannelId) -> Watch {
     let path =
         crate::services::turn_orchestrator::pending_queue_file_path(provider, token, channel)
             .unwrap();
     Watch::new(
         &path,
         Plan {
-            fail: vec![Step::Write; times],
+            fail: vec![Step::Write],
             ..Default::default()
         },
     )
@@ -126,10 +121,14 @@ pub(super) async fn queue_len(shared: &SharedData, channel_id: ChannelId) -> usi
         .map_or(0, |(depth, _)| depth)
 }
 
+fn global_active(shared: &SharedData) -> usize {
+    shared.restart.global_active.load(Ordering::SeqCst)
+}
+
 const RETRY_FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 
 #[test]
-fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlog() {
+fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_input() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let provider = ProviderKind::Antigravity;
@@ -157,12 +156,10 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
         crate::services::discord::increment_global_active(&shared, "other channel turn");
         crate::services::discord::increment_global_active(&shared, "cleared turn");
         seed_backlog(&shared, &provider, channel_id).await;
-        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id, 2);
+        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
 
-        let starts = Arc::new(AtomicUsize::new(0));
-        let hook_starts = starts.clone();
         let previous = crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            channel_id, Some(Arc::new(move || { hook_starts.fetch_add(1, Ordering::SeqCst); })),
+            channel_id, Some(Arc::new(|| {})),
         );
         let _hook = WakeHook(channel_id, previous);
 
@@ -170,13 +167,37 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             .await
             .expect("a clear always commits");
         assert!(
+            token.cancelled.load(Ordering::SeqCst),
+            "the released turn is stopped"
+        );
+        assert!(
             report
                 .reply()
                 .contains("대기 메시지 수를 확인하지 못했어요.")
         );
-        assert_eq!(queue_len(&shared, channel_id).await, 1, "failed CAS does not erase the original");
-        assert!(shared.mailbox(channel_id).snapshot().await.cancel_token.is_some(), "failed CAS does not claim active release");
-        assert_eq!(starts.load(Ordering::SeqCst), 0, "no discarded input starts");
+        assert_eq!(
+            global_active(&shared),
+            1,
+            "the released turn is counted down once"
+        );
+
+        let finish =
+            crate::services::discord::mailbox_finish_turn(&shared, &provider, channel_id).await;
+        assert!(
+            finish.removed_token.is_none(),
+            "the clear already released the anchor"
+        );
+        assert_eq!(
+            queue_len(&shared, channel_id).await,
+            1,
+            "a clear that could not write discards nothing"
+        );
+        assert_eq!(session_state(&shared, channel_id).await, (None, true));
+        assert_eq!(
+            global_active(&shared),
+            1,
+            "the late finalizer does not count down again"
+        );
     });
 }
 
@@ -192,7 +213,7 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
             seed_session(&shared, channel_id).await;
             seed_backlog(&shared, &provider, channel_id).await;
 
-            let _watch = (failed_writes > 0).then(|| fail_queue_writes(&provider, &shared.token_hash, channel_id, failed_writes));
+            let _watch = (failed_writes > 0).then(|| fail_queue_writes(&provider, &shared.token_hash, channel_id));
             let report = clear(&shared, &provider, channel_id)
                 .await
                 .expect("a clear always commits");
@@ -256,7 +277,7 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         seed_session(&shared, channel_id).await;
         seed_backlog(&shared, &provider, channel_id).await;
-        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id, 2);
+        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
         let http = Arc::new(serenity::Http::new(""));
 
         let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")

@@ -25,14 +25,6 @@ impl Drop for Guard {
 pub(in crate::services::discord) type RestLog = Arc<std::sync::Mutex<Vec<(String, u64)>>>;
 
 pub async fn recording_mock(base: u64, channel: u64) -> (RestLog, Guard) {
-    recording_mock_for_provider(base, channel, "-cc").await
-}
-
-pub async fn recording_mock_for_provider(
-    base: u64,
-    channel: u64,
-    suffix: &'static str,
-) -> (RestLog, Guard) {
     use axum::{Json, Router, http::Method, http::StatusCode, http::Uri, response::IntoResponse};
     let (log, next) = (RestLog::default(), Arc::new(std::sync::Mutex::new(base)));
     let recorded = Arc::clone(&log);
@@ -48,13 +40,6 @@ pub async fn recording_mock_for_provider(
             log.lock().unwrap().push((method.to_string(), id));
             if method == Method::DELETE {
                 return StatusCode::NO_CONTENT.into_response();
-            }
-            if method == Method::GET && uri.path() == format!("/api/v10/channels/{id}") {
-                return Json(serde_json::json!({
-                    "id":id.to_string(),"type":0,"guild_id":"1","name":format!("fixture{suffix}"),
-                    "position":0,"permission_overwrites":[],"nsfw":false,"parent_id":null
-                }))
-                .into_response();
             }
             Json(serde_json::json!({
                 "id": id.to_string(), "channel_id": channel.to_string(), "content": "",

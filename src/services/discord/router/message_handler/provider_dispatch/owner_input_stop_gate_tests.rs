@@ -9,11 +9,6 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = 100_000_008_458_503_u64;
     let message = channel + 1;
-    let (_route, _rest) =
-        crate::services::discord::shared_state::test_rest::recording_mock_for_provider(
-            800, channel, "-cdx",
-        )
-        .await;
     let _writer = crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
     let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()

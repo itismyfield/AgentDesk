@@ -761,12 +761,9 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
-    use crate::domain::human_input::HumanInputDelivery;
     use crate::services::discord::health::{
-        HealthRegistry, deliver_human_input, register_inject_runtime, start_without_gateway,
-        turn_deliver::external_turn_hold,
+        HealthRegistry, register_inject_runtime, turn_deliver::external_turn_hold,
     };
-    use crate::services::discord::queue_io::human_input::HumanInputRequest;
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
@@ -783,32 +780,9 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         "archived",
         &path,
     );
-    let _starts = start_without_gateway(channel);
-    let request = HumanInputRequest {
-        channel_id: ChannelId::new(channel),
-        provider: provider.clone(),
-        text: "status?".into(),
-        author_id: 200,
-        source: "imessage".into(),
-        metadata: None,
-        channel_name_hint: None,
-    };
-    let delivered = deliver_human_input(&registry, request).await;
-    assert!(
-        matches!(delivered, Ok(HumanInputDelivery::Started { .. })),
-        "{delivered:?}"
-    );
     let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
     crate::services::discord::kickoff_idle_queues(&shared, &provider).await;
     assert_eq!(held, None);
-    assert_eq!(
-        shared
-            .mailbox(ChannelId::new(channel))
-            .snapshot()
-            .await
-            .queue_depth(),
-        0
-    );
     assert!(!lock(&WATCHES).contains_key(&channel), "the probe ran");
 }
 

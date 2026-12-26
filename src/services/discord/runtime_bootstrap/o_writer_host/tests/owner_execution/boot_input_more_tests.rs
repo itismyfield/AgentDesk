@@ -268,7 +268,7 @@ async fn scenario(
     owner: &'static str,
     run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
-    scenario_with_lock_timeout(test, channel, owner, None, run).await;
+    scenario_with(test, channel, owner, None, true, run).await;
 }
 
 fn enforce_intake_routing_on(instance: &str) -> [crate::config::TestEnvVarGuard; 2] {
@@ -284,11 +284,12 @@ fn enforce_intake_routing_on(instance: &str) -> [crate::config::TestEnvVarGuard;
     ]
 }
 
-async fn scenario_with_lock_timeout(
+async fn scenario_with(
     test: &'static str,
     channel: u64,
     owner: &'static str,
     lock_timeout: Option<&str>,
+    native: bool,
     run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
     if !cutover::test_override::isolated_binding_case(&format!("{}::{test}", module_path!())) {
@@ -365,8 +366,10 @@ async fn scenario_with_lock_timeout(
         })
         .unwrap();
     let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
-    #[cfg(unix)]
-    native_boot(&shared);
+    if native {
+        #[cfg(unix)]
+        native_boot(&shared);
+    }
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let gateway_posts = discord_mock::DiscordMockState::new();
     gateway_posts.allow_guild_channel(channel, BOOT_GATEWAY);
@@ -517,16 +520,26 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                 let path =
                     crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
                 std::fs::create_dir_all(&path).unwrap();
-                assert!(f.live(ProviderKind::Claude).await.is_err());
-                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 0);
-                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                let posts = f.discord.posts.lock().unwrap().clone();
-                assert_eq!(posts.len(), 1, "{posts:?}");
-                let notice = posts[0]["content"].as_str().unwrap();
-                assert!(
-                    notice.contains("실행하지 않았") && notice.contains("다시 보내 주세요"),
-                    "the sender learns the input did not run and when to resend: {notice}"
-                );
+                for refused in 1..=2 {
+                    assert!(f.live(ProviderKind::Claude).await.is_err());
+                    assert_eq!(f.checkpoints.load(Ordering::SeqCst), 0);
+                    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+                    let posts = f.discord.posts.lock().unwrap().clone();
+                    assert_eq!(posts.len(), refused, "{posts:?}");
+                    let notice = posts[refused - 1]["content"].as_str().unwrap();
+                    assert!(
+                        notice.contains("실행하지 않았") && notice.contains("다시 보내 주세요"),
+                        "the sender learns the input did not run and when to resend: {notice}"
+                    );
+                    f.release.add_permits(1);
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        while !host::channel_accepts(f.channel) {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .expect("the writer accepts the channel");
+                }
                 std::fs::remove_dir(path).unwrap();
                 assert!(f.disk().is_empty());
             })

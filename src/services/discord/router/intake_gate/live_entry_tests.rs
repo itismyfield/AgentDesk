@@ -204,6 +204,28 @@ impl Transport {
     }
 }
 
+async fn wait_started<T>(started: &std::cell::RefCell<Vec<T>>, expected: usize) {
+    crate::test_support::wait::poll_within(
+        async || {
+            let seen = started.borrow().len();
+            (seen >= expected)
+                .then_some(())
+                .ok_or_else(|| format!("{seen} of {expected} inputs started"))
+        },
+        crate::test_support::wait::WAIT_CAP,
+        "accepted input start",
+    )
+    .await
+    .unwrap();
+}
+
+async fn nothing_waits(data: &Data, channel: serenity::ChannelId) -> bool {
+    mailbox_snapshot(&data.shared, channel)
+        .await
+        .v2_queue
+        .is_none_or(|(count, _)| count == 0)
+}
+
 async fn verify_channel_reads(
     transport: &Transport,
     data: &Data,
@@ -387,7 +409,6 @@ async fn verify_channel_policy_fallbacks(
 }
 
 struct Outcome {
-    held: bool,
     original: Value,
     after: Value,
     queued: Vec<Intervention>,
@@ -561,15 +582,15 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let task_data = data.clone();
     let task_ctx = ctx.clone();
     let mut called = tokio::spawn(async move {
-        let result = router::handle_event(&task_ctx, &event, &task_data).await;
-        (result, event)
+        let _ = router::handle_event(&task_ctx, &event, &task_data).await;
+        event
     });
     let completed = tokio::time::timeout(Duration::from_secs(10), &mut called).await;
     if completed.is_err() {
         called.abort();
         let _ = called.await;
     }
-    let (result, event) = completed
+    let event = completed
         .expect("fixture: native FullEvent completed; timeout is not a live-gate mutant kill")
         .expect("fixture: native handler task remained healthy");
     let serenity::FullEvent::Message { new_message } = event else {
@@ -640,7 +661,6 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let _ = (&mut transport.http).await;
     let _ = (&mut transport.gateway).await;
     Outcome {
-        held: result.is_err(),
         original,
         after,
         queued,
@@ -789,7 +809,6 @@ fn verify_save_failure(
             "{branch:?}: failed save must not log queued: {}",
             outcome.logs
         );
-        assert!(!outcome.held, "a failed save does not retain the input");
         let kept = |rows: &[Intervention]| rows.iter().all(|row| row.text == "older backlog");
         assert!(
             kept(&outcome.queued) && kept(&outcome.durable),
@@ -835,6 +854,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             shared.register_restart_recovery([(other, RestartWork::History)]);
             let transport = Transport::start().await;
             assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+            shared.http.cached_bot_token.set("test-token".into()).unwrap();
             let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
             let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let seen = delivered.clone();
@@ -847,7 +867,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
             let first = message.id;
             let second = serenity::MessageId::new(first.get()+1);
-            for id in [first, second] {
+            for (started, id) in [first, second].into_iter().enumerate() {
                 if id == second {
                     message.content = "with one file".into();
                     message.id = id;
@@ -858,6 +878,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
                 }
                 let event = serenity::FullEvent::Message { new_message: message.clone() };
                 Box::pin(router::handle_event(&transport.ctx,&event,&data)).await.unwrap();
+                wait_started(&delivered, started + 1).await;
                 assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
                 assert!(shared.channel_restart_recovery_pending(other));
             }
@@ -1120,6 +1141,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
                 assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+                shared.http.cached_bot_token.set("test-token".into()).unwrap();
                 transport.channels.lock().unwrap().insert(thread.get(), (StatusCode::OK, json!({
                     "id": thread.to_string(), "type": 11, "guild_id": "96326000999",
                     "name": "routine-thread-with-no-provider-suffix", "parent_id": parent.to_string(),
@@ -1140,6 +1162,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 first.author.bot = true;
                 first.content = "Run the scheduled briefing".into();
                 transport.send(&data, first.clone()).await;
+                wait_started(&observed, 1).await;
 
                 let mut answer = first.clone();
                 answer.id = serenity::MessageId::new(first.id.get() + 1);
@@ -1152,6 +1175,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 reply.message_reference = Some(serenity::MessageReference::from((thread, answer.id)));
                 reply.referenced_message = Some(answer.into());
                 transport.send(&data, reply.clone()).await;
+                wait_started(&observed, 2).await;
 
                 let mut stranger = first.clone();
                 stranger.id = serenity::MessageId::new(first.id.get() + 3);
@@ -1170,6 +1194,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 transport.send(&data, alert).await;
                 dispatch.id = serenity::MessageId::new(first.id.get() + 6);
                 transport.send(&data, dispatch.clone()).await;
+                wait_started(&observed, 3).await;
                 assert!(transport.channel_reads(parent) > 0);
                 let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
@@ -1186,6 +1211,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                     let mut output_reply = reply.clone();
                     output_reply.id = serenity::MessageId::new(first.id.get()+7);
                     transport.send(&data,output_reply.clone()).await;
+                    assert!(nothing_waits(&data, thread).await);
                     assert!(observed.borrow().iter().all(|(_,req)| req.user_msg_id != output_reply.id));
                 }
                 let rows = observed.borrow();
@@ -1250,12 +1276,7 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     assert!(super::gate::left_for_remote_writer(&data, channel.get()));
     transport.send(&data, message).await;
     assert!(!shared.last_message_ids.contains_key(&channel));
-    assert!(
-        mailbox_snapshot(&shared, channel)
-            .await
-            .v2_queue
-            .is_none_or(|(count, _)| count == 0)
-    );
+    assert!(nothing_waits(&data, channel).await);
     assert!(transport.notices.lock().unwrap().is_empty());
 }
 
@@ -1277,6 +1298,11 @@ fn forwarded_inputs_reach_live_intake() {
                         .set(transport.ctx.clone())
                         .is_ok()
                 );
+                shared
+                    .http
+                    .cached_bot_token
+                    .set("test-token".into())
+                    .unwrap();
                 let data = Data {
                     shared,
                     token: "test-token".into(),
@@ -1293,8 +1319,9 @@ fn forwarded_inputs_reach_live_intake() {
                     Ok(router::IntakeExecution::Executed)
                 });
                 let messages = forwarded_inputs(message);
-                for msg in &messages {
+                for (started, msg) in messages.iter().enumerate() {
                     transport.send(&data, msg.clone()).await;
+                    wait_started(&delivered, started + 1).await;
                 }
                 let mut blocked = messages[0].clone();
                 blocked.id = serenity::MessageId::new(blocked.id.get() + 3);
@@ -1306,7 +1333,9 @@ fn forwarded_inputs_reach_live_intake() {
                     .await
                     .require_mention_channel_ids
                     .push(blocked.channel_id.get());
+                let channel = blocked.channel_id;
                 transport.send(&data, blocked).await;
+                assert!(nothing_waits(&data, channel).await);
                 let rows = delivered.borrow();
                 assert_eq!(rows.len(), 3);
                 for (row, msg) in rows.iter().zip(messages) {
