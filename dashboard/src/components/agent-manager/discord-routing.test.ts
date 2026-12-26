@@ -54,9 +54,6 @@ describe("discord-routing", () => {
     expect(summary.webUrl).toBeNull();
   });
 
-  /* Issue #1241: the dashboard must consume the canonical deeplink_url +
-     thread_deeplink_url fields the backend now ships and paste them straight
-     into anchor `href`s, without rebuilding URLs client-side. */
   it("prefers canonical deeplink_url + thread_deeplink_url over legacy aliases", () => {
     const summary = describeDispatchedSession({
       thread_channel_id: "456",
@@ -67,8 +64,6 @@ describe("discord-routing", () => {
       guild_id: "9000000000000084712",
       deeplink_url: "https://discord.com/channels/9000000000000084712/9000000000000084711",
       thread_deeplink_url: "discord://discord.com/channels/9000000000000084712/9000000000000084711",
-      // Legacy fields intentionally point at a different (stale) URL pair so
-      // we can prove the canonical fields win.
       channel_web_url: "https://discord.com/channels/9000000000000084712/1484972949429000000",
       channel_deeplink_url: "discord://discord.com/channels/9000000000000084712/1484972949429000000",
     } as any);
