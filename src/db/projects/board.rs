@@ -242,7 +242,20 @@ macro_rules! listed {
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
                          'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
-                         'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition) END AS waiting
+                         'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition)
+                     ELSE (SELECT jsonb_build_object('reason', 'agent_question',
+                         'text', concat('담당 에이전트: ', r.evidence->'limit_review'->'recipient'->>0,
+                           E'\n질문: ', r.evidence->'limit_review'->>'topic',
+                           E'\n물은 시각: ', r.evidence->'limit_review'->>'sent_at'),
+                         'decision_request_id', NULL)
+                         FROM stage_runs r WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                           AND r.revoked_at IS NULL AND r.kind = 'limit'
+                           AND r.evidence->'limit_review'->'sent' = 'true'::jsonb
+                           AND r.evidence->'limit_review'->>'escalation' IS NULL
+                           AND jsonb_typeof(r.evidence->'limit_review'->'recipient'->0) = 'string'
+                           AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
+                           AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
+                         ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting
                  FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid) ",
             $rest
         )

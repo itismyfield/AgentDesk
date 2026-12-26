@@ -33,6 +33,7 @@ use tokio::sync::Notify;
 #[derive(Default)]
 struct Mock {
     sent: Vec<Value>,
+    sent_paths: Vec<String>,
     multipart: Vec<u8>,
     callbacks: Vec<Value>,
     inputs: Vec<Value>,
@@ -80,6 +81,13 @@ async fn fixture_for(card: Value) -> Fixture {
               bytes: axum::body::Bytes| {
             let events = events.clone();
             async move {
+                if method == Method::GET {
+                    return match uri.path() {
+                        "/api/v10/channels/860302" => (Code::OK, Json(json!({"id":"860302","type":11,"name":"known","guild_id":"12","parent_id":"860301"}))),
+                        "/api/v10/channels/860303" => (Code::OK, Json(json!({"id":"860303","type":11,"name":"unknown","guild_id":"12"}))),
+                        _ => (Code::NOT_FOUND, Json(json!({"message":"Unknown Channel","code":10003}))),
+                    };
+                }
                 if headers
                     .get("content-type")
                     .is_some_and(|v| v.as_bytes().starts_with(b"multipart/form-data"))
@@ -117,7 +125,10 @@ async fn fixture_for(card: Value) -> Fixture {
                             .unwrap_or((Code::OK, json!({"delivery":"started"})));
                         return (code, Json(result));
                     }
-                    (Method::POST, "/api/v10/channels/42/messages") => m.sent.push(body),
+                    (Method::POST, path @ ("/api/v10/channels/42/messages" | "/api/v10/channels/860301/messages" | "/api/v10/channels/860302/messages")) => {
+                        m.sent.push(body);
+                        m.sent_paths.push(path.to_owned());
+                    }
                     (Method::PATCH, "/api/v10/channels/42/messages/8") => {
                         m.edits.push(body);
                         status = m.patch.unwrap_or(Code::OK);
@@ -153,16 +164,83 @@ async fn fixture_for(card: Value) -> Fixture {
     }
 }
 
+#[test]
+fn cards_post_for_mapped_channel_and_verified_thread_only() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests_with_storage, shared_state::test_rest};
+
+                let mut config = crate::config::Config::default();
+                config.agents = serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: '860301'}}]").unwrap();
+                crate::config_live_reload::install(config);
+                let f = fixture().await;
+                let http = Arc::new(poise::serenity_prelude::HttpBuilder::new("card-fixture")
+                    .proxy(format!("http://127.0.0.1:{}", f.port))
+                    .ratelimiter_disabled(true)
+                    .build());
+                let _rest = test_rest::install(http);
+                let registry = HealthRegistry::new();
+                let shared = make_shared_data_for_tests_with_storage(Some(f.pool.clone()));
+                shared.settings.write().await.allowed_channel_ids = vec![860301];
+                registry.register("claude".into(), shared).await;
+                let card = json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":OPENUI,"components":[{"id":"root","component":"Header","text":"Summary"}]}});
+                for id in [860301, 860302] {
+                    let receipt = post(&registry, &f.pool, ChannelId::new(id), &card).await.unwrap();
+                    assert_eq!(receipt["ok"], true, "{id}");
+                }
+                for id in [860303, 860304] {
+                    assert!(matches!(post(&registry, &f.pool, ChannelId::new(id), &card).await, Err(PostError::Status(Code::FORBIDDEN))), "{id}");
+                }
+                assert_eq!(f.mock.lock().unwrap().sent_paths, [
+                    "/api/v10/channels/42/messages",
+                    "/api/v10/channels/860301/messages",
+                    "/api/v10/channels/860302/messages",
+                ]);
+                drop(registry);
+                f.finish().await;
+            });
+    });
+}
+
+#[cfg(unix)]
+pub(crate) async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
+        VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
+        .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
+    let mut button = click(&token, 0, 0);
+    button.channel_id = ChannelId::new(channel);
+    button.user.id = 200.into();
+    assert!(
+        accept(pool, &button, provider, |_, _| true)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
+        .bind(token)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
+    serde_json::from_value(json!({
+        "id":"9001","application_id":"99","type":3,
+        "data":{"custom_id":format!("a2c:{token}:{revision}:{index}"),"component_type":2},
+        "channel_id":"42","user":{"id":"9","username":"owner","discriminator":null},
+        "token":"t","version":1,"locale":"ko","entitlements":[],
+        "authorizing_integration_owners":{},"attachment_size_limit":1,"message":message()
+    }))
+    .unwrap()
+}
 impl Fixture {
     fn click(&self, revision: i64, index: usize) -> ComponentInteraction {
-        serde_json::from_value(json!({
-            "id":"9001","application_id":"99","type":3,
-            "data":{"custom_id":format!("a2c:{}:{revision}:{index}",self.token),"component_type":2},
-            "channel_id":"42","user":{"id":"9","username":"owner","discriminator":null},
-            "token":"t","version":1,"locale":"ko","entitlements":[],
-            "authorizing_integration_owners":{},"attachment_size_limit":1,"message":message()
-        }))
-        .unwrap()
+        click(&self.token, revision, index)
     }
     async fn press(&self, rev: i64, index: usize) -> bool {
         accept(
@@ -667,7 +745,10 @@ async fn modal_roundtrip(select: bool) {
     };
     use poise::serenity_prelude::{FullEvent, Interaction};
     let mut config = crate::config::Config::default();
-    config.agents=serde_yaml::from_str("[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41', a2ui_enabled: true}}}]").unwrap();
+    config.agents = serde_yaml::from_str(
+        "[{id: relay, name: Relay, provider: claude, channels: {claude: {id: '41'}}}]",
+    )
+    .unwrap();
     crate::config_live_reload::install(config);
     let mut card = json!({"version":"1.0","createSurface":{"surfaceId":"survey","catalogId":OPENUI,
         "components":[{"id":"root","component":"Modal","title":"의견","label":"입력",
@@ -852,7 +933,6 @@ fn on_desk(
         let mut live = serde_yaml::to_value(&rig.config).unwrap();
         let channel = &mut live["agents"][0]["channels"]["claude"];
         channel["id"] = bound.clone().into();
-        channel["a2ui_enabled"] = true.into();
         let live: crate::config::Config = serde_yaml::from_value(live).unwrap();
         crate::config_live_reload::install(live);
         if let Some(parent) = parent {
