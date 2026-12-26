@@ -108,6 +108,20 @@ async fn can_route_unbound_direct_session(
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
 }
 
+pub(in crate::services::discord) async fn handle_command_panel(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+    name: &str,
+) -> Result<(), Error> {
+    match name {
+        "node" => commands::handle_node_picker_interaction(ctx, component, data).await,
+        "sidecar" => sidecar_interaction::handle_sidecar_interaction(ctx, component, data).await,
+        "model" => component_events::apply_model_picker(ctx, component, data).await,
+        _ => Ok(()),
+    }
+}
+
 pub(in crate::services::discord) async fn handle_event(
     ctx: &serenity::Context,
     event: &serenity::FullEvent,
@@ -178,18 +192,12 @@ pub(in crate::services::discord) async fn handle_event(
                         );
                         return Ok(());
                     }
-                    return super::super::commands::handle_node_picker_interaction(
-                        ctx, component, data,
-                    )
-                    .await;
+                    return handle_command_panel(ctx, component, data, "node").await;
                 }
                 if super::super::sidecar_interaction::is_sidecar_custom_id(
                     &component.data.custom_id,
                 ) {
-                    return super::super::sidecar_interaction::handle_sidecar_interaction(
-                        ctx, component, data,
-                    )
-                    .await;
+                    return handle_command_panel(ctx, component, data, "sidecar").await;
                 }
             }
             Ok(())

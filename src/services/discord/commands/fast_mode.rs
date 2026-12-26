@@ -82,9 +82,10 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
         &ctx.data().token,
         channel_id,
         &effective_provider,
-        ctx.data()
-            .shared
-            .feature_command_channel_id(&ctx.serenity_context().http, channel_id),
+        ctx.data().shared.feature_command_channel_id(
+            &ctx.data().shared.provider_http(ctx.serenity_context()),
+            channel_id,
+        ),
     )
     .await;
     text_reply::say(

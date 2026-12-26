@@ -106,7 +106,7 @@ pub(super) async fn check_settings_row_owner(
     reject_foreign_ledger_owner(pool, provider, channel, local, INSTRUCTION).await
 }
 
-async fn online_nodes(pool: &PgPool) -> io::Result<Vec<String>> {
+pub(in crate::services::discord) async fn online_nodes(pool: &PgPool) -> io::Result<Vec<String>> {
     let nodes = list_worker_nodes(pool, worker_lease_ttl())
         .await
         .map_err(unread_owner)?;

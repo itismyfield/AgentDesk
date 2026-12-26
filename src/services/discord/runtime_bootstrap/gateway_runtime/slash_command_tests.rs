@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::cluster::node_registry::{ClusterRuntime, register_boot_for_tests};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -6,6 +7,7 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct Network {
+    reject_ack: bool,
     delay: Duration,
     thread: bool,
     failed: bool,
@@ -14,6 +16,7 @@ struct Network {
 }
 
 struct Rig {
+    node: Option<&'static str>,
     ctx: serenity::Context,
     replies: Arc<std::sync::Mutex<Vec<Value>>>,
     writes: Arc<std::sync::Mutex<Vec<String>>>,
@@ -65,7 +68,11 @@ impl Rig {
                     let recorded = recorded.clone();
                     async move {
                         recorded.lock().unwrap().push(body);
-                        axum::http::StatusCode::NO_CONTENT
+                        if network.reject_ack {
+                            axum::http::StatusCode::NOT_FOUND
+                        } else {
+                            axum::http::StatusCode::NO_CONTENT
+                        }
                     }
                 }),
             )
@@ -151,6 +158,7 @@ impl Rig {
             Value::Null
         };
         Self {
+            node: None,
             ctx,
             replies,
             writes,
@@ -230,6 +238,30 @@ impl Rig {
             "app_permissions": null, "locale": "en-US", "guild_locale": null,
             "entitlements": [], "context": null, "attachment_size_limit": 8388608
         })).unwrap();
+        if let Some(node) = self.node {
+            let mut interaction = interaction;
+            let payload = interaction.channel.as_mut().unwrap();
+            interaction.channel_id =
+                ChannelId::new(COMMAND_CHANNEL + u64::from(payload.parent_id.is_some()));
+            payload.id = interaction.channel_id;
+            let registry = Arc::new(health::HealthRegistry::new());
+            let _ = data.shared.http.cached_bot_token.set(data.token.clone());
+            registry
+                .register_standby("claude".into(), data.shared.clone())
+                .await;
+            let cluster = ClusterRuntime::test_node(node, node == "desk-A");
+            let guild = interaction.guild_id.unwrap();
+            let mut bot = CommandBot::new(registry, cluster, guild);
+            bot.manager = Some(manager);
+            let interaction = serenity::Interaction::Command(interaction);
+            serenity::Framework::dispatch(
+                &bot,
+                self.ctx.clone(),
+                serenity::FullEvent::InteractionCreate { interaction },
+            )
+            .await;
+            return json!({"replies": *self.replies.lock().unwrap(), "messages": *self.messages.lock().unwrap()});
+        }
         let args = interaction.data.options();
         let sent = AtomicBool::new(false);
         let invocation_data: tokio::sync::Mutex<Box<dyn std::any::Any + Send + Sync>> =
@@ -1608,3 +1640,111 @@ fn request_uri_is_webhook(url: &str) -> bool {
 
 #[cfg(unix)]
 mod cancel_queued_tests;
+
+fn command_data(pool: sqlx::PgPool) -> Data {
+    let mut config = crate::config::Config::default();
+    config.agents = serde_json::from_value(json!([{
+        "id":"commands", "name":"commands", "channels":{"claude":{"id": COMMAND_CHANNEL.to_string()}}
+    }])).unwrap();
+    crate::config_live_reload::install(config);
+    Data {
+        shared: crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool)),
+        ..data(ProviderKind::Claude)
+    }
+}
+
+const COMMAND_CHANNEL: u64 = 940_487_400_011_417;
+
+async fn command_rig(node: &'static str, reject_ack: bool) -> Rig {
+    let network = Network {
+        reject_ack,
+        payload: true,
+        failed: true,
+        ..Default::default()
+    };
+    let mut rig = Rig::network("example-cc", network).await;
+    rig.node = Some(node);
+    rig
+}
+
+#[test]
+fn command_bot_only_selected_node_toggles_without_session_pg() {
+    isolated(async {
+        use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
+        use crate::services::discord::runtime_store::usage_footer;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = COMMAND_CHANNEL;
+        let mut cfg = crate::config::Config::default();
+        cfg.cluster.instance_id = Some("desk-B".into());
+        register_boot_for_tests(&pool, &cfg, crate::config::ClusterRole::Runner)
+            .await
+            .unwrap();
+        crate::db::channel_home_preferences::write(
+            &pool,
+            &OwnerIdentity::new("claude", &channel.to_string()),
+            0,
+            uuid::Uuid::new_v4(),
+            Some("desk-B"),
+        )
+        .await
+        .unwrap();
+        let data = command_data(pool.clone());
+        for (node, reject_ack, owner, expected, thread) in [
+            ("desk-A", false, 42, Value::Null, false),
+            ("desk-A", false, 7, Value::Null, false),
+            ("desk-B", false, 7, json!(4), false),
+            ("desk-B", true, 42, json!(5), false),
+            ("desk-B", false, 42, json!(5), true),
+            ("desk-B", false, 42, json!(5), false),
+        ] {
+            data.shared.settings.write().await.owner_user_id = Some(owner);
+            let mut rig = command_rig(node, reject_ack).await;
+            if thread {
+                rig.payload["type"] = json!(11);
+                rig.payload["parent_id"] = json!(channel.to_string());
+            }
+            let response = rig.invoke(&data, "usage-footer", None).await;
+            assert_eq!(response["replies"][0]["type"], expected);
+            let executed = node == "desk-B" && !reject_ack && owner == 42;
+            let messages = response["messages"].as_array().unwrap();
+            assert_eq!(messages.len(), usize::from(executed));
+            let target = channel + u64::from(thread);
+            assert_eq!(usage_footer::enabled(Some(&pool), target).await, !executed);
+        }
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn command_bot_unreadable_database_reports_failure_before_effect_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        pool.close().await;
+        db.drop().await;
+        let data = command_data(pool);
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let rig = command_rig("desk-A", false).await;
+        let response = rig.invoke(&data, "usage-footer", None).await;
+        assert_eq!(response["replies"][0]["type"], 4);
+        let notice = &response["replies"][0]["data"]["content"];
+        assert!(notice.as_str().unwrap().contains("실패"));
+        assert_eq!(response["messages"], json!([]));
+    });
+}
+
+#[test]
+fn command_bot_default_does_not_start_a_gateway() {
+    isolated(async {
+        let _off = crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock(
+            "AGENTDESK_COMMAND_BOT",
+        );
+        let mut config = crate::config::Config::default();
+        config.discord.guild_id = Some(discord_mock::GUILD_ID.to_string());
+        let registry = Arc::new(health::HealthRegistry::new());
+        let cluster = ClusterRuntime::test_node("desk-A", true);
+        assert!(start_command_bot(&registry, &cluster, &config).is_none());
+    });
+}
