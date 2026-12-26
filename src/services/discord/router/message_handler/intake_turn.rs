@@ -197,8 +197,8 @@ pub(super) async fn handle_text_message(
                             );
                         }
                     }
-                    if let Some(ws_path) = workspace.filter(|path| std::path::Path::new(path).is_dir()) {
-                        let ws = std::path::Path::new(&ws_path);
+                    if let Some(ws_path) = workspace.as_ref().filter(|path| std::path::Path::new(path).is_dir()) {
+                        let ws = std::path::Path::new(ws_path);
                         {
                             let canonical = ws
                                 .canonicalize()
@@ -356,9 +356,11 @@ pub(super) async fn handle_text_message(
                             return Ok(IntakeExecution::Executed);
                         }
                         rate_limit_wait(shared, channel_id).await;
-                        let _ = crate::services::discord::http::send_channel_message(http, channel_id, "No active session. Set a workspace in agentdesk.yaml.")
-                            .await;
-                        return Ok(IntakeExecution::Executed);
+                        let notice = super::super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
+                        crate::services::discord::http::send_components_with_nonce(
+                            http, channel_id, &notice, vec![], Some(&format!("ws-{user_msg_id}")),
+                        ).await?;
+                        return pre_admission_control::handled_locally(owner).await;
                     }
                 }
             };

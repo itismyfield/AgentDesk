@@ -2394,7 +2394,7 @@ mod role_map_retirement_tests {
         assert!(root.path().join("workspaces/helper").is_dir());
         std::fs::remove_file(&path).unwrap();
         assert_eq!(created, web());
-        assert!(created.unwrap().ends_with("workspaces/helper"));
+        assert!(std::path::Path::new(&created.unwrap()).ends_with("workspaces/helper"));
 
         let mut config = crate::config::load_from_path(&path).unwrap();
         let agent = &mut config.agents[0];

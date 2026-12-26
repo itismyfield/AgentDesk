@@ -12,7 +12,7 @@ use crate::utils::format::safe_prefix;
 
 const UNREACHED_S: i64 = 60;
 
-fn commit(run: &Run) -> Option<&str> {
+pub(super) fn commit(run: &Run) -> Option<&str> {
     let drafts = run.outputs.iter().flatten();
     let mut made = drafts.flat_map(|draft| draft.outputs.values());
     made.find(|by| by.kind == OutputKind::Commit)

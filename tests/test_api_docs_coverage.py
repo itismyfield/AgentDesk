@@ -343,36 +343,40 @@ class ApiDocsCoverageTest(unittest.TestCase):
         self.assertIn("WARNING: giant-file overdue: src/config.rs; deadline 2026-01-01; decompose_issue #1",
                       err.getvalue())
 
-    def test_mounted_route_source_paths_follow_compose_api_router(self) -> None:
-        with TemporaryDirectory() as tmp:
-            routes_root = Path(tmp) / "src" / "server" / "routes"
-            domains_root = routes_root / "domains"
-            domains_root.mkdir(parents=True)
-            (domains_root / "mounted.rs").write_text("", encoding="utf-8")
-            (domains_root / "unmounted.rs").write_text("", encoding="utf-8")
-            (routes_root / "v1.rs").write_text("", encoding="utf-8")
-            routes_mod = routes_root / "mod.rs"
-            routes_mod.write_text(
-                textwrap.dedent(
-                    """
-                    fn compose_api_router(state: AppState) -> ApiRouter {
-                        Router::new()
-                            .merge(domains::mounted::router(state.clone()))
-                            .merge(v1::router(state))
-                    }
-                    """
-                ).lstrip("\n"),
-                encoding="utf-8",
+    def test_nested_and_merged_routers_follow_only_mounted_builders(self) -> None:
+        inventory = CHECKER.inventory
+        with TemporaryDirectory() as tmp, patch.object(inventory, "REPO_ROOT", Path(tmp)):
+            routes = Path(tmp) / "src/server/routes"
+            (routes / "domains").mkdir(parents=True)
+            (routes / "items").mkdir()
+            (routes / "mod.rs").write_text(
+                "fn compose_api_router() -> ApiRouter { Router::new().merge(domains::mounted::router()) }"
             )
+            (routes / "domains/mounted.rs").write_text(
+                """
+                fn router() -> ApiRouter {
+                    let items = super::super::items::router();
+                    let _unused = super::super::unmounted::router();
+                    Router::new().merge(items).nest("/v1", Router::new().merge(super::super::items::router()))
+                }
+                """
+            )
+            (routes / "items/mod.rs").write_text(
+                """
+                fn router() -> ApiRouter { build() }
+                fn build() -> ApiRouter { Router::new().route("/items", get(list).post(create)) }
+                fn unused() -> ApiRouter { Router::new().route("/unused", get(list)) }
+                fn list() {}
+                fn create() {}
+                """
+            )
+            (routes / "unmounted.rs").write_text('fn router() { Router::new().route("/unused", get(list)) }')
+            entries = inventory.collect_mounted_api_route_entries()
 
-            source_paths = CHECKER.inventory.mounted_api_route_source_paths(
-                routes_mod, routes_root
-            )
-
-            self.assertEqual(
-                [path.relative_to(routes_root).as_posix() for path in source_paths],
-                ["domains/mounted.rs", "v1.rs"],
-            )
+        self.assertCountEqual(
+            [(entry.method, entry.path) for entry in entries],
+            [(method, path) for method in ("GET", "POST") for path in ("/api/items", "/api/v1/items")],
+        )
 
     def test_current_repo_api_docs_coverage_passes(self) -> None:
         build_report = CHECKER.build_coverage_report

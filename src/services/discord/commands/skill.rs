@@ -121,7 +121,8 @@ async fn run_skill_slash_command(
         _ => {}
     }
 
-    auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
+    let workspace =
+        auto_restore_session(&ctx.data().shared, ctx.channel_id(), ctx.serenity_context()).await;
 
     let skill_exists = {
         let skills = ctx.data().shared.skills_cache.read().await;
@@ -163,7 +164,8 @@ async fn run_skill_slash_command(
     };
 
     if !has_session {
-        text_reply::say(ctx, "No active session. Set a workspace in agentdesk.yaml.").await?;
+        let notice = super::super::session_runtime::missing_workspace_notice(workspace.as_deref());
+        text_reply::say(ctx, notice).await?;
         return Ok(());
     }
 

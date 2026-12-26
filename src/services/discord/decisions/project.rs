@@ -16,7 +16,7 @@ use crate::services::discord::internal_api;
 use crate::services::project_engine::{
     DecisionClose,
     agent::parent_of,
-    decision::{asker, can_retry},
+    decision::{asker, review_options},
     rules::prepare,
 };
 
@@ -118,11 +118,12 @@ pub(crate) async fn submit(
     if !open.admits(run) || !valid(&open.project, review) {
         return Err(denied());
     }
+    let (retry, escalate) = review_options(&open, run);
     if report["choice"] == "retry" {
         let reason = report["reason"]
             .as_str()
             .filter(|why| !why.trim().is_empty());
-        if !can_retry(&open, run) || reason.is_none() || !review["escalation"].is_null() {
+        if !retry || reason.is_none() || !review["escalation"].is_null() {
             let why = "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.";
             return Err(invalid("retry_refused", why));
         }
@@ -130,6 +131,12 @@ pub(crate) async fn submit(
         runs::change_open(&mut tx, &mut open, actor, retry).await?;
         tx.commit().await?;
         return Ok(json!({"accepted":true}));
+    }
+    if !escalate {
+        return Err(conflict(
+            "implementation_pending",
+            "구현 커밋이 나오기 전에는 담당 에이전트만 판단합니다.",
+        ));
     }
     let ask = run.input.ask.as_ref().ok_or_else(denied)?;
     let (mut keys, mut images) = (BTreeMap::new(), Vec::new());
