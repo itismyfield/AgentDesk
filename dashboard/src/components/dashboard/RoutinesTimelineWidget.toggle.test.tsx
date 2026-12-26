@@ -302,6 +302,17 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" })); });
     expect(tip()).toBeNull();
+
+    const reason = "새 보고서가 없어 정리를 건너뛰었어요. ".repeat(12).trim();
+    api.getRoutineRuns.mockResolvedValue([{
+      ...last_run, id: "previous", routine_id: "brief", started_at: "2026-11-01T00:00:00Z", result_json: { reason },
+    }]);
+    await act(async () => row.querySelector<HTMLButtonElement>("[data-row]")!.click());
+    await flush();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const previous = dialog.querySelector<HTMLButtonElement>('[data-testid="routine-run-history"] button[aria-label="건너뜀"]')!;
+    await act(async () => previous.click());
+    expect(dialog.querySelector('[role="tooltip"]')?.textContent).toBe(reason);
   });
 
   it("shows screen wait instead of running and locks edits while the same run is held", async () => {
