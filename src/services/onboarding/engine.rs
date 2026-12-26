@@ -141,6 +141,13 @@ mod tests {
     }
 
     #[test]
+    fn a_platform_without_any_supported_engine_does_not_require_one() {
+        let found = select(Vec::new(), None);
+        assert!(require_ready(&found, None).is_ok());
+        assert_eq!(serde_json::to_value(found).unwrap()["step"], "not_required");
+    }
+
+    #[test]
     fn found_engines_decide_the_next_step_and_the_preselected_default() {
         const OK: Option<&str> = Some("exit 0");
         const BAD: Option<&str> = Some("printf 'socket refused\\n' >&2; exit 3");
@@ -206,12 +213,37 @@ mod tests {
             "AGENTDESK_GH_PATH",
             &cli,
         );
-        for (code, expected) in [
-            (0, ProgramState::Ready),
-            (1, ProgramState::LoginRequired),
-            (2, ProgramState::Unavailable),
+        for (reply, expected) in [
+            (
+                r#"{"hosts":{"github.com":[{"state":"success","active":true}]}}"#,
+                ProgramState::Ready,
+            ),
+            (r#"{"hosts":{}}"#, ProgramState::LoginRequired),
+            (
+                r#"{"hosts":{"github.com":[{"state":"error","error":"HTTP 401: Bad credentials"}]}}"#,
+                ProgramState::LoginRequired,
+            ),
+            (
+                r#"{"hosts":{"github.com":[{"state":"error","error":"network unreachable"}]}}"#,
+                ProgramState::Unavailable,
+            ),
+            ("exit 1", ProgramState::Unavailable),
+            ("exit 2", ProgramState::Unavailable),
         ] {
-            std::fs::write(&cli, format!("#!/bin/sh\n[ \"$*\" = 'auth status --hostname github.com' ] || exit 3\nexit {code}\n")).unwrap();
+            let reply = if reply.starts_with('{') {
+                format!("echo '{reply}'")
+            } else {
+                reply.into()
+            };
+            let script = format!(
+                r#"#!/bin/sh
+case " $* " in *" --no-refresh "*) ;; *) exit 3 ;; esac
+case " $* " in *" --active "*) ;; *) exit 1 ;; esac
+case " $* " in *" --hostname github.com "*) ;; *) exit 3 ;; esac
+{reply}
+"#
+            );
+            std::fs::write(&cli, script).unwrap();
             std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(optional_state("gh").await, expected);
         }

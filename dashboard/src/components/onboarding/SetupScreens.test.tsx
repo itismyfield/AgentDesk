@@ -127,6 +127,15 @@ it("recommends only missing programs and installs only the explicitly selected i
   expect(recommended().textContent).not.toContain("이슈 동기화");
 });
 
+it("allows setup without a terminal engine only where the server requires none", async () => {
+  const found = { engines: [], selected: null, step: "not_required" as const };
+  await showEngines(found);
+  expect(container.querySelector('[data-testid="required-ready"]')!.textContent).toBe("true");
+  expect(container.textContent).not.toContain("터미널 엔진");
+  await showEngines({ ...found, programs: [{ ...pg, state: "unavailable" }] }, "missing-db");
+  expect(container.querySelector('[data-testid="required-ready"]')!.textContent).toBe("false");
+});
+
 it("requires a ready database and a usable selected engine even when all optional programs are skipped", async () => {
   const found = { engines: [engine("hc", { state: "usable" })], selected: "hc" as const, step: "chosen" as const };
   const ready = () => container.querySelector('[data-testid="required-ready"]')!.textContent;
