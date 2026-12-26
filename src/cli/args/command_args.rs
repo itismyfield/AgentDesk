@@ -101,33 +101,9 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct DocsArgs {
-    /// Optional docs category
-    pub(crate) category: Option<String>,
-    /// Emit flat endpoint list
-    #[arg(long)]
-    pub(crate) flat: bool,
-}
-
-#[derive(Args)]
 pub(crate) struct GuideArgs {
     #[arg(help = "Guide topic (omit to list topics)")]
     pub(crate) topic: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ForceKillArgs {
-    /// Session key
-    #[arg(long = "session-key")]
-    pub(crate) session_key: String,
-}
-
-#[derive(Args)]
-pub(crate) struct GlobalStopArgs {
-    #[arg(long, help = "Clear the stop and let waiting inputs start")]
-    pub(crate) resume: bool,
-    #[arg(long, conflicts_with = "resume", help = "Why everything is stopped")]
-    pub(crate) reason: Option<String>,
 }
 
 #[derive(Args)]
@@ -160,12 +136,6 @@ pub(crate) struct CodexHookRelayArgs {
     /// TUI session id assigned by AgentDesk
     #[arg(long = "session-id")]
     pub(crate) session_id: String,
-}
-
-#[derive(Args)]
-pub(crate) struct DiagArgs {
-    /// Agent ID or Discord channel ID
-    pub(crate) identifier: String,
 }
 
 #[derive(Args)]

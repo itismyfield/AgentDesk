@@ -836,17 +836,16 @@ def _write_apply_alert(
 def assert_safe_window(runner: Runner) -> None:
     """Fail closed unless AgentDesk and local build activity are idle."""
 
-    status = runner.run(("agentdesk", "status", "--json"), timeout=10)
-    if status.returncode != 0:
-        raise ToolchainError(
-            "safe-window status is unavailable; refusing apply: "
-            + _compact_detail(status.stderr or status.stdout)
-        )
+    for path in ("/api/health", "/api/dispatched-sessions"):
+        result = runner.run(("agentdesk", "api", "GET", path), timeout=10)
+        if result.returncode:
+            raise ToolchainError(f"safe-window {path} is unavailable (exit {result.returncode}); refusing apply")
     try:
-        payload = json.loads(status.stdout)
-        sessions = payload["sessions"]
-        working = int(sessions["working"])
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        sessions = json.loads(result.stdout)["sessions"]
+        if not isinstance(sessions, list):
+            raise TypeError("expected an array of working sessions")
+        working = len(sessions)
+    except (KeyError, TypeError, ValueError) as error:
         raise ToolchainError(f"safe-window status shape is invalid: {error}") from error
     if working:
         raise ToolchainError(f"safe window is busy: working_sessions={working}")
