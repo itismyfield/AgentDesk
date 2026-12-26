@@ -34,7 +34,7 @@ VARIABLES
     fails, changes, boot, output, misclassified, recovered_gateway,
     postAdm, postChg, postFail \* admission and environmental counters at raw start
 
-vars == <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+vars == <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail, move>>
 
 \* gateway abstracts the current registered SharedData, active lifecycle and allowed channel.
 \* Lease is the start-decision sample; a later loss keeps existing hosts under the same gate.
@@ -229,7 +229,7 @@ Fairness ==
 
 Init == BootInit /\ move = "off"
 Next == RefreshNext /\ UNCHANGED move
-Spec == Init /\ [][Next]_<<vars,move>> /\ Fairness
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
     /\ ReadMode \in {"custody", "snapshot"}
@@ -328,6 +328,6 @@ Aligned(family) ==
     /\ \A c \in family : move.owner[c] = pg /\ move.link[c] \in {MaxChange+1, changes}
 
 Parent == {"parent"}
-MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_<<vars,move>>
+MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_vars
 MoveAligned == Aligned(Parent)
 ====
