@@ -1,5 +1,6 @@
 use super::thread_child_tests::{booted, install, stored};
 use super::*;
+use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::bound_thread_exchange;
 use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_retiring_pg;
 use crate::services::session_host::SessionPresence;
 use crate::services::tui_o::store::thread_children::ChildStore;
@@ -32,7 +33,7 @@ async fn stale_thread_row(pool: &sqlx::PgPool, key: &str, child: u64) {
 async fn refresh(shared: &Arc<SharedData>) {
     super::super::super::super::owner_cleanup::refresh_writers(
         shared,
-        &ProviderKind::Claude,
+        &shared.provider,
         Some(&TuiOConfig::default()),
     )
     .await;
@@ -633,6 +634,48 @@ async fn routine_gc_reply(restart: bool) {
     fixture.finish().await;
 }
 
+async fn serve_bound_child(
+    shared: &Arc<SharedData>,
+    parent: u64,
+    child: u64,
+) -> tokio::task::JoinHandle<()> {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_channel(parent);
+    api.add_thread(child, parent);
+    api.add_thread(child + 10, parent);
+    let (proxy, gateway, server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate(shared.provider.as_str()).acquired();
+    super::super::super::super::owner_execution::prepare(&shared.provider, shared.pg_pool.as_ref())
+        .await;
+    assert!(hosted(shared, child).await);
+    server
+}
+
+fn child_execution(
+    shared: &SharedData,
+    child: u64,
+    state: crate::db::dispatched_sessions::hosted_execution::HostedState,
+) -> crate::db::dispatched_sessions::hosted_execution::HostedExecution {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record};
+    let mut owner = owner(&child.to_string());
+    owner.owner_node = "mac-a".into();
+    owner.provider = shared.provider.as_str().into();
+    owner.logical_key = format!("AgentDesk-{}-bind-t{child}", owner.provider);
+    owner.discord_token_hash = shared.token_hash.clone();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let mut execution = record(&owner, &nonce, state);
+    execution
+        .expected
+        .as_mut()
+        .unwrap()
+        .binding_provider
+        .clone_from(&owner.provider);
+    execution
+}
+
 async fn bound_child(
     pool: &sqlx::PgPool,
     shared: &SharedData,
@@ -640,23 +683,22 @@ async fn bound_child(
     session: &str,
     state: crate::db::dispatched_sessions::hosted_execution::HostedState,
 ) -> (String, String) {
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
-    let mut owner = owner(&child.to_string());
-    owner.logical_key = format!("AgentDesk-claude-bind-t{child}");
-    owner.discord_token_hash = shared.token_hash.clone();
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    use crate::db::dispatched_sessions::hosted_execution::test_support::wire;
+    let execution = child_execution(shared, child, state);
+    let owner = &execution.owner;
     sqlx::query(
         "INSERT INTO sessions (
              session_key, instance_id, provider, identity_kind, discord_token_hash, channel_id,
              status, thread_channel_id, last_heartbeat, hosted_execution, claude_session_id
-         ) VALUES ($1, 'mac-a', 'claude', 'discord_channel', $2, $3,
+         ) VALUES ($1, 'mac-a', $6, 'discord_channel', $2, $3,
                    'idle', $3, NOW() - INTERVAL '2 hours', $4, $5)",
     )
     .bind(format!("test-host:{}", owner.logical_key))
     .bind(&shared.token_hash)
     .bind(child.to_string())
-    .bind(wire(&record(&owner, &nonce, state)))
+    .bind(wire(&execution))
     .bind(session)
+    .bind(&owner.provider)
     .execute(pool)
     .await
     .unwrap();
@@ -665,12 +707,12 @@ async fn bound_child(
         .execute(pool)
         .await
         .unwrap();
-    (owner.logical_key, nonce)
+    (execution.owner.logical_key, execution.execution_nonce)
 }
 
 async fn settled_bind_state(pool: &sqlx::PgPool, shared: &Arc<SharedData>) -> Value {
     use crate::services::discord::external_adopt;
-    external_adopt::settle_ended(shared, pool, &ProviderKind::Claude).await;
+    external_adopt::settle_ended(shared, pool, &shared.provider).await;
     external_adopt::list(pool).await.unwrap()["bindings"][0]["bind_state"].clone()
 }
 
@@ -684,7 +726,6 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     }
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::discord::external_adopt::binding;
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     let root = crate::config::TestRuntimeRootGuard::new();
     let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
@@ -693,16 +734,9 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
     booted(root.path(), parent, child);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    let api = discord_mock::DiscordMockState::new();
-    api.allow_channel(parent);
-    api.allow_channel(child);
-    let (proxy, gateway, _server) = discord_mock::start(api).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-    crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
-    assert!(hosted(&shared, child).await);
+    let _server = serve_bound_child(&shared, parent, child).await;
     let session = uuid::Uuid::new_v4().to_string();
+    native_boot(&shared);
     bound_child(&pool, &shared, child, &session, HostedState::Retired).await;
     gc_stale_thread_sessions_pg(&pool, &host::ChildStores).await;
     assert_eq!(host::process_readiness().hosted_by(child), None);
@@ -722,6 +756,79 @@ async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
     pool.close().await;
 }
 
+async fn rebind_and_exchange(
+    shared: &Arc<SharedData>,
+    child: u64,
+    session: &str,
+    transcript: &std::path::Path,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, external, test_support};
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let execution = child_execution(shared, child, HostedState::Bound);
+    let owner = &execution.owner;
+    let key = format!("test-host:{}", owner.logical_key);
+    let mut tx = pool.begin().await.unwrap();
+    external::register(&mut tx, owner, &key, "/fixture", session, async { Ok(()) })
+        .await
+        .unwrap()
+        .unwrap();
+    let hosted = test_support::externally_owned(&execution, transcript, session);
+    sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key=$2")
+        .bind(test_support::wire(&hosted))
+        .bind(key)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let execution = (execution.owner.logical_key, execution.execution_nonce);
+    bound_thread_exchange(shared, child, &execution, session, transcript).await;
+}
+
+#[tokio::test]
+async fn codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::codex_rebind_delivers_the_first_input_once_after_a_failed_seal_pg"
+    )) {
+        return;
+    }
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::external_adopt::binding;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (73_369_721, 733_697_220_000_001_u64);
+    stored(root.path(), parent, child);
+    let config = serde_json::from_value(json!({"server":{},
+        "cluster":{"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-a"},
+        "agents":[{"id":"custody-agent","name":"fixture","channels":{"codex":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "tui_o":{"writer":{"channels":[parent]}}})).unwrap();
+    crate::services::tui_o::channel_policy::install(&config).unwrap();
+    let (_registry, shared) = runtime(&pool, ProviderKind::Codex, parent, "gateway").await;
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    native_boot(&shared);
+    let _server = serve_bound_child(&shared, parent, child).await;
+    let session = uuid::Uuid::new_v4().to_string();
+    let transcript = root.path().join(format!("{session}.jsonl"));
+    let meta = json!({"type":"session_meta", "payload":{"id":session,"source":"cli"}});
+    std::fs::write(&transcript, format!("{meta}\n")).unwrap();
+    let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
+    bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
+    binding::request(&pool, &child.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    let away = transcript.with_extension("away");
+    std::fs::rename(&transcript, &away).unwrap();
+    assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
+    std::fs::rename(away, &transcript).unwrap();
+    assert!(hosted(&shared, child).await);
+    assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    rebind_and_exchange(&shared, child + 10, &session, &transcript).await;
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
@@ -737,7 +844,6 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     use crate::services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
     use crate::services::discord::external_adopt::binding;
     use crate::services::discord::router::{IntakeDeps, boot_probe};
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::session_host::adopted;
     use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
     use crate::services::tui_prompt_dedupe::binding_context::{
@@ -781,16 +887,11 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
     install(parent);
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    let api = discord_mock::DiscordMockState::new();
-    api.allow_channel(parent);
-    api.allow_channel(child);
-    let (proxy, gateway, _server) = discord_mock::start(api).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-    crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
-    assert!(hosted(&shared, child).await);
-    let (name, nonce) = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
+    let _server = serve_bound_child(&shared, parent, child).await;
+    native_boot(&shared);
+    let execution = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
+    bound_thread_exchange(&shared, child, &execution, &session, &transcript).await;
+    let (name, nonce) = execution;
     let marker = crate::services::session_host::session_temp_path(&name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &nonce).unwrap();
@@ -853,6 +954,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         posted, 1,
         "the answer that asked for the release is posted once"
     );
+    rebind_and_exchange(&shared, child + 10, &session, &transcript).await;
     let envelope = HookBindingEnvelope {
         context: CapturedContext::Captured(execution_context("claude", &nonce).unwrap().into()),
         observed: Default::default(),

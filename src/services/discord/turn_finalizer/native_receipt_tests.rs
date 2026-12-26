@@ -2184,6 +2184,74 @@ fn codex_reply(turn: &str, text: &str, phase: &str) -> [Value; 2] {
     ]
 }
 
+pub(in crate::services::discord) async fn bound_thread_exchange(
+    shared: &Arc<SharedData>,
+    channel: u64,
+    (logical, nonce): &(String, String),
+    session: &str,
+    path: &Path,
+) {
+    let pin = crate::services::session_host::adopted::pin_transcript(session, path).unwrap();
+    let root = path.parent().unwrap();
+    let source = crate::domain::human_input::native_source::Source {
+        target: target(root, logical, nonce),
+        provider: shared.provider.as_str().into(),
+        session_id: session.into(),
+        transcript: path.into(),
+        file: [pin.file.0, pin.file.1],
+        offset: pin.delivery_start,
+        binding_watermark: None,
+    };
+    let input = format!("input {channel}");
+    let reply = format!("answer {channel}");
+    let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, &input, true).await;
+    r3_keyed(shared, channel, &id, &key).await;
+    let owner = active_owner(shared, channel).await;
+    let fixture = receipt_fixture(&owner, &id, &path.with_extension("json")).await;
+    let (turn, _actor) = b2b_active(&fixture, shared).await;
+    let mut capture = SupplyCapture::resume_at(
+        &fixture,
+        &root.join(format!("writer-{channel}")),
+        true,
+        pin.delivery_start,
+        pin.prefix_hash,
+    );
+    let turn_id = channel.to_string();
+    let mut file = File::options().append(true).open(path).unwrap();
+    if shared.provider == ProviderKind::Codex {
+        for row in [codex_event("task_started", &turn_id)]
+            .into_iter()
+            .chain(codex_input(&turn_id, &input))
+            .chain(codex_reply(&turn_id, &reply, "final_answer"))
+            .chain([codex_event("task_complete", &turn_id)])
+        {
+            writeln!(file, "{row}").unwrap();
+        }
+    } else {
+        for mut row in [
+            user(&turn_id, &input),
+            answer(&format!("reply-{channel}"), &reply),
+        ] {
+            row["sessionId"] = json!(session);
+            writeln!(file, "{row}").unwrap();
+        }
+        writeln!(file, "{CLOSE}").unwrap();
+    }
+    native_poll(&mut capture, shared).await;
+    native_poll(&mut capture, shared).await;
+    super::native_redesign_red::publish(&mut capture)
+        .await
+        .unwrap();
+    let posts = capture.posts.to(channel);
+    assert!(
+        matches!(posts.as_slice(), [text] if text.contains(&reply)),
+        "{posts:?}"
+    );
+    let saved = receipts(shared.pg_pool.as_ref().unwrap(), turn).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+}
+
 #[tokio::test]
 async fn codex_answers_reply_to_their_inputs_through_the_running_writer_pg() {
     use super::terminal::serve_writer;

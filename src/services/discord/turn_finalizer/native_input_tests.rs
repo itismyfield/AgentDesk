@@ -727,7 +727,7 @@ mod native_redesign_red {
         Ok(true)
     }
 
-    async fn publish(capture: &mut SupplyCapture) -> Result<(), String> {
+    pub(super) async fn publish(capture: &mut SupplyCapture) -> Result<(), String> {
         use crate::services::tui_o::{
             shadow::UnitKind, store::ledger::PieceOutcome, writer::deliver::Step,
         };

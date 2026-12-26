@@ -232,6 +232,7 @@ impl Place {
 }
 
 pub mod binding;
+pub use binding::settle_ended;
 
 pub(super) fn destination(
     place: &Place,
@@ -291,18 +292,4 @@ async fn close_input(record: &HostedExecution) -> Result<ClosingInput, Refusal> 
             }
         }
     }
-}
-
-pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
-    let lock_idle = move |channel| async move {
-        let transition = shared.session_transition_locks.lock(channel).lock_owned();
-        let guard = tokio::time::timeout(LOCK_WAIT, transition).await.ok()?;
-        if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
-            || super::mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
-        {
-            return None;
-        }
-        Some(guard)
-    };
-    binding::settle(pool, provider, &shared.token_hash, lock_idle).await;
 }

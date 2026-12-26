@@ -497,14 +497,31 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
         (120_000, 2, Some(9_001), "0:2".to_string()),
     ];
     assert_eq!(requests, expected, "one post, then edits of it");
-    let (front, number) = claim(&mut owner);
-    owner.complete_claimed_locally((&front, number), 0).unwrap();
+    deliver(&mut owner, 300_001);
     let edit = owner
         .claim_hold_notice(301_000)
         .unwrap()
         .expect("delivery edit");
     assert!(edit.delivered);
     assert_eq!(edit.edit, Some(9_001));
+}
+
+#[test]
+fn held_input_ended_locally_without_submission_never_announces_delivery() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _switch = force_pre_key_hold_for_test(7788001);
+    let dir = queue_dir();
+    let mut queue = owner(&dir, &[(61, 7)]);
+    let (front, number) = claim(&mut queue);
+    queue.open_episode(&front, 0);
+    let post = queue.claim_hold_notice(120_000).unwrap().unwrap();
+    queue
+        .finish_hold_notice(&post, HoldNoticeAnswer::Sent(Some(9_001)))
+        .unwrap();
+    queue.complete_claimed_locally((&front, number), 0).unwrap();
+    assert!(queue.front().is_none());
+    assert!(queue.claim_hold_notice(121_000).unwrap().is_none());
 }
 
 fn deliver(owner: &mut Owner, now: u64) {
