@@ -7,6 +7,8 @@ import { formatElapsedCompact } from "../../agent-insights";
 import { formatLoopSummary } from "../../lib/agentObservability";
 import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
+import { useWorkspaceAgentsRetry } from "../../contexts/WorkspaceContext";
+import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona, { type PersonaState } from "../AgentPersona";
 import {
 Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, RowButton, RowLink, SectionCard, StatusDot, cn,
@@ -427,6 +429,7 @@ export function HomeAgentsCard({
   onStopAgentTurn?: (agent: Agent) => void;
 }) {
   const navigate = useNavigate();
+  const retry = useWorkspaceAgentsRetry();
   const [expanded, setExpanded] = useState(false);
   const cellNow = useNow(30_000);
   const workingAgentIds = useMemo(
@@ -473,7 +476,7 @@ export function HomeAgentsCard({
   }, [navigate, onOpenAgent]);
 
   const preferred = entries.slice(0, isMobile ? busy : Math.max(DESKTOP_SHOWN, busy));
-  const folds = isMobile ? preferred.length < entries.length : entries.length > DESKTOP_SHOWN + 1 && preferred.length < entries.length;
+  const folds = !retry && (isMobile ? preferred.length < entries.length : entries.length > DESKTOP_SHOWN + 1 && preferred.length < entries.length);
   const shown = expanded || !folds ? entries : preferred;
   const rest = entries.length - preferred.length;
   const toggleLabel = expanded
@@ -481,7 +484,12 @@ export function HomeAgentsCard({
     : isMobile ? tr(`${rest}명 더 보기`, `Show ${rest} more`) : tr(`나머지 ${rest}명`, `${rest} more`);
 
   return (
-    <SectionCard title={tr("에이전트", "Agents")} count={isMobile ? null : everyone.length} aside={legend} testId="home-agents">
+    <SectionCard title={tr("에이전트", "Agents")} count={isMobile || retry ? null : everyone.length} aside={retry ? null : legend} testId="home-agents">
+      {retry && (
+        <div className="px-3 py-2 sm:px-4">
+          <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
+        </div>
+      )}
       {monitors.length > 0 ? (
         <WorkingAgents
           items={monitors}
@@ -491,7 +499,7 @@ export function HomeAgentsCard({
           onStopTurn={onStopAgentTurn}
         />
       ) : null}
-      {everyone.length === 0 ? (
+      {everyone.length === 0 && !retry ? (
         <CardNote>{tr("등록된 에이전트가 없어요.", "No agents yet.")}</CardNote>
       ) : entries.length === 0 ? null : isMobile ? (
         <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
