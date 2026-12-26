@@ -27,43 +27,19 @@ impl Fixture {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let id = OwnerIdentity::new(provider, &channel.to_string());
-        let old = execution::tests::admission(&pool, provider, channel, executor).await;
         if let Some(binding) = native {
-            use crate::db::intake_outbox;
-            let claimed = intake_outbox::claim_pending_for_target_except(
-                &pool,
-                executor,
-                provider,
-                "cleanup-fixture",
-                &[],
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            assert_eq!(claimed.id, old);
-            assert!(
-                intake_outbox::mark_accepted(&pool, old, "cleanup-fixture")
-                    .await
-                    .unwrap()
-            );
-            assert!(
-                intake_outbox::mark_spawned(&pool, old, "cleanup-fixture")
-                    .await
-                    .unwrap()
-            );
-            output::tests::start_delivery(
-                &pool,
-                old,
-                (executor, "cleanup-fixture", "cleanup-runtime"),
-                &binding,
-            )
-            .await;
+            sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status,adopted_from_session,routing_adoption)
+                VALUES ($1,$2,$3,0,'active',true,jsonb_build_object('executor',$3::text,'binding',$4::jsonb))")
+                .bind(provider).bind(id.raw_channel_id()).bind(executor).bind(binding)
+                .execute(&pool).await.unwrap();
+        } else {
+            let old = execution::tests::admission(&pool, provider, channel, executor).await;
+            sqlx::query("UPDATE intake_outbox SET status='done' WHERE id=$1")
+                .bind(old)
+                .execute(&pool)
+                .await
+                .unwrap();
         }
-        sqlx::query("UPDATE intake_outbox SET status='done' WHERE id=$1")
-            .bind(old)
-            .execute(&pool)
-            .await
-            .unwrap();
         let mut payload = output::tests::payload(&channel.to_string(), "90200", "gateway");
         payload.provider = provider.into();
         let pending = custody::stage(
