@@ -19,7 +19,6 @@ use crate::db::dispatched_sessions::normalized_provider_session;
 use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_marker};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::herdr_gate::{pane_processes, residue::snapshot_on};
 use crate::services::session_host::herdr_registry::HerdrRegistry;
 use crate::services::session_host::registry::{core_host, external_execution, socket_witness};
@@ -110,6 +109,7 @@ pub struct ExternalSession {
 impl ExternalSession {
     pub async fn admitted(
         &self,
+        panes: &HerdrRegistry,
         nonce: &str,
     ) -> Result<Option<LaunchAdmissionGrant>, ProbeRefusal> {
         let at = self.location.clone();
@@ -122,20 +122,19 @@ impl ExternalSession {
             socket_addr: at.socket_addr,
             herdr_session: at.named_session,
         };
-        let policy = herdr_endpoints()
-            .launch_host()
-            .ok_or(ProbeRefusal::PolicyUnread)?;
+        let policy = panes.launch_host().ok_or(ProbeRefusal::PolicyUnread)?;
         let grant = policy.admit_external(&endpoint, nonce, &self.witness).await;
         grant.map(Some).map_err(ProbeRefusal::PolicyUnverified)
     }
 }
 
 pub fn find_external(
+    panes: &HerdrRegistry,
     endpoint: Option<&str>,
     wanted: ExternalTarget<'_>,
     nonce: &str,
 ) -> Result<ExternalSession, ProbeRefusal> {
-    let panes = herdr_endpoints().probe_external(endpoint, wanted, nonce);
+    let panes = panes.probe_external(endpoint, wanted, nonce);
     let named_pane = matches!(wanted, ExternalTarget::Pane(_))
         && panes
             .as_ref()

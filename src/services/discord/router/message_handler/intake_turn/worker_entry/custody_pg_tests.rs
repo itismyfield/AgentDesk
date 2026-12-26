@@ -501,6 +501,8 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
         Some(runtime.root.path().join("no-stop")),
     ));
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let threads = [826_701, 826_702, 826_703];
+    let (store, era) = o_store_for_test(&crate::config::runtime_root().unwrap(), &threads);
 
     for (thread, host) in [
         (826_701, HostKind::Herdr),
@@ -548,7 +550,6 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
         );
 
         assert!(adopted::register(record.clone(), adopted_pane, pool));
-        let (store, era) = o_store_for_test(&crate::config::runtime_root().unwrap(), &[thread]);
         let mut seeded = store.open_channel(&era, thread).unwrap().unwrap();
         seeded.set_binding_checkpoint(1).unwrap();
         let _owned =

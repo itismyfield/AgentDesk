@@ -400,11 +400,13 @@ pub async fn adopt(
     let nonce = uuid::Uuid::new_v4().to_string();
     let (asked, probing) = (request.clone(), nonce.clone());
     let session = tokio::task::spawn_blocking(move || {
-        find_external(named(&asked.endpoint), asked.target()?, &probing).map_err(Refusal::from)
+        let panes = herdr_endpoints();
+        find_external(panes, named(&asked.endpoint), asked.target()?, &probing)
+            .map_err(Refusal::from)
     })
     .await
     .map_err(unavailable)??;
-    let grant = session.admitted(&nonce).await?;
+    let grant = session.admitted(herdr_endpoints(), &nonce).await?;
     let place = place(health, &session.provider, &request, &session).await?;
     let committed = match commit(pool, &place, &session, &nonce, grant).await {
         Ok(record) => record,

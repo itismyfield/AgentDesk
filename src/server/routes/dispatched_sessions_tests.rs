@@ -1494,8 +1494,13 @@ impl ExternalProgram {
         &self,
         target: session_host::herdr::external_probe::ExternalTarget<'_>,
     ) -> Result<String, session_host::herdr::external_probe::ProbeRefusal> {
-        session_host::herdr::external_probe::find_external(None, target, "probe")
-            .map(|session| session.provider_session_id)
+        session_host::herdr::external_probe::find_external(
+            session_host::herdr_endpoints(),
+            None,
+            target,
+            "probe",
+        )
+        .map(|session| session.provider_session_id)
     }
 }
 

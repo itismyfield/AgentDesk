@@ -1056,6 +1056,7 @@ mod outside_claude {
     use crate::services::discord::runtime_bootstrap::owner_execution;
     use crate::services::discord::shared_state::test_rest;
     use crate::services::discord::{ChannelId, SharedData};
+    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
     use crate::services::provider_cli::ProviderExecutionContext;
     use crate::services::session_host::hosted_run::HostedRun;
     use crate::services::session_host::registry::CoreExecution;
@@ -1147,6 +1148,8 @@ mod outside_claude {
             let core = FakeCore::start(kind);
             let at = (NODE, parent.as_str(), &ProviderKind::Claude);
             let mut config = boot_config(at, kind, &[&core]);
+            config.cluster.enabled = true;
+            config.cluster.gateway_preferred_instance_id = Some(NODE.into());
             config.tui_o =
                 serde_json::from_value(json!({"writer": {"channels": [PARENT]}})).unwrap();
             let (hosts, logs) = (core.thread_installer(at, &[]), dir.clone());
@@ -1272,6 +1275,8 @@ mod outside_claude {
 
         fn send(&self, prompt: &str) -> Result<(), String> {
             let (provider, mode) = (ProviderKind::Claude, ExecutionMode::Interactive);
+            let _owned = test_override::force_channels(&[(THREAD, ClaudeTui)]);
+            let _writer = force_writer_accepts(Some(true));
             let logical = self.record().owner.logical_key;
             let key = build_namespaced_session_key(TOKEN, &provider, &logical);
             let judged =
@@ -1352,6 +1357,10 @@ mod outside_claude {
         );
         assert_eq!(at.pane_id, rig.handle);
         record_source(&record).unwrap();
+        let (store, era) = o_store_for_test(rig._root.path(), &[THREAD]);
+        let mut seeded = store.open_channel(&era, THREAD).unwrap().unwrap();
+        seeded.set_binding_checkpoint(1).unwrap();
+        drop(seeded);
         rig.say("첫 글").unwrap();
         rig.say("둘째 글").unwrap();
 
