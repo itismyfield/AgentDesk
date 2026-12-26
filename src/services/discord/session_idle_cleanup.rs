@@ -656,15 +656,15 @@ mod agy_idle_tests {
 
     #[tokio::test]
     async fn expired_agy_retire_keeps_the_selector_and_rejects_a_successor_pg() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "idle_agy",
             "recorded ACP retire preserves selector and path",
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let channel = 810900111000000001;
-        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
         let key = "antigravity/idle/test-node:AgentDesk-agy-t810900111000000001";
         let owned = expected_owner(&Antigravity, channel, Some(key)).unwrap();
         let execution = |nonce| {
