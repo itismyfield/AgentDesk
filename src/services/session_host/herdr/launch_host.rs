@@ -45,7 +45,7 @@ pub enum GrantedServer {
 /// from its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacedServer {
-    pub(crate) current: ServerWitness,
+    pub current: ServerWitness,
     pub startup: bool,
 }
 
