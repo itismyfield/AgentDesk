@@ -138,14 +138,16 @@ async fn late_missing_source(
     assert!(
         result
             .as_ref()
-            .is_err_and(|error| error.starts_with("NotSent(") && error.contains("source_missing")),
-        "the unreadable late source, not O ownership, must hold before any key: {result:?}"
+            .is_err_and(|error| error.starts_with("NotSent(")),
+        "the unreadable late source must hold before any key: {result:?}"
     );
-    assert!(
-        dispatch::OwnerTurn::probes(CHANNEL).1 > before.1,
-        "the late observation refused the original"
-    );
+    let after = dispatch::OwnerTurn::probes(CHANNEL);
+    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
     let held = state(intake).await;
+    assert!(
+        host::channel_accepts(CHANNEL),
+        "the source hold is not an O ownership refusal"
+    );
     assert_eq!(held["items"], json!([original]), "{held}");
     assert!(held["head_injection"].is_null(), "{held}");
     assert_eq!(held["retained_inputs"], json!([]), "{held}");
@@ -242,20 +244,19 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
                 .contains(&MessageId::new(original.message_id))
         );
         let path = awaited(&fx, &nonce, &uuid()).await;
-        wake(drive.clone());
-        wake(drive.clone());
-        let delivered = async {
-            while let Some(Pass::Handoff(result)) = passes.recv().await {
-                if matches!(result, Some(Ok(()))) {
-                    return;
-                }
-            }
-        };
+        for _ in 0..2 {
+            wake(drive.clone());
+            assert_eq!(
+                next_handoff_pass(&mut passes).await,
+                None,
+                "there is no front to retry"
+            );
+        }
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), delivered)
+            tokio::time::timeout(Duration::from_secs(5), passes.recv())
                 .await
                 .is_err(),
-            "no wake or obsolete held watch delivers the discarded original"
+            "the obsolete held watch revives nothing"
         );
         assert!(!path.exists());
         assert_eq!(fx.rig.sends().len(), before);
