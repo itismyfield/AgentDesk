@@ -44,7 +44,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 - `kv_meta routine_observation:*`는 이미 `expires_at` 기반 제외 흐름을 갖고 있어, P0에서 새 `routine_observations` 테이블을 만들 필요가 낮다.
 - `automation-candidate-recommender.js`는 observations를 순회하며 evidence count와 score를 올리지만, 안정적인 `evidence_ref` 기반 dedup/anti-replay가 없다.
 - routine action model은 `complete`, `skip`, `pause`, `agent` 중심이다. observation write-side action은 없다.
-- `GET /api/routines/runs/search`는 현재 `q`가 필수라 status-only failed-run 조회를 전제로 한 JS harvester 구현은 맞지 않는다.
+- 교차 루틴 실행 search API는 은퇴했다. status-only failed-run 조회를 전제로 한 JS harvester 구현은 맞지 않는다.
 - `/api/memory/recall`은 real memento bridge가 아니라 local fallback 상태다. memory observation source는 별도 bridge 결정 전까지 P1 blocker다.
 - 실제 transcript 경로는 `GET /api/agents/{id}/transcripts?limit=50`다. 존재하지 않는 session endpoint를 전제로 하면 안 된다.
 

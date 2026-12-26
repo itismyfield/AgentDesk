@@ -345,7 +345,7 @@ mode=script만 command runner를 허용하고 다른 셋은 quickjs agent 판단
 | PATCH `/api/routines/{id}` | mode/runner 변경은 다음 claim부터. N omitted는 유지, null/범위 밖은422이며 N 변경은 다음 streak부터. omitted 유지·명시 null 의미 구분. mode를 초기화하는 null은 새 정의에서 422. mode/strategy 동시 상충은 422 |
 | GET 목록·단일 | explicit/effective mode, legacy compatibility, runner, N과 유효 streak N, 현재 thread/channel 링크, existing last_run. command에 가짜 script_ref를 만들지 않음 |
 | GET `/api/routines/{id}/runs` | 기존 result/attempts/log sections + immutable run_spec·diagnostics·실행/수용/배달 상태·실패 streak/notice/escalation 상태와 기존 outbox id. 구형 rows는 없음을 unknown/legacy로 표시 |
-| GET `/api/routines/runs/search`, metrics | 기존 검색에 mode/오류 class 활용. 0 output과 unconfirmed 구분, script exit 요약 포함 |
+| GET metrics | 0 output과 unconfirmed 구분, script exit 요약 포함 |
 | 신규 GET `/api/routines/{id}/runs/{run_id}` (G) | PR1은 기존 runs API를 재사용하며 G에서 같은 store 권한으로 해당 run 상세만 반환. 현재 API에는 별도 detail 없음. 대시보드·실패 알림 안정 링크를 위해 추가 |
 | run-now·pause/resume/detach | 기존 공통 claim/close 사용. 새 모드가 별도 실행 진입점을 만들지 않음 |
 | routine session/reset·kill | explicit mode는 409. channel 공유 세션 제어로 우회 연결하지 않음 |

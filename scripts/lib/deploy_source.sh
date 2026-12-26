@@ -389,3 +389,9 @@ _select_release_source() {
     DEPLOY_BINARY_PLATFORM="$(_peer_binary_platform)" || DEPLOY_BINARY_PLATFORM=""
     _select_peer_binary || exit 1
 }
+
+snapshot_route_calls() {
+    campaign_ledger_detail 3 | jq -cse 'select(length == 1) | .[0] | select(.route_calls | type == "object")
+        | select(.running_binary.source_sha | . == null or (strings | test("^[0-9a-f]{40}$")))
+        | {at:(now | todateiso8601),sha:.running_binary.source_sha,calls:.route_calls}'
+}
