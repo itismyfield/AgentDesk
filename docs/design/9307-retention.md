@@ -1,3 +1,13 @@
+<!-- doc-path-refs: removed src/db/auto_queue/claim.rs src/db/auto_queue/entries.rs src/db/auto_queue/phase_gates.rs src/db/automation_candidates.rs -->
+<!-- doc-path-refs: removed src/db/dispatch_semaphores.rs src/db/dispatches/delivery_events.rs src/db/idempotency.rs src/db/kanban_cards/crud.rs -->
+<!-- doc-path-refs: removed src/db/kanban_cards/transitions.rs src/db/scheduled_messages.rs src/db/scheduled_messages/external_delivery.rs -->
+<!-- doc-path-refs: removed src/db/scheduled_messages/writes.rs src/engine/ops/pr_tracking_ops.rs src/engine/transition_executor_pg.rs -->
+<!-- doc-path-refs: removed src/kanban/review_tuning.rs src/server/policy_tick_logging.rs src/server/routes/reviews.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks.rs src/services/discord/a2ui/projection.rs src/services/discord/a2ui/store.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_watcher/terminal_token_update.rs src/services/discord/turn_bridge/recovery_text.rs -->
+<!-- doc-path-refs: removed src/services/discord/watchers/lifecycle/restore_support.rs src/services/maintenance/jobs/db_retention/queue_and_dispatch.rs -->
+<!-- doc-path-refs: removed src/services/retrospectives.rs src/services/scheduled_messages/context_snapshot.rs src/supervisor/orphan_recovery/boot.rs -->
+<!-- doc-path-refs: removed policies/lib/auto-queue-dispatch.js policies/lib/auto-queue-phase-gate.js -->
 # 삭제 모듈의 표와 보존 경계
 
 Refs #9307 · [#9023 1차 조사](https://github.com/itismyfield/AgentDesk/issues/9023) `0afcd8d40b` → `origin/main 31658ab936`
