@@ -397,3 +397,53 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     assert!(f.items().await.is_empty());
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
+
+#[tokio::test]
+async fn an_input_that_already_ran_elsewhere_leaves_the_queue_to_the_next_one_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_092_600).await;
+    let (ran, waiting) = (item(8_092_601), item(8_092_602));
+    f.enqueue(ran.clone()).await;
+    f.enqueue(waiting.clone()).await;
+    crate::db::replay_disposition::tests::receipt_on(
+        f.shared.pg_pool.as_ref().unwrap(),
+        &f.channel.to_string(),
+        f.provider.as_str(),
+        &[&ran.message_id.to_string()],
+        "started_unclassified",
+    )
+    .await
+    .unwrap();
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let deps = f.deps();
+    let at = (f.provider.clone(), f.channel);
+    let started = start_owner_front(&deps, at, &ran, "owner".into(), owner).await;
+    assert!(matches!(started.unwrap(), IntakeExecution::Executed));
+    assert_eq!(settled.await.unwrap(), Ok(()));
+    let left: Vec<_> = f.items().await.iter().map(|item| item.message_id).collect();
+    assert_eq!(left, [waiting.message_id]);
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+#[tokio::test]
+async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_092_700).await;
+    let waiting = item(8_092_701);
+    f.enqueue(waiting.clone()).await;
+    sqlx::query("ALTER TABLE turns RENAME TO turns_unreadable")
+        .execute(f.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let transitions = f.shared.session_transition_locks.lock(f.channel);
+    let _busy = transitions.lock_owned().await;
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let deps = f.deps();
+    let at = (f.provider.clone(), f.channel);
+    let started = start_owner_front(&deps, at, &waiting, "owner".into(), owner).await;
+    assert!(matches!(started.unwrap(), IntakeExecution::Deferred));
+    assert!(settled.await.unwrap().unwrap_err().proof().no_key());
+    let left: Vec<_> = f.items().await.iter().map(|item| item.message_id).collect();
+    assert_eq!(left, [waiting.message_id]);
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
