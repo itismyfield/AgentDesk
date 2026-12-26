@@ -367,15 +367,7 @@ post_deploy_smoke_run_driver() (
 )
 
 _post_deploy_smoke_cell_result() {
-    local scenario=$1 cell=$2 channel_id=$3 outcome=$4 reason=${5:-} idle_reason=${6:-} count rc=0
-    if [ "$outcome" = occupied ]; then
-        _post_deploy_smoke_note "relay $scenario=skipped: $reason" || return 1
-        if [ "$scenario" != E-1 ]; then
-            POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"
-            skip_reasons+=" $scenario: 채널 점유"
-        fi
-        return 0
-    fi
+    local scenario=$1 cell=$2 channel_id=$3 outcome=$4 reason=${5:-} idle_reason=${6:-} skip_label=${7:-} count rc=0
     count=$(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" \
         --scenario "$scenario" --cell "$cell" "$outcome" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || rc=$?
     if [ "$rc" -ne 0 ]; then
@@ -387,6 +379,9 @@ _post_deploy_smoke_cell_result() {
     if [ "$outcome" = skipped ]; then
         _post_deploy_smoke_note "relay $scenario=skipped: $reason${idle_reason:+ consecutive=$count}" || return 1
         if [[ "$scenario" =~ ^E-(50|51|65)$ ]]; then POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $scenario=skipped"; fi
+        if [ -n "$skip_label" ]; then
+            skip_reasons+=" $scenario: $skip_label"
+        fi
         if [ "$count" = 2 ] && [ -n "$idle_reason" ]; then
             _notify_channel "⚠ 배포 스모크 ${scenario}: ${cell} 셀(채널 ${channel_id})이 배포 ${count}회 연속 idle 미증명으로 건너뛰어졌습니다. 셀 점검이 필요합니다. 마지막 사유: ${idle_reason//$'\n'/ }"
         fi
@@ -444,7 +439,7 @@ _post_deploy_smoke_check_relay_round_trip() {
         return 1
     fi
 
-    POST_DEPLOY_SMOKE_RELAY_PATH=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-path --config "$config_path" --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --queue-runtime-root "$ADK_REL/runtime" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>&1) || rc=$?
+    POST_DEPLOY_SMOKE_RELAY_PATH=$(python3 "$REPO/scripts/e2e/post_deploy_turn_smoke.py" cell-path --config "$config_path" --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --cell "$POST_DEPLOY_SMOKE_RELAY_CELL" --channel-id "$channel_id" 2>&1) || rc=$?
     if [ "$rc" -eq 3 ]; then
         _post_deploy_smoke_note "relay E-1=skipped: $POST_DEPLOY_SMOKE_RELAY_PATH" || return 1
         POST_DEPLOY_SMOKE_RELAY_PATH=hc
@@ -470,7 +465,7 @@ _post_deploy_smoke_check_relay_round_trip() {
         --state-output "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" --health-detail-output "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" \
         --sessions-output "$POST_DEPLOY_SMOKE_SESSIONS_BODY" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1 || rc=$?
     if [ "$rc" -eq 3 ]; then
-        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" occupied "foreign active turn on cell"
+        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign active turn on cell"
         return $?
     elif [ "$rc" -ne 0 ]; then
         _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
@@ -482,18 +477,17 @@ _post_deploy_smoke_check_relay_round_trip() {
         --sessions "$POST_DEPLOY_SMOKE_SESSIONS_BODY" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || cell_guard_rc=$?
     case "$cell_guard_rc" in
         1) ;;
-        3) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" occupied "$cell_busy"
+        3) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "$cell_busy"
            return $? ;;
         4) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
            _post_deploy_smoke_fail "relay E-1 result=FAIL $cell_busy" || true
            return 1 ;;
         0) _post_deploy_smoke_note "relay E-1 cell-busy evidence=${cell_busy}" || return 1
-           _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" occupied "foreign active turn on cell"
+           _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign active turn on cell"
            return $? ;;
         *) _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "could not verify E2E cell is idle"
            return $? ;;
     esac
-    _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
     run_id="${POST_DEPLOY_SMOKE_STAMP}-E-1-${POST_DEPLOY_SMOKE_RELAY_CELL}"
     relay_output="$ADK_REL/logs/post-deploy-smoke-relay-${POST_DEPLOY_SMOKE_STAMP}"
     relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-e1.log"
@@ -501,9 +495,10 @@ _post_deploy_smoke_check_relay_round_trip() {
     post_deploy_smoke_run_driver E-1 "$POST_DEPLOY_SMOKE_RELAY_CELL" "$channel_id" "$relay_output" \
         --run-id "$run_id" --no-reset-before-each > "$relay_log" 2>&1 || rc=$?
     if [ "$rc" -eq 3 ]; then
-        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" occupied "foreign driver lease"
+        _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" skipped "foreign driver lease"
         return $?
     fi
+    _post_deploy_smoke_cell_result E-1 "$cell" "$channel_id" evaluated || return 1
     if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         campaign_relay="$(jq -er --arg run "$run_id" '
             select(.run_id == $run and (.scenarios | length) == 1)
@@ -591,7 +586,7 @@ _post_deploy_smoke_turn_attempt() {
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
         --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1) || rc=$?
     if [ "$rc" -eq 3 ]; then
-        "${result[@]}" occupied "$idle"
+        "${result[@]}" skipped "$idle" "$idle" "채널 점유"
         return $?
     fi
     if [ "$rc" -eq 4 ]; then
@@ -614,21 +609,21 @@ _post_deploy_smoke_turn_attempt() {
         fi
         return $?
     fi
-    "${result[@]}" evaluated || return 1
     _post_deploy_smoke_note "relay ${scenario} cell=${cell} channel=${channel_id} ${deadline_flag#--}=${deadline_s} output=${output}" || return 1
     post_deploy_smoke_run_driver "$scenario" "$cell" "$channel_id" "$output" \
         --run-id "$run_id" --no-reset-before-each "$deadline_flag" "$deadline_s" \
         > "$relay_log" 2>&1 || rc=$?
     tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
     if [ "$rc" -eq 3 ]; then
-        "${result[@]}" occupied "foreign driver lease"
+        "${result[@]}" skipped "foreign driver lease" "foreign driver lease" "채널 점유"
         return $?
     fi
+    "${result[@]}" evaluated || return 1
     verdict=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py judge --config "$config_path" --run-id "$run_id" \
         --report "$output/report.${cell}.json" \
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --scenario "$scenario" --cell "$cell" --channel-id "$channel_id" \
-        --queue-runtime-root "$ADK_REL/runtime" --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
+        --health-detail "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
     if [ "$judge_rc" -eq 0 ] && [ -n "$verdict" ]; then
         _post_deploy_smoke_note "$verdict" || return 1
         POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=pass"

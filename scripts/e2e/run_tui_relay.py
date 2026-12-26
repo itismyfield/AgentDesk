@@ -2116,17 +2116,8 @@ def _target_mailbox_debug_snapshot(
         or detail.get("queue_depth"),
         "target_mailbox_count": len(target),
         "target_mailboxes": [_mailbox_debug_summary(mailbox) for mailbox in target],
-        "target_writers": _target_writer_rows(detail, provider=provider, channel_id=channel_id),
+        "target_writers": channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id),
     }
-
-
-def _target_writer_rows(detail: dict[str, Any], *, provider: str, channel_id: str) -> list[dict[str, Any]] | None:
-    """The target channel's tui_o writer readiness rows; None when health detail omits the list."""
-    writers = detail.get("tui_o_writer_readiness")
-    if not isinstance(writers, list):
-        return None
-    return [row for row in writers if isinstance(row, dict) and row.get("provider") == provider
-            and str(row.get("channel_id")) == str(channel_id)]
 
 
 def _collect_wait_timeout_diagnostics(
@@ -4093,7 +4084,7 @@ def main() -> int:
     try:
         with lease.acquire(lease_token, cell=cell) if not args.dry_run else _null_lease(run_id):
             if cell in SMOKE_CELLS and not args.dry_run:
-                channel_reset.hc_endpoint(Path(args.queue_runtime_root), args.channel_id, _read_health_detail(args.base_url))
+                channel_reset.hc_endpoint(_read_health_detail(args.base_url), cell_provider(cell), args.channel_id)
             for scenario in scenarios:
                 active_scenario, partial_result_sink = scenario, {}
                 print(f"[e2e] running {scenario.get('id')} cell={cell}")

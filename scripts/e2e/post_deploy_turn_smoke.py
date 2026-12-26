@@ -157,14 +157,17 @@ def classify(
     return outcome
 
 
-def cell_path(config_path: Path, cell: str, channel_id: str, runtime_root: Path) -> str:
+def check_channel(config_path: Path, cell: str, channel_id: str) -> None:
     if load_channel_id_from_config(config_path, cell) != str(channel_id):
         raise SmokeConfigError("cell channel changed during smoke: outside configured E2E allowlist")
-    if cell != "antigravity-acp":
-        if cell not in cell_driver.SMOKE_CELLS:
-            raise SmokeConfigError("채널의 엔진이 hc 가 아님")
-        channel_reset.hc_endpoint(runtime_root, channel_id)
-    return cell_driver.cell_runtime(cell)
+
+
+def cell_path(args: argparse.Namespace) -> str:
+    check_channel(Path(args.config), args.cell, args.channel_id)
+    if args.cell in cell_driver.SMOKE_CELLS:
+        detail = json.loads(Path(args.health_detail).read_text(encoding="utf-8"))
+        channel_reset.hc_endpoint(detail, cell_driver.cell_provider(args.cell), args.channel_id)
+    return cell_driver.cell_runtime(args.cell)
 
 
 def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
@@ -184,7 +187,7 @@ def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str |
 
 
 def _target_writer_observation(detail: dict[str, Any], *, provider: str, channel_id: str) -> str | None:
-    target = cell_driver._target_writer_rows(detail, provider=provider, channel_id=channel_id)  # noqa: SLF001
+    target = channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id)
     if target is None:
         return "target writer readiness unavailable"
     if len(target) != 1:
@@ -196,7 +199,7 @@ def _target_writer_observation(detail: dict[str, Any], *, provider: str, channel
 
 def writer_not_ready(detail: Any, *, provider: str, channel_id: str) -> str | None:
     """Why the target's O writer refuses input now; None when it accepts or no O writer owns it."""
-    rows = cell_driver._target_writer_rows(detail, provider=provider, channel_id=channel_id)  # noqa: SLF001
+    rows = channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id)
     if rows is None:
         return "target writer readiness unavailable"
     if len(rows) > 1:
@@ -358,7 +361,8 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
     def log(action: str) -> None:
         print(f"cell-reset cell={cell} channel={channel_id} {action}", flush=True)
 
-    if cell_path(config_path, cell, channel_id, runtime_root) != "hc":
+    check_channel(config_path, cell, channel_id)
+    if cell not in cell_driver.SMOKE_CELLS:
         raise SmokeConfigError("채널의 엔진이 hc 가 아님")
     log("allowlist accepted: configured E2E cell channel")
     with cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell):
@@ -371,7 +375,7 @@ def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root:
     status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
     if status != 200 or not isinstance(detail, dict):
         raise ValueError(f"health detail unavailable HTTP {status}; !clear refused")
-    channel_reset.hc_endpoint(runtime_root, channel_id, detail)
+    channel_reset.hc_endpoint(detail, provider, channel_id)
     sessions = cell_driver._read_api_json(base_url, "/api/sessions")[1]
     active = cell_session_busy_reasons(cell=cell, channel_id=channel_id, sessions_payload=sessions, base_url=base_url)
     target = cell_driver.observed_target_mailbox(detail, channel_id, provider)
@@ -486,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
     lookup = sub.add_parser("cell-path")
     lookup.add_argument("--config", required=True)
     lookup.add_argument("--sessions")
-    lookup.add_argument("--queue-runtime-root", required=True)
+    lookup.add_argument("--health-detail", required=True)
     lookup.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     lookup.add_argument("--channel-id", required=True)
     quota = sub.add_parser("quota")
@@ -515,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     jud.add_argument("--scenario", required=True)
     jud.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     jud.add_argument("--channel-id", required=True)
-    jud.add_argument("--queue-runtime-root", required=True)
+    jud.add_argument("--health-detail", required=True)
     jud.add_argument("--driver-rc", type=int, required=True)
     args = parser.parse_args(argv)
     if args.command == "cell-guard":
@@ -526,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "cell-path":
         try:
-            host = cell_path(Path(args.config), args.cell, args.channel_id, Path(args.queue_runtime_root))
+            host = cell_path(args)
             if args.sessions:
                 cell_session_busy_reasons(cell=args.cell, channel_id=args.channel_id,
                                           sessions_payload=json.loads(Path(args.sessions).read_text(encoding="utf-8")))
@@ -569,11 +573,13 @@ def main(argv: list[str] | None = None) -> int:
             if http_status != 200 or not isinstance(detail, dict):
                 return _preflight_failed(args, 2, f"health detail unavailable HTTP {http_status}",
                                          stage="detail_readiness", detail=detail, http_status=http_status)
-            if args.cell in cell_driver.SMOKE_CELLS:
-                channel_reset.hc_endpoint(Path(args.queue_runtime_root), args.channel_id, detail)
+            provider = cell_driver.cell_provider(args.cell)
+            if args.cell in cell_driver.SMOKE_CELLS and channel_reset.target_writer_rows(
+                    detail, provider=provider, channel_id=args.channel_id):
+                channel_reset.hc_endpoint(detail, provider, args.channel_id)
             require_writer = args.require_writer_ready or args.cell in cell_driver.SMOKE_CELLS
             observe_writer = _target_writer_observation if require_writer else writer_not_ready
-            writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
+            writer = observe_writer(detail, provider=provider, channel_id=args.channel_id)
             active = cell_session_busy_reasons(
                 cell=args.cell, channel_id=args.channel_id, base_url=args.base_url,
                 sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
@@ -607,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
                        driver_rc=args.driver_rc, cell=args.cell, channel_id=args.channel_id)
     verdict, detail = outcome["classification"], outcome["observed_reason"]
     try:
-        path_part = f" path={cell_path(Path(args.config), args.cell, args.channel_id, Path(args.queue_runtime_root))}"
+        path_part = f" path={cell_path(args)}"
     except (OSError, ValueError, KeyError, TypeError, channel_reset.ForeignOwner, yaml.YAMLError) as error:
         path_part, verdict = " path=unreadable", "FAIL"
         detail += f"; configured session host unreadable: {type(error).__name__}: {error}"

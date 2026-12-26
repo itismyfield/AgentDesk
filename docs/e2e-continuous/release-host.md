@@ -1,7 +1,7 @@
 # 릴리스 호스트 프로필: 기존 계정으로 도는 상시 E2E
 
 배포 뒤 스모크(E-50·E-51)와 같은 서버·같은 시험 채널·같은 로그인 계정을 쓴다. 시험용 토큰을 따로 공급하지 않는다.
-서버 설정 파일은 읽지 않는다. head·boot와 hc 연결 상태는 `/api/health/detail`에서, 채널 배정은 부팅 때 승인한 `runtime/session_hosts_approval/current.json`에서 확인한다.
+서버 설정 파일은 읽지 않는다. `/api/health/detail`에서 head·boot와 hc 연결 상태를 확인하고, 대상 채널의 `tui_o_writer_readiness` 행에서 `/terminal` 선택을 반영한 엔진과 실행 노드를 확인한다.
 
 ## 구성
 

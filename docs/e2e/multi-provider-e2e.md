@@ -20,8 +20,8 @@ CI inventories live rows and executes the local E-24 fixture.
 | `claude-herdr` | Claude | Herdr (manual) |
 | `codex-herdr` | Codex | Herdr (manual) |
 
-Deployment uses the same two configured TUI channels. The approved channel
-mapping must select hc. E-50 and E-51 check three single deliveries and the
+Deployment uses the same two configured TUI channels. Both channels must
+currently select hc. E-50 and E-51 check three single deliveries and the
 native session ID across the warm follow-up and `!clear`.
 
 The active Herdr cells use dedicated, configured E2E worker channels. Resolve

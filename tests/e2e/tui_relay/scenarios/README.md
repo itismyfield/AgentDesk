@@ -276,8 +276,9 @@ disabled gateway, missing channels and unproven/busy target state.
 `_post_deploy_smoke_check_turn_scenarios`'s `E-1 resolved no relay channel` check
 make `E-35/E-50/E-51/E-65` depend on the relay channel resolved during `E-1`.
 `_post_deploy_smoke_turn_attempt` performs a fresh `post_deploy_turn_smoke.py preflight`.
-Before sending, the smoke checks the approved hc channel mapping and the local
-endpoint in `/api/health/detail`. The gateway must connect and a channel read
+Before sending, the smoke checks the channel's current `session_host` in
+`tui_o_writer_readiness` and the local hc endpoint in `session_cores` from
+`/api/health/detail`. The gateway must connect and a channel read
 must succeed within `AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S` seconds.
 A different engine fails the check. A foreign owner or driver lease yields
 `skipped` with the reason `채널 점유` on the turn summary line.

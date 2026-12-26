@@ -4,9 +4,10 @@
 
 Deployment runs `claude-hc` (E-1 and E-50) and `codex-hc` (E-51) on the existing
 `adk-claude-tui-e2e` and `adk-codex-tui-e2e` channels. Move both to hc before
-deployment. A channel outside the approved hc mapping fails with
+deployment. If the server reports a different engine after `/terminal`, the check fails with
 `채널의 엔진이 hc 가 아님`. A foreign owner or test lease produces `skipped`
-and a channel occupancy reason on the turn summary line.
+and a channel occupancy reason on the turn summary line. The second consecutive
+skip alerts for E-50 and E-51. The third fails the affected smoke check, including E-1.
 
 E-50 and E-51 require one provider reply per prompt. The session evidence API
 must report the same native session for the first two replies and a different

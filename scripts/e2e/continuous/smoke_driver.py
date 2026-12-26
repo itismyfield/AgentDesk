@@ -120,7 +120,7 @@ def run(args, config, spawn=subprocess.run):
 
     def session_host(detail):
         try:
-            channel_reset.hc_endpoint(Path(host["runtime_root"]), channel, detail)
+            channel_reset.hc_endpoint(detail, provider, channel)
             return "hc"
         except (OSError, KeyError, TypeError, ValueError, channel_reset.ForeignOwner):
             return "unverified"
