@@ -80,7 +80,15 @@ function connectorState(s: string, tr: Tr): string {
 }
 
 function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean): CatalogItem {
-  const setup = connectorSetupSteps(connector, isKo), facts: Array<[string, string]> = [];
+  const facts: Array<[string, string]> = [];
+  if (connector.id === "obsidian_skill_root") {
+    const { skill_count: count, broken_links: broken, source } = connector;
+    if (source) facts.push([tr("연결된 폴더", "Linked folders"), source]);
+    if (broken.length) facts.push([tr("끊어진 연결", "Broken links"), broken.join(", ")]);
+    const value = count ? tr(`연결됨 · 스킬 ${count}개`, `Connected · ${count} ${count === 1 ? "skill" : "skills"}`) : tr("설정 안 함", "Not set up");
+    return statusItem(connector.id, undefined, value, { tone: broken.length ? "warn" : connectorTone(connector.state), facts }, isKo);
+  }
+  const setup = connectorSetupSteps(connector, isKo);
   if (connector.reason && connector.state !== "ready") facts.push([tr("이유", "Reason"), connectorReason(connector.reason, tr)]);
   facts.push([tr("환경 변수", "Environment variable"), connector.env_var]);
   if (connector.source) facts.push([tr("읽는 곳", "Reads from"), connector.source]);

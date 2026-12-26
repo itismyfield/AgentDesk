@@ -104,7 +104,7 @@ const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
   },
   obsidian_skill_root: {
     category: "connections", labelKo: "Obsidian 스킬 폴더", labelEn: "Obsidian skill folder",
-    descKo: "스킬(SKILL.md)을 Obsidian 보관함에서 읽어요.", descEn: "Reads skills (SKILL.md) from your Obsidian vault.",
+    descKo: "같은 스킬이 여러 도구에 연결돼 있어도 한 번만 세요.", descEn: "Skills linked to multiple tools are counted once.",
   },
 };
 
@@ -153,7 +153,6 @@ const CONNECTOR_REASONS: Record<string, [string, string]> = {
   home_unavailable: ["홈 폴더를 찾지 못했어요.", "The home folder could not be found."],
   missing_path: ["지정한 폴더가 없어요.", "The configured folder does not exist."],
   missing_config: ["아직 경로를 정하지 않았어요.", "No path is configured yet."],
-  missing_skill_files: ["폴더에 스킬 파일(SKILL.md)이 없어요.", "The folder has no SKILL.md files."],
   invalid_configuration: ["설정 값이 올바르지 않아요.", "The configuration is invalid."],
 };
 
@@ -174,8 +173,6 @@ export function connectorSetupSteps(connector: ConnectorSetupInput, isKo: boolea
 function koreanSetupSteps({ id, reason, env_var: env, source }: ConnectorSetupInput): string[] | null {
   if (reason === "home_unavailable") return [`${env}를 이미 있는 폴더로 지정하세요.`];
   if (reason === "missing_path" && source) return [`지정한 폴더를 만드세요: ${source}`, `${env}를 지우거나 이미 있는 폴더로 바꾸세요.`];
-  if (reason === "missing_skill_files" && source) return [`${source} 아래에 SKILL.md가 든 스킬 폴더를 하나 이상 넣으세요.`];
   if (reason === "missing_config" && id === "obsidian_agent_prompts") return [`${env}를 이미 있는 프롬프트 폴더로 지정하세요. 시작용 폴더가 필요하면 ${OBSIDIAN_STUBS}를 실행한 뒤 생성된 경로를 지정하세요.`];
-  if (reason === "missing_config" && id === "obsidian_skill_root") return [`${env}를 <스킬>/SKILL.md가 하나 이상 든 폴더로 지정하세요. 실제 스킬을 동기화하기 전이라면 ${OBSIDIAN_STUBS}를 실행하세요.`];
   return null;
 }
