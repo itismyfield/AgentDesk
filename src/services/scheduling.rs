@@ -116,7 +116,7 @@ fn next_cron_due_after(
 ) -> Result<DateTime<Utc>> {
     let timezone = Tz::from_str(default_timezone)
         .map_err(|_| anyhow!("invalid schedule timezone '{default_timezone}'"))?;
-    let zoned_now = now.with_timezone(&timezone);
+    let zoned_now = truncate_to_second(now).with_timezone(&timezone);
     cron.find_next_occurrence(&zoned_now, false)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|e| anyhow!("compute next cron occurrence: {e}"))
@@ -224,10 +224,11 @@ mod tests {
     #[test]
     fn cron_next_due_uses_default_timezone() {
         let now = Utc.with_ymd_and_hms(2026, 4, 29, 0, 0, 0).unwrap();
-        let next_due = next_due_after("30 9 * * 1-5", "Asia/Seoul", now).unwrap();
-        let next_due_kst = next_due.with_timezone(&chrono_tz::Asia::Seoul);
-        assert_eq!(next_due_kst.hour(), 9);
-        assert_eq!(next_due_kst.minute(), 30);
+        let expected = Utc.with_ymd_and_hms(2026, 4, 29, 0, 30, 0).unwrap();
+        for start in [now, now.with_nanosecond(584_647_000).unwrap()] {
+            let next_due = next_due_after("30 9 * * 1-5", "Asia/Seoul", start).unwrap();
+            assert_eq!(next_due, expected);
+        }
     }
 
     #[test]
