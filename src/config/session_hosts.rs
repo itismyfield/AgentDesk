@@ -63,17 +63,31 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 pub fn configure_onboarding_core(
     config: &mut Config,
     provider: &str,
-    installed_core: impl FnOnce() -> Option<(HostKind, PathBuf)>,
+    (choice, fresh): (Option<HostKind>, &[u64]),
+    installed_core: impl FnOnce(Option<HostKind>) -> Option<(HostKind, PathBuf)>,
 ) -> Option<()> {
     if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
     {
         return Some(());
     }
-    let assigned = configured_assignments(&normalized(config).ok()?.session_hosts).ok()?;
-    if assigned.default.is_some() {
+    let effective = normalized(config).ok()?;
+    let assigned = configured_assignments(&effective.session_hosts).ok()?;
+    let current = assigned.default.as_ref().map(|default| default.host);
+    if current.is_some() && choice.is_none_or(|choice| Some(choice) == current) {
         return Some(());
     }
-    let (kind, socket_path) = installed_core()?;
+    let (kind, socket_path) = installed_core(choice)?;
+    if let Some(old) = assigned.default.as_ref() {
+        let kept = assigned.unassigned_tui_channels(&effective).into_iter();
+        let kept = kept.filter(|id| !fresh.contains(id)).map(|id| (id.to_string(), old.key.clone()));
+        let hosts = &mut config.session_hosts;
+        let (channels, default) = match old.host {
+            HostKind::Herdr => (&mut hosts.herdr.channels, &mut hosts.herdr.default_endpoint),
+            host => hosts.core_mut(host).map(|core| (&mut core.channels, &mut core.default_endpoint))?,
+        };
+        channels.extend(kept);
+        *default = None;
+    }
     let env = std::env::var("AGENTDESK_INSTANCE_ID").ok();
     let node = [config.cluster.instance_id.as_deref(), env.as_deref()]
         .into_iter()
@@ -95,6 +109,10 @@ pub fn configure_onboarding_core(
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
     Some(())
+}
+
+pub fn onboarding_default(config: &Config) -> Option<HostKind> {
+    Some(configured_assignments(&config.session_hosts).ok()?.default?.host)
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {

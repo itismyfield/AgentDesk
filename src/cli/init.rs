@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use super::args::EmitLaunchdPlistArgs;
 #[cfg(target_os = "macos")]
 use super::{args::LaunchdPlistFlavorArg, dcserver};
+use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
 
 #[derive(serde::Deserialize)]
@@ -128,6 +129,96 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
             "n" | "no" => return false,
             _ => println!("y 또는 n으로 입력하세요."),
         }
+    }
+}
+
+fn prompt_secret(msg: &str) -> String {
+    let stty = |arg| std::process::Command::new("stty").arg(arg).stdin(std::process::Stdio::inherit()).status();
+    let _ = stty("-echo");
+    let value = prompt_line(msg);
+    let _ = stty("echo");
+    println!();
+    value
+}
+
+fn choose_engine() -> Option<HostKind> {
+    use onboarding::engine::{InstallEngineBody, engine_status, install};
+    println!("\n터미널 엔진");
+    loop {
+        let status = engine_status();
+        for engine in &status.engines {
+            let state = match engine.state {
+                "usable" => "쓸 수 있음",
+                "unanswered" => "설치됐지만 답하지 않음",
+                _ => "없음",
+            };
+            println!("  {} ({state}): {}", engine.engine, engine.note);
+            if let Some(error) = &engine.error {
+                println!("    {error}");
+            }
+        }
+        if let Some(selected) = status.selected {
+            if !status.ask {
+                println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
+                return HostKind::from_label(selected);
+            }
+            loop {
+                let picked = prompt_line_default("  기본 엔진 (hc 또는 rex)", selected);
+                let usable = status.engines.iter().find(|e| e.engine == picked && e.state == "usable");
+                if let Some(engine) = usable {
+                    return HostKind::from_label(engine.engine);
+                }
+            }
+        }
+        if status.engines.iter().any(|engine| engine.state == "unanswered") {
+            if prompt_yes_no("  다시 확인할까요?", true) {
+                continue;
+            }
+            return None;
+        }
+        let mut options: Vec<_> = status.engines.iter().map(|e| format!("{}: {}", e.engine, e.note)).collect();
+        options.push("건너뛰기".into());
+        let options: Vec<_> = options.iter().map(String::as_str).collect();
+        let engine = status.engines.get(prompt_select("설치할 엔진을 고르세요:", &options))?;
+        if let Some(command) = engine.install_command {
+            println!("  공식 설치 명령: {command}");
+            if !prompt_yes_no("  이 명령을 실행할까요?", false) {
+                return None;
+            }
+            if let Some(error) = install(&InstallEngineBody { engine: engine.engine.into() }).error {
+                println!("  설치하지 못했어요: {error}\n  직접 실행: {command}");
+            }
+        } else if let Some(page) = engine.install_page {
+            println!("  공식 받는 곳에서 설치해 주세요: {page}");
+            prompt_line("  설치를 마치면 Enter를 눌러 다시 확인해요: ");
+        }
+    }
+}
+
+fn choose_memory(rt: &tokio::runtime::Runtime) {
+    use onboarding::memory::{MemoryBody, MemoryChoice, choose, status};
+    println!("\n기억 저장소 (AnchorMind)");
+    if rt.block_on(status()).connected {
+        println!("  이미 연결돼 있어요.");
+        return;
+    }
+    let options = ["있는 서버에 연결 (주소와 키)", "방금 만든 에이전트에게 설치 맡기기", "건너뛰기 (지금처럼 파일에 기억)"];
+    loop {
+        let choice = [MemoryChoice::Connect, MemoryChoice::Agent, MemoryChoice::Skip]
+            [prompt_select("  어떻게 할까요?", &options)];
+        let (url, key) = match choice {
+            MemoryChoice::Connect => (Some(prompt_line("  서버 주소: ")), Some(prompt_secret("  접속 키: "))),
+            _ => (None, None),
+        };
+        let reply = rt.block_on(choose(MemoryBody { choice, url, key }));
+        if let Some(error) = reply.error {
+            println!("  연결하지 못했어요: {error}");
+            continue;
+        }
+        if !reply.connected {
+            println!("  나중에 `agentdesk reconfigure`나 대시보드 온보딩에서 연결할 수 있어요.");
+        }
+        return;
     }
 }
 
@@ -704,6 +795,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     if let Some(readiness) = cli_init_provider_readiness_line(provider) {
         println!("  {readiness}");
     }
+    let engine = matches!(provider, "claude" | "codex").then(choose_engine).flatten();
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =
@@ -717,6 +809,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         token: &token,
         provider,
         owner_id: (!owner.is_empty()).then_some(owner.as_str()),
+        engine,
     };
     let (org_path, agentdesk_config_path, compose_path) = setup
         .write_artifacts(
@@ -756,6 +849,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
             prompt_secretary_answers(role, provider)?;
         }
     }
+    choose_memory(&rt);
 
     let home = dirs::home_dir().ok_or("Error: cannot determine home directory")?;
     let bin_dir = root.join("bin");
@@ -788,6 +882,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("\n다음 단계:");
     println!("  1. 프롬프트 파일을 편집하여 에이전트 성격을 정의하세요");
     println!("  2. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
+    println!("  3. `agentdesk doctor`로 기능마다 상태와 고칠 명령을 확인하세요");
     Ok(())
 }
 
@@ -866,6 +961,7 @@ mod tests {
             token,
             provider,
             owner_id: None,
+            engine: None,
         }
         .write_config(
             root,
@@ -929,6 +1025,7 @@ mod tests {
             token: "test-token",
             provider: "claude",
             owner_id: None,
+            engine: None,
         };
         let write = |kinds: BTreeMap<String, Option<OnboardingAgentKind>>, reconfigure| {
             let channels: Vec<_> = [
@@ -1054,6 +1151,7 @@ mod tests {
                     token: "fixture",
                     provider,
                     owner_id: None,
+                    engine: None,
                 };
                 setup
                     .write_artifacts(

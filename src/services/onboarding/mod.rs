@@ -1,5 +1,7 @@
 mod channel;
+pub mod engine;
 pub mod init;
+pub mod memory;
 mod provider;
 pub mod secretary;
 
@@ -31,6 +33,7 @@ use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::host_observation::HostKind;
 use crate::error::{AppError, AppResult};
 use crate::services::channel_roles::config_projection::role_projection_from_channel;
 use crate::services::provider::ProviderKind;
@@ -592,6 +595,7 @@ pub struct CompleteBody {
     pub channels: Vec<ChannelMapping>,
     pub template: Option<String>,
     pub rerun_policy: Option<String>,
+    pub engine: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -1295,6 +1299,7 @@ fn apply_discord_config(
         owner_id: body.owner_id.as_deref(),
         token: &body.token,
         provider,
+        engine: None,
     }
     .apply(config)?;
     match normalized_optional_text(body.provider_token_2.as_deref()) {
@@ -1543,9 +1548,12 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
+    let fresh: Vec<u64> = resolved_channels.iter().filter_map(|m| m.channel_id.parse().ok()).collect();
+    let engine = body.engine.as_deref().and_then(HostKind::from_label);
     let _ = crate::config::session_hosts::configure_onboarding_core(
         &mut config,
         provider,
+        (engine, &fresh),
         crate::services::session_host::registry::onboarding_core,
     );
     crate::config::save_to_path(&config_path, &config)
@@ -2152,6 +2160,7 @@ mod role_map_retirement_tests {
                 token: "onboarding-fixture",
                 provider: "claude",
                 owner_id: None,
+                engine: None,
             }
             .write_config(
                 dir,

@@ -5,6 +5,7 @@ use std::{
 };
 
 use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
+use crate::domain::host_observation::HostKind;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::registry::onboarding_core;
 use crate::utils::discord::parse_owner_id;
@@ -50,6 +51,7 @@ pub struct PrimaryBot<'a> {
     pub token: &'a str,
     pub provider: &'a str,
     pub owner_id: Option<&'a str>,
+    pub engine: Option<HostKind>,
 }
 
 impl PrimaryBot<'_> {
@@ -140,6 +142,7 @@ impl PrimaryBot<'_> {
                 ));
             }
         }
+        let fresh = allowed.clone();
         self.apply(&mut config)?.auth.allowed_channel_ids =
             (!allowed.is_empty()).then_some(allowed);
         config.database = database.clone();
@@ -157,7 +160,8 @@ impl PrimaryBot<'_> {
                 connect_agy_channel(&mut config, id);
             }
         }
-        if configure_onboarding_core(&mut config, self.provider, onboarding_core).is_none() {
+        let chosen = (self.engine, fresh.as_slice());
+        if configure_onboarding_core(&mut config, self.provider, chosen, onboarding_core).is_none() {
             eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
         }
         let rendered = crate::config::render_config_for_path(&path, &config)

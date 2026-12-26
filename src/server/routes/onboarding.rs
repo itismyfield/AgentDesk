@@ -56,6 +56,32 @@ pub async fn check_provider(
     service::check_provider(body).await
 }
 
+pub async fn engines() -> Reply<service::engine::OnboardingEnginesResponse> {
+    let status = tokio::task::spawn_blocking(service::engine::engine_status).await;
+    (axum::http::StatusCode::OK, Json(status.unwrap_or_else(|_| service::engine::engine_status())))
+}
+
+pub async fn install_engine(
+    Json(body): Json<service::engine::InstallEngineBody>,
+) -> Reply<service::engine::OnboardingEngineInstallResponse> {
+    let installed = tokio::task::spawn_blocking(move || service::engine::install(&body)).await;
+    let installed = installed.unwrap_or_else(|error| service::engine::OnboardingEngineInstallResponse {
+        ok: false,
+        error: Some(error.to_string()),
+    });
+    (axum::http::StatusCode::OK, Json(installed))
+}
+
+pub async fn memory_get() -> Reply<service::memory::OnboardingMemoryResponse> {
+    (axum::http::StatusCode::OK, Json(service::memory::status().await))
+}
+
+pub async fn memory_post(
+    Json(body): Json<service::memory::MemoryBody>,
+) -> Reply<service::memory::OnboardingMemoryResponse> {
+    (axum::http::StatusCode::OK, Json(service::memory::choose(body).await))
+}
+
 pub async fn generate_prompt(
     Json(body): Json<service::GeneratePromptBody>,
 ) -> Reply<service::OnboardingPromptResponse> {

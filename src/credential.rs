@@ -41,6 +41,14 @@ pub fn read_bot_token(name: &str) -> Option<String> {
     read_trimmed_token(&path)
 }
 
+pub fn read_secret(name: &str) -> Option<String> {
+    let env = std::env::var(name).ok().map(|value| value.trim().to_owned());
+    env.filter(|value| !value.is_empty()).or_else(|| {
+        let root = agentdesk_root().filter(|_| is_valid_bot_name(name))?;
+        read_trimmed_token(&crate::runtime_layout::credential_token_path(&root, name))
+    })
+}
+
 pub fn read_utility_bot_token(role: UtilityBotRole) -> Option<String> {
     read_bot_token(role.alias())
 }

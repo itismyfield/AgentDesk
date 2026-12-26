@@ -518,7 +518,8 @@ impl Config {
     }
 
     fn apply_runtime_defaults(mut self) -> Self {
-        if let Some((name, server)) = default_memento_mcp_server() {
+        let file_only = self.memory.as_ref().is_some_and(|memory| memory.backend == "file");
+        if let Some((name, server)) = default_memento_mcp_server().filter(|_| !file_only) {
             self.mcp_servers.entry(name).or_insert(server);
         }
         self
@@ -654,7 +655,7 @@ fn register_config_secrets(config: &Config) {
     for server in config.mcp_servers.values() {
         if let Some(auth) = server.auth.as_ref()
             && let Some(env_var) = auth.token_env_var.as_deref()
-            && let Ok(value) = std::env::var(env_var)
+            && let Some(value) = crate::credential::read_secret(env_var)
         {
             crate::utils::redact::register_known_secret(&value);
         }

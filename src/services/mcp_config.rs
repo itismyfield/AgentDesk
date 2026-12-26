@@ -57,11 +57,59 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
     }
 }
 
+struct CliSync {
+    provider: &'static str,
+    state_file: &'static str,
+    remove: &'static [&'static str],
+    add: fn(&ResolvedMcpServer) -> Vec<String>,
+}
+
 pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
+    sync_cli_mcp_servers(
+        config,
+        &CliSync {
+            provider: "codex",
+            state_file: CODEX_SYNC_STATE_FILE,
+            remove: &["mcp", "remove"],
+            add: |server| {
+                let mut args = ["mcp", "add", &server.name, "--url", &server.url].map(String::from).to_vec();
+                if let Some(token_env_var) = server
+                    .bearer_token_env_var
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    args.extend(["--bearer-token-env-var".into(), token_env_var.into()]);
+                }
+                args
+            },
+        },
+    )
+}
+
+pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
+    sync_cli_mcp_servers(
+        config,
+        &CliSync {
+            provider: "claude",
+            state_file: "claude-mcp-sync-state.json",
+            remove: &["mcp", "remove", "--scope", "user"],
+            add: |server| {
+                let fixed = ["mcp", "add", "--transport", "http", "--scope", "user"];
+                let mut args = fixed.map(String::from).to_vec();
+                args.extend([server.name.clone(), server.url.clone()]);
+                let key = server.bearer_token_env_var.as_deref().and_then(crate::credential::read_secret);
+                args.extend(key.into_iter().flat_map(|key| ["--header".into(), format!("Authorization: Bearer {key}")]));
+                args
+            },
+        },
+    )
+}
+
+fn sync_cli_mcp_servers(config: &Config, cli: &CliSync) -> Result<(), String> {
     let runtime_root = crate::config::runtime_root()
         .ok_or_else(|| "AGENTDESK_ROOT_DIR is unavailable".to_string())?;
-    let sync_state_path =
-        crate::runtime_layout::config_dir(&runtime_root).join(CODEX_SYNC_STATE_FILE);
+    let sync_state_path = crate::runtime_layout::config_dir(&runtime_root).join(cli.state_file);
     let desired = resolved_mcp_servers(config);
     let previous = load_codex_sync_state_from_path(&sync_state_path);
     let desired_names = desired.keys().cloned().collect::<BTreeSet<_>>();
@@ -70,46 +118,37 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
         .into_iter()
         .collect::<BTreeSet<_>>();
 
-    let resolution = crate::services::platform::resolve_provider_binary("codex");
-    let codex_bin = match resolution.resolved_path {
+    let resolution = crate::services::platform::resolve_provider_binary(cli.provider);
+    let bin = match resolution.resolved_path {
         Some(path) => path,
         None => {
             if desired_names.is_empty() && previous_names.is_empty() {
                 return Ok(());
             }
-            return Err("Codex CLI not found".to_string());
+            return Err(format!("{} CLI not found", cli.provider));
         }
+    };
+    let remove = |name: &str| {
+        let args: Vec<String> = cli.remove.iter().copied().chain([name]).map(String::from).collect();
+        run_codex_command_vec(&bin, &args)
     };
 
     for removed in previous_names.difference(&desired_names) {
-        run_codex_command(&codex_bin, ["mcp", "remove", removed.as_str()])?;
+        remove(removed)?;
     }
 
     for server in desired.values() {
-        let mut args = vec![
-            "mcp".to_string(),
-            "add".to_string(),
-            server.name.clone(),
-            "--url".to_string(),
-            server.url.clone(),
-        ];
-        if let Some(token_env_var) = server
-            .bearer_token_env_var
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            args.push("--bearer-token-env-var".to_string());
-            args.push(token_env_var.to_string());
+        if previous_names.contains(&server.name) {
+            let _ = remove(&server.name);
         }
-        run_codex_command_vec(&codex_bin, &args)?;
+        run_codex_command_vec(&bin, &(cli.add)(server))?;
     }
 
     let next_state = CodexMcpSyncState {
         managed_servers: desired_names.into_iter().collect(),
     };
     let serialized = serde_json::to_string_pretty(&next_state)
-        .map_err(|error| format!("Failed to serialize Codex MCP sync state: {error}"))?;
+        .map_err(|error| format!("Failed to serialize MCP sync state: {error}"))?;
     atomic_write(&sync_state_path, &serialized)?;
     Ok(())
 }
@@ -154,7 +193,7 @@ fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
 
 pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
     let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
-    memento_hook_identity(server, |name| std::env::var(name).ok())
+    memento_hook_identity(server, crate::credential::read_secret)
 }
 
 fn memento_hook_identity(
@@ -250,38 +289,24 @@ fn json_mcp_config_contains_server(path: &Path, server_name: &str) -> bool {
         .is_some_and(|servers| servers.contains_key(server_name))
 }
 
-fn run_codex_command(codex_bin: &str, args: [&str; 3]) -> Result<(), String> {
-    run_codex_command_vec(
-        codex_bin,
-        &args
-            .iter()
-            .map(|value| (*value).to_string())
-            .collect::<Vec<_>>(),
-    )
-}
-
 fn run_codex_command_vec(codex_bin: &str, args: &[String]) -> Result<(), String> {
     let output = Command::new(codex_bin)
         .args(args)
         .output()
-        .map_err(|error| format!("Failed to run `{codex_bin} {}`: {error}", args.join(" ")))?;
+        .map_err(|error| format!("Failed to run `{codex_bin}`: {error}"))?;
     if output.status.success() {
         return Ok(());
     }
 
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Err(if !stderr.is_empty() {
+    Err(crate::utils::redact::redact_known_secrets(&if !stderr.is_empty() {
         stderr
     } else if !stdout.is_empty() {
         stdout
     } else {
-        format!(
-            "`{codex_bin} {}` exited with code {:?}",
-            args.join(" "),
-            output.status.code()
-        )
-    })
+        format!("`{codex_bin}` exited with code {:?}", output.status.code())
+    }))
 }
 
 #[cfg(test)]
