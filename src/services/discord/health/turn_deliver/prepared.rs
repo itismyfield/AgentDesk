@@ -115,8 +115,8 @@ impl HealthRegistry {
                     let starts_cold = request.source == crate::db::decisions::SOURCE
                         || request.source == "a2ui_card";
                     if starts_cold {
-                        crate::services::tui_o::cutover::claimed_child_input(channel)
-                            .map_err(HumanInputError::RuntimeUnavailable)?;
+                        let claimed = thread.claim_input().await;
+                        claimed.map_err(HumanInputError::RuntimeUnavailable)?;
                     }
                     match thread.host().await.map_err(unavailable)? {
                         ThreadHost::Live => true,

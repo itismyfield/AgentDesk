@@ -310,14 +310,15 @@ async fn receive_hook(
     }
 
     let hook_kind = HookEventKind::from_path(&event);
-    if hook_kind == HookEventKind::StopFailure
+    let unusable_failure = hook_kind == HookEventKind::StopFailure
         && (provider != "claude"
             || payload["prompt_id"]
                 .as_str()
                 .is_none_or(|id| id.trim().is_empty())
             || payload["agent_id"].is_string()
-            || payload["agent_transcript_path"].is_string())
-    {
+            || payload["agent_transcript_path"].is_string());
+    let context = hook_event::original_context(&headers);
+    if unusable_failure || context.is_some_and(adoption_retry::released) {
         let body = json!({ "ok": true, "provider": provider, "event": event, "detached": true });
         return finish_hook_receipt(&state, receipt_ticket, StatusCode::ACCEPTED, body, true);
     }

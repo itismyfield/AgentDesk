@@ -4,7 +4,9 @@ use poise::serenity_prelude::ChannelId;
 
 use super::HealthRegistry;
 use super::runtime_resolve::{live_parent_id, resolve_direct_channel_runtime};
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedLookup, HostedRecord, HostedState, external,
+};
 use crate::domain::human_input::HumanInputError;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
@@ -170,13 +172,22 @@ impl ThreadTurnRuntime {
         Ok(true)
     }
 
+    pub(super) async fn claim_input(&self) -> Result<(), String> {
+        let id = self.channel.to_string();
+        if let Some(pool) = &self.shared.pg_pool {
+            let read = external::detached(pool, &id).await;
+            if read.map_err(|error| error.to_string())? {
+                return Err("external_session_unbound".into());
+            }
+        }
+        crate::services::tui_o::cutover::claimed_child_input(self.channel.get())
+    }
+
     pub(crate) async fn wait_start_ready(&self) -> Result<(), &'static str> {
-        crate::services::tui_o::cutover::claimed_child_input(self.channel.get()).map_err(
-            |error| {
-                tracing::warn!(channel_id = self.channel.get(), %error, "thread start input held");
-                "thread_output_unready"
-            },
-        )?;
+        self.claim_input().await.map_err(|error| {
+            tracing::warn!(channel_id = self.channel.get(), %error, "thread start input held");
+            "thread_output_unready"
+        })?;
         let ready = self.check_ready().await;
         #[cfg(unix)]
         if ready == Err("thread_output_unready") {
