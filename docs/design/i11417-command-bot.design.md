@@ -64,7 +64,7 @@ Serenity 0.12.5의 [Context 정의](https://docs.rs/serenity/0.12.5/src/serenity
 
 `/clear`의 경로를 정하는 세션 소유 조회는 최대 1초로 제한한다. `StaleOwners`나 이 조회의 시간 초과면 고정 노드가 ACK 후 기존 `ClearCommand::Slash.run`과 `check_clear_owner`를 그대로 호출한다. `src/services/discord/commands/session_owner.rs:17-36,40-86,149-188`은 활성 ledger의 타 노드를 먼저 거부하고, 뒤의 세션 검사만 1초가 지나면 진행한다. 낡은 기록만 남아도 진행한다. 활성 타 소유·충돌·ledger 읽기 실패를 timeout으로 바꾸지 않는다. 설정 변경의 stale 거절(:88-105)도 유지한다.
 
-`/allowall`은 `src/services/discord/gateway_holder.rs:66-84`의 `registered_gateway_holder`로 대상 bot의 실제 lease 보유자를 찾는다. 단일 설치는 로컬의 연결된 provider를 쓴다. **세션 소유자와 선호 노드는 이 판정에 쓰지 않는다.** 보유자가 불명확하면 고정 노드가 안내만 한다. 실행 직전에도 로컬 gateway 자격을 확인한다. `src/services/discord/commands/config.rs:535-607`이 변경한 메모리와 로컬 설정을 `src/services/discord/router/intake_gate.rs:443`이 다음 사람 글부터 읽어야 한다. 다른 노드로 설정을 복제하지 않는다. 공개 허용은 해당 노드의 정책이다. 세션 노드에서 사용자가 owner나 명시적 허용 사용자가 아니면 공개 설정에 의존하기 전에 그 노드가 실제 메시지 gateway인지 확인한다. 대기 노드의 낡은 공개 설정으로는 승인하지 않는다. 따라서 공개 설정만으로 접근하는 사용자는 다른 노드의 세션에서 거절될 수 있다.
+`/allowall`은 `src/services/discord/gateway_holder.rs`의 `registered_gateway_holder`로 대상 bot의 실제 lease 보유자를 찾는다. 단일 설치는 로컬의 연결된 provider를 쓴다. **세션 소유자와 선호 노드는 이 판정에 쓰지 않는다.** 보유자가 불명확하면 고정 노드가 안내만 한다. 실행 직전에도 로컬 gateway 자격을 확인한다. `src/services/discord/commands/config.rs:535-607`이 변경한 메모리와 로컬 설정을 `src/services/discord/router/intake_gate.rs:443`이 다음 사람 글부터 읽어야 한다. 다른 노드로 설정을 복제하지 않는다. 공개 허용은 해당 노드의 정책이다. 세션 노드에서 사용자가 owner나 명시적 허용 사용자가 아니면 공개 설정에 의존하기 전에 그 노드가 실제 메시지 gateway인지 확인한다. 대기 노드의 낡은 공개 설정으로는 승인하지 않는다. 따라서 공개 설정만으로 접근하는 사용자는 다른 노드의 세션에서 거절될 수 있다.
 
 ### 3.3 명령 23개 전수표
 
@@ -225,3 +225,5 @@ command gateway에서 §3.3의 세 종류만 기존 component handler로 연결�
 더 작은 안은 소유 노드 선택과 ACK만으로 처리하는 +253줄이다. 두 첫 응답이 모두 성공할 때 경합·재시작 중 중복을 막지 못하므로 채택하지 않는다. 선택한 +272줄에는 §0 시험 결과와 무관하게 필요한 +19줄과 sidecar +13줄이 들어 있다. 구현 예상이 1.5배인 +408줄을 넘을 전망이면 완성 전에 원인과 함께 보고한다.
 
 <!-- doc-path-refs: removed C/autocomplete.rs C/config.rs C/control.rs C/control/clear_audit.rs C/diagnostics/mod.rs C/model_picker.rs C/node.rs C/session.rs C/session/autocomplete.rs C/session_owner.rs C/skill.rs C/text_commands.rs C/tui_passthrough.rs D/bot_runtime.rs D/catch_up/classification.rs D/discord_io.rs D/formatting/text_reply.rs D/health.rs D/health/runtime_resolve.rs D/model_picker_interaction.rs D/queue_io/transport.rs D/router/intake_gate.rs D/router/intake_gate/gate.rs D/runtime_bootstrap.rs D/runtime_bootstrap/framework_setup.rs D/runtime_bootstrap/gateway_lease.rs D/runtime_bootstrap/gateway_lease/admission.rs D/runtime_bootstrap/gateway_runtime.rs D/runtime_bootstrap/gateway_runtime/command_guard.rs D/session_runtime.rs D/settings/validation.rs D/turn_admission.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/command_guard.rs src/services/discord/framework_setup.rs -->
