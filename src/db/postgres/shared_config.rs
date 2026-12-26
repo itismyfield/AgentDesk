@@ -70,7 +70,7 @@ pub(crate) async fn put_kv_meta_if_absent(
     Ok(())
 }
 
-pub(crate) async fn replace_kv_meta(
+pub async fn replace_kv_meta(
     db: impl PgExecutor<'_>,
     keys: Vec<&str>,
     values: Vec<Option<String>>,
@@ -161,7 +161,7 @@ pub async fn merge_kv_meta(
         .map(|updated| updated.rows_affected() == 1)
 }
 
-pub(crate) async fn merge_absent_kv_meta_field(
+pub async fn merge_absent_kv_meta_field(
     pool: &PgPool,
     key: &str,
     field: &str,
@@ -179,7 +179,7 @@ pub(crate) async fn merge_absent_kv_meta_field(
     .map(drop)
 }
 
-pub(crate) async fn bind_delegation_route(
+pub async fn bind_delegation_route(
     db: impl PgExecutor<'_>,
     reference: &str,
     route: serde_json::Value,
@@ -246,10 +246,7 @@ pub(crate) async fn delete_waiting_rotations(
     .map(drop)
 }
 
-pub(crate) async fn delete_fresh_deadlock_checks(
-    pool: &PgPool,
-    minutes: i32,
-) -> Result<(), sqlx::Error> {
+pub async fn delete_fresh_deadlock_checks(pool: &PgPool, minutes: i32) -> Result<(), sqlx::Error> {
     sqlx::query(
         "DELETE FROM kv_meta
          WHERE key IN (
@@ -265,7 +262,7 @@ pub(crate) async fn delete_fresh_deadlock_checks(
     .map(drop)
 }
 
-pub(crate) async fn delete_inactive_deadlock_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
+pub async fn delete_inactive_deadlock_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
         "DELETE FROM kv_meta
          WHERE key LIKE 'deadlock_check:%'
@@ -280,7 +277,7 @@ pub(crate) async fn delete_inactive_deadlock_checks(pool: &PgPool) -> Result<(),
     .map(drop)
 }
 
-pub(crate) async fn delete_deadlock_history_before(
+pub async fn delete_deadlock_history_before(
     pool: &PgPool,
     cutoff_ms: i64,
 ) -> Result<(), sqlx::Error> {

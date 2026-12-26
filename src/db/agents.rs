@@ -352,7 +352,7 @@ pub async fn patch_agent_pg(
     Ok(updated.rows_affected() > 0)
 }
 
-pub(crate) struct OnboardedAgent<'a> {
+pub struct OnboardedAgent<'a> {
     pub id: &'a str,
     pub provider: &'a str,
     pub channel_id: &'a str,
@@ -361,7 +361,7 @@ pub(crate) struct OnboardedAgent<'a> {
     pub new_status: &'a str,
 }
 
-pub(crate) async fn store_onboarded_agent_pg(
+pub async fn store_onboarded_agent_pg(
     connection: &mut PgConnection,
     agent: &OnboardedAgent<'_>,
 ) -> Result<(), sqlx::Error> {
