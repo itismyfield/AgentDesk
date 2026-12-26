@@ -153,16 +153,23 @@ stages:
     timeout_min: 10
   - id: edit
     name: 편집
-    needs: [script, compose]
+    needs: [script, storyboard, compose]
     run: {agent: editor, brief: "합성본을 다듬고 자막을 넣어 완성본을 올린다. 사람이 장면 자체를 다시 만들라고 했으면 편집하지 말고 그 장면을 `redo`로 돌려보낸다(`agentdesk project item redo <프로젝트> <일감> --stage clip --key <장면 key> --reason <고칠 점> --agent <내 ID>`). 합성본이 이전 회차와 다르면 이미 다시 만든 것이니 편집한다."}
     outputs: {final: file}
     limit: 3
     on_limit: [retry, accept, stop]
     timeout_min: 120
+  - id: edit_check
+    name: 편집본 음성 동기화 검사
+    judges: edit
+    run: {tool: av_check}
+    pass:
+      - {measure: av_offset_ms, op: "<=", value: 80}
+    timeout_min: 10
   - id: edit_review
     name: 완성본 평가
     judges: edit
-    needs: [look_sheet]
+    needs: [edit_check, storyboard, look_sheet]
     run: {agent: reviewer, brief: "완성본을 처음부터 끝까지 보고 각 장면을 기준 그림과 비교한다. 특정 장면이 문제면 그 key를 적고, 바탕 그림의 인물이나 그림체를 고쳐야 하면 frame으로 답한다."}
     criteria:
       - {id: flow, text: "장면이 자연스럽게 이어지고 빠진 내용이 없다"}
