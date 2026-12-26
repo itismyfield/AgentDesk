@@ -277,7 +277,8 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
         let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, n));
         if case.provider == ProviderKind::Claude {
             case.append_claude_row(json!({
-                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                "type":"assistant","uuid":"tool-a","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                "apiBlockIndex":0,"message":{"id":"reply","role":"assistant","content":[
                     {"type":"tool_use","id":"bash","name":"Bash","input":{}}
                 ]}
             }));
