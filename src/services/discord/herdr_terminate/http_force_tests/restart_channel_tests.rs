@@ -1690,7 +1690,6 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
                 logical: Some(logical),
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         )

@@ -355,7 +355,6 @@ fn owner_input<T: 'static>(
                         logical: Some(&logical),
                         transition: &transition,
                         current: None,
-                        queued: None,
                     },
                     (&mut session, &mut memento, &mut reason),
                 )

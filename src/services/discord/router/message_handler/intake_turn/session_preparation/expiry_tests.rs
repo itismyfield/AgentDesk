@@ -191,7 +191,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
@@ -270,7 +269,6 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
                 logical: Some(&logical),
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         )
@@ -649,7 +647,6 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
                 logical: None,
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         );
@@ -793,7 +790,6 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     logical: (provider != ProviderKind::Antigravity).then_some(logical.as_str()),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )

@@ -250,7 +250,7 @@ pub fn make_shared_data_for_tests_with_ports(
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_grants: Default::default(),
             intake_worker_lifecycle: Default::default(),
-            current_generation: 0,
+            current_generation: super::runtime_store::process_generation(),
             restoring_inputs: Default::default(),
             restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
