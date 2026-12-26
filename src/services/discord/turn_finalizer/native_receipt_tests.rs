@@ -3361,6 +3361,42 @@ impl RunningTurn {
         }
     }
 
+    pub(in crate::services::discord) async fn adopt(
+        shared: &Arc<SharedData>,
+        root: &Path,
+        channel: u64,
+    ) -> Self {
+        let owner = active_owner(shared, channel).await;
+        let (id, ticket) = {
+            let store = owner.lock().await;
+            let (id, _) = store.settlement().attempts().next().unwrap();
+            (id.clone(), store.native_ticket(id).unwrap())
+        };
+        let path = &ticket.source.as_ref().unwrap().transcript;
+        let transcript = File::options().append(true).open(path).unwrap();
+        let f = Fixture {
+            history: crate::services::tui_input::human_frame::history::v2::Registry::at(
+                root.join("frames.json"),
+            ),
+            ticket,
+            input: Value::Null,
+        };
+        let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+        Self {
+            owner,
+            id,
+            transcript,
+            capture,
+        }
+    }
+
+    pub(in crate::services::discord) async fn cancelled(mut self, shared: &Arc<SharedData>) {
+        native_poll(&mut self.capture, shared).await;
+        retired(&self.owner, &self.id, ResultKind::Cancelled).await;
+    }
+
     pub(in crate::services::discord) async fn settling(mut self, shared: &Arc<SharedData>) {
         writeln!(self.transcript, "{CLOSE}").unwrap();
         let (owner, id) = (&self.owner, &self.id);

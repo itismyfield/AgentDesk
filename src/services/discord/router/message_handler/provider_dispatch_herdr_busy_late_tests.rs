@@ -138,16 +138,12 @@ async fn late_missing_source(
     assert!(
         result
             .as_ref()
-            .is_err_and(|error| error.starts_with("NotSent(")),
-        "the unreadable late source must hold before any key: {result:?}"
+            .is_err_and(|error| error.starts_with("NotSent(") && error.contains("source_missing")),
+        "the unreadable late source, not O ownership, must hold before any key: {result:?}"
     );
     let after = dispatch::OwnerTurn::probes(CHANNEL);
     assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
     let held = state(intake).await;
-    assert!(
-        host::channel_accepts(CHANNEL),
-        "the source hold is not an O ownership refusal"
-    );
     assert_eq!(held["items"], json!([original]), "{held}");
     assert!(held["head_injection"].is_null(), "{held}");
     assert_eq!(held["retained_inputs"], json!([]), "{held}");
