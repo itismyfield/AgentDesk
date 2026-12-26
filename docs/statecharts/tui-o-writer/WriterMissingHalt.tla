@@ -13,7 +13,7 @@ CycleInit(proof) ==
      cause |-> "none", retries |-> 0, tried |-> {}, checked |-> FALSE, fresh |-> FALSE,
      freshProof |-> proof,
      bound |-> FALSE, cursorRetired |-> FALSE, post |-> "pending", sends |-> 0, notices |-> 0,
-     effect |-> "idle"]
+     slot |-> FALSE, effect |-> "idle"]
 
 Init == /\ \E proof \in (CASE Case = "cycle-progress" -> {TRUE}
                                  [] Case = "cycle" -> BOOLEAN
@@ -109,27 +109,32 @@ EvidenceResumes == (evidence > consumed /\ ~retired) ~> (consumed = evidence \/ 
 OrphanRecovers == Case = "orphan" => <>(orphan = "source" /\ phase = "running")
 
 \* Single-channel joined actor, with the launch authorization separate from POST.
+Announce(c) == IF c.slot THEN c ELSE [c EXCEPT !.slot = TRUE, !.notices = @ + 1]
+
 CycleHalt ==
     /\ cycle.state \in {"initial", "booting", "ready"}
-    /\ \E cause \in (IF Case = "cycle-progress" THEN {"missing"}
-                     ELSE {"missing", "io", "unknown", "tail"}):
+    /\ \E cause \in (CASE Case = "cycle-progress" -> {"missing"}
+                       [] Case = "cycle-before" -> {"missing", "io"}
+                       [] OTHER -> {"missing", "io", "unknown", "tail"}):
         /\ cycle.state = "initial" \/ Case # "cycle-progress"
         /\ cause # "unknown" \/ cycle.post # "posted"
-        /\ cycle' = [cycle EXCEPT !.state = "halted", !.actors = 0,
-                      !.cause = cause, !.notices = 1, !.checked = FALSE,
+        /\ LET stopped == [cycle EXCEPT !.state = "halted", !.actors = 0,
+                      !.cause = cause, !.checked = FALSE,
                       !.post = IF cause = "unknown" THEN "unknown" ELSE @,
                       !.effect = "idle"]
+           IN cycle' = IF cause = "missing" THEN stopped ELSE Announce(stopped)
 
 ReasonTried == cycle.cause \in cycle.tried
 
 CheckLedger ==
     /\ cycle.state = "halted"
-    /\ LET safe == cycle.post # "unknown" IN
-       cycle' = [cycle EXCEPT
-                 !.state = IF ~safe \/ ReasonTried \/ cycle.cause = "tail"
-                           THEN "isolated" ELSE "waiting",
-                 !.checked = safe /\ cycle.cause \in {"missing", "io"},
-                 !.effect = "idle"]
+    /\ LET safe == cycle.post # "unknown"
+           restartable == cycle.cause \in {"missing", "io"}
+           isolates == ~safe \/ ReasonTried \/ ~restartable
+           checked == [cycle EXCEPT
+                 !.state = IF isolates THEN "isolated" ELSE "waiting",
+                 !.checked = safe /\ restartable, !.effect = "idle"]
+       IN cycle' = IF isolates /\ restartable THEN Announce(checked) ELSE checked
 
 FreshStart ==
     /\ cycle.state \in {"waiting", "isolated"}
@@ -162,7 +167,8 @@ RestartClaimed ==
 RestoreReady ==
     /\ cycle.state = "booting" /\ cycle.cause # "tail"
     /\ cycle.bound \/ (Case = "dormant" /\ cycle.cursorRetired)
-    /\ cycle' = [cycle EXCEPT !.state = "ready", !.effect = "idle"]
+    /\ cycle' = [cycle EXCEPT !.state = "ready", !.effect = "idle", !.notices = 0,
+                 !.slot = (Case = "cycle-before" /\ @)]
 
 PublishOnce ==
     /\ cycle.state = "ready" /\ cycle.owner /\ cycle.claim /\ cycle.actors = 1
@@ -196,9 +202,11 @@ SingleWriter ==
 OneRestart ==
     /\ cycle.tried \subseteq {"missing", "io"}
     /\ cycle.retries = Cardinality(cycle.tried)
-    /\ cycle.notices <= 1
     /\ (cycle.state = "isolated" /\ cycle.cause \in {"missing", "io"} /\ cycle.post # "unknown")
        => ReasonTried
+IsolationAnnounced ==
+    /\ cycle.notices <= 1
+    /\ cycle.state = "isolated" => cycle.notices = 1
 FreshNeedsProof == cycle.fresh => cycle.freshProof
 NoUnknownResend == cycle.sends <= 1 /\ (cycle.post = "unknown" => cycle.sends = 0)
 OwnerOnlyEffects == cycle.effect \in {"start", "retire", "publish"} => cycle.owner /\ cycle.claim
