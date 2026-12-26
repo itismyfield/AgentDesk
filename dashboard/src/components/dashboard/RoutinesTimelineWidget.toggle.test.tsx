@@ -276,6 +276,34 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(api.pauseRoutine).not.toHaveBeenCalled();
   });
 
+  it("shows the skip reason on hover, focus or tap without opening the routine", async () => {
+    const last_run = { id: "run", status: "skipped", result_json: { reason: "same_detection" } };
+    api.getRoutines.mockResolvedValue([{ ...routine("brief", "enabled"), last_run }]);
+    await mount();
+    const row = container.querySelector("[data-row=brief]")!.closest("li")!;
+    const trigger = row.querySelector<HTMLButtonElement>('button[aria-label="건너뜀"]')!;
+    const tip = () => document.querySelector('[role="tooltip"]');
+    expect(row.querySelector("details")).toBeNull();
+    expect(tip()).toBeNull();
+    await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    expect(tip()?.textContent).toBe("새로 감지된 내용이 없어요");
+    await act(async () => { trigger.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })); });
+    expect(tip()).toBeNull();
+    await act(async () => trigger.focus());
+    expect(trigger.getAttribute("aria-describedby")).toBe(tip()!.id);
+    await act(async () => trigger.blur());
+    expect(tip()).toBeNull();
+    vi.stubGlobal("innerWidth", 390);
+    await act(async () => {
+      trigger.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+      trigger.click();
+    });
+    expect(tip()?.textContent).toBe("새로 감지된 내용이 없어요");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => { document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" })); });
+    expect(tip()).toBeNull();
+  });
+
   it("shows screen wait instead of running and locks edits while the same run is held", async () => {
     api.getRoutines.mockResolvedValue([{
       ...routine("held", "paused"), pause_reason: "screen", in_flight_run_id: "waiting",
