@@ -5,7 +5,7 @@ use crate::config::{
 };
 use crate::services::memory::MementoBackend;
 
-use super::init::{load_onboarding_config, onboarding_config_path};
+use super::init::onboarding_config_path;
 
 const ACCESS_KEY_NAME: &str = "ANCHORMIND_ACCESS_KEY";
 const SERVER_NAMES: [&str; 2] = ["anchormind", "memento"];
@@ -45,9 +45,8 @@ fn configured(config: &Config) -> Option<(&str, String)> {
 }
 
 pub async fn status() -> OnboardingMemoryResponse {
-    let root = crate::config::runtime_root();
-    let config = root.and_then(|root| load_onboarding_config(&onboarding_config_path(&root)).ok());
-    let (connected, error) = match config.as_ref().and_then(configured) {
+    let config = super::saved_config().unwrap_or_default();
+    let (connected, error) = match configured(&config) {
         Some((url, key)) => {
             let error = MementoBackend::verify_connection(url, &key).await.err();
             (error.is_none(), error)
@@ -83,7 +82,7 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
         }
         _ => None,
     };
-    let mut config = load_onboarding_config(&path)?;
+    let mut config = super::saved_config()?;
     let mut memory = config.memory.take().unwrap_or_default();
     if let Some(url) = verified {
         let name = SERVER_NAMES
@@ -113,6 +112,7 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use super::super::init::load_onboarding_config;
     use super::*;
     use axum::{Json, http::HeaderMap, http::StatusCode, response::IntoResponse, routing::post};
     use serde_json::{Value, json};

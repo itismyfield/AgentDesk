@@ -14,6 +14,8 @@ pub(super) fn isolated(run: impl FnOnce(&Path)) {
         .env("HOME", temp.path())
         .env("USERPROFILE", temp.path())
         .env("AGENTDESK_ROOT_DIR", temp.path().join("runtime"))
+        .env("AGENTDESK_CLAUDE_PATH", temp.path().join("bin/claude"))
+        .env("AGENTDESK_CODEX_PATH", temp.path().join("bin/codex"))
         .env_remove("AGENTDESK_CONFIG")
         .env_remove("MEMENTO_ACCESS_KEY")
         .env_remove("CODEX_HOME")
@@ -61,16 +63,13 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         };
         let calls = home.join("calls");
         for name in ["claude", "codex"] {
-            let cli = home.join(format!(".local/bin/{name}"));
+            let cli = home.join("bin").join(name);
             let script = format!(
                 "#!/bin/sh\necho \"$*\" >> '{}'\necho 9.9.9\n",
                 calls.display()
             );
             write(&cli, &script);
             mode(&cli, 0o700);
-            let variable = format!("AGENTDESK_{}_PATH", name.to_uppercase());
-            // SAFETY: isolated() runs this body in a dedicated child process.
-            unsafe { std::env::set_var(variable, &cli) };
         }
         let key = ["fixture", "access", "value"].join("-");
         let token =

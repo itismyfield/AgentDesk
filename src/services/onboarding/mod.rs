@@ -450,12 +450,15 @@ fn connection_status(
     }
 }
 
+fn saved_config() -> Result<crate::config::Config, String> {
+    match crate::config::runtime_root() {
+        Some(root) => load_onboarding_config(&onboarding_config_path(&root)),
+        None => Ok(crate::config::Config::default()),
+    }
+}
+
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
-    let runtime_root = crate::config::runtime_root();
-    let config = match runtime_root.as_ref() {
-        Some(root) => load_onboarding_config(&onboarding_config_path(root))?,
-        None => crate::config::Config::default(),
-    };
+    let config = saved_config()?;
     let agent_count = config.agents.len() as i64;
     let agents = config
         .agents

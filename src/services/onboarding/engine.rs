@@ -32,12 +32,8 @@ pub struct OnboardingEngineInstallResponse {
 }
 
 pub fn status() -> OnboardingEnginesResponse {
-    let saved = crate::config::runtime_root().and_then(|root| {
-        super::init::load_onboarding_config(&super::init::onboarding_config_path(&root)).ok()
-    });
-    let current = saved
-        .as_ref()
-        .and_then(crate::config::session_hosts::onboarding_default);
+    let saved = super::saved_config().unwrap_or_default();
+    let current = crate::config::session_hosts::onboarding_default(&saved);
     select(registry::onboarding_engines(), current)
 }
 
