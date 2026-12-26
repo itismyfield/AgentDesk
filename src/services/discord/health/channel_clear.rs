@@ -71,7 +71,7 @@ impl HealthRegistry {
         Ok(Self::clear_resolved_target(&http, &shared, channel_id, actor, reason).await)
     }
 
-    async fn channel_runtime(
+    pub(crate) async fn channel_runtime(
         &self,
         channel_id: ChannelId,
         provider: Option<&str>,

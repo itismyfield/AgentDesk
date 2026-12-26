@@ -4,13 +4,26 @@ use axum::http::Method;
 use std::net::SocketAddr;
 
 pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bool {
-    let Some(peer) = peer else {
+    match peer {
+        Some(SocketAddr::V6(address)) if address.scope_id() != 0 => false,
+        Some(peer) => is_tailnet_ip(peer.ip()),
+        None => false,
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::server::routes) async fn from_registered_node(
+    caller: crate::services::session_forwarding::ForwardCallerContext,
+    peer: SocketAddr,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    let Some(pool) = caller.pg_pool.as_ref() else {
         return false;
     };
-    if matches!(peer, SocketAddr::V6(address) if address.scope_id() != 0) {
-        return false;
-    }
-    is_tailnet_ip(peer.ip())
+    is_tailnet_peer(Some(peer))
+        && !headers.contains_key(axum::http::header::ORIGIN)
+        && crate::services::session_forwarding::forwarder_is_at(&caller, headers, peer.ip(), pool)
+            .await
 }
 
 pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {

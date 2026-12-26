@@ -9,14 +9,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{AppState, auth::is_tailnet_peer};
+use super::{AppState, auth::tailnet_peer::from_registered_node};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal, UnbindCause};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, terminate_registered_herdr};
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, forward_json_response,
-    forwarder_is_at, is_forwarded_request, resolve_forward_target, trusted_request,
+    is_forwarded_request, resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::operation_policy::terminate_enabled;
 
@@ -124,15 +124,6 @@ fn authenticated(
         .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
 }
 
-async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    let Some(pool) = state.pg_pool.as_ref() else {
-        return false;
-    };
-    is_tailnet_peer(Some(peer))
-        && !headers.contains_key(ORIGIN)
-        && forwarder_is_at(&ForwardCallerContext::from(state), headers, peer.ip(), pool).await
-}
-
 fn status_of(result: &str) -> StatusCode {
     match result {
         "retired" => StatusCode::OK,
@@ -178,7 +169,7 @@ impl<'a> Caller<'a> {
         if from_nodes && is_forwarded_request(&headers) {
             let node = match authenticated(state, principal) {
                 Some(AuthStrength::ServerAdmin) => true,
-                Some(_) => from_registered_node(state, peer, &headers).await,
+                Some(_) => from_registered_node(state.into(), peer, &headers).await,
                 None => false,
             };
             if !node {

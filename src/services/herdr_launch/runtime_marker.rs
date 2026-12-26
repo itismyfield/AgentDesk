@@ -27,6 +27,14 @@ pub async fn clear_retired(record: &HostedExecution) -> Result<bool, String> {
 }
 
 pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, String> {
+    clean(owner, nonce, false).await
+}
+
+pub async fn release(record: &HostedExecution) -> Result<bool, String> {
+    clean(&record.owner, &record.execution_nonce, true).await
+}
+
+async fn clean(owner: &HostedOwner, nonce: &str, release: bool) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
         "claude" => "claude_tui",
@@ -36,7 +44,20 @@ pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, Stri
     tokio::task::spawn_blocking(move || {
         let fence = RuntimeHintFence::acquire(&logical)?;
         session_host::with_tmux_source_authority(&logical, |_| {
-            clear_owned(&logical, &nonce, &fence, runtime)
+            let cleared = clear_owned(&logical, &nonce, &fence, runtime)?;
+            if release {
+                let path = PathBuf::from(session_host::session_temp_path(&logical, "spawn_nonce"));
+                if let Some(bytes) = read_runtime(&path)? {
+                    if nonce.is_empty()
+                        || std::str::from_utf8(&bytes).map(str::trim) != Ok(nonce.as_str())
+                    {
+                        return Err("spawn nonce changed".into());
+                    }
+                    fence.validate(&logical)?;
+                    std::fs::remove_file(path).map_err(|error| error.to_string())?;
+                }
+            }
+            Ok(cleared)
         })
     })
     .await

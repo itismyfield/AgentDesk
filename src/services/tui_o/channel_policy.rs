@@ -525,7 +525,7 @@ impl BootChannels {
             .unwrap_or(&self.fallback_site)
     }
 
-    pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
+    pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
         if let Some(permit) = self.execution(channel).and_then(|view| view.verified())
             && permit.external().is_some()

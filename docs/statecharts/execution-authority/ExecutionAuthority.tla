@@ -20,6 +20,7 @@ MaxGate == 1 + MaxFail + MaxChange
 Gates == 1..MaxGate
 
 VARIABLES
+    move,
     pg,       \* "none" (unmanaged) | owner: what a successful read returns
     vk,       \* "none" | "ok" | "err": the channel's execution view
     error,    \* "none" | "temporary" | "changed": why a view is held
@@ -41,7 +42,7 @@ CanStartUnmanaged == Role = "gateway" /\ Lease = "owned"
 CanRecoverUnmanaged == CanStartUnmanaged /\ UniqueGateway
 
 \* run_bot restarts, prepare reads execution authority before either gateway or worker starts.
-Init ==
+BootInit ==
     /\ pg \in {"none", "A"}
     /\ fails = 0 /\ changes = 0 /\ pc = "idle" /\ pend = "none" /\ error = "none"
     /\ vk = "none" /\ vo = "-" /\ vg = 0 /\ ng = 0
@@ -212,7 +213,7 @@ PgChanges ==
     /\ changes' = changes + 1
     /\ UNCHANGED <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
-Next ==
+RefreshNext ==
     \/ TickFails \/ TickObserves \/ WaitDone \/ WaitTimeout
     \/ HostRetires \/ SpawnExecution \/ PgChanges \/ TrackWriter
     \/ Prepare \/ PrepareFails \/ StartWriter \/ StartWriterSkipsHeld
@@ -226,7 +227,9 @@ Fairness ==
     /\ WF_vars(Prepare) /\ WF_vars(StartWriter) /\ WF_vars(FirstPostCompletes)
     /\ WF_vars(StartWriterSkipsHeld) /\ WF_vars(ResumeGatewayWriter)
 
-Spec == Init /\ [][Next]_vars /\ Fairness
+Init == BootInit /\ move = "off"
+Next == RefreshNext /\ UNCHANGED move
+Spec == Init /\ [][Next]_<<vars,move>> /\ Fairness
 
 TypeOK ==
     /\ ReadMode \in {"custody", "snapshot"}
@@ -274,4 +277,57 @@ ServingRuntime == CanRecoverUnmanaged \/ pg # "none"
 AdmissionResumes == (IdentityUnchanged /\ [](hk # "stale") /\ []ServingRuntime) => <>[]Admitted
 UnconditionalAdmissionResumes == <>[]Admitted
 
+
+InputStates == {"idle", "busy", "queued", "unknown"}
+MoveInit(family) ==
+    /\ BootInit /\ pg = "A"
+    /\ move = [home |-> pg, owner |-> [c \in family |-> pg],
+               link |-> [c \in family |-> 0], input |-> [c \in family |-> "idle"],
+               frozen |-> FALSE, exact |-> {}, arrived |-> {}, delivered |-> {}]
+
+Ready(family) == \A c \in family : move.input[c] = "idle"
+Choose(family) ==
+    /\ ~move.frozen /\ Ready(family) /\ changes < MaxChange
+    /\ move' = [move EXCEPT !.frozen = TRUE]
+    /\ UNCHANGED <<pg, changes>>
+
+ExactEnd(c) ==
+    /\ move.frozen /\ c \notin move.exact
+    /\ move' = [move EXCEPT !.exact = @ \cup {c}]
+    /\ UNCHANGED <<pg, changes>>
+
+CommitMove(family) ==
+    /\ move.frozen /\ move.exact = family
+    /\ pg' \in Owners \ {pg} /\ changes' = changes + 1
+    /\ move' = [move EXCEPT !.link = [c \in family |-> MaxChange+1],
+                  !.owner = [c \in family |-> pg'], !.home = pg',
+                  !.exact = {}, !.frozen = FALSE]
+
+Rollback ==
+    /\ move.frozen /\ move' = [move EXCEPT !.frozen = FALSE, !.exact = {}]
+    /\ UNCHANGED <<pg, changes>>
+
+Input(c) ==
+    /\ UNCHANGED <<pg, changes>>
+    /\ \/ /\ c \notin move.arrived
+          /\ move' = [move EXCEPT !.arrived = @ \cup {c}]
+       \/ /\ ~move.frozen /\ c \in move.arrived \ move.delivered
+          /\ move.input[c] = "idle"
+          /\ move' = [move EXCEPT !.delivered = @ \cup {c}, !.link[c] = changes, !.input[c] = "busy"]
+       \/ /\ ~move.frozen /\ \E state \in InputStates : move' = [move EXCEPT !.input[c] = state]
+
+MoveNext(family) ==
+    /\ UNCHANGED <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output,
+                   misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ \/ Choose(family) \/ CommitMove(family) \/ Rollback
+       \/ \E c \in family : Input(c) \/ ExactEnd(c)
+
+Aligned(family) ==
+    /\ move.home = pg /\ (move.frozen => Ready(family))
+    /\ move.delivered \subseteq move.arrived
+    /\ \A c \in family : move.owner[c] = pg /\ move.link[c] \in {MaxChange+1, changes}
+
+Parent == {"parent"}
+MoveSpec == MoveInit(Parent) /\ [][MoveNext(Parent)]_<<vars,move>>
+MoveAligned == Aligned(Parent)
 ====
