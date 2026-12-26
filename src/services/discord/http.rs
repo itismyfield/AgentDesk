@@ -1,8 +1,12 @@
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
 use adk_runtime::services::channel_roles::config_projection::channel_link_previews_enabled;
 pub use adk_runtime::services::discord_http::NO_LINK_PREVIEWS;
-use adk_runtime::services::discord_http::admitted;
+use adk_runtime::services::discord_http::{
+    discord_json, discord_request, rest_admission::admitted,
+};
+use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
+use serenity::http::{LightMethod, Request, Route};
 use serenity::{
     ChannelId, CreateActionRow, CreateMessage, EditMessage, Message, MessageFlags, MessageId,
 };
@@ -125,7 +129,7 @@ pub async fn send_channel_message_reply(
         .content(content)
         .reference_message(original)
         .allowed_mentions(relay_allowed_mentions().replied_user(false));
-    admitted(original.channel_id.send_message(http, reply)).await
+    post_message(http, original.channel_id, reply).await
 }
 
 pub async fn send_channel_message_pinging_only(
@@ -139,7 +143,7 @@ pub async fn send_channel_message_pinging_only(
     let message = channel_message_builder(Some(channel_id), content, reference, None)
         .map_err(serenity::Error::Other)?
         .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
-    admitted(channel_id.send_message(http, message)).await
+    post_message(http, channel_id, message).await
 }
 
 pub async fn dispatch_channel_message(
@@ -171,11 +175,19 @@ pub async fn dispatch_channel_message_with_policy(
     } else {
         message.allowed_mentions(relay_allowed_mentions())
     };
-    let message = match text_flags(&serde_json::to_value(&message)?, agent_channel) {
+    let mut payload = serde_json::to_value(&message)?;
+    let flags = text_flags(&payload, agent_channel);
+    if let Some(flags) = flags
+        && payload["attachments"].as_array().is_some_and(Vec::is_empty)
+    {
+        payload["flags"] = flags.bits().into();
+        return post_message(http, channel_id, payload).await;
+    }
+    let message = match flags {
         Some(flags) => message.flags(flags),
         None => message,
     };
-    admitted(channel_id.send_message(http, message)).await
+    admitted("post", channel_id.send_message(http, message)).await
 }
 
 pub(in crate::services::discord) async fn send_notice_with_reference(
@@ -187,7 +199,7 @@ pub(in crate::services::discord) async fn send_notice_with_reference(
 ) -> serenity::Result<Message> {
     let notice = channel_message_builder(None, content, Some((reference_channel, message)), None)
         .map_err(serenity::Error::Other)?;
-    admitted(channel.send_message(http, notice)).await
+    post_message(http, channel, notice).await
 }
 
 pub async fn send_channel_message_with_components(
@@ -253,12 +265,11 @@ pub async fn channel_message_value(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<serde_json::Value> {
-    use serenity::http::{LightMethod, Request, Route};
     let route = Route::ChannelMessage {
         channel_id,
         message_id,
     };
-    admitted(http.fire(Request::new(route, LightMethod::Get))).await
+    discord_json(http, Request::new(route, LightMethod::Get), "read").await
 }
 
 pub async fn dispatch_channel_card(
@@ -266,8 +277,17 @@ pub async fn dispatch_channel_card(
     channel_id: ChannelId,
     card: &impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    let payload = without_link_previews(card)?;
-    admitted(http.send_message(channel_id, Vec::new(), &payload)).await
+    post_message(http, channel_id, without_link_previews(card)?).await
+}
+
+pub(super) fn post_message<'a>(
+    http: &'a serenity::Http,
+    channel_id: ChannelId,
+    message: impl serde::Serialize,
+) -> BoxFuture<'a, serenity::Result<Message>> {
+    let request = Request::new(Route::ChannelMessages { channel_id }, LightMethod::Post);
+    let payload = serde_json::to_value(message);
+    Box::pin(async move { write_message(http, request, payload?).await })
 }
 
 fn text_flags(
@@ -297,7 +317,19 @@ pub async fn dispatch_channel_edit(
     message_id: MessageId,
     edit: impl serde::Serialize,
 ) -> serenity::Result<Message> {
-    let payload = without_link_previews(edit)?;
+    let route = Route::ChannelMessage {
+        channel_id,
+        message_id,
+    };
+    let request = Request::new(route, LightMethod::Patch);
+    Box::pin(write_message(http, request, without_link_previews(edit)?)).await
+}
+
+async fn write_message(
+    http: &serenity::Http,
+    request: Request<'_>,
+    payload: serde_json::Value,
+) -> serenity::Result<Message> {
     if let Some(content) = payload["content"].as_str() {
         let len = content.chars().count();
         if len > DISCORD_CONTENT_HARD_CAP_UNITS {
@@ -306,7 +338,8 @@ pub async fn dispatch_channel_edit(
             );
         }
     }
-    admitted(http.edit_message(channel_id, message_id, &payload, Vec::new())).await
+    let request = request.body(Some(serde_json::to_vec(&payload)?));
+    discord_json(http, request, "post").await
 }
 
 pub async fn delete_channel_message(
@@ -314,7 +347,13 @@ pub async fn delete_channel_message(
     channel_id: ChannelId,
     message_id: MessageId,
 ) -> serenity::Result<()> {
-    admitted(channel_id.delete_message(http, message_id)).await
+    let route = Route::ChannelMessage {
+        channel_id,
+        message_id,
+    };
+    discord_request(http, Request::new(route, LightMethod::Delete), "delete")
+        .await
+        .map(drop)
 }
 
 #[cfg(test)]
