@@ -72,15 +72,18 @@ impl Snapshot {
         let mut seen = HashSet::new();
         let mut buckets = Vec::new();
         let mut measured = false;
+        let fable = windows
+            .iter()
+            .filter(|w| matches!(w.key.as_str(), "weekly_opus" | "weekly_fable"))
+            .max_by_key(|w| (w.remaining_pct.is_some(), w.key == "weekly_fable"));
         for window in windows {
             let name = match (self.provider.as_str(), window.key.as_str()) {
                 (_, "session") => "5h",
                 (_, "weekly") => "7d",
-                ("claude", "weekly_opus") => "7d Opus",
-                ("claude", "weekly_fable") => "7d Fable",
+                ("claude", "weekly_opus" | "weekly_fable") => "7d Fable",
                 _ => return Err(AppError::bad_request("unsupported usage window")),
             };
-            if !seen.insert(name)
+            if !seen.insert(window.key.as_str())
                 || window
                     .remaining_pct
                     .is_some_and(|pct| !(0.0..=100.0).contains(&pct))
@@ -92,9 +95,12 @@ impl Snapshot {
             {
                 return Err(AppError::bad_request("invalid or duplicate usage window"));
             }
+            if name == "7d Fable" && fable.is_some_and(|winner| winner.key != window.key) {
+                continue;
+            }
             let mut bucket = json!({
                 "name": name,
-                "key": window.key,
+                "key": if name == "7d Fable" { "weekly_fable" } else { window.key.as_str() },
                 "limit": 100,
                 "used": null,
                 "remaining": null,

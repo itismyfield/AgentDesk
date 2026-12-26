@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { ChevronLeft, ExternalLink, Lock, X } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import { Link, useSearchParams } from "react-router";
@@ -16,10 +16,11 @@ import { DetailDockPane, useDetailDock } from "./detailDock";
 import PipelineEditor from "./PipelineEditor";
 import { PipelineHistory } from "./PipelineHistory";
 import ProjectBoard from "./ProjectBoard";
+import ProjectControls from "./ProjectControls";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
 import ProjectTaskList from "./ProjectTaskList";
-import { boardOptions, readMoreFinished, useProject, useProjects } from "./projectQueries";
+import { boardOptions, readMoreFinished, useProject, useProjects, type Board } from "./projectQueries";
 import { PROJECTS_PATH, countsLine, percent, progressOf, projectStatusLabel, projectTone, type ProjectView, type Tr } from "./projectView";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
@@ -47,12 +48,11 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   );
 }
 
-function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, tr }: {
-  projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
+function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr }: {
+  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
-  const query = useQuery(boardOptions(client, projectId));
   const dock = useDetailDock();
   const controls = dock.dock ? dock.id : undefined;
   if (!project) return null;
@@ -64,6 +64,11 @@ function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, t
   const moreFinished = () => void readMoreFinished(client, projectId).catch(() => client.invalidateQueries({ queryKey: boardOptions(client, projectId).queryKey }));
   const View = view === "list" ? ProjectTaskList : ProjectBoard;
   const label = tr("선택한 작업", "Selected task");
+  const states = new Map(project.controls?.tasks.map((task) => [task.id, task]));
+  const board = query.data && { ...query.data, items: query.data.items.map((item) => {
+    const observation = states.get(item.id);
+    return observation?.revision === item.revision ? { ...item, observation } : item;
+  }) };
   return (
     <div ref={dock.root} className="grid min-w-0 content-start gap-3" style={selectedId ? dock.rootStyle : undefined}>
       {query.isError ? (
@@ -73,7 +78,7 @@ function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, t
           onRetry={() => void query.refetch()}
         />
       ) : null}
-      {query.data ? <View project={project} board={query.data} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
+      {board ? <View project={project} board={board} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
         : query.isError ? null : <KitCard><CardSkeleton label={tr("작업을 불러오는 중", "Loading tasks")} /></KitCard>}
       {selectedId ? <DetailDockPane dock={dock} label={label} /> : null}
       <DrawerDockContext.Provider value={dock.dock}>
@@ -81,7 +86,7 @@ function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, t
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
             {dock.dock ? <div className="-mt-1 mb-1 flex justify-end"><IconButton variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div> : null}
             <CardBoundary key={selectedId} name={tr("작업 내용", "the task")} isKo={language === "ko"}>
-              <ProjectItemPanel project={project} id={selectedId} listed={query.data?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
+              <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
             </CardBoundary>
           </Drawer>
         ) : null}
@@ -90,7 +95,7 @@ function ProjectWork({ projectId, view, selectedId, onOpen, onClose, language, t
   );
 }
 
-function ProjectDetail({ id, language, tr }: { id: string; language: string; tr: Tr }) {
+function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnected: boolean; language: string; tr: Tr }) {
   const isKo = language === "ko";
   const phone = useIsMobile();
   const [params, setParams] = useSearchParams();
@@ -98,6 +103,8 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
   const view: ProjectView = isView(requested) ? requested : "board";
   const query = useProject(id);
   const project = query.data;
+  const client = useQueryClient();
+  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && view !== "pipeline" });
   const scope = useProjectScope();
   const placed = useRef(false);
   useEffect(() => {
@@ -152,6 +159,9 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
                   {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
                 </Cap>
               ) : null}
+              {project.controls && project.status !== "archived" ? (
+                <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
+              ) : null}
             </header>
             <div className="w-full border-b border-[var(--line-soft)]">
               <div className="w-full sm:w-80">
@@ -173,7 +183,7 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("작업", "tasks")} isKo={isKo}>
               {view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
-                : <ProjectWork projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
+                : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
             {view === "pipeline" ? (
               <CardBoundary name={tr("정의 이력", "the definition history")} isKo={isKo}><PipelineHistory projectId={id} isKo={isKo} tr={tr} /></CardBoundary>
@@ -185,10 +195,10 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
   );
 }
 
-export default function ProjectsPage({ language }: { language: string }) {
+export default function ProjectsPage({ language, wsConnected = false }: { language: string; wsConnected?: boolean }) {
   const isKo = language === "ko";
   const tr = useCallback<Tr>((ko, en) => (isKo ? ko : en), [isKo]);
   const [params] = useSearchParams();
   const id = params.get("id");
-  return id ? <ProjectDetail key={id} id={id} language={language} tr={tr} /> : <ProjectIndex isKo={isKo} tr={tr} />;
+  return id ? <ProjectDetail wsConnected={wsConnected} key={id} id={id} language={language} tr={tr} /> : <ProjectIndex isKo={isKo} tr={tr} />;
 }
