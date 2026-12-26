@@ -82,7 +82,11 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
     return [200, { dry_run: false, revision: server.revision, new_definition_items: 0, old_definition_items: 1 }];
   }
   const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z" });
-  if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(1)] }];
+  if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(2), written(1)] }];
+  if (url.endsWith("/revisions/2")) {
+    const [, review] = stages();
+    return [200, { pipeline: { ...written(2), definition: { stages: [review, { id: "implement", name: "작성", run: { agent: "writer", brief: "먼저 작성해요" } }] } } }];
+  }
   if (url.endsWith("/revisions/1")) return [200, { pipeline: { ...written(1), definition: { stages: [{ id: "old", name: "옛 단계", run: { tool: "land_pr" } }] } } }];
   return [200, { options: options(), pipeline: { ...written(server.revision), definition: { release_after: "implement", roles, stages: server.stages } } }];
 }
@@ -314,6 +318,17 @@ it("shows the new definition when someone else saved first", async () => {
   expect(button("저장").disabled).toBe(true);
 });
 
+it("compares only changed text by stage id with the immediately preceding revision", async () => {
+  await tab("파이프라인");
+  await settle();
+  await act(async () => button("3번째 정의").click());
+  await settle();
+  const changes = document.querySelector('[aria-label="앞 판과 달라진 글"]')!;
+  expect([...changes.querySelectorAll("dd")].map(cell => cell.textContent))
+    .toEqual(["작성", "구현", "먼저 작성해요", "설계대로 고쳐요"]);
+  expect(changes.textContent).not.toContain("리뷰");
+});
+
 it("opens an earlier definition from the history without touching the current one", async () => {
   await tab("파이프라인");
   await settle();
@@ -321,6 +336,8 @@ it("opens an earlier definition from the history without touching the current on
   await settle();
   const opened = document.querySelector('[data-testid="pipeline-revision"]')!;
   expect(opened.textContent).toContain("이유 1");
+  expect(opened.textContent).not.toContain("앞 판과 달라진 글");
+  expect(calls.some(call => call.path.endsWith("/revisions/0"))).toBe(false);
   expect(opened.textContent).toContain("옛 단계");
   expect(opened.textContent).toContain("land_pr");
   expect(card("implement").textContent).toContain("구현");
