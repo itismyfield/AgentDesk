@@ -930,7 +930,7 @@ async fn imessage_owner_origin_conflict_echoes_nothing_pg() {
 }
 
 tokio::task_local! {
-    pub(super) static LEGACY_PREPARE_PAUSE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+    static LEGACY_PREPARE_PAUSE: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 }
 
 pub(super) async fn before_legacy_prepare() {

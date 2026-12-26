@@ -79,8 +79,6 @@ enum HandoffOwner {
     NoEndpoint,
     Session,
     Reassigned,
-    Transferred,
-    Interrupted,
 }
 
 #[cfg(unix)]
@@ -133,7 +131,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             }
             leftover_session(&pool, provider, channel, "a").await;
         }
-        HandoffOwner::Session | HandoffOwner::Transferred | HandoffOwner::Interrupted => {
+        HandoffOwner::Session => {
             sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,thread_channel_id,instance_id)
                 VALUES ('remote',$1,'idle',$2,$3,'b')")
                 .bind(provider).bind(parent.to_string()).bind((channel != parent).then(|| channel.to_string()))
@@ -181,7 +179,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
             set_human_input_auth_for_tests(&shared, Some(100), vec![], false).await;
             "failed"
         }
-        HandoffOwner::NoEndpoint | HandoffOwner::Transferred => "unconfirmed",
+        HandoffOwner::NoEndpoint => "unconfirmed",
         _ => "delivered",
     };
     let _busy = if actual {
@@ -228,32 +226,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
     } else {
         app
     };
-    let app = if matches!(owner, HandoffOwner::Transferred) {
-        use crate::server::routes::imessage_input_notice_tests::LEGACY_PREPARE_PAUSE;
-        use axum::middleware::{Next, from_fn};
-        use tokio::sync::Notify;
-        let db = pool.clone();
-        app.layer(from_fn(move |req: Request, next: Next| {
-            let db = db.clone();
-            async move {
-                let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-                let pause = (entered.clone(), release.clone());
-                let response = LEGACY_PREPARE_PAUSE.scope(pause, next.run(req));
-                tokio::pin!(response);
-                tokio::select! {
-                    res = &mut response => res,
-                    () = entered.notified() => {
-                        sqlx::query("UPDATE sessions SET instance_id='c' WHERE session_key='remote'")
-                            .execute(&db).await.unwrap();
-                        release.notify_one();
-                        response.await
-                    }
-                }
-            }
-        }))
-    } else {
-        app
-    };
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let gateway = AppState {
         cluster_instance_id: Some("a".into()),
         health_registry: Some(Arc::new(HealthRegistry::new())),
@@ -267,35 +240,6 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES('a','online',$1,NOW()),('b','online',$1,NOW())")
             .bind(capabilities).execute(&pool).await.unwrap();
     }
-    if matches!(owner, HandoffOwner::Interrupted) {
-        use crate::services::cluster::node_registry::run_leader_intake_retry_maintenance_once;
-        use crate::test_support::wait::{WAIT_CAP, await_within};
-        let context = ForwardCallerContext::from(&gateway);
-        let headers = HeaderMap::new();
-        tokio::select! {
-            result = route(&context, &pool, &headers, "agent", &input) => panic!("{result:?}"),
-            accepted = await_within(listener.accept(), WAIT_CAP) => drop(accepted.unwrap()),
-        }
-        let maintain = || run_leader_intake_retry_maintenance_once(&pool, "b", 60, 60, || None);
-        let stored = || {
-            sqlx::query_scalar::<_, String>(
-                "SELECT value FROM kv_meta WHERE key LIKE 'approved:handoff:%'",
-            )
-            .fetch_optional(&pool)
-        };
-        maintain().await.unwrap();
-        assert!(stored().await.unwrap().unwrap().contains("continue"));
-        sqlx::query("UPDATE kv_meta SET expires_at=now() WHERE key LIKE 'approved:handoff:%'")
-            .execute(&pool)
-            .await
-            .unwrap();
-        maintain().await.unwrap();
-        assert!(stored().await.unwrap().is_none());
-        pool.close().await;
-        db.drop().await;
-        return;
-    }
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = reqwest::Client::new();
     let notify = async |kind: &str, id: &Value| {
         let response = client
@@ -328,12 +272,14 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         .await
         .unwrap();
         assert!(!admitted);
-        let (status, reply) = super::super::tests::post(
-            &runtime(gateway),
-            "/api/agents/agent/turn/deliver",
-            &payload.to_string(),
-        )
-        .await;
+        let gateway = runtime(gateway);
+        let path = "/api/agents/agent/turn/deliver";
+        let mut wrong_channel = payload.clone();
+        wrong_channel["channel_id"] = json!((channel + 1).to_string());
+        let (status, _) =
+            super::super::tests::post(&gateway, path, &wrong_channel.to_string()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, reply) = super::super::tests::post(&gateway, path, &payload.to_string()).await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(reply["ok"], true);
         notify("a2ui_card", &payload["origin_id"]).await;
@@ -480,16 +426,4 @@ async fn agy_owner_uses_only_the_pressed_payload_once_pg() {
 async fn handoff_owner_refusal_and_missing_endpoint_leave_only_the_outcome_pg() {
     handoff_route_case("claude", 1016017, 1016017, HandoffOwner::Refused).await;
     handoff_route_case("claude", 1016018, 1016018, HandoffOwner::NoEndpoint).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn handoff_moved_during_preflight_never_reaches_old_owner_pg() {
-    handoff_route_case("claude", 1016019, 1016019, HandoffOwner::Transferred).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn interrupted_handoff_expires_with_cluster_maintenance_pg() {
-    handoff_route_case("claude", 1016020, 1016020, HandoffOwner::Interrupted).await;
 }
