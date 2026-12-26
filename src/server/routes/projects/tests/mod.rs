@@ -1249,15 +1249,17 @@ async fn a_refused_save_leaves_the_revision_pg() {
     assert_eq!(values(&options["stages"]), ["make", "check", "ship"]);
     assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
     let mut cycle = save.clone();
-    cycle["definition"]["stages"][0]["needs"] = json!(["ship"]);
+    let stages = cycle["definition"]["stages"].as_array_mut().unwrap();
+    stages.remove(1);
+    stages[0]["needs"] = json!(["ship"]);
     let refused = site
         .send("PUT", path, cycle)
         .await
         .refused(422, "pipeline_invalid");
     let problem = &refused["context"]["problems"][0];
     assert_eq!(problem["code"], "cycle");
-    assert!(problem["at"].as_str().unwrap().starts_with("stages."));
-    assert!(problem["detail"].as_str().unwrap().contains("ship"));
+    assert_eq!(problem["at"], "stages.make");
+    assert_eq!(problem["detail"], "만들기 → 내보내기 → 만들기");
     for (field, value) in [
         ("/stages/0/run/tool", json!("absent")),
         ("/stages/1/pass/0/measure", json!("absent")),
