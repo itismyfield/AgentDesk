@@ -1,9 +1,6 @@
 use std::collections::HashSet;
-use std::time::Duration;
 
-use crate::services::turn_orchestrator::{
-    EnqueueRefusalReason, INTERVENTION_DEDUP_WINDOW, Intervention,
-};
+use crate::services::turn_orchestrator::EnqueueRefusalReason;
 use poise::serenity_prelude::{ChannelId, Message, MessageId};
 
 use super::super::MailboxEnqueueOutcome;
@@ -67,10 +64,8 @@ pub(super) fn log_catch_up_phase2_age_out(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase2EnqueueCommit {
     Accepted,
-    DuplicateActiveTurn,
     DuplicateQueued,
     NotYetEvidenced,
-    LastItemDedup,
     Capacity,
     Deferred,
 }
@@ -90,32 +85,10 @@ pub(super) fn classify_phase2_enqueue_commit(
     }
     match outcome.refusal_reason {
         Some(EnqueueRefusalReason::RecoveryQueueFull) => Phase2EnqueueCommit::Capacity,
-        Some(EnqueueRefusalReason::AlreadyActiveTurn) => Phase2EnqueueCommit::DuplicateActiveTurn,
         Some(EnqueueRefusalReason::SourceIdAlreadyQueued) => Phase2EnqueueCommit::DuplicateQueued,
-        Some(
-            EnqueueRefusalReason::AbsorbedByActiveTurn
-            | EnqueueRefusalReason::ClaimedSinceObservation,
-        ) => Phase2EnqueueCommit::NotYetEvidenced,
-        Some(EnqueueRefusalReason::LastItemDedup) => Phase2EnqueueCommit::LastItemDedup,
+        Some(EnqueueRefusalReason::ClaimedSinceObservation) => Phase2EnqueueCommit::NotYetEvidenced,
         _ => Phase2EnqueueCommit::Deferred,
     }
-}
-
-fn catch_up_message_id_gap(last_id: MessageId, current_id: MessageId) -> Option<Duration> {
-    let last_created_at = last_id.created_at();
-    let current_created_at = current_id.created_at();
-    current_created_at
-        .signed_duration_since(*last_created_at)
-        .to_std()
-        .ok()
-}
-
-pub(super) fn catch_up_last_item_dedup_is_checkpoint_safe(
-    last: Option<&Intervention>,
-    message_id: MessageId,
-) -> bool {
-    last.and_then(|last| catch_up_message_id_gap(last.message_id, message_id))
-        .is_some_and(|gap| gap <= INTERVENTION_DEDUP_WINDOW)
 }
 
 pub(super) fn log_catch_up_enqueue_not_accepted(

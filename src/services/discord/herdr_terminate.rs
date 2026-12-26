@@ -1252,9 +1252,7 @@ async fn idle_channel_expired(
             }
         };
         if !expired
-            || snapshot.pending_user_dispatch.is_some()
             || snapshot.v2_queue.is_some_and(|(depth, _)| depth != 0)
-            || !snapshot.intervention_queue.is_empty()
             || snapshot.recovery_started_at.is_some()
         {
             return false;
@@ -1614,60 +1612,96 @@ impl Logged {
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_queue {
     use super::{Arc, ChannelId, ProviderKind, SharedData};
-    use serenity::model::id::{MessageId, UserId};
 
     pub const ORIGINAL: &str = "original input preserved";
 
     pub async fn queue_original(shared: &Arc<SharedData>, channel: ChannelId) {
         let provider = ProviderKind::Claude;
-        let prompt = super::super::Intervention {
-            author_id: UserId::new(7),
-            author_is_bot: false,
-            message_id: MessageId::new(61),
-            queued_generation: super::super::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(61)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: ORIGINAL.into(),
-            mode: super::super::InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        };
-        shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![prompt],
-                super::super::queue_persistence_context(shared, &provider, channel),
-            )
-            .await;
+        let mailbox = shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
+            .await
+            .unwrap();
+        let original = serde_json::from_value(serde_json::json!({
+            "author_id":7,"message_id":61,"source_message_ids":[61],
+            "channel_id":channel.get(),
+            "queued_generation":super::super::runtime_store::process_generation(),
+            "text":ORIGINAL
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(original, "test-original".into())
+            .await
+            .unwrap();
     }
 
     pub async fn take_queued(shared: &Arc<SharedData>, channel: ChannelId) -> Option<String> {
         let provider = ProviderKind::Claude;
-        let taken =
-            super::super::idle_queue_take_next_soft_if_ready(shared, &provider, channel).await;
-        let (input, _, lease) = taken.into_intervention()?;
-        let started = super::super::mailbox_abandon_unclaimed_dispatch_after_success(
-            shared,
-            &provider,
-            channel,
-            input.message_id,
-            lease.expect("a dequeued input carries its dispatch lease"),
+        let transition = Arc::new(
+            shared
+                .session_transition_locks
+                .lock(channel)
+                .try_lock_owned()
+                .ok()?,
         );
-        assert!(started.await, "the started input leaves the queue");
-        Some(input.text)
+        let mailbox = shared.mailbox(channel);
+        if mailbox.has_blocking_active_turn().await.ok()? {
+            return None;
+        }
+        if super::root_replaced::preclaim::before_idle(shared, &provider, channel)
+            .await
+            .is_err()
+            || super::super::recovery_engine::herdr_reader::first_input_waits_with_transition(
+                shared,
+                &provider,
+                channel,
+                Some(&transition),
+            )
+            .await
+        {
+            return None;
+        }
+        if crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
+            use super::super::turn_presence::activity::{Activity, activity_now};
+            if activity_now(shared, &provider, channel).await.activity != Activity::Idle {
+                return None;
+            }
+        }
+        mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let Some(front) = owner.front().filter(|_| !owner.front_outstanding()) else {
+                    return Ok(None);
+                };
+                if !owner.grant_front(&front)?
+                    || owner.claim_turn(front.1.message_id, &front).is_none()
+                {
+                    return Ok(None);
+                }
+                owner
+                    .hand_off_claimed((&front, owner.claim_number()), owner.followers().len())
+                    .map_err(String::from)?;
+                Ok(Some(front.1.text))
+            })
+            .await
+            .unwrap()
     }
 
     pub async fn queued_texts(shared: &Arc<SharedData>, channel: ChannelId) -> Vec<String> {
-        let state = shared.mailbox(channel).snapshot().await;
-        state
-            .intervention_queue
-            .iter()
-            .map(|i| i.text.clone())
-            .collect()
+        shared
+            .mailbox(channel)
+            .v2_request(|slot| {
+                Ok(slot.as_ref().map_or_else(Vec::new, |owner| {
+                    owner
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.text.clone())
+                        .collect()
+                }))
+            })
+            .await
+            .unwrap_or_default()
     }
 }
 

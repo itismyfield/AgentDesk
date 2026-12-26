@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
+use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tokio::sync::Notify;
@@ -15,9 +16,10 @@ use super::tests::{deliver_with_probe, imsg_reply_obligation_count, router};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::SharedData;
 use crate::services::discord::health::{
-    BusyChannel, HealthRegistry, HumanInputDelivery, hold_busy_channel, queue_texts,
-    register_bot_auth_for_tests, register_inject_runtime,
+    BusyChannel, HealthRegistry, HerdrReadyChannel, HumanInputDelivery, hold_busy_channel,
+    queue_texts, register_bot_auth_for_tests, register_inject_runtime,
 };
+use crate::services::discord::host_defer_gate::tests::map_channel;
 
 const AGENT: &str = "legacy-origin-agent";
 
@@ -119,6 +121,8 @@ async fn legacy_http_unready_start_preserves_origin_until_the_runtime_is_ready_p
     assert_eq!(f.calls.load(Ordering::SeqCst), 0);
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
     drop(unregistered);
+    map_channel(&f.shared, ChannelId::new(f.channel), "unready").await;
+    let herdr = HerdrReadyChannel::claude(f.channel);
     let first = f.call(&body).await;
     assert_eq!(first.0, StatusCode::SERVICE_UNAVAILABLE, "{}", first.1);
     assert_eq!(first.1["error"], "runtime_unavailable");
@@ -126,6 +130,7 @@ async fn legacy_http_unready_start_preserves_origin_until_the_runtime_is_ready_p
     let first_admissions = imsg_reply_obligation_count(&f.pool).await;
     let first_calls = f.calls.load(Ordering::SeqCst);
     let first_queue = queue_texts(&f.shared, f.channel).await;
+    drop(herdr);
 
     let busy = f.busy().await;
     let ready = f.call(&body).await;
@@ -164,9 +169,11 @@ async fn legacy_http_saved_replay_and_authorization_precede_new_start_readiness_
     assert_eq!(f.queued().await, 1);
     assert_eq!(f.calls.load(Ordering::SeqCst), 1);
     drop(busy);
+    let _herdr = HerdrReadyChannel::claude(f.channel);
     let unready = Arc::new(HealthRegistry::new());
     let channels = [f.channel, f.channel + 100];
-    register_inject_runtime(&unready, &channels, Some(f.pool.clone())).await;
+    let next = register_inject_runtime(&unready, &channels, Some(f.pool.clone())).await;
+    map_channel(&next, ChannelId::new(f.channel), "unready").await;
     f.app = router(Some(f.pool.clone()), Some(unready));
     let fresh_unready = f.call(&input(Some("legacy-new-while-unready"))).await;
     assert_eq!(

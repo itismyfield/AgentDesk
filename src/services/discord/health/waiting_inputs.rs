@@ -10,8 +10,7 @@ use crate::services::discord::queue_io::{
     CancelledInput, cancel_queued_with_audit, mailbox_cancel_all_waiting,
 };
 use crate::services::turn_orchestrator::{
-    QueuedCancelTarget, boot_queue_channels, live_origins,
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
+    QueuedCancelTarget, boot_queue_channels, live_origins, read_channel_queue,
 };
 
 fn nothing_kept(shared: &SharedData, channel_id: ChannelId) -> bool {
@@ -44,17 +43,9 @@ async fn holds_clear_targets(shared: &SharedData, channel_id: ChannelId) -> bool
             mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.clears_anything())));
         return !matches!(owner.await, Ok(Some(false)));
     }
-    let snapshot = mailbox.try_snapshot().await;
-    if !matches!(snapshot, Ok(snapshot) if !snapshot.preserve_clear_takes_anything()) {
-        return true;
-    }
-    let (provider, token) = (&shared.provider, &shared.token_hash);
     !matches!(
-        load_channel_pending_dispatch_marker_checked(provider, token, channel_id),
+        read_channel_queue(&shared.provider, &shared.token_hash, channel_id),
         Ok(None)
-    ) || !matches!(
-        load_channel_pending_queue_checked(provider, token, channel_id),
-        Ok((items, _)) if items.is_empty()
     )
 }
 
@@ -151,10 +142,7 @@ impl LiveInputs for HealthRegistry {
                         .and_then(|id| person(id.get()));
                     inputs.push((LiveInputKind::Turn, message.get(), user));
                 }
-                if let Some(message) = snapshot.pending_user_dispatch.filter(|_| active.is_none()) {
-                    inputs.push((LiveInputKind::Turn, message.get(), None));
-                }
-                if (snapshot.v2_queue.is_some() || !snapshot.intervention_queue.is_empty())
+                if snapshot.v2_queue.is_some()
                     && let Some(mailbox) = shared.mailbox_peek(channel)
                 {
                     let waiting = list_waiting_inputs(&mailbox);

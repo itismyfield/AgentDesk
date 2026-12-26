@@ -338,9 +338,6 @@ async fn settle(
             .try_snapshot()
             .await
             .map_err(|error| format!("{error:?}"))?;
-        if !current.intervention_queue.is_empty() {
-            return Err("native clear has an unadopted in-memory original".into());
-        }
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {

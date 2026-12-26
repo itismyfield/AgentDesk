@@ -88,10 +88,6 @@ pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_status_panel_orphans"))
 }
 
-pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_busy_followup_retries"))
-}
-
 pub fn legacy_discord_handoff_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_handoff"))
 }
@@ -227,12 +223,19 @@ mod test_generation_publication {
         let previous_binding = BINDING.replace(Some(allocated));
         Publication { previous_binding }
     }
+
+    pub fn allocate_if_unset() {
+        if process_generation() == 0 {
+            allocate_generation_epoch(generation_path());
+        }
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 pub use test_generation_publication::{
     ADVANCED as ADVANCED_ROUTE_FOR_TESTS,
     allocate_and_publish as allocate_and_publish_process_generation_for_tests,
+    allocate_if_unset as allocate_process_generation_if_unset_for_tests,
 };
 
 pub fn load_generation() -> u64 {

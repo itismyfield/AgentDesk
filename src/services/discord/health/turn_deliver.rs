@@ -569,8 +569,8 @@ mod tests {
             channel_name_hint: None,
         };
         match deliver_human_input(registry, request).await {
-            Err(HumanInputError::RuntimeUnavailable(_)) => "past auth".to_string(),
-            other => format!("{other:?}"),
+            refused @ Err(HumanInputError::AuthorNotAllowed) => format!("{refused:?}"),
+            _ => "past auth".to_string(),
         }
     }
 

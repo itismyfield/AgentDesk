@@ -96,8 +96,21 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
         crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     let mailbox = shared.mailbox(channel);
     mailbox.v2_ensure(path, namespace).await.unwrap();
-    let mut item = queued_intervention(MESSAGE, Vec::new());
-    item.text = submission.request.user_text.clone();
+    let generation = crate::services::discord::runtime_store::process_generation();
+    let item = crate::services::turn_orchestrator::Intervention {
+        author_id: UserId::new(4350),
+        queued_generation: generation,
+        source_message_queued_generations: vec![
+            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
+                MessageId::new(MESSAGE),
+                generation,
+            ),
+        ],
+        ..crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention(
+            MESSAGE,
+            submission.request.user_text.clone(),
+        )
+    };
     assert_eq!(item.message_id, MessageId::new(MESSAGE));
     assert_eq!(
         item.source_message_ids,

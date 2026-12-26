@@ -2,7 +2,6 @@ use super::agents_turn_deliver::{
     ADMISSION_ENABLED_FOR_TEST, DELIVERY_PROBE_FOR_TEST, DeliveryProbe,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::OWNER_ADOPTS_FOR_TEST as ADOPTS;
 use crate::services::discord::health::{
     HealthRegistry, HerdrReadyChannel, claim_kinded, register_inject_runtime,
 };
@@ -279,21 +278,18 @@ impl Fixture {
             calls: self.backend.clone(),
             ..Default::default()
         };
-        ADOPTS
+        ADMISSION_ENABLED_FOR_TEST
             .scope(
-                true,
-                ADMISSION_ENABLED_FOR_TEST.scope(
-                    obligations,
-                    ENQUEUE_ATTEMPTS.scope(self.enqueue.clone(), async {
-                        if inherited {
-                            self.app.clone().oneshot(request).await
-                        } else {
-                            DELIVERY_PROBE_FOR_TEST
-                                .scope(probe, self.app.clone().oneshot(request))
-                                .await
-                        }
-                    }),
-                ),
+                obligations,
+                ENQUEUE_ATTEMPTS.scope(self.enqueue.clone(), async {
+                    if inherited {
+                        self.app.clone().oneshot(request).await
+                    } else {
+                        DELIVERY_PROBE_FOR_TEST
+                            .scope(probe, self.app.clone().oneshot(request))
+                            .await
+                    }
+                }),
             )
             .await
             .unwrap()

@@ -98,11 +98,7 @@ impl Request<'_> {
     }
 
     pub(super) async fn enqueue(&self) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-        use crate::services::discord::router::intake_gate::should_schedule_post_enqueue_idle_drain;
-        use crate::services::discord::{
-            mailbox_enqueue_intervention, mailbox_has_blocking_active_turn,
-            schedule_deferred_idle_queue_kickoff,
-        };
+        use crate::services::discord::mailbox_enqueue_intervention;
         self.check_delivery_options()?;
         let entry = turn_deliver::soft_input(
             self.reservation.user_msg_id(),
@@ -121,15 +117,6 @@ impl Request<'_> {
             return Err(HeadlessTurnStartError::Internal(format!(
                 "queue_refused: {detail}"
             )));
-        }
-        let blocking = mailbox_has_blocking_active_turn(self.shared, self.channel).await;
-        if should_schedule_post_enqueue_idle_drain(outcome.enqueued, blocking) {
-            schedule_deferred_idle_queue_kickoff(
-                self.shared.clone(),
-                self.provider.clone(),
-                self.channel,
-                "turn/start enqueue idle drain",
-            );
         }
         Ok(HeadlessTurnStartOutcome::queued(
             self.reservation.turn_id(self.channel),

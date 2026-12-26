@@ -8,24 +8,24 @@ use tokio::sync::OwnedRwLockWriteGuard;
 pub use super::closed_verdict::MailboxRefusal;
 use super::{
     ChannelMailboxHandle, ChannelMailboxMsg, ChannelMailboxRegistry, ChannelMailboxState,
-    EnqueueInterventionResult, EnqueueRefusalReason, GLOBAL_TURN_FINISHED_SIGNALS,
-    RecoveryKickoffResult, RequeueInterventionResult, TryStartTurnResult, TurnFinishedSignal,
+    GLOBAL_TURN_FINISHED_SIGNALS, RecoveryKickoffResult, TryStartTurnResult, TurnFinishedSignal,
 };
-#[cfg(any(test, feature = "test-support"))]
-use super::{HydratePendingQueueResult, MailboxUnreachable, QueuePersistenceContext};
 
 fn close_if_idle_verdict(state: &ChannelMailboxState) -> Result<(), &'static str> {
     if state.cancel_token.is_some() {
         return Err("live_cancel_token");
     }
-    if !state.intervention_queue.is_empty() {
+    if state.v2_queue().is_some_and(|(_, held)| held)
+        || state
+            .queued_head
+            .v2
+            .as_ref()
+            .is_some_and(|owner| owner.pending.is_some())
+    {
         return Err("queue_not_empty");
     }
     if state.recovery_started_at.is_some() {
         return Err("recovery_in_progress");
-    }
-    if state.pending_user_dispatch.is_some() {
-        return Err("pending_user_dispatch");
     }
     Ok(())
 }
@@ -49,9 +49,7 @@ pub(super) fn gate_closed_arm(
         | M::CancelToken { .. }
         | M::CloseIfIdle { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
-        M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
-        #[cfg(any(test, feature = "test-support"))]
-        M::AgeValveClearedDispatchForTest { .. } => return Some(msg),
+        M::AgeActiveTurnForTest { .. } => return Some(msg),
         M::TryStartTurn { reply, .. } => {
             let _ = reply.send(TryStartTurnResult::default());
             "TryStartTurn"
@@ -60,28 +58,12 @@ pub(super) fn gate_closed_arm(
             let _ = reply.send(RecoveryKickoffResult::RefusedClosed);
             "RecoveryKickoff"
         }
-        M::Enqueue { reply, .. } => {
-            let refusal = EnqueueRefusalReason::MailboxClosed;
-            let _ = reply.send(EnqueueInterventionResult::refused(refusal, Vec::new()));
-            "Enqueue"
-        }
         M::Injection(injection) => injection.refuse("actor_closed".to_string()),
-        M::RequeueFront { reply, .. } => {
-            let _ = reply.send(RequeueInterventionResult {
-                enqueued: false,
-                refusal_reason: Some(EnqueueRefusalReason::MailboxClosed),
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            });
-            "RequeueFront"
-        }
         M::CancelActiveTurn { .. } | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => {
             "CancelActiveTurn"
         }
         M::CancelActiveBackgroundTurnIfCurrent { .. } => "CancelActiveBackgroundTurnIfCurrent",
         M::HasPendingSoftQueue { .. } => "HasPendingSoftQueue",
-        M::AbandonPendingDispatch { .. } => "AbandonPendingDispatch",
-        M::DispatchDropped(..) => "DispatchDropped",
         M::FinishTurn { .. } => "FinishTurn",
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",
         M::FinishTurnIfToken { .. } => "FinishTurnIfToken",
@@ -94,17 +76,9 @@ pub(super) fn gate_closed_arm(
         M::PurgeQueue { .. } => "PurgeQueue",
         #[cfg(unix)]
         M::PurgeQueueIfUnchanged(request) => request.refuse_closed(),
-        #[cfg(unix)]
-        M::CaptureOwnQueue(request) => request.refuse_closed(),
         M::CancelQueuedPrimaryMessage { .. } => "CancelQueuedPrimaryMessage",
-        #[cfg(any(test, feature = "test-support"))]
-        M::ReplaceQueue { .. } => "ReplaceQueue",
         M::ClearRecoveryMarker { reply } => reply.refuse("ClearRecoveryMarker"),
-        M::TakeNextSoft { reply, .. } => reply.refuse("TakeNextSoft"),
         M::Clear { reply, .. } => reply.refuse("Clear"),
-        M::HydratePendingQueueFromDisk { reply, .. } => reply.refuse("HydratePendingQueueFromDisk"),
-        M::MergeRestoredQueueItems { reply, .. } => reply.refuse("MergeRestoredQueueItems"),
-        M::MergeRestoredDispatchMarker { reply, .. } => reply.refuse("MergeRestoredDispatchMarker"),
     };
     tracing::warn!(
         channel = channel_id.get(),
@@ -121,21 +95,7 @@ pub struct PurgeQueueResult {
     pub(crate) disk_files_removed: usize,
     pub(crate) cleared_active_anchor: bool,
     #[allow(dead_code)]
-    pub(crate) own_files_removed: Option<usize>,
-    #[allow(dead_code)]
     pub queue_len_after: usize,
-}
-
-impl ChannelMailboxHandle {
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn try_hydrate_pending_queue_from_disk(
-        &self,
-        persistence: QueuePersistenceContext,
-    ) -> Result<HydratePendingQueueResult, MailboxUnreachable> {
-        self.hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-            .map_err(|_| MailboxUnreachable)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,7 +232,7 @@ mod tests {
             author_id: UserId::new(7),
             author_is_bot: false,
             message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
+            queued_generation: 1,
             source_message_ids: vec![MessageId::new(message_id)],
             source_message_queued_generations: Vec::new(),
             source_text_segments: Vec::new(),
@@ -353,18 +313,36 @@ mod tests {
 
             let fresh_handle = registry.handle(channel);
             let persistence = test_persistence("registry-purge-r3");
-            let result = fresh_handle
-                .enqueue(
-                    make_intervention(12, "arrived during purge"),
-                    persistence.clone(),
-                )
-                .await;
-            assert!(result.enqueued, "{:?}", result.refusal_reason);
-            assert!(result.persistence_error.is_none());
+            let (path, namespace) =
+                super::super::queued_head::v2_queue(&persistence, channel).unwrap();
+            fresh_handle.v2_adopt(path, namespace).await.unwrap();
+            let original =
+                super::super::pending_queue_persistence::pending_queue_item_from_intervention(
+                    &make_intervention(12, "arrived during purge"),
+                    channel,
+                    None,
+                    std::time::SystemTime::now(),
+                    Instant::now(),
+                );
+            fresh_handle
+                .v2_admit_ticket(original, "purge-race".into())
+                .await
+                .unwrap();
             assert!(!fresh_handle.same_actor(&stale_handle));
-            assert_eq!(fresh_handle.snapshot().await.intervention_queue.len(), 1);
+            assert_eq!(
+                fresh_handle
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                    .await
+                    .unwrap(),
+                1
+            );
             assert_eq!(purge.await, MailboxPurgeOutcome::Removed);
-            assert!(stale_handle.snapshot().await.intervention_queue.is_empty());
+            assert!(
+                stale_handle
+                    .v2_request(|slot| Ok(slot.is_none()))
+                    .await
+                    .is_err()
+            );
 
             let _ = fresh_handle.purge_queue(persistence, false).await;
         });

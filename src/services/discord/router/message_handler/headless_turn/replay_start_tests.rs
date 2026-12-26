@@ -268,7 +268,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             false,
         )).await;
         let mailbox = crate::services::discord::mailbox_snapshot(&host.shared,channel).await;
-        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.intervention_queue.len()),(true,0),"{result:?}");
+        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.v2_queue.map_or(0, |(count, _)| count)),(true,0),"{result:?}");
         assert_eq!(host.starts(),0);
         drop(boot);
         host.close().await;
@@ -384,10 +384,14 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
             source_count: 1,
         });
         let workspace = Some(host._workspace.path().display().to_string());
-        for (stage, path, uploads) in [
-            ("workspace", None, Vec::new()),
-            ("uploads", workspace.clone(), vec![missing]),
-            ("agy setup", workspace, Vec::new()),
+        host.hold_owner_wakes();
+        let mailbox = host.shared.mailbox(channel);
+        let queue = host.shared.queue_persistence_context(&provider);
+        mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+        for (message, stage, path, uploads) in [
+            (9_307_511, "workspace", None, Vec::new()),
+            (9_307_512, "uploads", workspace.clone(), vec![missing]),
+            (9_307_513, "agy setup", workspace, Vec::new()),
         ] {
             {
                 let mut core = host.shared.core.lock().await;
@@ -395,21 +399,21 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 session.current_path = path;
                 session.pending_uploads = uploads;
             }
-            let result = start_reserved_headless_turn_with_owner(
-                host.shared.http.cached_serenity_ctx.get().unwrap(),
-                channel,
-                "headless",
-                "caller",
-                UserId::new(7),
-                &host.shared,
-                "test-token",
-                Some("api"),
-                None,
-                None,
-                None,
-                crate::services::discord::router::reserve_headless_turn(),
-            )
-            .await;
+            let input: crate::services::turn_orchestrator::PendingQueueItem =
+                serde_json::from_value(serde_json::json!({
+                    "author_id": 7, "message_id": message, "channel_id": channel.get(),
+                    "queued_generation": 1, "text": "headless"
+                }))
+                .unwrap();
+            let ticket = format!("replay-{message}");
+            mailbox.v2_admit_ticket(input, ticket).await.unwrap();
+            let (owner, _settled) = OwnerTurn::claimed_for_test(&host.shared, channel).await;
+            let context = serde_json::json!({
+                "source": "api", "request_owner": 7, "request_owner_name": "caller"
+            });
+            let ctx = host.shared.http.cached_serenity_ctx.get().unwrap();
+            let at = (ctx, &host.shared, "test-token");
+            let result = start_owner_headless(at, channel, ("headless", &context), owner).await;
             assert!(
                 matches!(
                     &result,
@@ -419,13 +423,19 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                 ),
                 "{stage}: {result:?}"
             );
-            let mailbox = crate::services::discord::mailbox_snapshot(&host.shared, channel).await;
-            assert!(mailbox.cancel_token.is_none(), "{stage}: {result:?}");
+            let after = crate::services::discord::mailbox_snapshot(&host.shared, channel).await;
+            assert!(after.cancel_token.is_none(), "{stage}: {result:?}");
             let active = &host.shared.restart.global_active;
             assert_eq!(
                 active.load(std::sync::atomic::Ordering::Acquire),
                 0,
                 "{stage}: {result:?}"
+            );
+            let cleared = mailbox.clear_or_refused(queue.clone()).await.unwrap();
+            assert_eq!(
+                cleared.discarded_message_ids,
+                [MessageId::new(message)],
+                "{stage}: the input waits for its next start"
             );
         }
         drop((hosts, boot));

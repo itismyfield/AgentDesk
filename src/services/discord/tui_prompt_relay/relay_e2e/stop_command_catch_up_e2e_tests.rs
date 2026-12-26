@@ -11,9 +11,8 @@ pub(super) fn recent_snowflake_base() -> u64 {
 }
 
 pub(super) async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
-    let mailbox = harness.mailbox().await;
-    let mut ids: Vec<u64> = mailbox
-        .intervention_queue
+    let queue = harness.queue_items().await;
+    let mut ids: Vec<u64> = queue
         .iter()
         .flat_map(|intervention| {
             std::iter::once(intervention.message_id)

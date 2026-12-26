@@ -170,7 +170,6 @@ struct CompletionState {
     listener_events: usize,
     pending_requests: usize,
     started_requests: usize,
-    post_enqueue_snapshots: Vec<usize>,
     owner_boot_holds: Vec<u64>,
 }
 
@@ -282,14 +281,9 @@ impl KickoffCompletion {
         .await;
     }
 
-    pub async fn post_enqueue_snapshots(&self, queue_len: usize, count: usize, budget: Duration) {
+    pub async fn requests_processed(&self, count: usize, budget: Duration) {
         self.until(budget, |state| {
-            state
-                .post_enqueue_snapshots
-                .iter()
-                .filter(|&&len| len == queue_len)
-                .count()
-                >= count
+            state.started_requests >= count && state.pending_requests == 0
         })
         .await;
     }
@@ -323,13 +317,6 @@ impl Drop for KickoffCompletion {
         {
             completions.remove(&self.channel);
         }
-    }
-}
-
-pub(super) fn post_enqueue_snapshot_finished(channel: ChannelId, queue_len: usize) {
-    if let Some(state) = completion_state(channel) {
-        state.lock().unwrap().post_enqueue_snapshots.push(queue_len);
-        completion_notify(channel);
     }
 }
 

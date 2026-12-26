@@ -801,7 +801,8 @@ mod service {
             let _node = crate::config::session_hosts::force_for_test(Some("mac-mini"), &[]);
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let shared = crate::services::discord::make_shared_data_for_tests();
+            let mut shared = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
             let mut record = stored(&rig.server, HostedState::Bound);
             record.owner.discord_token_hash = shared.token_hash.clone();
             record.execution_nonce = nonce.into();

@@ -9,38 +9,36 @@ use crate::services::discord::outbound::reaction_control::ensure_queue_reaction_
 async fn queued_interventions(
     shared: &SharedData,
     channel: serenity::ChannelId,
-) -> Vec<Intervention> {
-    if let Some(mailbox) = shared.mailbox_peek(channel)
-        && let Ok(Some(items)) = mailbox
-            .v2_request(|slot| {
-                Ok(slot.as_ref().map(|owner| {
-                    let from = owner
-                        .snapshot
-                        .head_injection
-                        .as_ref()
-                        .map_or(0, |head| head.members().count());
-                    owner
-                        .snapshot
-                        .items
-                        .iter()
-                        .skip(from)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                }))
-            })
-            .await
-    {
-        let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
-        return items
-            .into_iter()
-            .map(|item| {
-                crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-                    item, now, instant,
-                )
-            })
-            .collect();
-    }
-    mailbox_snapshot(shared, channel).await.intervention_queue
+) -> Result<Vec<Intervention>, String> {
+    let mailbox = shared
+        .mailbox_peek(channel)
+        .ok_or("input owner unavailable")?;
+    let items = mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_ref().ok_or("input owner unavailable")?;
+            let from = owner
+                .snapshot
+                .head_injection
+                .as_ref()
+                .map_or(0, |head| head.members().count());
+            Ok(owner
+                .snapshot
+                .items
+                .iter()
+                .skip(from)
+                .cloned()
+                .collect::<Vec<_>>())
+        })
+        .await?;
+    let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+    Ok(items
+        .into_iter()
+        .map(|item| {
+            crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                item, now, instant,
+            )
+        })
+        .collect())
 }
 
 pub(in crate::services::discord::router) async fn original_still_queued(
@@ -50,49 +48,12 @@ pub(in crate::services::discord::router) async fn original_still_queued(
 ) -> bool {
     queued_interventions(shared, channel)
         .await
-        .iter()
-        .any(|item| item.message_id == message || item.source_message_ids.contains(&message))
-}
-
-pub(super) async fn add_queue_pending_reaction_self_healing(
-    ctx: &serenity::Context,
-    data: &Data,
-    channel_id: serenity::ChannelId,
-    user_msg_id: serenity::MessageId,
-    emoji: char,
-) -> bool {
-    let delivered =
-        crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added_current(
-            &data.shared,
-            &ctx.http,
-            channel_id,
-            user_msg_id,
-            emoji,
-            "intake_gate_queue_pending",
-        )
-        .await;
-    if !delivered {
-        return false;
-    }
-    let still_queued = original_still_queued(&data.shared, channel_id, user_msg_id).await;
-    if !still_queued {
-        crate::services::discord::queue_marker::note_removed_current(
-            &data.shared,
-            &ctx.http,
-            channel_id,
-            user_msg_id,
-            emoji,
-            "intake_gate_queue_pending_self_heal",
-        )
-        .await;
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] 🔁 RACE: queue-pending {emoji} reacted after dequeue promotion (channel {}, msg {}); removed stale reaction",
-            channel_id,
-            user_msg_id
-        );
-    }
-    true
+        .map(|items| {
+            items.iter().any(|item| {
+                item.message_id == message || item.source_message_ids.contains(&message)
+            })
+        })
+        .unwrap_or(true)
 }
 
 pub(super) struct IntakeGateQueueEffects<'a> {
@@ -107,13 +68,6 @@ async fn notify_pending_reaction_failure_http(
     message_id: serenity::MessageId,
 ) {
     ensure_queue_reaction_or_fallback_http(http, channel_id, shared, message_id, false).await;
-}
-
-pub(in crate::services::discord::router) fn should_schedule_post_enqueue_idle_drain(
-    enqueued: bool,
-    has_blocking_active_turn: bool,
-) -> bool {
-    enqueued && !has_blocking_active_turn
 }
 
 impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
@@ -135,20 +89,6 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
                 self.data.shared.note_live_history(channel_id);
             }
             outcome
-        })
-    }
-
-    fn apply_pending_reaction(
-        &mut self,
-        channel_id: serenity::ChannelId,
-        message_id: serenity::MessageId,
-        emoji: char,
-    ) -> BoxFuture<'_, bool> {
-        Box::pin(async move {
-            add_queue_pending_reaction_self_healing(
-                self.ctx, self.data, channel_id, message_id, emoji,
-            )
-            .await
         })
     }
 
@@ -198,18 +138,6 @@ impl IntakeQueueCommitEffects for IntakeGateQueueEffects<'_> {
             message_id,
         )
     }
-
-    fn schedule_idle_kickoff(&mut self) -> BoxFuture<'_, usize> {
-        Box::pin(async move {
-            crate::services::discord::kickoff_idle_queues(
-                self.ctx,
-                &self.data.shared,
-                &self.data.token,
-                &self.data.provider,
-            )
-            .await
-        })
-    }
 }
 
 async fn repair_queued_source_pending_reaction_from_mailbox(
@@ -219,7 +147,7 @@ async fn repair_queued_source_pending_reaction_from_mailbox(
     message_id: serenity::MessageId,
     policy: super::super::intake_queue_transaction::IntakeQueuePendingReactionPolicy,
 ) -> Option<PendingReactionRepair> {
-    let queue = queued_interventions(shared, channel_id).await;
+    let queue = queued_interventions(shared, channel_id).await.ok()?;
     let intervention = queue.iter().find(|intervention| {
         intervention.message_id == message_id
             || intervention.source_message_ids.contains(&message_id)
@@ -369,36 +297,71 @@ mod duplicate_repair_interleaving_tests {
             SourceMessageQueuedGeneration::user_instruction(merged_head_id, QUEUED_GENERATION),
         ];
 
-        let enqueue =
-            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-                mailbox_enqueue_intervention(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    queued_intervention(
-                        merged_head_id,
-                        vec![message_id, merged_head_id],
-                        QUEUED_GENERATION,
-                    ),
-                ),
-            )
-            .await;
-        assert!(enqueue.enqueued);
-        let duplicate =
-            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-                mailbox_enqueue_intervention(
-                    &shared,
-                    &provider,
-                    channel_id,
-                    queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
-                ),
-            )
-            .await;
-        assert_eq!(
-            duplicate.refusal_reason,
-            Some(crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued),
-            "the G+1 delivery must take the duplicate-repair path for merged non-head M"
+        let mailbox = shared.mailbox(channel_id);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel_id)
+            .await
+            .unwrap();
+        let original = queued_intervention(
+            merged_head_id,
+            vec![message_id, merged_head_id],
+            QUEUED_GENERATION,
         );
+        let input = crate::services::discord::queue_io::input_owner::ingress::original(
+            &provider, channel_id, None, &original,
+        )
+        .unwrap();
+        assert!(matches!(
+            input.admit(&mailbox).await,
+            crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+        ));
+        #[cfg(unix)]
+        {
+            let duplicate = mailbox_enqueue_intervention(
+                &shared,
+                &provider,
+                channel_id,
+                queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
+            )
+            .await;
+            assert_eq!(
+                duplicate.refusal_reason,
+                Some(
+                    crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                ),
+                "the G+1 delivery must take the duplicate-repair path for merged non-head M"
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            let input = crate::services::discord::queue_io::input_owner::ingress::original(
+                &provider,
+                channel_id,
+                None,
+                &queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
+            )
+            .unwrap();
+            use crate::services::turn_orchestrator::queued_head::{
+                v2::source_admission::Admitted, v2_types::InputLocation,
+            };
+            assert!(matches!(
+                mailbox
+                    .v2_admit_ticket(input.item, input.ticket.as_str().to_string())
+                    .await,
+                Ok(Admitted::Duplicate)
+            ));
+            assert!(matches!(
+                mailbox.v2_input_location(message_id.get()).await.unwrap(),
+                InputLocation::Queued
+            ));
+            assert_eq!(
+                mailbox
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                    .await
+                    .unwrap(),
+                1
+            );
+        }
         crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
             &http,

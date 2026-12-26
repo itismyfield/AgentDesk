@@ -59,7 +59,7 @@ impl TurnViewReconciler {
         let wants = async |emoji| {
             #[cfg(unix)]
             if emoji == '⏳' {
-                use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+                use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
                 let location = match shared.mailbox_peek(target.channel_id) {
                     Some(mailbox) => mailbox.v2_input_location(target.message_id.get()).await,
                     None => Ok(InputLocation::Unobserved),

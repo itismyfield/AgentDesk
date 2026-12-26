@@ -3,7 +3,6 @@ use super::*;
 pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     ctx: &serenity::Context,
     shared_for_tmux: &Arc<SharedData>,
-    token_owned: &str,
     provider_for_setup: &ProviderKind,
     reconcile: &Arc<ReconcileBarrier>,
 ) {
@@ -11,7 +10,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
     let shared_for_tmux2 = shared_for_tmux.clone();
     let http_for_restart_reports = ctx.http.clone();
     let ctx_for_kickoff = ctx.clone();
-    let token_for_kickoff = token_owned.to_string();
     let shared_for_restart_reports = shared_for_tmux.clone();
     let provider_for_restore = provider_for_setup.clone();
     let reconcile = reconcile.clone();
@@ -46,13 +44,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
 
             purge_legacy_durable_handoffs();
 
-            kickoff_idle_queues(
-                &ctx_for_kickoff,
-                &shared_for_restart_reports,
-                &token_for_kickoff,
-                &provider_for_restore,
-            )
-            .await;
+            kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore).await;
 
             crate::services::discord::runtime_bootstrap::complete_active_reconcile(
                 &shared_for_restart_reports,
@@ -76,13 +68,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             );
         }
 
-        kickoff_idle_queues(
-            &ctx_for_kickoff,
-            &shared_for_restart_reports,
-            &token_for_kickoff,
-            &provider_for_restore,
-        )
-        .await;
+        kickoff_idle_queues(&shared_for_restart_reports, &provider_for_restore).await;
 
         reconcile.arrive(Some(&provider_for_restore)).await;
 

@@ -46,8 +46,6 @@ pub(in crate::services) mod turn_deliver;
 mod unbound_owners;
 pub(in crate::services::discord) use super::shared_state::health_ports::UnboundRuntimeSnapshot;
 
-#[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::activity::tests::settled_reason;
 mod presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;

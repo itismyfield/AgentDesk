@@ -9,8 +9,6 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::router::TurnKind;
 use crate::services::discord::router::message_handler::{IntakeDeps, IntakeRequest};
 use crate::services::provider::ProviderKind;
-#[cfg(unix)]
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 #[cfg(unix)]
 mod admission_policy_reentry_tests;
@@ -112,7 +110,6 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
         channel_id,
         user_msg_id: MessageId::new(message_id),
         source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: MessageId::new(message_id),
         request_owner: UserId::new(4350),
         request_owner_name: "owner-affinity-test".to_string(),
         user_text: text.to_string(),
@@ -126,35 +123,6 @@ fn request(channel_id: ChannelId, message_id: u64, text: &str) -> IntakeRequest 
         turn_kind: TurnKind::Foreground,
         prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
         preserve_on_cancel: false,
-    }
-}
-
-#[cfg(unix)]
-fn queued_intervention(
-    message_id: u64,
-    pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-) -> Intervention {
-    let queued_generation = crate::services::discord::runtime_store::process_generation();
-    Intervention {
-        author_id: UserId::new(4350),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
-        queued_generation,
-        source_message_ids: vec![MessageId::new(message_id)],
-        source_message_queued_generations: vec![
-            crate::services::turn_orchestrator::SourceMessageQueuedGeneration::user_instruction(
-                MessageId::new(message_id),
-                queued_generation,
-            ),
-        ],
-        source_text_segments: Vec::new(),
-        text: format!("queued-{message_id}"),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads,
     }
 }
 
