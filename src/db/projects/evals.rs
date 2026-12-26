@@ -278,7 +278,7 @@ struct ProjectEvalOverride {
 
 const JUDGED: &str = "WITH RECURSIVE judged AS (
              SELECT j.id, j.item_uid, j.stage_id, j.outcome, j.settled_at, j.input, m.id AS made,
-                 m.accepted_by, m.failures, v.definition->'stages' AS stages, s.at
+                 m.accepted_by, m.picked, m.failures, v.definition->'stages' AS stages, s.at
              FROM project_items i JOIN stage_runs j ON j.item_uid = i.uid
              JOIN project_pipeline_revisions v ON v.id = j.pipeline_revision_id
              JOIN LATERAL jsonb_array_elements(v.definition->'stages') WITH ORDINALITY s(stage, at)
@@ -298,11 +298,11 @@ const JUDGED: &str = "WITH RECURSIVE judged AS (
              WHERE m.item_uid = j.item_uid AND m.failures @> '[{\"from\": null}]'
              ORDER BY m.id, j.settled_at DESC
          ), later AS (
-             SELECT j.id, f->>'class' AS class FROM judged j CROSS JOIN jsonb_array_elements(j.failures) f
+             SELECT DISTINCT j.id, j.made, j.item_uid, b.id AS failed FROM judged j CROSS JOIN jsonb_array_elements(j.failures) f
              JOIN stage_runs b ON b.id = (f->>'from')::UUID AND b.outcome = 'failed'
              JOIN jsonb_array_elements(j.stages) WITH ORDINALITY n(stage, at)
                  ON n.stage->>'id' = b.stage_id AND n.at > j.at
-             WHERE j.outcome = 'passed'
+             WHERE j.outcome = 'passed' AND f->>'class' <> 'conflict'
          )";
 
 pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
@@ -311,7 +311,7 @@ pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportRes
          SELECT j.stage_id AS stage,
              COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by <> j.made) AS accepted,
              (SELECT COUNT(DISTINCT r.item_uid) FROM redone r WHERE r.stage_id = j.stage_id) AS redone,
-             COUNT(DISTINCT j.made) FILTER (WHERE j.id IN (SELECT id FROM later WHERE class <> 'conflict')) AS missed
+             COUNT(DISTINCT j.made) FILTER (WHERE j.id IN (SELECT id FROM later)) AS missed
          FROM judged j GROUP BY j.stage_id ORDER BY j.stage_id");
     let query = sqlx::query_as(sqlx::AssertSqlSafe(sql));
     let overruled = query.bind(project).fetch_all(pool).await?;
@@ -320,7 +320,46 @@ pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportRes
 
 pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<Value>> {
     let sql = format!("{JUDGED},
-        history AS (SELECT * FROM project_events WHERE project_id=$1 AND kind='rule_review'),
+        lineage AS (
+            SELECT l.failed,l.item_uid,b.input FROM later l JOIN stage_runs b ON b.id=l.failed AND b.item_uid=l.item_uid
+            UNION
+            SELECT p.failed,p.item_uid,r.input FROM lineage p, jsonb_array_elements(p.input->'refs') f
+            JOIN stage_runs r ON r.id=(f->>'run_id')::UUID
+            WHERE r.item_uid=p.item_uid
+        ), marks AS (
+            SELECT DISTINCT r.id,c AS criterion,f->>'pass' AS pass,finding.draft,
+                coalesce(s->>'criteria'='acceptance',false) AS pinned
+            FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+            JOIN project_pipeline_revisions v ON v.id=r.pipeline_revision_id
+            JOIN jsonb_array_elements(v.definition->'stages') s ON s->>'id'=r.stage_id
+            CROSS JOIN LATERAL (
+                SELECT f,NULL::text AS draft FROM jsonb_array_elements(jsonb_path_query_array(r.verdict->'report','$.criteria[*]')) f
+                UNION ALL
+                SELECT f,candidate.key FROM jsonb_each(CASE WHEN jsonb_typeof(r.verdict->'report'->'candidates')='object'
+                    THEN r.verdict->'report'->'candidates' ELSE jsonb_build_object() END) candidate
+                CROSS JOIN LATERAL jsonb_array_elements(jsonb_path_query_array(candidate.value,'$.criteria[*]')) f
+                WHERE r.outcome<>'passed' OR r.verdict->'passing' ? candidate.key
+            ) finding(f,draft)
+            LEFT JOIN LATERAL jsonb_array_elements(
+                CASE WHEN jsonb_typeof(s->'criteria')='array' THEN s->'criteria'
+                    WHEN s->>'criteria'='acceptance' AND i.pipeline_revision_id=r.pipeline_revision_id
+                        AND NOT EXISTS (SELECT 1 FROM project_events e WHERE e.item_uid=i.uid AND e.kind='item_repinned'
+                            AND e.seq>coalesce((SELECT min(seq) FROM project_events WHERE run_id=r.id AND kind='run_changed'),0))
+                    THEN i.pinned_spec->'acceptance' ELSE '[]'::jsonb END
+            ) c ON c->>'id'=f->>'id' AND nullif(c->>'id','') IS NOT NULL AND nullif(c->>'text','') IS NOT NULL
+            WHERE r.id IN (SELECT id FROM later UNION SELECT failed FROM later
+                UNION SELECT id FROM judged WHERE outcome='failed' AND accepted_by<>made)
+        ), overrules AS (
+            SELECT j.id,m.criterion,m.pinned FROM judged j LEFT JOIN marks m ON m.id=j.id AND m.pass='false'
+                AND (m.draft IS NULL OR m.draft=j.picked)
+            WHERE j.outcome='failed' AND j.accepted_by<>j.made
+            UNION SELECT id,NULL::jsonb,false FROM redone
+            UNION SELECT l.id,prior.criterion,prior.pinned FROM later l
+            LEFT JOIN marks failed ON failed.id=l.failed AND failed.pass='false'
+            LEFT JOIN marks prior ON prior.id=l.id AND prior.pass='true' AND prior.criterion=failed.criterion
+                AND EXISTS (SELECT 1 FROM lineage p WHERE p.failed=l.failed AND p.item_uid=l.item_uid
+                    AND p.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id',l.made)))
+        ), history AS (SELECT * FROM project_events WHERE project_id=$1 AND kind='rule_review'),
         finished AS (SELECT max(seq) AS done FROM project_events WHERE project_id=$1 AND kind='project_done'
             AND seq > coalesce((SELECT max(seq) FROM history),0)),
         attempts AS (
@@ -333,8 +372,7 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
             LEFT JOIN jsonb_array_elements(v.definition->'stages') s ON s->>'id'=r.stage_id
             CROSS JOIN LATERAL (
                 SELECT 'failed' AS kind WHERE r.outcome='failed' AND r.kind='work'
-                UNION ALL SELECT 'overruled' WHERE r.id IN (SELECT id FROM redone UNION SELECT id FROM later
-                    UNION SELECT id FROM judged WHERE outcome='failed' AND accepted_by<>made)
+                UNION ALL SELECT 'overruled' WHERE r.id IN (SELECT id FROM overrules)
                 UNION ALL SELECT 'question' WHERE EXISTS (
                     SELECT 1 FROM decision_requests q JOIN decision_publications p USING(request_id)
                     WHERE q.stage_run_id=r.id AND p.state='disabled' AND nullif(p.forum_message_id,'') IS NOT NULL)
@@ -344,16 +382,18 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
                 AND r.verdict->'report'->>'limited' IS DISTINCT FROM 'true'
                 AND r.verdict->'report'->>'started' IS DISTINCT FROM 'false'
         ), findings AS (
-            SELECT a.*, c.criterion, pin->>'text' AS sentence FROM attempts a
+            SELECT a.*, c.criterion, coalesce(c.sentence,pin->>'text') AS sentence FROM attempts a
             LEFT JOIN LATERAL (
-                SELECT f->>'id' AS criterion FROM jsonb_array_elements(coalesce(report->'criteria','[]')
+                SELECT o.criterion->>'id' AS criterion, CASE WHEN o.pinned THEN o.criterion->>'text' END AS sentence
+                    FROM overrules o WHERE kind='overruled' AND o.id=a.id
+                UNION SELECT f->>'id',NULL::text FROM jsonb_array_elements(coalesce(report->'criteria','[]')
                     || jsonb_path_query_array(report,'$.candidates.*.criteria[*]')) f
-                    WHERE f->>'pass'='false' OR kind='overruled' AND a.report->>'status'='ok'
-                UNION SELECT g->>'measure' FROM jsonb_array_elements(s->'pass') g
+                    WHERE kind<>'overruled' AND f->>'pass'='false'
+                UNION SELECT g->>'measure',NULL::text FROM jsonb_array_elements(s->'pass') g
                     CROSS JOIN LATERAL (SELECT report->'measures'->(g->>'measure') AS val) m
                     WHERE kind='failed' AND val IS NOT NULL AND CASE g->>'op'
                         WHEN '>=' THEN val < g->'value' WHEN '<=' THEN val > g->'value' ELSE val <> g->'value' END
-            ) c ON true LEFT JOIN jsonb_array_elements(pinned) pin ON pin->>'id'=c.criterion
+            ) c ON true LEFT JOIN jsonb_array_elements(a.pinned) pin ON kind<>'overruled' AND pin->>'id'=c.criterion
         ), grouped AS (
             SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object(
                 'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures',

@@ -317,3 +317,179 @@ async fn a_judge_answers_for_what_it_let_through_pg() {
     );
     lab.close().await;
 }
+
+#[tokio::test]
+async fn self_rule_overrules_keep_proven_scope_pg() {
+    async fn judged(lab: &Lab, id: &str, text: &str, accepted: bool) -> (Uuid, Uuid) {
+        let input = serde_json::from_value(json!({
+            "id": id, "title": id, "body": "본문", "priority": "1",
+            "acceptance": [{"id": "done", "text": text}, {"id": "other", "text": "다른 검사"}],
+        }))
+        .unwrap();
+        let uid = items::create(&lab.pool, "code", input, ME)
+            .await
+            .unwrap()
+            .uid;
+        lab.finish(
+            uid,
+            "make",
+            "",
+            json!({"status": "ok", "candidates": [
+                {"outputs": {"doc": format!("sha256:{}", "1".repeat(64))}},
+                {"outputs": {"doc": format!("sha256:{}", "2".repeat(64))}}
+            ]}),
+        )
+        .await;
+        let run = lab.start(uid, "review", "").await;
+        assert_eq!(run.input.refs.len(), 2);
+        assert_eq!(run.input.refs[0].run_id, run.input.refs[1].run_id);
+        let marks: BTreeMap<_, _> = run.input.candidates.iter().enumerate().map(|(index, name)| (name.clone(), json!({
+            "criteria": [{"id": "done", "pass": !accepted || index != 0, "reason": "근거"},
+                         {"id": "other", "pass": !accepted, "reason": "근거"}]
+        }))).collect();
+        assert!(
+            lab.report(
+                &run,
+                json!({"status": "ok", "candidates": marks,
+            "pick": run.input.candidates[0], "reason": "선택"})
+            )
+            .await
+            .0
+        );
+        if accepted {
+            lab.plan(uid).await;
+            let ask = lab.open(uid, "make", "").await.remove(0);
+            let choice = ask
+                .input
+                .ask
+                .as_ref()
+                .unwrap()
+                .accepts
+                .keys()
+                .next()
+                .unwrap();
+            answer(lab, &ask, choice).await;
+        }
+        (uid, run.id)
+    }
+
+    async fn verified(lab: &Lab, uid: Uuid, done: bool, extra: bool, failures: Value) {
+        lab.finish(uid, "merge", "", made(json!({"main": 1}))).await;
+        lab.finish(
+            uid,
+            "verify",
+            "",
+            json!({"status": "ok", "criteria": [
+                {"id": "done", "pass": done, "reason": "근거"},
+                {"id": "extra", "pass": extra, "reason": "근거"}],
+                "failures": failures
+            }),
+        )
+        .await;
+    }
+
+    let mut lab = Lab::new().await;
+    let stages = &mut lab.pipelines["reviewed"]["stages"];
+    stages[0]["outputs"]["doc"] = json!("file");
+    stages[0]["candidates"] = json!(2);
+    stages[0]["limit"] = json!(1);
+    stages[0]["on_limit"] = json!(["accept", "retry", "stop"]);
+    stages[3]["criteria"] = json!([{"id": "done", "text": "된다"},
+                                   {"id": "extra", "text": "검증 전용"}]);
+    stages[3]["on_fail"] = json!({"default": "make", "conflict": "make"});
+    let project = lab.project("code", "reviewed").await;
+    sqlx::query("UPDATE projects SET max_active_items=20 WHERE id='code'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+
+    let (uid, _) = judged(&lab, "conflict-a", "된다", false).await;
+    let conflict = json!([{"class": "conflict", "reasons": ["충돌"]}]);
+    lab.finish(
+        uid,
+        "merge",
+        "",
+        json!({"status": "failed", "failures": conflict}),
+    )
+    .await;
+    let (uid, _) = judged(&lab, "conflict-b", "된다", false).await;
+    verified(&lab, uid, false, true, conflict.clone()).await;
+    let mut conn = lab.pool.acquire().await.unwrap();
+    assert!(lab.events("code", "project_done").await.is_empty());
+    assert!(evals::review(&mut conn, &project).await.unwrap().is_none());
+    drop(conn);
+
+    let mut accepted = Vec::new();
+    for id in ["accepted-a", "accepted-b"] {
+        let (_, judge) = judged(&lab, id, "된다", true).await;
+        accepted.push(judge);
+    }
+    let mut quality = Vec::new();
+    for id in ["quality-a", "quality-b"] {
+        let (uid, judge) = judged(&lab, id, "된다", false).await;
+        quality.push(judge);
+        verified(
+            &lab,
+            uid,
+            false,
+            true,
+            json!([
+                {"class": "default", "reasons": ["첫 근거"]},
+                {"class": "default", "reasons": ["둘째 근거"]},
+                {"class": "conflict", "reasons": ["충돌"]}
+            ]),
+        )
+        .await;
+    }
+    let (uid, unknown) = judged(&lab, "unknown", "된다", false).await;
+    verified(&lab, uid, true, false, json!([])).await;
+    let (uid, changed) = judged(&lab, "changed", "다른 문장", false).await;
+    verified(&lab, uid, false, true, json!([])).await;
+    let (_, human) = judged(&lab, "human", "된다", false).await;
+    let redo = Action::Redo {
+        stage: "make".into(),
+        key: String::new(),
+        reason: "다시 열림".into(),
+    };
+    act(&lab.pool, &lab.workspaces, ("code", "human"), &redo, ME)
+        .await
+        .unwrap();
+
+    let mut conn = lab.pool.acquire().await.unwrap();
+    let review = evals::review(&mut conn, &project).await.unwrap().unwrap();
+    let groups: Vec<_> = review["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["stage"] == "review" && g["kind"] == "overruled")
+        .collect();
+    assert_eq!(groups.len(), 3);
+    for (criterion, sentence, ids) in [
+        (json!("other"), json!("다른 검사"), accepted),
+        (json!("done"), json!("된다"), quality),
+        (Value::Null, Value::Null, vec![unknown, changed, human]),
+    ] {
+        let group = groups.iter().find(|g| g["criterion"] == criterion).unwrap();
+        assert_eq!(group["sentence"], sentence);
+        let mut runs: Vec<Uuid> = group["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| serde_json::from_value(r["id"].clone()).unwrap())
+            .collect();
+        let mut ids = ids;
+        runs.sort_unstable();
+        ids.sort_unstable();
+        assert_eq!(runs, ids);
+    }
+    let report = json!(evals::report(&lab.pool, "code").await.unwrap());
+    assert_eq!(
+        report["overruled"],
+        json!([
+            {"stage": "review", "accepted": 2, "redone": 1, "missed": 4},
+            {"stage": "verify", "accepted": 0, "redone": 0, "missed": 0},
+        ])
+    );
+    drop(conn);
+    lab.close().await;
+}
