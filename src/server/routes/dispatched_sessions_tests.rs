@@ -547,11 +547,107 @@ fn native_idle_tick_skips_unsupported_before_budget_pg() {
     );
 }
 
+#[test]
+fn rex_idle_claude_routine_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_claude_routine_pg"),
+        IdleScanCase::RoutineThread,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_codex_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_codex_pg"),
+        IdleScanCase::Codex,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_pending_input_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_pending_input_pg"),
+        IdleScanCase::PendingInput,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_external_claude_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_external_claude_pg"),
+        IdleScanCase::External,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_alongside_herdr_agy_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_alongside_herdr_agy_pg"),
+        IdleScanCase::WithAgy,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_ordinary_thread_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_ordinary_thread_pg"),
+        IdleScanCase::OrdinaryThread,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn hc_idle_ordinary_thread_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::hc_idle_ordinary_thread_pg"),
+        IdleScanCase::OrdinaryThread,
+        Some(session_host::HostKind::HerdrCore),
+    );
+}
+
+#[test]
+fn rex_idle_ended_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_ended_pg"),
+        IdleScanCase::Ended,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_refused_destroy_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_refused_destroy_pg"),
+        IdleScanCase::RefusedDestroy,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
+#[test]
+fn rex_idle_reappeared_pg() {
+    check_idle_scan(
+        concat!(module_path!(), "::rex_idle_reappeared_pg"),
+        IdleScanCase::Reappeared,
+        Some(session_host::HostKind::Rex),
+    );
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum IdleScanCase {
+    Codex,
+    PendingInput,
+    External,
+    WithAgy,
     Occupied,
     Unowned,
     Ended,
+    RefusedDestroy,
+    Reappeared,
     RoutineThread,
     OrdinaryThread,
     LeftOpenBackgroundRow,
@@ -564,11 +660,16 @@ pub(crate) fn scan_repeated_idle_refusal(name: &str) {
 }
 
 fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
+    check_idle_scan(name, case, None);
+}
+
+fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::HostKind>) {
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
         externally_owned, owner, wire,
     };
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig;
+    use crate::services::provider::ProviderKind;
     use crate::services::session_host::herdr_socket_rig_tests::{
         HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
     };
@@ -578,13 +679,18 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use serde_json::{Value, json};
+    use session_host::registry::session_core_rig_tests::FakeCore;
     use tower::ServiceExt;
 
     let thread = matches!(
         case,
         IdleScanCase::RoutineThread | IdleScanCase::OrdinaryThread
     );
-    let (channel_id, logical) = if thread {
+    let codex = case == IdleScanCase::Codex;
+    let provider = if codex { "codex" } else { "claude" };
+    let (channel_id, logical) = if codex {
+        (812807, "AgentDesk-codex-idle8128")
+    } else if thread {
         (
             1_234_567_891_234_567,
             "AgentDesk-claude-idle8128-t1234567891234567",
@@ -620,7 +726,12 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
         .block_on(async {
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
-            let (shared, registry) = host_runtime::runtime(&pool).await;
+            let shared = host_runtime::shared_on(&pool).await;
+            let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+            if codex {
+                shared.settings.write().await.provider = ProviderKind::Codex;
+            }
+            registry.register(provider.into(), shared.clone()).await;
             host::allow_channels(&shared, &[channel_id]).await;
             let mut state = pg_route_state(pool.clone(), None);
             state.health_registry = Some(registry.clone());
@@ -629,6 +740,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             config.runtime.herdr_turn_enabled = Some(true);
             crate::config_live_reload::install(config.clone());
             let mut owner = owner(&channel_id.to_string());
+            owner.provider = provider.into();
             owner.logical_key = logical.into();
             owner.owner_node = NODE.into();
             owner.runtime_root = root.display().to_string();
@@ -637,12 +749,19 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             } else {
                 shared.token_hash.clone()
             };
-            let execution = idle_bound_execution(&rig, &owner, NONCE);
-            let key = format!("claude/{}/{NODE}:{logical}", owner.discord_token_hash);
+            let mut execution = idle_bound_execution(&rig, &owner, NONCE);
+            let core = kind.map(FakeCore::start);
+            let beside = matches!(case, IdleScanCase::OrdinaryThread | IdleScanCase::Ended);
+            let _hosts = core.as_ref().map(|host| {
+                let hosts = host.take_over(&mut execution, &[]);
+                host.world().beside = beside;
+                hosts
+            });
+            let key = format!("{provider}/{}/{NODE}:{logical}", owner.discord_token_hash);
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
                                      instance_id, hosted_execution, status, last_heartbeat, claude_session_id)
-                 VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $5, 'idle', NOW() - INTERVAL '7 hours', $6)
+                 VALUES ($1, $7, 'discord_channel', $2, $3, $4, $5, 'idle', NOW() - INTERVAL '7 hours', $6)
                  RETURNING id",
             )
             .bind(&key)
@@ -650,7 +769,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             .bind(&owner.channel_id)
             .bind(NODE)
             .bind(wire(&execution))
-            .bind(SID)
+            .bind(SID).bind(provider)
             .fetch_one(&pool).await.unwrap();
             sqlx::query("UPDATE sessions SET raw_provider_session_id = $2 WHERE id = $1")
                 .bind(id).bind(SID).execute(&pool).await.unwrap();
@@ -700,7 +819,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 std::fs::write(&marker, invalid).unwrap();
                 assert!(!supported().await);
             }
-            std::fs::write(&marker, "herdr").unwrap();
+            std::fs::write(&marker, &execution.location.as_ref().unwrap().host).unwrap();
             if thread {
                 sqlx::query("INSERT INTO agents (id, name) VALUES ('routine-owner', 'routine-owner')")
                     .execute(&pool).await.unwrap();
@@ -742,7 +861,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             }
             assert!(supported().await);
             let idle_minutes = if case == IdleScanCase::RoutineThread { 60 } else { 360 };
-            for (status, minutes) in [("turn_active", 420), ("idle", idle_minutes - 1), ("idle", idle_minutes)] {
+            for (status, minutes) in [("turn_active", 420), ("idle", idle_minutes - 1), ("idle", idle_minutes), ("idle", idle_minutes + 1)] {
                 sqlx::query("UPDATE sessions SET status = $2, last_heartbeat = NOW() - $3 * INTERVAL '1 minute' WHERE id = $1")
                     .bind(id).bind(status).bind(f64::from(minutes)).execute(&pool).await.unwrap();
                 assert_eq!(supported().await, status == "idle" && minutes >= idle_minutes);
@@ -756,6 +875,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 .bind(id).execute(&pool).await.unwrap();
             let context = rig.context(NONCE);
             let mut launch = binding_context::execution_context("claude", NONCE).unwrap();
+            launch.provider = provider.into();
             launch.tmux_session = logical.into();
             launch.channel_id = Some(channel_id);
             launch.owner_runtime_root = owner.runtime_root.clone();
@@ -767,14 +887,25 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), NONCE).unwrap();
             std::fs::write(session_host::session_temp_path(logical, "generation"), "1").unwrap();
             crate::services::claude::herdr_turn::hold(NONCE).unwrap();
-            let path = projects.join("project").join(format!("{SID}.jsonl"));
+            let path = if codex {
+                projects.join("2026/01/01").join(format!("rollout-{SID}.jsonl"))
+            } else {
+                projects.join("project").join(format!("{SID}.jsonl"))
+            };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(idle_minutes));
+            let at = chrono::Utc::now() - chrono::Duration::minutes(i64::from(idle_minutes + 1));
             let user = json!({"type":"user","uuid":"idle-user","sessionId":SID,"timestamp":at,"message":{"role":"user","content":"done"}});
             let end = json!({"type":"system","subtype":"turn_duration","sessionId":SID,"timestamp":at});
-            std::fs::write(&path, format!("{user}\n{end}\n")).unwrap();
+            let runtime_kind = if codex {
+                use session_host::herdr_socket_rig_tests::codex_turn_event;
+                std::fs::write(&path, codex_turn_event("task_complete", at)).unwrap();
+                RuntimeHandoffKind::CodexTui
+            } else {
+                std::fs::write(&path, format!("{user}\n{end}\n")).unwrap();
+                RuntimeHandoffKind::ClaudeTui
+            };
             tui_prompt_dedupe::register_tmux_runtime_binding(logical, TuiRuntimeBinding {
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
+                runtime_kind,
                 output_path: path.display().to_string(),
                 relay_output_path: None,
                 input_fifo_path: None,
@@ -782,7 +913,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                 last_offset: 0,
                 relay_last_offset: None,
             });
-            crate::services::claude_tui::activity::bind_source_for_tests(logical);
+            if !codex { crate::services::claude_tui::activity::bind_source_for_tests(logical); }
             rig.show_panes(&[PANE]);
             rig.provider_seen_without_children(&context);
             let weak = Arc::downgrade(&rig);
@@ -806,7 +937,55 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             };
             let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
             match case {
-                IdleScanCase::RoutineThread | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
+                IdleScanCase::PendingInput => {
+                    use crate::services::turn_orchestrator::queued_head::root_test_support::{human, queue};
+                    let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
+                    let mailbox = shared.mailbox(channel);
+                    let writer = mailbox.clone();
+                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                        let queued = writer.enqueue(human(31, 1, "waiting"), persistence).await;
+                        assert!(queued.enqueued);
+                    })));
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(queue(&mailbox).await, [(31, "waiting".to_owned())]);
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(core.as_ref().unwrap().world().sessions[0].live);
+                    pool.close().await;
+                    db.drop().await;
+                    return;
+                }
+                IdleScanCase::WithAgy => {
+                    let mut agy = owner.clone();
+                    agy.provider = "antigravity".into();
+                    agy.channel_id = "812809".into();
+                    agy.logical_key = "AgentDesk-antigravity-idle8128".into();
+                    let record = idle_bound_execution(&rig, &agy, "81280900000000000000000000000001");
+                    let key = format!("antigravity/{}/{NODE}:{}", agy.discord_token_hash, agy.logical_key);
+                    std::fs::write(session_host::session_temp_path(&agy.logical_key, "host_kind"), "herdr").unwrap();
+                    sqlx::query("INSERT INTO sessions (session_key,provider,identity_kind,discord_token_hash,channel_id,instance_id,hosted_execution,status,last_heartbeat) VALUES ($1,'antigravity','discord_channel',$2,$3,$4,$5,'idle',NOW()-INTERVAL '7 hours')")
+                        .bind(key).bind(&agy.discord_token_hash).bind(&agy.channel_id).bind(NODE).bind(wire(&record)).execute(&pool).await.unwrap();
+                    scan.set_hosted_port(Some(registry));
+                }
+                IdleScanCase::OrdinaryThread if kind == Some(session_host::HostKind::Rex) => {
+                    scan.set_hosted_port(Some(registry));
+                    let host = core.as_ref().unwrap();
+                    host.world().sessions[0].report("working");
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    host.world().sessions[0].report("idle");
+                    let world = host.shared_world();
+                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                        world.lock().unwrap().sessions[0].block_label = json!("replacement");
+                    })));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(host.world().sessions[0].live);
+                    host.world().sessions[0].block_label = json!(NONCE);
+                }
+                IdleScanCase::External | IdleScanCase::Codex | IdleScanCase::RoutineThread
+                | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow
+                | IdleScanCase::Budget => scan.set_hosted_port(Some(registry)),
                 IdleScanCase::RepeatedRefusal => {
                     scan.set_hosted_port(Some(registry));
                     let mut recent = user.clone();
@@ -899,6 +1078,31 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     assert_eq!(closes(), 0);
                     scan.set_hosted_port(Some(registry));
                 }
+                IdleScanCase::RefusedDestroy => {
+                    let host = core.as_ref().unwrap();
+                    host.world().refuse_destroy = true;
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(!host.world().sessions[0].destroyed);
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    host.world().refuse_destroy = false;
+                }
+                IdleScanCase::Reappeared => {
+                    let host = core.as_ref().unwrap();
+                    let world = host.shared_world();
+                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                        world.lock().unwrap().unseen = 1;
+                    })));
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(host.world().unseen, 0);
+                    assert!(host.world().sessions[0].live);
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                }
+                IdleScanCase::Ended if core.is_some() => {
+                    core.as_ref().unwrap().world().sessions[0].end(None);
+                    scan.set_hosted_port(Some(registry));
+                }
                 IdleScanCase::Ended => {
                     rig.show_panes(&[]);
                     rig.provider_seen(&context, true);
@@ -922,20 +1126,45 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     scan.set_hosted_port(Some(registry));
                 }
             }
-            for (stored, managed) in [
-                (externally_owned(&execution, &path, SID), false),
-                (execution.clone(), true),
-            ] {
-                sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
-                    .bind(id).bind(wire(&stored)).execute(&pool).await.unwrap();
-                assert_eq!(supported().await, managed);
-                if !managed {
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(read_row().await.unwrap(), preserved());
-                    assert_eq!(closes(), 0);
+            if core.is_none() || case == IdleScanCase::External {
+                for (stored, managed) in [
+                    (externally_owned(&execution, &path, SID), false),
+                    (execution.clone(), true),
+                ] {
+                    sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
+                        .bind(id).bind(wire(&stored)).execute(&pool).await.unwrap();
+                    assert_eq!(supported().await, managed);
+                    if !managed {
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        assert_eq!(closes(), 0);
+                        if let Some(core) = &core {
+                            assert!(core.world().sessions[0].live);
+                            pool.close().await;
+                            db.drop().await;
+                            return;
+                        }
+                    }
                 }
             }
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+            if let Some(core) = &core {
+                {
+                    let world = core.world();
+                    assert!(!world.sessions[0].live);
+                    let kept = world.sessions.iter().filter(|it| !it.destroyed).count();
+                    assert_eq!((kept, world.beside), (usize::from(beside), beside));
+                }
+                assert_eq!(closes(), 0);
+                assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
+                if case == IdleScanCase::WithAgy {
+                    let state: String = sqlx::query_scalar("SELECT hosted_execution->>'state' FROM sessions WHERE provider='antigravity'").fetch_one(&pool).await.unwrap();
+                    assert_eq!(state, "bound");
+                }
+                pool.close().await;
+                db.drop().await;
+                return;
+            }
             let expected_closes = usize::from(case != IdleScanCase::Ended);
             assert_eq!(closes(), expected_closes);
             assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));

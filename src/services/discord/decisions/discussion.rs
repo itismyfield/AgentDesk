@@ -178,10 +178,8 @@ pub(super) async fn catch_up(
         let mut page =
             match adk_runtime::services::discord_http::admitted(thread.messages(http, query)).await
             {
-                Err(discord::Error::Http(discord::http::HttpError::UnsuccessfulRequest(
-                    response,
-                ))) if response.status_code.as_u16() == 404
-                    && matches!(response.error.code, 10003 | 10008) =>
+                Err(error)
+                    if crate::services::discord::http::is_missing_message_or_channel(&error) =>
                 {
                     return Ok(store::close_deleted_post(pool, request.request_id).await?);
                 }
