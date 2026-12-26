@@ -393,7 +393,10 @@ async fn self_rule_long_evidence_and_brief_still_ask_pg() {
     let mut world = setup(false, false).await;
     let shared = "설계".repeat(470);
     let before = format!("{shared}기존{shared}");
-    let after = format!("{shared}변경{shared}");
+    let sentence = "수정한 합격 기준마다 실패한 실행과 통과한 실행을 하나씩 대조하고, 변경한 근거를 같은 문서에 기록한다.";
+    let why = "정상 통과를 막는 변경도 승인되는 일이 반복되어 실행 기록의 대조가 필요합니다.";
+    let after = format!("{shared}변경 {sentence}{shared}");
+    let oversized = "🔎".repeat(1600);
     let mut def = world.site.get(PIPE).await["pipeline"]["definition"].take();
     def["stages"][1]["run"]["brief"] = json!(before);
     world
@@ -421,7 +424,8 @@ async fn self_rule_long_evidence_and_brief_still_ask_pg() {
         &world,
         &turn,
         json!([{"path":"/stages/1/name","value":"새 검사","reason":"명확하게"},
-        {"path":"/stages/1/run/brief","value":after,"reason":"검사 범위"}]),
+        {"path":"/stages/1/run/brief","value":after,"reason":why},
+        {"path":"/stages/1/name","value":"검토","reason":oversized}]),
     )
     .await;
     tick(&world).await;
@@ -447,9 +451,16 @@ async fn self_rule_long_evidence_and_brief_still_ask_pg() {
         2
     );
     let detail = &request.options[1].detail;
-    for shown in ["기존", "변경", "줄임"] {
+    for shown in ["기존", "변경", "줄임", sentence, why] {
         assert!(detail.contains(shown), "{detail}");
     }
+    let clipped = &request.options[2].detail;
+    assert!(clipped.contains("검토"), "{clipped}");
+    let hidden = oversized.chars().count() - clipped.matches('🔎').count();
+    assert!(
+        hidden > 0 && clipped.contains(&format!("{hidden}자 생략")),
+        "{clipped}"
+    );
     let answers = events::list(pool, "code", Some("rule_answer"), 0)
         .await
         .unwrap();

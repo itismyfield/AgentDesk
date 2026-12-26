@@ -3,13 +3,13 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Engine, agent, decision::asker};
+use super::{Engine, agent, decision::asker, work};
 use crate::config::{Config, WorkspaceConfig};
 use crate::db::decisions::requests::{NewRequest, create_on_tx};
 use crate::db::projects::pipelines::save_locked;
 use crate::db::projects::{self, Project, ProjectError, evals, events, pipelines};
 use crate::db::turns::find_agent_input_receipt;
-use crate::domain::decision_options::{self, AskOption};
+use crate::domain::decision_options::{self, AskOption, remaining};
 use crate::domain::pipeline::{Catalog, digest};
 use crate::services::agents::input_result::{awaits_record, terminal_details};
 use crate::services::routines::discord_port::RoutineInputClaim;
@@ -31,20 +31,30 @@ pub async fn check(pool: &PgPool, ws: &WorkspaceConfig, src: &Value) -> Result<(
     ok.ok_or_else(|| pipelines::refused(issues))
 }
 
-fn detail(before: &Value, after: &Value, why: &str) -> String {
-    let (a, b) = (before.to_string(), after.to_string());
+fn detail(edit: &Value, budget: usize) -> String {
+    let (mut a, mut b) = (edit["before"].to_string(), edit["value"].to_string());
+    let why = edit["reason"].as_str().unwrap_or_default();
     let full = format!("{a} → {b} ({why})");
-    if full.encode_utf16().count() <= 200 {
+    if full.encode_utf16().count() <= budget {
         return full;
     }
-    let equal = |(x, y): &(char, char)| x == y;
-    let start = a.chars().zip(b.chars()).take_while(equal).count();
-    let cut = |s: &str| s.chars().skip(start).collect::<String>();
-    let (a, b) = (cut(&a), cut(&b));
-    let suffix = a.chars().rev().zip(b.chars().rev());
-    let tail = suffix.take_while(equal).count();
-    let diff = |s: &str| s.chars().take(s.chars().count() - tail).collect::<String>();
-    format!("줄임 · {:.36} → {:.36} ({why:.30})", diff(&a), diff(&b))
+    for _ in 0..2 {
+        let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y).count();
+        let reverse = |s: &str| s.chars().rev().take(s.chars().count() - shared).collect();
+        (a, b) = (reverse(&a), reverse(&b));
+    }
+    let mut fields = [a, b, why.to_owned()];
+    let render = |[a, b, why]: &[String; 3]| format!("줄임 · {a} → {b} ({why})");
+    let mut used = render(&fields).encode_utf16().count();
+    let (mut note, mut hidden) = (String::new(), 0);
+    let mut pop = || fields.iter_mut().max_by_key(|s| s.len())?.pop();
+    while used + note.encode_utf16().count() > budget {
+        let Some(c) = pop() else { break };
+        used -= c.len_utf16();
+        hidden += 1;
+        note = format!(" … {hidden}자 생략");
+    }
+    render(&fields) + &note
 }
 
 impl Engine {
@@ -170,8 +180,7 @@ impl Engine {
                     review["revision"] = json!(base.revision);
                     continue 'remaining;
                 }
-                let label = format!("수정안 {} · {path:.40}", choices.len() + 1);
-                options.push(json!({"label":label,"detail":detail(old,new,reason)}));
+                options.push(json!({"label":format!("수정안 {} · {path:.40}", choices.len()+1)}));
                 choices.push(edit);
             }
             break (options, choices);
@@ -180,16 +189,15 @@ impl Engine {
             return Ok(());
         }
         options.push(json!({"label":"유지"}));
-        let options: Vec<AskOption> = serde_json::from_value(json!(options))?;
+        let mut options: Vec<AskOption> = serde_json::from_value(json!(options))?;
         let title = format!("{:.36} 단계 정의 수정", p.name);
         let who = asker(config, p);
         let key = review["review"].as_str().context("review")?;
-        let fits = |text: &str| decision_options::fits([&title, text, who, key], &options);
         let mut reasons = Vec::new();
         for group in review["groups"].as_array().context("groups")? {
             for run in group["runs"].as_array().context("runs")? {
                 let place = format!("{} {} · {}", run["item"], group["stage"], run["id"]);
-                let why = run["why"].as_str().unwrap_or_default();
+                let why = work::safe_reason(run["why"].as_str().unwrap_or_default());
                 let cut = why.chars().nth(160).map_or("", |_| "… 줄임");
                 reasons.push(format!("{place} · {why:.160}{cut}"));
             }
@@ -198,6 +206,12 @@ impl Engine {
             let more = if n < reasons.len() { "… 줄임" } else { "" };
             reasons[..n].join("\n") + more
         };
+        let first = text("", true, 1.min(reasons.len()));
+        let cap = remaining([&title, &first, who, key], &options).unwrap_or(0) / choices.len();
+        for (option, edit) in options.iter_mut().zip(&choices) {
+            option.detail = detail(edit, cap);
+        }
+        let fits = |text: &str| decision_options::fits([&title, text, who, key], &options);
         let context = decision_options::shorten("", reasons.len(), text, fits).unwrap_or_default();
         let ask = NewRequest {
             agent_id: who,
@@ -209,15 +223,9 @@ impl Engine {
             capability_sha256: &digest(&Uuid::new_v4()),
             title: &title,
             context: &context,
-            images: &[],
-            uploads: &[],
             options: &options,
-            multiple: false,
             record_only: true,
-            expires_at: None,
-            campaign_wait: None,
-            recipient: None,
-            stage_run_id: None,
+            ..Default::default()
         };
         let request = create_on_tx(tx, &ask).await?.context("request conflict")?;
         review["request"] = json!(request);
