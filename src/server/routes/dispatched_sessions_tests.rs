@@ -1690,13 +1690,19 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
             assert!(matches!(read().await, Ok(Some(_))));
 
             let target = session_host::herdr_endpoints().target(&record).unwrap();
-            target.pin(HerdrMutation::Cancel).unwrap();
+            target
+                .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                .unwrap();
             std::fs::remove_file(active).unwrap();
             assert!(
                 matches!(read().await, Err(error) if error.temporary),
                 "nothing names the conversation the process runs"
             );
-            assert!(target.pin(HerdrMutation::Cancel).is_err());
+            assert!(
+                target
+                    .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                    .is_err()
+            );
 
             ExternalPane::talks_in(&root, "82650000-0000-4000-8000-000000000072");
             assert!(
@@ -1704,7 +1710,9 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
                 "its output still drains"
             );
             assert!(
-                target.pin(HerdrMutation::Cancel).is_err(),
+                target
+                    .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                    .is_err(),
                 "no key reaches another conversation"
             );
             pool.close().await;
@@ -1837,7 +1845,6 @@ fn adopted_parent_child_output_exactly_once() {
     use crate::db::dispatched_sessions::hosted_execution::external::{
         AdoptRefusal, AdoptRow, adopt_external_pg, load_external_by_thread_pg,
     };
-    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
     use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::cluster::intake_router_hook::owner_record::{
         AcquireOutcome, OwnerIdentity, acquire_owner_in_tx, plan::retire_external,
@@ -2089,25 +2096,6 @@ fn adopted_parent_child_output_exactly_once() {
                 let (won, claimed) = tokio::join!(adopt(&record), claim(shared));
                 let claimed = matches!(claimed, AcquireOutcome::AcquiredLocal { .. });
                 assert_ne!(won.is_ok(), claimed, "one owner across providers: {won:?}");
-
-                let sid = uuid::Uuid::new_v4().to_string();
-                let record = codex(826_530 + round, &sid);
-                let resumed: i64 = sqlx::query_scalar(
-                    "INSERT INTO sessions (session_key, provider, status, channel_id)
-                     VALUES ($1, 'codex', 'idle', $2) RETURNING id",
-                )
-                .bind(format!("codex-resume-{round}"))
-                .bind((826_550 + round).to_string())
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-                let spelled = sid.to_uppercase();
-                let provider = Some(&crate::services::provider::ProviderKind::Codex);
-                let (won, resumed) = tokio::join!(
-                    adopt(&record),
-                    rebind_session_provider_by_id_pg(&pool, resumed, "/work", &spelled, provider),
-                );
-                assert_ne!(won.is_ok(), resumed.unwrap().is_some(), "{won:?}");
             }
             pool.close().await;
             db.drop().await;

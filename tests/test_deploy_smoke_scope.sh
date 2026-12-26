@@ -67,5 +67,8 @@ test "${#POST_DEPLOY_SMOKE_FAILURES[@]}" -eq 0
 _notify_channel() { printf '%s\n' "$1" > "$scratch/alert"; }
 REPO="$root" POST_DEPLOY_SMOKE_CREATE_ISSUE=off _report_post_deploy_smoke_failure
 test -s "$scratch/alert"
-test -f "$ADK_REL/logs/post-deploy-smoke-issue-draft-fixture.md"
+draft="$ADK_REL/logs/post-deploy-smoke-issue-draft-fixture.md"
+grep -Fxq '## 완료 기준' "$draft"
+sed -n '/^<details>$/,/^<\/details>$/p' "$draft" | grep -q 'Commit:'
+test "$(tail -1 "$draft")" = '</details>'
 echo 'PASS: nounset handles an empty findings array'

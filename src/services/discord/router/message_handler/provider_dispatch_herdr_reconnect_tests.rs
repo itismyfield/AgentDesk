@@ -1056,9 +1056,10 @@ mod outside_claude {
     use crate::services::discord::shared_state::test_rest;
     use crate::services::discord::{ChannelId, SharedData};
     use crate::services::provider_cli::ProviderExecutionContext;
+    use crate::services::session_host::hosted_run::HostedRun;
     use crate::services::session_host::registry::CoreExecution;
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
-    use crate::services::session_host::{HostKind, adopted};
+    use crate::services::session_host::{HostKind, HostMutation, adopted};
     use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::cutover::{self, test_override};
     use crate::services::tui_o::writer::binding::record_source;
@@ -1352,6 +1353,13 @@ mod outside_claude {
         record_source(&record).unwrap();
         rig.say("첫 글").unwrap();
         rig.say("둘째 글").unwrap();
+
+        let running = CoreExecution::of(&record).unwrap();
+        assert!(HostedRun::pin_cancel(&running, std::time::Duration::ZERO));
+        let stopped = HostedRun::interrupt(&running);
+        assert_eq!(stopped, Ok(HostMutation::Confirmed), "a pinned stop");
+        let keys = rig.core.world().sessions[0].keys.clone();
+        assert!(["esc", "escape"].contains(&keys.last().unwrap().as_str()));
 
         rig.core.reachable(false);
         assert!(rig.send("호스트가 끊긴 글").is_err());

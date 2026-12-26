@@ -44,7 +44,7 @@ verify_helper_hash scripts/ci/reuse_pr_sweep.py d7d7297ea02c4a6bb0ae48bfcb3c816d
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 306d9945a4e74403f6a32378382748d80e9784f0e2253ce423d760ec3078d141 || exit 1
 verify_helper_hash scripts/ci/prepare-fake-e2e.sh c5bb4f10d6b2038167a50130d66aa04d1b1c9f503d9544eeff28976c4e13cd8f || exit 1
 verify_helper_hash .github/actions/runner-image/action.yml dce985383917ade14f60d0aa5e2f3d19a43329794f6c8679ae4569690da00067 || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 865ee35d6938884bb723dfb601060c551812c2cfb2ec26be8830eb21f3832f8b || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 6ad3c09b3f6380e6eecadf8c9f7c08e72e6e284f26cea6c4b88728fda7df4ae2 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh 248aeabbbd8b22e189a0a17ca4d28fef138cdbcbbbc55069ac1f04dd43246520 || exit 1
 verify_helper_hash scripts/ci/nextest_base_rerun.py 752c35e47d3d3bf8a60085864ee7ab8570e0737a6aeff66369a38665d2d5470e || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 66a73f6b3cca1208f6e0c96f5620db97a743f415671fd16f2dafbd9d3db44e89 || exit 1
@@ -123,7 +123,7 @@ def cached_psych_root(path)
 end
 
 def validate_runner_memory_wiring(memory_json, pr_path, main_path, nightly_path)
-phases = {"rust_build" => ["Archive, list, compare and plan"], "base_compare" => ["Compare tests with the comparison base"], "pg15_owner_proof" => ["PostgreSQL 15 exact owner proof"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
+phases = {"rust_build" => ["Archive, list, compare and plan"], "lint" => ["just lint"], "scripts" => ["Run script checks"], "relay_authority_mutations" => ["Require relay-authority mutations to be killed"]}
 targets = {
   pr_path => phases,
   main_path => phases.slice("lint", "scripts").merge("rust_build" => ["Archive, list and plan"]),
@@ -143,11 +143,11 @@ targets.each do |path, jobs_with_memory|
       next
     end
     expected = [specs.fetch("Start runner memory sampler")]
-    if %w[lint pg15_owner_proof].include?(job_id)
+    if job_id == "lint"
       saved, uploaded = specs.values_at("Save runner memory checkpoint", "Upload runner memory checkpoint")
       expected.concat([saved, uploaded])
       index = steps.index(saved)
-      first_build = steps.index { |step| step["name"] == (job_id == "lint" ? "just lint" : "Reuse archived lib test binary") }
+      first_build = steps.index { |step| step["name"] == "just lint" }
       errors << "#{path}: job #{job_id} must upload its checkpoint before the build" unless index && first_build && steps[index + 1] == uploaded && index + 1 < first_build
     end
     labels.each do |label|
@@ -706,7 +706,7 @@ expected_uploads = {
 }
 jobs.each do |job_id, job|
   uploads = Array(job["steps"]).select { |step| step.is_a?(Hash) && step["uses"].to_s.start_with?("actions/upload-artifact") }
-  uploads = uploads.reject { |step| (%w[rust_build base_compare pg15_owner_proof lint scripts relay_authority_mutations].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (%w[pg15_owner_proof lint].include?(job_id) && step == memory_specs.fetch("Upload runner memory checkpoint")) }
+  uploads = uploads.reject { |step| (%w[rust_build lint scripts relay_authority_mutations].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
   next if job_id == "scripts" || (uploads.empty? && !expected_uploads.key?(job_id))
   unless uploads == expected_uploads[job_id]
     warn "#{path}: artifact uploads must stay in approved jobs with their exact names"
@@ -761,7 +761,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "55b54ce0f2c36d399d6be3ef6971f262a4395723839f26e3416bdc4053f02340",
+    "job_sha256" => "736a87fc316efd089728d83054383c5067f2d0e4b3c276a9c381d7e36bb5b6eb",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],

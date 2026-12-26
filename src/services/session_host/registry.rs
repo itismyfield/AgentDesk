@@ -15,7 +15,10 @@ use super::herdr::pane_probe::{self, EvidenceGap, ProbeRequest};
 use super::herdr::pane_probe::{HostOs, ProcessOs, process_ended, start_text};
 #[cfg(unix)]
 use super::herdr_gate::adopted_marker_absent;
-use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded, same_conversation};
+use super::herdr_gate::{
+    CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
+    close_recorded, same_conversation,
+};
 #[cfg(unix)]
 use super::herdr_registry::recorded_view;
 use super::herdr_registry::{self, HerdrExecution, recorded_target, serves_herdr};
@@ -422,6 +425,7 @@ pub struct CoreExecution {
     nonce: String,
     expected: ExpectedExecution,
     adopted: Option<HostedExecution>,
+    pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
 pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
@@ -487,6 +491,7 @@ impl CoreExecution {
             nonce: record.execution_nonce.clone(),
             expected: expected.clone(),
             adopted: record.external().is_some().then(|| record.clone()),
+            cancel_pin: Default::default(),
         })
     }
 
@@ -509,7 +514,15 @@ impl CoreExecution {
         format!("{}#{}", self.at.socket_addr, self.at.pane_id)
     }
 
-    fn admitted<R>(&self, send: impl FnOnce() -> R) -> Result<R, HostRefusal> {
+    pub(super) fn permit(&self, mutation: Mutation) -> PermitResult {
+        admit_recorded(&self.at, &self.nonce, mutation)
+    }
+
+    fn admitted<R>(
+        &self,
+        permit: PermitResult,
+        send: impl FnOnce() -> R,
+    ) -> Result<R, HostRefusal> {
         let live = || match &self.adopted {
             Some(record) => adopted::write_while_bound(record, || {
                 (self.standing() == Ok(AdoptedStanding::Live)).then(send)
@@ -517,7 +530,7 @@ impl CoreExecution {
             .flatten(),
             None => (self.liveness() == HostLiveness::Live).then(send),
         };
-        let why = match admit_recorded(&self.at, &self.nonce, live) {
+        let why = match permit.map(|_permit| live()) {
             Ok(Some(sent)) => return Ok(sent),
             Ok(None) => "the recorded process is not confirmed".into(),
             Err(why) => format!("{why:?}"),
@@ -534,7 +547,7 @@ impl CoreExecution {
             turn: None,
             started: None,
         };
-        match self.admitted(owned) {
+        match self.admitted(self.permit(Mutation::Input), owned) {
             Ok(Ok(sent)) => sent,
             Ok(Err(why)) => Ok(refused(HostRefusal::Precondition(why))),
             Err(why) => Ok(refused(why)),
@@ -543,20 +556,26 @@ impl CoreExecution {
 
     pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let send = || self.host.send_keys(self.session(), keys);
-        self.admitted(send)
+        self.admitted(self.permit(Mutation::Input), send)
             .unwrap_or_else(|why| Ok(HostMutation::Refused(why)))
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
-        if self.adopted.is_some() {
-            return Ok(match self.press(&[HostKey::Escape])? {
-                HostMutation::Confirmed => InterruptOutcome::SentUnverified,
-                HostMutation::Refused(why) => InterruptOutcome::Refused(why),
-                HostMutation::Indeterminate(why) => InterruptOutcome::Indeterminate(why),
-            });
-        }
-        let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
-        self.admitted(send)
+        let send = || match self.adopted {
+            None => self.host.interrupt(self.session(), INTERRUPT_WAIT),
+            Some(_) => {
+                self.host
+                    .send_keys(self.session(), &[HostKey::Escape])
+                    .map(|sent| match sent {
+                        HostMutation::Confirmed => InterruptOutcome::SentUnverified,
+                        HostMutation::Refused(why) => InterruptOutcome::Refused(why),
+                        HostMutation::Indeterminate(why) => InterruptOutcome::Indeterminate(why),
+                    })
+            }
+        };
+        let pin = self.cancel_pin.lock().take();
+        let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
+        self.admitted(permit, send)
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
-use crate::services::routines::DueTickOptions;
+use crate::services::routines::test_support::DueTickOptions;
 use serde_json::json;
 
 const COMPLETE_SCRIPT: &str = "agentdesk.routines.register({name:'fixture',tick(ctx){return {action:'complete',result:{ok:true}};}});";

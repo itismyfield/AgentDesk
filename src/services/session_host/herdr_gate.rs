@@ -23,7 +23,7 @@ pub use closing::shut_execution_for_test;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::adopted::{AdoptedPane, AdoptedStanding};
@@ -103,12 +103,14 @@ pub enum PaneProvider {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mutation {
     Input,
-    Cancel,
+    Cancel(Duration),
     Terminate,
 }
 
 /// How long a read-only confirmation reads a pane again past a gap a short-lived process leaves.
 const CONFIRM_WINDOW: Duration = Duration::from_secs(2);
+pub const HERDR_MUTATION_WAIT: Duration = contract::HERDR_IO_TIMEOUT;
+pub(super) const CORE_MUTATION_WAIT: Duration = Duration::from_secs(15);
 
 /// Herdr key names a cancel judgment may carry.
 const CANCEL_KEYS: &[&str] = &["esc", "ctrl+c"];
@@ -117,10 +119,13 @@ const PASTE_END: &str = "\x1b[201~";
 
 #[derive(Default)]
 struct ExecutionFence {
-    state: Mutex<(bool, bool)>, // active permit, closing
+    state: Mutex<(Option<Mutation>, bool)>,
+    released: Condvar,
 }
 
-struct MutationPermit {
+pub(super) type PermitResult = Result<MutationPermit, HerdrGateRefusal>;
+
+pub(super) struct MutationPermit {
     fence: Arc<ExecutionFence>,
 }
 impl Drop for MutationPermit {
@@ -129,7 +134,8 @@ impl Drop for MutationPermit {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .0 = false;
+            .0 = None;
+        self.fence.released.notify_all();
     }
 }
 
@@ -205,25 +211,26 @@ pub fn close_recorded(
     recorded_fence(location, nonce).exclude_termination()
 }
 
-pub fn admit_recorded<R>(
-    location: &HostedLocation,
-    nonce: &str,
-    input: impl FnOnce() -> R,
-) -> Result<R, HerdrGateRefusal> {
-    let _permit = recorded_fence(location, nonce).acquire(Mutation::Input)?;
-    Ok(input())
+pub(super) fn admit_recorded(at: &HostedLocation, nonce: &str, kind: Mutation) -> PermitResult {
+    recorded_fence(at, nonce).acquire(kind)
 }
 
 impl ExecutionFence {
-    fn acquire(self: &Arc<Self>, mutation: Mutation) -> Result<MutationPermit, HerdrGateRefusal> {
+    fn acquire(self: &Arc<Self>, mutation: Mutation) -> PermitResult {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.0 {
+        if let Mutation::Cancel(wait) = mutation {
+            let input_active =
+                |s: &mut (Option<Mutation>, bool)| s.0 == Some(Mutation::Input) && !s.1;
+            let released = self.released.wait_timeout_while(state, wait, input_active);
+            state = released.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        if state.0.is_some() {
             return Err(HerdrGateRefusal::MutationBusy);
         }
         if state.1 && mutation != Mutation::Terminate {
             return Err(HerdrGateRefusal::ExecutionClosing);
         }
-        state.0 = true;
+        state.0 = Some(mutation);
         Ok(MutationPermit {
             fence: self.clone(),
         })
@@ -270,7 +277,7 @@ pub fn try_notice_fence<R>(
     if state.1 {
         return Err(HerdrGateRefusal::ExecutionClosing);
     }
-    if state.0 {
+    if state.0.is_some() {
         return Err(HerdrGateRefusal::MutationBusy);
     }
     let result = start();
@@ -732,7 +739,8 @@ impl HerdrTarget {
 impl AdoptedPane for HerdrTarget {
     fn standing(&self) -> Result<AdoptedStanding, String> {
         let gate = &self.0;
-        let live = gate.restore_witness(Mutation::Cancel).and_then(|witness| {
+        let witness = gate.restore_witness(Mutation::Cancel(Duration::ZERO));
+        let live = witness.and_then(|witness| {
             gate.verify_pane_within(&witness, CONFIRM_WINDOW)?;
             gate.verify_conversation()
         });
@@ -1047,7 +1055,7 @@ fn cancel_only(request: &HerdrRequest) -> bool {
 fn request_matches(mutation: Mutation, request: &HerdrRequest) -> bool {
     let close = matches!(request, HerdrRequest::PaneClose { .. });
     (mutation == Mutation::Terminate) == close
-        && (mutation != Mutation::Cancel || cancel_only(request))
+        && (!matches!(mutation, Mutation::Cancel(_)) || cancel_only(request))
 }
 
 impl PaneGate {
@@ -1228,7 +1236,7 @@ impl PaneGate {
             return Ok(refused("herdr_judgment_request_mismatch"));
         }
         if self.adopted.is_some()
-            && judged.mutation == Mutation::Cancel
+            && matches!(judged.mutation, Mutation::Cancel(_))
             && !matches!(&request, HerdrRequest::PaneSendKeys { keys, .. } if keys.as_slice() == ["esc"])
         {
             return Ok(refused("external_cancel_is_escape_only"));
@@ -1239,7 +1247,7 @@ impl PaneGate {
             super::herdr::policy::permit::EVENTS.with(|events| {
                 events.borrow_mut().push(match judged.mutation {
                     Mutation::Input => "Input",
-                    Mutation::Cancel => "Cancel",
+                    Mutation::Cancel(_) => "Cancel",
                     Mutation::Terminate => "Close",
                 })
             });

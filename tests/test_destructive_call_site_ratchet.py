@@ -536,6 +536,32 @@ fn test_only_turbofish() { std::fs::remove_file::<&Path>(test_path); }
             actual, _subcounts = ratchet.scan(root)
         self.assertEqual(actual["fs_unlink"], {"src/services/probe.rs": 4})
 
+    def test_only_files_with_guarded_words_are_lexed_and_gapped_spellings_still_fail(self) -> None:
+        violations = {
+            "tmux_kill": "platform::tmux /* gap */ :: // gap\n kill_session();",
+            "watcher_cancel": "cancel /* gap */ . /* gap */ store(true, order);",
+            "fs_unlink": "std::fs /* gap */ :: /* gap */ remove_file(path);",
+            "registry_remove": "tmux_watchers /* gap */ .remove(&channel);",
+            "host_terminate": 'send(concat!("pan\\x65.cl", "os", "e"));',
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "src/plain.rs", "fn plain() { compute(); }\n")
+            with mock.patch.object(ratchet, "_stripped_text") as strip, mock.patch.object(
+                ratchet, "host_terminate_count"
+            ) as literals, mock.patch.object(ratchet.RUST_LEXER, "_production_text") as production:
+                ratchet.scan(root)
+            for lexer in (strip, literals, production):
+                lexer.assert_not_called()
+            for category, body in violations.items():
+                with self.subTest(category=category):
+                    write(root, "src/probe.rs", body)
+                    actual, _subcounts = ratchet.scan(root)
+                    self.assertIn(
+                        f"{category}: UNLISTED call site in src/probe.rs (1x)",
+                        ratchet.growth_errors(actual, empty_counts()),
+                    )
+
     def test_fs_unlink_turbofish_mutation_fails_the_ratchet_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

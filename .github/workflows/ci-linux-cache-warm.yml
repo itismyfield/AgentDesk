@@ -59,13 +59,15 @@ jobs:
       - name: Ensure swap for the lib test build
         uses: ./.github/actions/ensure-swap
         with: {size-gb: "24"}
-      - name: Build lib test dependencies
+      - name: Build lib test and binary dependencies
         if: steps.cargo_cache.outputs.cache-hit != 'true'
         timeout-minutes: 45
         shell: bash
         env:
           BASH_ENV: /dev/null
-        run: cargo test --workspace --exclude adk-upper-relay --lib --no-run
+        run: |
+          cargo test --workspace --exclude adk-upper-relay --lib --no-run
+          cargo build -p agentdesk --bin agentdesk
       - name: Check Windows GNU dependencies
         if: steps.cargo_cache.outputs.cache-hit != 'true'
         timeout-minutes: 30
