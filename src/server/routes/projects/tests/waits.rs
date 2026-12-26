@@ -326,12 +326,14 @@ async fn project_limit_waits_for_its_own_turn_pg() {
         drive::grant_stalled_for_tests,
         start::original,
     };
+    use crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests;
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::routines::discord_port::RoutineTurnStartRequest;
     use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
     let mut world = manual_limits().await;
+    let _generation = allocate_and_publish_process_generation_for_tests(true);
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
