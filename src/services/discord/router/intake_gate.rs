@@ -458,7 +458,7 @@ pub(in crate::services::discord) async fn handle_event(
                 IntakePromptOrigin::from_discord_message(new_message)
             };
             let preserve_on_cancel = false;
-            if gate::left_for_remote_writer(data, channel_id.get()) {
+            if gate::left_for_remote_writer(data, channel_id.get()).await {
                 return Ok(());
             }
 

@@ -258,14 +258,20 @@ async fn worker_tick<S: IntakeHost, T: From<WorkerTurn>>(
         return Ok(TickOutcome::Cancelled);
     }
 
-    let mut held = intake_route::held_input_channels(provider)
+    let held = intake_route::held_input_channels(provider)
         .await
         .map_err(sqlx::Error::Protocol)?;
-    held.retain(|raw| {
-        !raw.parse().ok().is_some_and(|channel| {
-            intake_route::dormant_routed_child(provider, channel, target_instance_id)
-        })
-    });
+    let mut filtered = Vec::with_capacity(held.len());
+    for raw in held {
+        if let Ok(channel) = raw.parse()
+            && intake_route::dormant_routed_child(pool, provider, channel, target_instance_id)
+                .await?
+        {
+            continue;
+        }
+        filtered.push(raw);
+    }
+    let mut held = filtered;
     held.sort_unstable();
     held.dedup();
     let claim_started = std::time::Instant::now();

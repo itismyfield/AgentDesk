@@ -28,8 +28,10 @@ pub(crate) async fn admit_text_intake(
             Vec::new(),
         ),
         Ok(false) => match intake_route::unread_writer(submission.provider.as_str(), channel) {
-            Some(remote) => leave_unread(remote),
-            None => super::admission::admit_after_remote_check(deps, submission).await,
+            Some(remote) if intake_route::provider_kind(submission.provider.as_str()).is_none() => {
+                leave_unread(remote)
+            }
+            _ => super::admission::admit_after_remote_check(deps, submission).await,
         },
     };
     let reason =
@@ -79,6 +81,16 @@ pub(super) async fn admit(
     let channel = submission.request.channel_id.get();
     if intake_route::routed_home(provider, channel).is_some() {
         return None;
+    }
+    match intake_route::opted_home(deps.shared.pg_pool.as_ref(), provider, channel).await {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(_) => {
+            return Some(IntakeAdmission::Transient(
+                TransientIntake::Postgres("node preference"),
+                Vec::new(),
+            ));
+        }
     }
     let mut observed = intake_route::observe_input_placement(provider, channel).await;
     let transient = |observed: &Result<IntakeRoute, _>| {

@@ -9,6 +9,7 @@ use sqlx::{Postgres, Transaction};
 pub struct Context {
     pub policy_channel: String,
     pub(crate) fixed: bool,
+    pub(crate) selected: bool,
     pub pair: [String; 2],
     pub gateway: Option<String>,
     pub auth_profile: Option<String>,
@@ -32,19 +33,43 @@ impl Shared {
     }
 
     pub(crate) fn target(&self) -> Target<'_> {
+        let [base, gateway] = self.context.pair.each_ref();
+        let selected = self.context.selected;
+        let pair = [
+            if selected {
+                self.home.as_deref().unwrap_or(base)
+            } else {
+                base.as_str()
+            },
+            gateway.as_str(),
+        ];
+        if selected && pair[0] == pair[1] && !self.availability[0].is_available() {
+            return Target::Held(fallback::Held::AvailabilityUnknown);
+        }
         let home = if self.conflict {
             Home::Conflict
         } else {
             self.home.as_deref().map_or(Home::Unknown, Home::Known)
         };
         fallback::choose_target(&fallback::Snapshot {
-            fixed: self.context.fixed,
+            fixed: if selected {
+                pair[0] == pair[1]
+            } else {
+                self.context.fixed
+            },
             home,
-            pair: [&self.context.pair[0], &self.context.pair[1]],
+            pair,
             availability: self.availability,
             gateway: self.context.gateway.as_deref(),
         })
     }
+}
+
+pub(crate) fn selection_parent(channel: &str) -> Option<String> {
+    use crate::services::channel_roles::config_projection::inherited_settings_parent;
+    use poise::serenity_prelude::ChannelId;
+    let channel = channel.parse::<u64>().ok().filter(|n| *n != 0)?;
+    inherited_settings_parent(ChannelId::new(channel)).map(|(parent, _)| parent.to_string())
 }
 
 fn override_home(value: &Value) -> Option<String> {
@@ -91,6 +116,21 @@ pub(crate) async fn read_without_custody(
     context: &Context,
 ) -> Result<Shared, sqlx::Error> {
     let home = home_rows(tx, id, &context.policy_channel).await?;
+    let inherits = !context.selected
+        || selection_parent(id.raw_channel_id()).as_deref()
+            == Some(context.policy_channel.as_str());
+    let explicit = override_home(&home["raw"])
+        .or_else(|| inherits.then(|| override_home(&home["parent"])).flatten());
+    let original = context.clone();
+    let baseline = context.pair[0].clone();
+    let mut effective = context.clone();
+    if context.selected {
+        if let Some(selected) = explicit.as_ref() {
+            effective.pair[0] = selected.clone();
+        }
+        effective.fixed = effective.pair[0] == effective.pair[1];
+    }
+    let context = &effective;
     let (now, nodes): (i64, Value) = sqlx::query_as(
         "SELECT (EXTRACT(EPOCH FROM NOW())*1000)::BIGINT,
          (SELECT COALESCE(jsonb_agg(jsonb_build_object('instance_id',instance_id,'status',CASE WHEN last_heartbeat_at IS NULL THEN NULL WHEN last_heartbeat_at<NOW()-make_interval(secs=>$1::DOUBLE PRECISION) THEN 'offline' ELSE status END,'capabilities',capabilities)),'[]'::jsonb) FROM worker_nodes WHERE instance_id=ANY($2))",
@@ -104,9 +144,8 @@ pub(crate) async fn read_without_custody(
         .iter()
         .map(|agent| agent["home"].as_str().map(str::to_owned))
         .collect();
-    let explicit = override_home(&data["raw"]).or_else(|| override_home(&data["parent"]));
     let conflict = explicit.is_none() && defaults.len() > 1;
-    let home = explicit.or_else(|| {
+    let home = explicit.clone().or_else(|| {
         (!conflict)
             .then(|| defaults.into_iter().next().flatten())
             .flatten()
@@ -163,7 +202,11 @@ pub(crate) async fn read_without_custody(
     }
     let mut proof = json!({"raw":data["raw"],"parent":data["parent"],"agents":data["agents"],
         "policy_channel":context.policy_channel,"auth_profile":context.auth_profile});
-    let home = if context.fixed {
+    let home = if context.selected {
+        proof["o_home"] = baseline.clone().into();
+        proof["o_gateway"] = context.gateway.clone().into();
+        Some(explicit.unwrap_or(baseline))
+    } else if context.fixed {
         proof["o_home"] = context.pair[0].clone().into();
         Some(context.pair[0].clone())
     } else {
@@ -171,9 +214,9 @@ pub(crate) async fn read_without_custody(
     };
     Ok(Shared {
         raw_revision: data["raw"]["revision"].as_i64().unwrap_or(0),
-        context: context.clone(),
+        context: original,
         home,
-        conflict,
+        conflict: conflict && !context.selected,
         proof,
         availability,
         owner: super::read_latest_owner_in_tx(tx, id).await?,

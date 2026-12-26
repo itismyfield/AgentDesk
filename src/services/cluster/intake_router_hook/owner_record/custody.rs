@@ -40,6 +40,28 @@ pub struct StageRequest<'a> {
 }
 
 pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx::Error> {
+    stage_selected(pool, request, false).await
+}
+
+pub(crate) async fn unmanaged_session_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+) -> Result<bool, sqlx::Error> {
+    if read_latest_owner_in_tx(tx, id)
+        .await?
+        .is_some_and(|owner| owner.status == "active")
+    {
+        return Ok(false);
+    }
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted'))")
+        .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut **tx).await
+}
+
+pub(crate) async fn stage_selected(
+    pool: &PgPool,
+    request: StageRequest<'_>,
+    selected: bool,
+) -> Result<i64, sqlx::Error> {
     let p = request.payload;
     let id = OwnerIdentity::new(&p.provider, &p.channel_id);
     if request.grace_seconds < 0 {
@@ -63,6 +85,9 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     let canonical = canonical(p, &id, sources);
     let mut tx = pool.begin().await?;
     lock(&mut tx, &id).await?;
+    if selected && unmanaged_session_on_tx(&mut tx, &id).await? {
+        return Err(invalid("existing session has not ended"));
+    }
     let receipt = write::register_or_reuse_on_tx(&mut tx, &canonical, &p.forwarded_by_instance_id)
         .await
         .map_err(invalid)?;
@@ -210,7 +235,11 @@ pub async fn promote(
     }
     let plan = super::plan::read_on_tx(&mut tx, &id, delivery).await?;
     if let Some(plan) = plan.as_ref() {
-        if plan.target != target || !plan.proof_holds_on_tx(&mut tx, &id).await? {
+        if plan.target != target
+            || !plan.proof_holds_on_tx(&mut tx, &id).await?
+            || (readiness == SwitchReadiness::Unavailable
+                && plan.home_proof["o_gateway"].is_string())
+        {
             return Ok(false);
         }
     }

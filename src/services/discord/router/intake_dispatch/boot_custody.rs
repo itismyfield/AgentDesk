@@ -214,6 +214,12 @@ mod retry {
             {
                 return false;
             }
+            if intake_route::opted_home(shared.pg_pool.as_ref(), provider.as_str(), channel.get())
+                .await
+                .is_ok_and(|opted| opted)
+            {
+                return true;
+            }
             intake_route::classify_input_placement(provider.as_str(), channel.get())
                 .await
                 .is_ok_and(|route| {

@@ -58,14 +58,71 @@ pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, Stri
 }
 
 pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
-    let (policy, home, routed) = configured_home(provider, channel)?;
-    routed.then_some((policy, home))
+    super::with_boot_channels(|boot| {
+        let boot = boot?;
+        if boot.kind(channel) != provider_kind(provider) || provider_kind(provider).is_none() {
+            return None;
+        }
+        let policy = boot.writer_policy_channel(channel);
+        if let Some(view) = boot.execution(channel) {
+            if let Ok(permit) = view.permit {
+                return Some((policy, permit.executor.clone()));
+            }
+            if let Some((owner, true)) = view.remote_owner {
+                return Some((policy, owner));
+            }
+        }
+        let (policy, home, routed) = boot.configured_home(channel)?;
+        routed.then_some((policy, home))
+    })
 }
 
-pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -> bool {
-    configured_home(provider, channel)
+pub(crate) async fn opted_home(
+    pool: Option<&sqlx::PgPool>,
+    provider: &str,
+    channel: u64,
+) -> Result<bool, sqlx::Error> {
+    if !provider_kind(provider).is_some_and(|kind| {
+        super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.kind(channel) == Some(kind)))
+    }) {
+        return Ok(false);
+    }
+    let Some(pool) = pool else { return Ok(false) };
+    use crate::services::channel_roles::config_projection::inherited_settings_parent;
+    let id = OwnerIdentity::new(provider, &channel.to_string());
+    let parent = inherited_settings_parent(poise::serenity_prelude::ChannelId::new(channel));
+    for id in std::iter::once(id.clone())
+        .chain(parent.map(|(parent, _)| OwnerIdentity::new(provider, &parent.to_string())))
+    {
+        if crate::db::channel_home_preferences::read(pool, &id)
+            .await?
+            .is_some_and(|row| row.mode == "override")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(
+        crate::services::cluster::intake_router_hook::owner_record::plan::channel_proof(pool, &id)
+            .await?
+            .is_some_and(|proof| proof["o_gateway"].is_string()),
+    )
+}
+
+pub(crate) async fn dormant_routed_child(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    channel: u64,
+    target: &str,
+) -> Result<bool, sqlx::Error> {
+    if !super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel))) {
+        return Ok(false);
+    }
+    if configured_home(provider, channel)
         .is_some_and(|(parent, home, _)| parent != channel && home == target)
-        && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
+    {
+        return Ok(true);
+    }
+    opted_home(Some(pool), provider, channel).await
 }
 
 pub(crate) async fn routed_home_ready(
@@ -83,13 +140,13 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !configured_home(provider, channel)
-        .is_some_and(|(policy, home, _)| parent == policy && home == target)
-    {
-        return false;
-    }
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
+            if boot.kind(channel) != provider_kind(provider)
+                || boot.writer_policy_channel(channel) != parent
+            {
+                return false;
+            }
             if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
                 return false;
             }
@@ -98,6 +155,7 @@ pub(crate) async fn routed_home_ready(
                 .is_some_and(|permit| {
                     permit.executor == target
                         && Some(permit.generation) == generation
+                        && permit.gate().current().epoch().is_some()
                         && permit.identity.provider() == provider
                         && permit.identity.raw_channel_id() == raw
                 })

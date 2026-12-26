@@ -1227,7 +1227,7 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
         provider: ProviderKind::Antigravity,
         token: "fixture".into(),
     };
-    assert!(super::gate::left_for_remote_writer(&data, channel.get()));
+    assert!(super::gate::left_for_remote_writer(&data, channel.get()).await);
     transport.send(&data, message).await;
     assert!(!shared.last_message_ids.contains_key(&channel));
     assert!(

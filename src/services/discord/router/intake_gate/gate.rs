@@ -108,13 +108,23 @@ pub(super) async fn parent_owns_message(
     owns
 }
 
-pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
+pub(super) async fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
     let Some(remote) = crate::services::tui_o::cutover::intake_route::unread_writer(
         data.provider.as_str(),
         channel,
     ) else {
         return false;
     };
+    if crate::services::tui_o::cutover::intake_route::opted_home(
+        data.shared.pg_pool.as_ref(),
+        data.provider.as_str(),
+        channel,
+    )
+    .await
+    .is_ok_and(|opted| opted)
+    {
+        return false;
+    }
     tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
     true
 }

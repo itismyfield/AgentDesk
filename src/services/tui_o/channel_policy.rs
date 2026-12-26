@@ -561,7 +561,14 @@ impl BootChannels {
             .zip(previous)
             .is_some_and(|(local, owner)| local != owner)
             && self.kind(channel).is_some()
-            && self.site(channel) == &Site::Home
+            && self
+                .execution(channel)
+                .map_or(self.site(channel) == &Site::Home, |view| {
+                    view.permit.is_ok_and(|permit| {
+                        self.configured_id() == Some(permit.executor.as_str())
+                            && permit.gate().current().epoch().is_some()
+                    })
+                })
     }
 
     /// `cluster.instance_id` when clustering is on: the id the home judgement used.

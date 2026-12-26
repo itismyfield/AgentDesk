@@ -28,7 +28,7 @@ pub(super) async fn route(
         }
     };
     let adopted = external.is_some();
-    let (policy, pair, fixed) = match placements(
+    let (policy, pair, fixed, selected) = match placements(
         pool,
         &id,
         ctx.provider,
@@ -46,7 +46,7 @@ pub(super) async fn route(
             });
         }
     };
-    match switch(pool, ctx, &id, &policy, pair, (fixed, adopted)).await {
+    match switch(pool, ctx, &id, &policy, pair, (fixed, adopted, selected)).await {
         Ok(decision) => decision,
         Err(error) => Some(IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::postgres("input fallback", error),
@@ -76,15 +76,15 @@ async fn placements(
     policy: &str,
     gateway: &str,
     external: Option<(String, String)>,
-) -> Result<Option<(String, [String; 2], bool)>, sqlx::Error> {
+) -> Result<Option<(String, [String; 2], bool, bool)>, sqlx::Error> {
     if let Some((parent, node)) = external {
-        return Ok(Some((parent, [node.clone(), node], true)));
+        return Ok(Some((parent, [node.clone(), node], true, false)));
     }
-    let fixed = match channel
+    let configured_home = channel
         .parse()
         .ok()
-        .and_then(|channel| intake_route::configured_home(provider, channel))
-    {
+        .and_then(|channel| intake_route::configured_home(provider, channel));
+    let fixed = match configured_home.clone() {
         Some((policy, home, true)) => Some((policy, home)),
         Some((policy, home, false)) => match plan::channel_proof(pool, id).await? {
             Some(proof) if proof["o_home"].is_string() => Some((policy, home)),
@@ -94,12 +94,27 @@ async fn placements(
     };
     let parent = fixed.as_ref().map(|(parent, _)| parent.to_string());
     let policy = parent.as_deref().unwrap_or(policy);
+    let selected = match channel.parse::<u64>() {
+        Ok(channel) => intake_route::opted_home(Some(pool), provider, channel).await?,
+        Err(_) => false,
+    };
+    if selected {
+        let baseline = configured_home
+            .map(|(_, home, _)| home)
+            .unwrap_or_else(|| gateway.into());
+        return Ok(Some((
+            snapshot::selection_parent(channel).unwrap_or_else(|| policy.to_owned()),
+            [baseline, gateway.into()],
+            true,
+            true,
+        )));
+    }
     let configured = crate::services::cluster::input_fallback_config::current().0;
     Ok(fixed
         .as_ref()
         .map(|(_, home)| [home.clone(), gateway.into()])
         .or_else(|| configured.pair_for(channel, policy).cloned())
-        .map(|pair| (policy.to_owned(), pair, fixed.is_some())))
+        .map(|pair| (policy.to_owned(), pair, fixed.is_some(), false)))
 }
 
 pub(crate) async fn routine_target(
@@ -115,7 +130,7 @@ pub(crate) async fn routine_target(
         external => external.flatten(),
     };
     let adopted = external.is_some();
-    let Some((policy, pair, fixed)) =
+    let Some((policy, pair, fixed, selected)) =
         placements(pool, &id, provider, channel, channel, gateway, external).await?
     else {
         return Ok(None);
@@ -127,12 +142,15 @@ pub(crate) async fn routine_target(
         &policy,
         gateway,
         pair,
-        (fixed, adopted),
+        (fixed, adopted, selected),
     )
     .await?;
     let mut tx = pool.begin().await?;
     let shared = snapshot::read_without_custody(&mut tx, &id, &ctx).await?;
-    if fixed && shared.availability[0] != owner_record::fallback::Availability::Available {
+    if fixed
+        && !selected
+        && shared.availability[0] != owner_record::fallback::Availability::Available
+    {
         return Ok(Some(None));
     }
     if !new_thread && shared.owner.is_none() && sqlx::query_scalar::<_, bool>(
@@ -213,7 +231,7 @@ async fn policy_context(
     policy: &str,
     gateway: &str,
     pair: [String; 2],
-    (fixed, adopted): (bool, bool),
+    (fixed, adopted, selected): (bool, bool, bool),
 ) -> Result<(snapshot::Context, (String, Vec<String>)), sqlx::Error> {
     let (agent, labels) = agent_id_and_preferred_labels(pool, policy)
         .await?
@@ -223,6 +241,7 @@ async fn policy_context(
         policy_channel: policy.into(),
         pair,
         fixed,
+        selected,
         gateway: Some(gateway.into()),
         auth_profile: (!adopted).then(|| {
             crate::services::cluster::readiness::expected_auth_profile(provider, channel, &agent)
@@ -238,9 +257,17 @@ async fn switch(
     id: &OwnerIdentity,
     policy: &str,
     pair: [String; 2],
-    (fixed, adopted): (bool, bool),
+    (fixed, adopted, selected): (bool, bool, bool),
 ) -> Result<Option<IntakeRouterDecision>, sqlx::Error> {
-    if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
+    if selected {
+        let mut tx = pool.begin().await?;
+        channel_custody_lock::lock(&mut tx, id).await?;
+        let live = custody::unmanaged_session_on_tx(&mut tx, id).await?;
+        tx.commit().await?;
+        if live {
+            return Ok(None);
+        }
+    } else if let Adoption::Unadopted = adopt_local(pool, id, ctx.leader_instance_id).await? {
         return Ok(fixed.then(|| required_block("O home session binding is unverified".into())));
     }
     let (context, (agent, labels)) = policy_context(
@@ -250,7 +277,7 @@ async fn switch(
         policy,
         ctx.leader_instance_id,
         pair,
-        (fixed, adopted),
+        (fixed, adopted, selected),
     )
     .await?;
     let mut tx = pool.begin().await?;
@@ -299,7 +326,7 @@ async fn switch(
         let outcome = custody::forward_adopted(pool, &payload, &plan).await?;
         return Ok(Some(adopted_decision(target, outcome)));
     }
-    let pending = custody::stage(
+    let pending = custody::stage_selected(
         pool,
         custody::StageRequest {
             payload: &payload,
@@ -307,6 +334,7 @@ async fn switch(
             wait_generation: shared.owner.as_ref().map(|o| o.generation),
             grace_seconds: 0,
         },
+        selected,
     )
     .await?;
     let Some((head, planned)) = plan::replan_held(pool, id, &context).await? else {

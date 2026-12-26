@@ -485,3 +485,98 @@ async fn routine_channel_follows_unadopted_live_session_pg() {
     assert_eq!(target.as_deref(), Some("mac-b"));
     f.finish().await;
 }
+
+#[tokio::test]
+async fn node_choice_moves_without_revoking_direct_session_or_unknown_cleanup_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486018").await;
+    let id = OwnerIdentity::new("claude", &f.channel);
+    let _boot = home_boot(&f.channel, None);
+    let mut ctx = home_input(&f.channel);
+    f.home(&id, Some("mac-b")).await;
+    sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,instance_id) VALUES('fixture:direct','claude','idle',$1,'mac-a')")
+        .bind(&f.channel).execute(&f.pool).await.unwrap();
+    assert!(matches!(
+        try_route_intake(&f.pool, &ctx).await,
+        IntakeRouterDecision::RanLocal { .. }
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE channel_id=$1")
+        .bind(&f.channel)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    sqlx::query("UPDATE sessions SET status='disconnected' WHERE session_key='fixture:direct'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let first = forwarded(&f, &ctx).await;
+    assert_eq!(
+        row(&f, first).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    done(&f, first).await;
+    f.home(&id, None).await;
+    ctx.user_msg_id = "10002";
+    let pending = forwarded(&f, &ctx).await;
+    let work = cleanup::due(&f.pool, "claude", "mac-b")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let claim = cleanup::claim(&f.pool, &work).await.unwrap().unwrap();
+    assert!(
+        cleanup::respond(&f.pool, &claim, cleanup::Response::NeedsOperator)
+            .await
+            .unwrap()
+    );
+    assert!(!cleanup::advance(&f.pool, work.id).await.unwrap());
+    assert_eq!(row(&f, pending).await.0, "held");
+    let active: String = sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active'")
+        .bind(&f.channel).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(active, "mac-b");
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn node_choice_confirmed_end_returns_to_gateway_pg() {
+    let _config = install(|_| {});
+    let f = Fixture::new("8486019").await;
+    let id = OwnerIdentity::new("claude", &f.channel);
+    let _boot = home_boot(&f.channel, None);
+    let mut ctx = home_input(&f.channel);
+    f.home(&id, Some("mac-b")).await;
+    let first = forwarded(&f, &ctx).await;
+    assert_eq!(
+        row(&f, first).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    f.home(&id, None).await;
+    ctx.user_msg_id = "10003";
+    let pending = forwarded(&f, &ctx).await;
+    assert_eq!(row(&f, pending).await.0, "held");
+    let old = cleanup::due(&f.pool, "claude", "mac-b")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let claim = cleanup::claim(&f.pool, &old).await.unwrap().unwrap();
+    assert!(
+        cleanup::respond(&f.pool, &claim, cleanup::Response::Busy)
+            .await
+            .unwrap()
+    );
+    assert!(!cleanup::advance(&f.pool, old.id).await.unwrap());
+    assert_eq!(
+        row(&f, first).await,
+        ("admitted".into(), "mac-b".into(), Some(0))
+    );
+    done(&f, first).await;
+    sqlx::query("UPDATE intake_session_owners SET routing_cleanup_next=NOW() WHERE id=$1")
+        .bind(old.id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    finish_switch(&f, pending, "mac-b", "mac-a").await;
+    f.finish().await;
+}

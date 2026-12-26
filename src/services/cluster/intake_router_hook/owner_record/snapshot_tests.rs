@@ -34,6 +34,7 @@ impl Fixture {
     pub fn context(&self) -> Context {
         Context {
             fixed: false,
+            selected: false,
             policy_channel: self.channel.clone(),
             pair: ["mac-a".into(), "mac-b".into()],
             gateway: Some("mac-a".into()),
