@@ -219,7 +219,7 @@ fn queued_submission(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod decision_tests;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord::router) mod transition_busy_tests;

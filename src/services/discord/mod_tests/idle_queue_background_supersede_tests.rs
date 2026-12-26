@@ -72,7 +72,6 @@ async fn session_transition_preserves_queued_head_order_until_release() {
     assert_eq!(wakes::owner_wakes(channel), 0);
     assert_eq!(front_ids(&mailbox).await, [4_794_201, 4_794_202]);
     drop(transition);
-    #[cfg(unix)]
     crate::test_support::wait::poll_within(
         async || {
             (wakes::owner_wakes(channel) == 1)
@@ -130,7 +129,7 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
         queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
         assert_eq!(
             token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-            should_cancel && cfg!(unix)
+            should_cancel
         );
         assert_eq!(front_ids(&mailbox).await, [900]);
         if should_cancel {
@@ -140,7 +139,7 @@ async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token
                 .await;
             assert!(result.removed_token.is_some() && result.has_pending);
             queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
-            assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+            assert_eq!(wakes::owner_wakes(channel), 1);
         }
     }
 }

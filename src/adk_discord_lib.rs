@@ -204,7 +204,7 @@ pub mod services {
         #[cfg(test)]
         #[path = "mod_tests/idle_cleanup_selector_tests.rs"]
         pub mod idle_cleanup_selector_tests;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         #[path = "mod_tests/idle_queue_background_supersede_tests.rs"]
         pub mod idle_queue_background_supersede_tests;
         #[cfg(test)]

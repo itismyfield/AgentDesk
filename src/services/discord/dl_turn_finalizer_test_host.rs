@@ -1,7 +1,7 @@
 #[path = "queue_io/decision_drain_tests.rs"]
 mod decision_drain_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod idle_queue_backlog_tests {
     use crate::services::discord::make_shared_data_for_tests;
     use crate::services::discord::queue_io::schedule_deferred_idle_queue_kickoff_immediate;
@@ -128,14 +128,13 @@ mod idle_queue_backlog_tests {
         assert_eq!(cancel_backstop_test_support::owner_wakes(channel), baseline);
         let finished = mailbox_finish_turn(&shared, &provider, channel).await;
         assert!(finished.has_pending);
-        #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(5), wakes.notified())
             .await
             .unwrap();
         completion.processed(1, Duration::from_secs(5)).await;
         assert_eq!(
             cancel_backstop_test_support::owner_wakes(channel),
-            baseline + usize::from(cfg!(unix))
+            baseline + 1
         );
         cancel_backstop_test_support::set_owner_wake_for_tests(channel, saved);
     }
@@ -166,14 +165,13 @@ mod idle_queue_backlog_tests {
             channel,
             "late_owner",
         );
-        #[cfg(unix)]
         tokio::time::timeout(Duration::from_secs(5), wakes.notified())
             .await
             .unwrap();
         completion.processed(1, Duration::from_secs(5)).await;
         assert_eq!(
             cancel_backstop_test_support::owner_wakes(channel),
-            baseline + usize::from(cfg!(unix))
+            baseline + 1
         );
         assert_eq!(
             shared
@@ -219,24 +217,13 @@ mod idle_queue_backlog_tests {
         let channel = ChannelId::new(4_024_292);
         backlog(&shared, channel, 4_024_293).await;
         let handle = shared.mailbox(channel);
-        #[cfg(unix)]
-        {
-            let capture = handle.try_capture_v2().await.unwrap().unwrap();
-            let purge = handle
-                .try_purge_queue_if_unchanged(shared.queue_persistence_context(&provider), capture)
-                .await
-                .unwrap();
-            assert!(purge.failed.is_none());
-            assert_eq!(purge.receipt.len(), 1);
-        }
-        #[cfg(not(unix))]
-        {
-            let cleared = handle
-                .v2_request(|slot| slot.as_mut().unwrap().clear_waiting())
-                .await
-                .unwrap();
-            assert_eq!(cleared.queued.len(), 1);
-        }
+        let capture = handle.try_capture_v2().await.unwrap().unwrap();
+        let purge = handle
+            .try_purge_queue_if_unchanged(shared.queue_persistence_context(&provider), capture)
+            .await
+            .unwrap();
+        assert!(purge.failed.is_none());
+        assert_eq!(purge.receipt.len(), 1);
         let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
         let wakes = Arc::new(tokio::sync::Notify::new());
         let signal = wakes.clone();

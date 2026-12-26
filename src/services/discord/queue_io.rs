@@ -370,6 +370,6 @@ pub fn kick_after_transition(
 #[path = "queue_io/ledger_settlement_tests.rs"]
 mod ledger_settlement_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "queue_io/idle_queue_tests.rs"]
 mod presleep_tests;

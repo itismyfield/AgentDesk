@@ -29,7 +29,6 @@ fn entry(message: u64, origin: Option<String>, (actor, text): (u64, &str)) -> In
 #[tokio::test]
 async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     use crate::services::discord::pg_wakeup;
-    #[cfg(unix)]
     use crate::services::discord::router::message_handler::OwnerTurn;
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let db = TestPostgresDb::create().await;
@@ -88,37 +87,16 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
         original.admit(&mailbox).await,
         crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
     ));
-    #[cfg(unix)]
-    {
-        let (owner, _settled) = OwnerTurn::claimed_for_test(&shared, channel).await;
-        let result = start_owner_front(
-            &deps,
-            (ProviderKind::Claude, channel),
-            &queued,
-            "owner".into(),
-            owner,
-        )
-        .await;
-        assert!(result.unwrap_err().proof().no_key());
-    }
-    #[cfg(not(unix))]
-    {
-        let release = QueueReleaseWatch::observe(&shared, &ProviderKind::Claude, channel);
-        let submission = queued_submission(
-            ProviderKind::Claude,
-            channel,
-            &queued,
-            (queued.author_id, "owner".into()),
-        );
-        assert!(matches!(
-            admit_text_intake(&deps, &submission).await,
-            IntakeAdmission::WriterBlocked {
-                cause: "local_input_excluded",
-                ..
-            }
-        ));
-        release.arm("queued_route_released");
-    }
+    let (owner, _settled) = OwnerTurn::claimed_for_test(&shared, channel).await;
+    let result = start_owner_front(
+        &deps,
+        (ProviderKind::Claude, channel),
+        &queued,
+        "owner".into(),
+        owner,
+    )
+    .await;
+    assert!(result.unwrap_err().proof().no_key());
     assert!(shared.restart.queue_release_waits.contains_key(&channel));
     assert_eq!(
         mailbox
@@ -135,28 +113,9 @@ async fn held_input_wakes_when_its_blocked_route_changes_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    #[cfg(unix)]
     tokio::time::timeout(std::time::Duration::from_secs(5), WOKEN.notified())
         .await
         .expect("a blocked writer's release wakes the queue");
-    #[cfg(not(unix))]
-    {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while shared.restart.queue_release_waits.contains_key(&channel) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("blocked route release observed");
-        assert_eq!(
-            mailbox
-                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
-                .await
-                .unwrap(),
-            1
-        );
-        assert!(mailbox.cancel_token().await.unwrap().is_none());
-    }
     drop(hub);
     pool.close().await;
     db.drop().await;

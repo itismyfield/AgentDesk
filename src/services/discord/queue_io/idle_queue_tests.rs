@@ -87,7 +87,7 @@ async fn deferred_kickoff_coalesces_per_channel_while_task_is_live() {
     assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
     done.processed(0, Duration::from_secs(1)).await;
     assert_eq!(done.started_requests(), 2);
-    assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+    assert_eq!(wakes::owner_wakes(channel), 1);
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -157,7 +157,6 @@ async fn held_until_release(id: u64, completion: bool) {
     assert!(result.removed_token.is_some() && result.has_pending);
     if let Some(release) = release {
         release.send(()).unwrap();
-        #[cfg(unix)]
         crate::test_support::wait::poll_within(
             async || {
                 (wakes::owner_wakes(channel) == 1)
@@ -180,7 +179,7 @@ async fn held_until_release(id: u64, completion: bool) {
         );
         done.processed(1, Duration::from_secs(1)).await;
     }
-    assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+    assert_eq!(wakes::owner_wakes(channel), 1);
     let taken = actual_claim(&mailbox, true).await.unwrap();
     assert_eq!(
         (taken.message_id, taken.text, taken.queued_generation),
@@ -190,7 +189,7 @@ async fn held_until_release(id: u64, completion: bool) {
     tokio::time::advance(Duration::from_secs(120)).await;
     assert_eq!(
         wakes::owner_wakes(channel),
-        usize::from(cfg!(unix)),
+        1,
         "no periodic V1 kick survives the owner wake"
     );
 }
@@ -241,7 +240,7 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
     let done = KickoffCompletion::install(channel);
     schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, "proven_no_key");
     done.processed(0, Duration::from_secs(1)).await;
-    assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+    assert_eq!(wakes::owner_wakes(channel), 1);
     assert_eq!(actual_claim(&mailbox, true).await.unwrap().message_id, id);
     assert!(actual_claim(&mailbox, true).await.is_none());
 }
@@ -267,7 +266,6 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
     assert_eq!(wakes::owner_wakes(channel), 0);
     assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
     drop(transition);
-    #[cfg(unix)]
     crate::test_support::wait::poll_within(
         async || {
             (wakes::owner_wakes(channel) == 1)
@@ -280,7 +278,7 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
     .await
     .unwrap();
     done.processed(0, Duration::from_secs(1)).await;
-    assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+    assert_eq!(wakes::owner_wakes(channel), 1);
     assert!(shared.restart.queue_transition_waiters.is_empty());
     assert_eq!(
         actual_claim(&mailbox, true).await.unwrap().message_id,
