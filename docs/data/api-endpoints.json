@@ -3722,76 +3722,6 @@
   },
   {
     "category": "routines",
-    "description": "Search recent routine runs by `routine_runs.result_json` text with optional agent, status, time-window, and limit filters.",
-    "example": {
-      "request": {
-        "query": {
-          "agent_id": "codex",
-          "limit": 20,
-          "q": "checkpoint",
-          "status": "succeeded"
-        }
-      },
-      "response": {
-        "filters": {
-          "agent_id": "codex",
-          "limit": 20,
-          "q": "checkpoint",
-          "since": null,
-          "status": "succeeded"
-        },
-        "runs": [
-          {
-            "id": "run-1",
-            "result_json": {
-              "summary": "checkpoint ok"
-            },
-            "routine_id": "routine-1",
-            "script_ref": "agent-checkpoint-review.js",
-            "status": "succeeded"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "agent_id": {
-        "description": "Filter matches to one attached agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Maximum rows to return, clamped to 1..100",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "q": {
-        "description": "Search text matched against routine_runs.result_json",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      },
-      "since": {
-        "description": "Optional RFC3339 lower bound for routine_runs.created_at",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "status": {
-        "description": "Filter by running, succeeded, failed, skipped, paused, or interrupted",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/runs/search"
-  },
-  {
-    "category": "routines",
     "description": "Attach a QuickJS routine or schedule a prompt without a script. A command runner returns 422. Agent actions use the agent channel for the selected provider, or a new thread under it. With hook:true, a script routine returns hook.path once with Cache-Control: no-store. Prompt request examples: `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my notes\",\"next_due_at\":\"2027-01-15T09:00:00+09:00\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Remind me to stretch\",\"schedule\":\"@every 2h\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Summarize my notes\",\"schedule\":\"30 9 * * 1-5\"}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my checklist\",\"schedule\":\"@every 10m\",\"provider\":\"antigravity\",\"execution_mode\":\"thread\"}`.",
     "example": {
       "request": {
@@ -7585,21 +7515,6 @@
   },
   {
     "category": "queue",
-    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price, batch size and params, plus the shared resource limits. Every tool has params: each declared key maps to permitted JSON values; an empty list accepts any value.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Workspace id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/workspaces/{id}/tools",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
     "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts` never overlap: `todo`, `active`, `pending`, `waiting` and `done` add up to `total`. `waiting` needs a person, a failed item included; `pending` resolves by itself. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
     "method": "GET",
     "path": "/api/projects",
@@ -8352,27 +8267,6 @@
       }
     },
     "path": "/api/projects/{id}/stages/{stage}/owner",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Stages the server would have started while another owner holds them, oldest first, 200 per page.",
-    "method": "GET",
-    "params": {
-      "after": {
-        "description": "Last event seq already read.",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/shadow",
     "subcategory": "projects"
   },
   {

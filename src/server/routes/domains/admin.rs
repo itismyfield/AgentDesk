@@ -56,7 +56,6 @@ fn project_router() -> Router<Site> {
             "/workspaces",
             get(projects::workspaces).layer(from_fn_with_state(PROJECT, shared)),
         )
-        .route("/workspaces/{id}/tools", get(projects::tools))
         .route(
             "/projects",
             get(projects::list)
@@ -123,7 +122,6 @@ fn project_router() -> Router<Site> {
         .route("/projects/{id}/stop", post(projects::stop))
         .route("/projects/{id}/resume", post(projects::resume))
         .route("/projects/{id}/stages/{stage}/owner", put(projects::own))
-        .route("/projects/{id}/shadow", get(projects::shadow))
         .route("/projects/{id}/next", get(projects::runs::next))
         .route_layer(from_fn(count_own_writes))
         .route_layer(from_fn(seat_own_writes))

@@ -1378,7 +1378,11 @@ async fn a_judge_works_only_after_its_evaluation_pg() {
     assert_eq!(steps, whole);
     world.called("skip-fix", 1).await;
     let fix = world.status("code", "fix", "done").await;
-    let would = world.site.get("/projects/code/shadow").await["events"].take();
+    let would = json!(
+        crate::db::projects::events::list(&world.site.pool, "code", Some("would_start"), 0)
+            .await
+            .unwrap()
+    );
     let would = would.as_array().unwrap().iter();
     assert!(would.clone().count() > 0);
     assert!(would.clone().all(|by| by["item_uid"] == fix["uid"]));
