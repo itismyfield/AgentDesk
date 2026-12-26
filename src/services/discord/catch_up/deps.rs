@@ -7,7 +7,7 @@ use super::api::CatchUpDiscordApi;
 use super::boot_scan::gateway_read_target;
 use super::clock::{CatchUpClock, SYSTEM_CLOCK};
 use super::{CatchUpRetryState, SharedData};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(in crate::services::discord) type RegisterCandidates =
     fn(&SharedData, &ProviderKind, HashMap<ChannelId, bool>);

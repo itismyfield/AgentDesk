@@ -7,8 +7,8 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use crate::db::decisions::requests::RequestRow;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::{Error, SharedData};
-use crate::services::provider::ProviderKind;
 
 pub(super) const LOCK: &str = "decision_publication";
 

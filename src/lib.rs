@@ -242,6 +242,14 @@ thread_local! {
     };
 }
 
+fn parse_args() -> cli::args::ParseOutcome {
+    #[cfg(test)]
+    if let Some(outcome) = TEST_PARSE_OUTCOME.take() {
+        return outcome;
+    }
+    cli::args::parse()
+}
+
 pub fn run_from_args() -> Result<()> {
     adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
@@ -261,13 +269,7 @@ pub fn run_from_args() -> Result<()> {
     {
         return relay_result.map_err(anyhow::Error::msg);
     }
-    #[cfg(not(test))]
-    let outcome = cli::args::parse();
-    #[cfg(test)]
-    let outcome = TEST_PARSE_OUTCOME
-        .with(|slot| slot.borrow_mut().take())
-        .unwrap_or_else(cli::args::parse);
-    match outcome {
+    match parse_args() {
         cli::args::ParseOutcome::Command { command, json } => cli::execute(
             command,
             json,

@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::drive::Front;
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::{hold_once, refusal::Attempt};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 pub(super) async fn settle(

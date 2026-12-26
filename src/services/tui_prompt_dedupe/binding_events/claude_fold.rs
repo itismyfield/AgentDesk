@@ -222,12 +222,10 @@ fn judged(path: &Path, mut on_apply: impl FnMut()) -> io::Result<Arc<JudgedHisto
     })
 }
 
-pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHistory>>> {
-    let Some(path) = log_path(channel)? else {
-        return Ok(None);
-    };
+pub(crate) fn binding_judgments(channel: u64) -> io::Result<Arc<JudgedHistory>> {
+    let path = log_path(channel)?;
     let _logs = lock_logs();
-    judged(&path, || {}).map(Some)
+    judged(&path, || {})
 }
 
 pub fn settled_pane_source(
@@ -235,7 +233,7 @@ pub fn settled_pane_source(
     pane: &str,
     nonce: Option<&str>,
 ) -> Option<(SourceId, u64)> {
-    let history = binding_judgments(channel).ok()??;
+    let history = binding_judgments(channel).ok()?;
     let mut open = None;
     let mut latest = None;
     for (seq, (line, reclaimed)) in (1..).zip(history.read.records.iter().zip(&history.reclaimed)) {
@@ -288,23 +286,18 @@ pub fn settled_pane_source(
 #[cfg(unix)]
 pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
     channel: u64,
-    project: impl FnOnce(Option<Arc<JudgedHistory>>) -> io::Result<T>,
+    project: impl FnOnce(Arc<JudgedHistory>) -> io::Result<T>,
 ) -> io::Result<Arc<T>> {
-    let Some(path) = log_path(channel)? else {
-        return project(None).map(Arc::new);
-    };
+    let path = log_path(channel)?;
     let _logs = lock_logs();
-    read_cache::read(&path, |path| project(Some(judged(path, || {})?)))
+    read_cache::read(&path, |path| project(judged(path, || {})?))
 }
 
 pub(crate) fn binding_events_judged_since(
     channel: u64,
     after: u64,
 ) -> io::Result<Vec<(BindingEvent, bool)>> {
-    let Some(path) = log_path(channel)? else {
-        return Ok(Vec::new());
-    };
-    judged_since_at(&path, after, || {})
+    judged_since_at(&log_path(channel)?, after, || {})
 }
 
 pub(super) fn judged_since_at(
@@ -320,9 +313,7 @@ pub(super) fn judged_since_at(
 }
 
 pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEvent>> {
-    let Some(path) = log_path(channel)? else {
-        return Ok(Vec::new());
-    };
+    let path = log_path(channel)?;
     let _logs = lock_logs();
     let read = read_log::<Logged>(&path)?;
     if read.lines != read.records.len() as u64 {
@@ -363,7 +354,7 @@ pub(crate) fn published_claude_history(
     session: &str,
     nonce: &str,
 ) -> Option<(u64, SourceHistory)> {
-    let path = log_path(channel).ok()??;
+    let path = log_path(channel).ok()?;
     let logs = lock_logs();
     let writer = logs.get(&path)?.writer.as_ref()?;
     let pane = writer.panes.get(session)?;

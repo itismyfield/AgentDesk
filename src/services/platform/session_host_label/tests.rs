@@ -1,19 +1,39 @@
 use super::*;
 
 #[test]
-fn default_reads_follow_each_host_without_touching_runtime_roots() {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for host in ["First-Mac", "second-mac"] {
+fn the_default_label_is_saved_under_the_runtime_root_and_kept_for_the_process() {
+    const NAME: &str = "services::platform::session_host_label::tests::the_default_label_is_saved_under_the_runtime_root_and_kept_for_the_process";
+    if let Ok(expected) = std::env::var("ADK_DEFAULT_LABEL_CHILD") {
+        for host in ["macbook-pro-14", "renamed-host"] {
+            super::super::shell::with_hostname_for_test(host, || {
+                assert_eq!(session_host_label(), expected);
+            });
+        }
+        return;
+    }
+    for (stored, expected) in [
+        (None, "macbook-pro-14"),
+        (Some("MacBook-Pro-14\n"), "MacBook-Pro-14"),
+    ] {
         let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
+        let path = root.path().join("runtime/session_host_label");
+        if let Some(stored) = stored {
+            fs::create_dir(root.path().join("runtime")).unwrap();
+            fs::write(&path, stored).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("ADK_DEFAULT_LABEL_CHILD", expected)
+            .env("AGENTDESK_ROOT_DIR", root.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
         );
-        super::super::shell::with_hostname_for_test(host, || {
-            assert_eq!(session_host_label(), host);
-            assert_eq!(session_host_label(), host);
-        });
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), format!("{expected}\n"));
     }
 }
 
@@ -23,6 +43,7 @@ fn explicit_path_scope_restores_default_after_unwind() {
     let path = root.path().join("session_host_label");
     fs::write(&path, "MacBook-Pro-14\n").unwrap();
     super::super::shell::with_hostname_for_test("macbook-pro-14", || {
+        let default = session_host_label();
         let blocked = root.path().join("file");
         fs::write(&blocked, "not a directory").unwrap();
         with_session_host_label_path_for_test(&blocked.join("label"), || {
@@ -35,7 +56,7 @@ fn explicit_path_scope_restores_default_after_unwind() {
                 assert_eq!(session_host_label(), "macbook-pro-14");
             });
         });
-        assert_eq!(session_host_label(), "macbook-pro-14");
+        assert_eq!(session_host_label(), default);
         let panic = std::panic::catch_unwind(|| {
             with_session_host_label_path_for_test(&path, || {
                 assert_eq!(session_host_label(), "MacBook-Pro-14");
@@ -43,7 +64,7 @@ fn explicit_path_scope_restores_default_after_unwind() {
             });
         });
         assert!(panic.is_err());
-        assert_eq!(session_host_label(), "macbook-pro-14");
+        assert_eq!(session_host_label(), default);
     });
 }
 

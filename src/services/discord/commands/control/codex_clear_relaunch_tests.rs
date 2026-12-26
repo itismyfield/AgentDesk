@@ -35,7 +35,6 @@ pub(in crate::services::discord) struct CanaryFixture {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
     _env: [crate::config::TestEnvVarGuard; 2],
     _host_env: Option<crate::config::TestEnvVarGuard>,
-    _binding_env: crate::config::TestEnvVarGuard,
     _hosting: ForcedHosting,
     _isolation: Isolation,
 }
@@ -94,10 +93,6 @@ impl CanaryFixture {
         );
         dedupe::reset_state_for_tests();
         p5::set_test_root(Some(root.path()));
-        let binding_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_TEST_CODEX_BINDING_ROOT",
-            root.path(),
-        );
         let sessions = root.path().join("sessions");
         fs::create_dir(&sessions).unwrap();
         let context = BindingContext {
@@ -203,7 +198,6 @@ impl CanaryFixture {
             _hosts: hosts,
             _env: env,
             _host_env: host_env,
-            _binding_env: binding_env,
             _hosting: hosting,
             _isolation: isolation,
         }

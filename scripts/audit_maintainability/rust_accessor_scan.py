@@ -134,7 +134,7 @@ def imports(ts, production_offsets, metadata):
     aliases, excluded = AliasBindings(), set()
     aliases.contexts = {scope: module_context(ts, scope) for scope in {row[0] for row in metadata}}
     aliases.module_scopes = {scope for scope, context in aliases.contexts.items() if len(scope) == len(context)}
-    aliases.bindings_cache = {}
+    aliases.bindings_cache, aliases.globs = {}, []
     values = [t.value for t in ts]
     for i, token in enumerate(ts):
         if token.value != "use" or token.start not in production_offsets or token.kind != "code":
@@ -164,7 +164,9 @@ def imports(ts, production_offsets, metadata):
                     if path[-1] == "self":
                         path.pop()
                         local = path[-1] if local == "self" else local
-                    if local not in {"self", "super", "crate", "*"}:
+                    if local == "*":
+                        aliases.globs.append((metadata[i][0], path[:-1]))
+                    elif local not in {"self", "super", "crate"}:
                         aliases[(metadata[i][0], local)] = path
                 if cursor < end and values[cursor] == ",":
                     cursor += 1

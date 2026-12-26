@@ -939,25 +939,17 @@ impl TurnLease {
         let tokens = usage
             .and_then(TurnTokenUsage::context_tokens)
             .and_then(|tokens| i64::try_from(tokens).ok());
-        sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW(),
-                                tokens=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN $5 ELSE tokens END,
-                                tokens_updated_at=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN NOW() ELSE tokens_updated_at END
-                         WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2
-                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                 OR hosted_execution->>'state'='retired'
-                                 OR hosted_execution->>'execution_nonce'=$4)))",
-                    )
-                    .bind(self.key.destination.to_string())
-                    .bind(token_hash)
-                    .bind(self.key.nonce.to_string())
-                    .bind(execution.map(|execution| execution.simple().to_string()))
-                    .bind(tokens)
-                    .execute(pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
-        Ok(())
+        crate::db::dispatched_sessions::recorded_turn::RecordedTurn {
+            channel_id: &self.key.destination.to_string(),
+            discord_token_hash: token_hash,
+            turn_nonce: &self.key.nonce.to_string(),
+        }
+        .settle_pg(
+            pool,
+            execution.map(|execution| execution.simple().to_string()),
+            tokens,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }

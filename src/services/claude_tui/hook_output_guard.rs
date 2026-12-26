@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::provider_output_guard::{ProviderOutputVerdict, inspect_provider_output};
 
 pub(crate) const CLAUDE_HOOK_BLOCK_REASON: &str =

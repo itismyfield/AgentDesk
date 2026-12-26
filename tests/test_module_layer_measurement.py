@@ -12,6 +12,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+from audit_maintainability.checks.module_layers import analyze
+from audit_maintainability.checks.structure_ratchet import compare
 from ci.rust_test_sources import Inventory, production_tokens, walk
 
 
@@ -620,6 +622,46 @@ path = "library.rs"
             self.assertEqual(inventory.logical_modules, {(), ("a",), ("u",)})
             self.assertEqual(inventory.file_cfg_texts[repo / "src/u.rs"], {("unix",)})
             self.assertNotIn(repo / "src/t.rs", inventory.reached)
+
+    def test_structure_totals_block_each_growth_and_accept_equal_or_lower(self):
+        base = {
+            "lib.rs": "mod db;\nmod services { pub mod discord; pub mod other; }\n",
+            "db.rs": 'fn write() { sqlx::query("UPDATE turns SET a = 1"); sqlx::query("SELECT 1 FROM sessions FOR UPDATE"); }\n',
+            "services/discord.rs": "use crate::db;\nstruct SharedData;\nfn one(shared: &SharedData) {}\n"
+                                   "static A: Mutex<()> = Mutex::new(());\nfn call() { db::write(); }\n",
+            "services/other.rs": "use crate::services::discord;\npub mod inner { pub fn x() {} }\nfn y() { discord::call(); }\n",
+        }
+        growth = [
+            ("multi-area-tables", "services/other.rs", 'fn w() { sqlx::query("INSERT INTO turns (a) VALUES (1)"); }\n'),
+            ("multi-area-tables", "services/other.rs",
+             'fn purge(table: &str) { sqlx::query(&format!("DELETE FROM {table} WHERE a = 1")); }\nfn w() { purge("turns"); }\n'),
+            ("shared-data-functions", "services/other.rs", "fn two<F: Fn() -> u8>(f: F, s: &Arc<SharedData>) {}\n"),
+            ("locked-statics", "services/other.rs", "static B: LazyLock<DashMap<u8, u8>> = LazyLock::new(d);\n"),
+            ("largest-cycle-files", "db.rs", "fn back() { crate::services::discord::call(); }\n"),
+        ]
+
+        def measured(change=None):
+            with TemporaryDirectory() as temporary:
+                repo = Path(temporary)
+                (repo / "src/services").mkdir(parents=True)
+                (repo / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.0.0"\n')
+                for name, text in base.items():
+                    extra = change[1] if change and change[0] == name else ""
+                    (repo / "src" / name).write_text(text + extra)
+                return analyze(repo, measure_structure=True)["structure"]
+
+        old = measured()
+        self.assertEqual(old["totals"], {"multi-area-tables": 0, "shared-data-functions": 1, "locked-statics": 1,
+                                         "largest-cycle-files": 0})
+        self.assertEqual(old["discord_two_hop"], {"modules": 2, "lines": 9})
+        self.assertEqual(compare(old, old)["errors"], [])
+        for metric, *change in growth:
+            with self.subTest(metric, code=change[1]):
+                grown = measured(change)
+                self.assertIn(f"{metric}-growth", [row["code"] for row in compare(old, grown)["errors"]])
+                self.assertEqual({name for name in old["totals"] if grown["totals"][name] != old["totals"][name]}, {metric})
+                self.assertNotIn(f"{metric}-growth", [row["code"] for row in compare(grown, old)["errors"]])
+        self.assertEqual((grown["largest_cycle_modules"], grown["totals"]["largest-cycle-files"]), (2, 2))
 
 if __name__ == "__main__":
     unittest.main()

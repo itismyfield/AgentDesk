@@ -23,15 +23,7 @@ pub async fn set(
     agent: &str,
     policy: &AgentExecutionNode,
 ) -> Result<bool, sqlx::Error> {
-    Ok(
-        sqlx::query("UPDATE agents SET default_execution_node_id=$2, updated_at=NOW() WHERE id=$1")
-            .bind(agent)
-            .bind(&policy.default_node_id)
-            .execute(pool)
-            .await?
-            .rows_affected()
-            > 0,
-    )
+    crate::db::agents::set_execution_node_pg(pool, agent, policy.default_node_id.as_deref()).await
 }
 
 pub async fn for_channel(pool: &PgPool, channel: &str) -> Result<Option<String>, sqlx::Error> {

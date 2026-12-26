@@ -277,26 +277,3 @@ pub(crate) fn prepare_interrupt(
     }
     Ok(())
 }
-#[cfg(any(test, feature = "test-support"))]
-static BOUNDARY_STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-    std::sync::LazyLock::new(Default::default);
-#[cfg(any(test, feature = "test-support"))]
-pub fn stop_at_input_boundary(logical: &str, stop: bool) {
-    let mut stops = BOUNDARY_STOPS.lock().unwrap();
-    if stop {
-        stops.insert(logical.into());
-    } else {
-        stops.remove(logical);
-    }
-}
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn test_input_boundary(token: Option<&CancelToken>) {
-    if let Some(state) = token.and_then(CancelToken::herdr_interrupt_state)
-        && BOUNDARY_STOPS
-            .lock()
-            .unwrap()
-            .contains(&state.owner.logical_key)
-    {
-        state.user_stop.store(true, Ordering::Release);
-    }
-}

@@ -1,5 +1,5 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::channel_policy::{Adoption::Committed, Candidate};
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;

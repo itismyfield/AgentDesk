@@ -317,7 +317,7 @@ async fn expire_unattempted_start_wait(handle: &ChannelMailboxHandle) {
             let front = owner.front().ok_or("no front")?;
             assert!(owner.grant_front(&front)?);
             owner.open_episode(&front, 1_000);
-            owner.keep_episode(&front, 1_000)?;
+            owner.hold_refused_start(&front)?;
             owner.tick(601_000)
         })
         .await
