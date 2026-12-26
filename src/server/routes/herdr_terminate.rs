@@ -124,15 +124,16 @@ fn authenticated(
         .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
 }
 
-async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    let Some(pool) = state.pg_pool.as_ref() else {
-        return false;
-    };
-    is_tailnet_peer(Some(peer))
-        && !headers.contains_key(ORIGIN)
-        && forwarder_is_at(&ForwardCallerContext::from(state), headers, peer.ip(), pool).await
+impl AppState {
+    pub(super) async fn from_registered_node(&self, peer: SocketAddr, headers: &HeaderMap) -> bool {
+        let Some(pool) = self.pg_pool.as_ref() else {
+            return false;
+        };
+        is_tailnet_peer(Some(peer))
+            && !headers.contains_key(ORIGIN)
+            && forwarder_is_at(&ForwardCallerContext::from(self), headers, peer.ip(), pool).await
+    }
 }
-
 fn status_of(result: &str) -> StatusCode {
     match result {
         "retired" => StatusCode::OK,
@@ -178,7 +179,7 @@ impl<'a> Caller<'a> {
         if from_nodes && is_forwarded_request(&headers) {
             let node = match authenticated(state, principal) {
                 Some(AuthStrength::ServerAdmin) => true,
-                Some(_) => from_registered_node(state, peer, &headers).await,
+                Some(_) => state.from_registered_node(peer, &headers).await,
                 None => false,
             };
             if !node {

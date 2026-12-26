@@ -98,3 +98,16 @@ pub async fn clear_retired_selector_pg(
     .map_err(|error| format!("clear retired session selector: {error}"))?;
     Ok(updated.rows_affected() == 1)
 }
+
+pub async fn detach_retired(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: i64,
+    key: &str,
+    record: &mut HostedExecution,
+) -> Result<bool, sqlx::Error> {
+    record.state = HostedState::Retired;
+    sqlx::query("UPDATE sessions SET hosted_execution=NULL,status='disconnected',instance_id=NULL
+                WHERE id=$1 AND session_key=$2 AND hosted_execution=$3 AND active_dispatch_id IS NULL
+                AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)")
+        .bind(row).bind(key).bind(sqlx::types::Json(record)).execute(&mut **tx).await.map(|changed| changed.rows_affected()==1)
+}

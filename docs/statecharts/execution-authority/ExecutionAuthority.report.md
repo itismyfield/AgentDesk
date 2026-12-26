@@ -133,3 +133,7 @@ python3 scripts/ci/statecharts_tlc.py \
 ```
 
 첫 명령은 scratch TemporaryDirectory에 모델/cfg를 복사하여 safety와 세 liveness를 10cfg×4=40회 실행한다. 원시 결과 `logs/*-r3.log`, 요약 `logs/authority-r3-summary.json`, 모델/cfg/expected SHA256은 `logs/authority-r3-source-hashes.json`이다. source 모델에 PROPERTY를 직접 넣지 않는다. 전체 CI는 `logs/statecharts-ci-r3.log`이며, 진행 중 로그를 PASS로 쓰지 않는다.
+
+## 유휴 채널 이동 (Refs #9307)
+
+`ExecutionAuthorityMove.cfg`는 부모 한 채널을, `ExecutionChildViewMove.cfg`는 자식도 함께 검사한다. `Choose`는 모든 입력 상태를 확인하고 접수를 잠근다. 잠근 사이 도착한 글은 접수를 기다린다. `CommitMove`는 모든 실행의 `ExactEnd`를 확인한 뒤 연결 해제와 소유자·선택 변경을 한 번에 적용한다. `Rollback`은 거래 실패나 재시작 때 이동 의도를 버린다. 두 번의 이동까지 허용해 A로 돌아온 뒤 옛 세대의 연결이 남는지도 검사한다. 실제 호스트 종료와 네트워크 응답은 모델의 입력이다.
