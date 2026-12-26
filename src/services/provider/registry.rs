@@ -1,11 +1,13 @@
 use crate::services::provider_auth::ProviderAuthSpec;
 
 use super::ProviderKind;
+use crate::domain::provider::{
+    CLAUDE_AUTH_CHECK, CODEX_AUTH_CHECK, ProviderDescriptor, provider_catalog,
+};
 pub use crate::domain::provider::{
     ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter, StreamJsonDialectId,
     public_provider_catalog,
 };
-use crate::domain::provider::{ProviderDescriptor, provider_catalog};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderRegistryEntry {
@@ -22,10 +24,8 @@ impl std::ops::Deref for ProviderRegistryEntry {
 
 const CLAUDE_AUTH_PATHS: &[&str] = &["~/.claude/.credentials.json"];
 const CLAUDE_AUTH_ENV: &[&str] = &["ANTHROPIC_API_KEY"];
-const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];
 const CODEX_AUTH_PATHS: &[&str] = &["~/.codex/auth.json"];
 const CODEX_AUTH_ENV: &[&str] = &["OPENAI_API_KEY"];
-const CODEX_AUTH_CHECK: &[&str] = &["codex", "login", "status"];
 const PROVIDER_REGISTRY: &[ProviderRegistryEntry] = &[
     ProviderRegistryEntry {
         descriptor: &provider_catalog()[0],

@@ -8,16 +8,17 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let tmpl = CheckTemplate::new("postgres_connection", CheckGroup::Core, "PostgreSQL");
     let summary = crate::db::postgres::database_summary(cfg);
     let required = crate::services::onboarding::dependencies::postgres_program(false);
+    let disabled = tmpl
+        .warn(
+            "disabled",
+            required.manual.unwrap_or("PostgreSQL 연결 필요"),
+        )
+        .with_expected_actual("postgres bootstrap configured", "disabled")
+        .with_next_steps(vec![
+            crate::services::onboarding::dependencies::install_hint(required.install).into(),
+        ]);
     if !crate::db::postgres::database_enabled(cfg) {
-        return tmpl
-            .warn(
-                "disabled",
-                required.manual.unwrap_or("PostgreSQL 연결 필요"),
-            )
-            .with_expected_actual("postgres bootstrap configured", "disabled")
-            .with_next_steps(vec![
-                crate::services::onboarding::dependencies::install_hint(required.install).into(),
-            ]);
+        return disabled;
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -103,10 +104,7 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
                     .with_expected_actual("read-only _sqlx_migrations checksum query succeeds", error),
             }
         }
-        Ok(None) => tmpl
-            .warn("disabled", required.manual.unwrap_or("PostgreSQL 연결 필요"))
-            .with_expected_actual("postgres bootstrap configured", "disabled")
-            .with_next_steps(vec![crate::services::onboarding::dependencies::install_hint(required.install).into()]),
+        Ok(None) => disabled,
         Err(error) => tmpl
             .fail(
                 format!("{summary} — failed"),

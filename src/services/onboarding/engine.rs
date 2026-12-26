@@ -33,7 +33,7 @@ pub struct OnboardingEngineInstallResponse {
 }
 
 pub fn status() -> OnboardingEnginesResponse {
-    let saved = super::saved_config().unwrap_or_default();
+    let saved = super::init::saved_config().unwrap_or_default();
     status_for_config(&saved)
 }
 
@@ -84,6 +84,9 @@ pub fn require_ready(
             .find(|e| e.engine == chosen && e.usability == CoreEngineUsability::Usable)
     }) {
         return Ok(engine.engine);
+    }
+    if found.engines.is_empty() {
+        return Err("이 운영체제에는 지원하는 터미널 엔진이 없습니다.".into());
     }
     let instructions = found
         .engines
@@ -191,5 +194,26 @@ mod tests {
         }
         assert!(program("agent-op").is_none());
         assert!(install("agent-op").error.is_some());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn github_cli_status_does_not_confuse_installation_with_login() {
+        use super::super::dependencies::{ProgramState, optional_state};
+        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("gh");
+        let _path = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_GH_PATH",
+            &cli,
+        );
+        for (code, expected) in [
+            (0, ProgramState::Ready),
+            (1, ProgramState::LoginRequired),
+            (2, ProgramState::Unavailable),
+        ] {
+            std::fs::write(&cli, format!("#!/bin/sh\n[ \"$*\" = 'auth status --hostname github.com' ] || exit 3\nexit {code}\n")).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(optional_state("gh").await, expected);
+        }
     }
 }

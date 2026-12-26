@@ -53,8 +53,16 @@ pub async fn check_provider(
             }),
         );
     };
-    let setup = program(provider.as_str()).expect("supported provider in dependency catalog");
-    let login = setup.manual.expect("provider login command");
+    let Some((setup, login)) =
+        program(provider.as_str()).and_then(|row| row.manual.map(|login| (row, login)))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(OnboardingProviderCheckResponse::Error {
+                error: "provider installation information unavailable".into(),
+            }),
+        );
+    };
     let cmd = capabilities.binary_name;
 
     let probe = tokio::task::spawn_blocking(move || {
@@ -63,14 +71,9 @@ pub async fn check_provider(
     .await
     .unwrap_or_else(|_| crate::services::platform::probe_provider_binary_version(cmd));
     let resolution = probe.resolution;
-    let mut failure_kind = resolution.failure_kind.clone();
-
+    let failure_kind = resolution.failure_kind.clone().or(probe.probe_failure_kind);
     let installed = resolution.resolved_path.is_some();
     let version = probe.version_output;
-    let probe_failure_kind = probe.probe_failure_kind;
-    if failure_kind.is_none() {
-        failure_kind = probe_failure_kind.clone();
-    }
 
     let logged_in = version.is_some()
         && provider_login_status(&provider, &resolution).await == ProgramState::Ready;
@@ -103,7 +106,7 @@ pub async fn provider_login_status(
     if ProviderKind::from_str(&resolution.requested_binary).as_ref() != Some(provider) {
         return Unavailable;
     }
-    match crate::services::provider::probe_provider_login(resolution).await {
+    match crate::services::platform::binary_resolver::probe_provider_login(resolution).await {
         Some(true) => Ready,
         Some(false) => LoginRequired,
         None => Unavailable,

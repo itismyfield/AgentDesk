@@ -1195,6 +1195,40 @@ mod tests {
     }
 }
 
+pub async fn probe_provider_login(resolution: &BinaryResolution) -> Option<bool> {
+    if !crate::config::test_instance::environment::provider_resolution_allowed(
+        &resolution.requested_binary,
+    )
+    .ok()?
+    {
+        return None;
+    }
+    let args = crate::domain::provider::provider_auth_check_argv(&resolution.requested_binary)?
+        .get(1..)?;
+    let mut command = if resolution.requested_binary == "claude" {
+        let binary = crate::services::claude_command::ClaudeBinary::from_resolution(resolution)?;
+        crate::services::claude_command::ClaudeCommandBuilder::for_simple(&binary, resolution)
+            .into_command()
+            .ok()?
+    } else {
+        let mut command = Command::new(resolution.resolved_path.as_deref()?);
+        apply_binary_resolution(&mut command, resolution);
+        command
+    };
+    crate::config::test_instance::environment::configure_version_probe(
+        &mut command,
+        &resolution.requested_binary,
+    )
+    .ok()?;
+    match crate::services::process::reaping::quiet_status(command, args, Duration::from_secs(10))
+        .await
+    {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
 const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
 const TAILSCALE_CLI: &[&str] = &[
     "tailscale",

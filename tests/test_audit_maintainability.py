@@ -2564,7 +2564,7 @@ src/services/platform/binary_resolver.rs|resolve_binary_with_login_shell|name
 src/services/platform/binary_resolver/runtime_path.rs|Command::new|spawn_program(program, path)?
 src/services/platform/dump_tool.rs|Command::new|tool
 src/services/project_engine/tool.rs|Command::new|program
-src/services/provider/runtime.rs|Command::new|resolution.resolved_path.as_deref()?
+src/services/platform/binary_resolver.rs|Command::new|resolution.resolved_path.as_deref()?
 src/services/reminders/worker.rs|Command::new|path
 src/services/routines/builtin_check.rs|Command::new|mail_command()?
 src/services/routines/trigger.rs|Command::new|program

@@ -20,22 +20,6 @@ use std::time::Duration;
 
 use crate::services::provider::{CancelToken, cancel_requested};
 
-pub async fn quiet_status(mut command: Command, args: &[&str], timeout: Duration) -> Option<i32> {
-    use std::process::Stdio;
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    tokio::time::timeout(timeout, command.status())
-        .await
-        .ok()?
-        .ok()?
-        .code()
-}
-
 pub struct SimpleCancelWatcher {
     armed: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,

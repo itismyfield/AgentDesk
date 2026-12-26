@@ -183,10 +183,10 @@ pub async fn postgres_ready(pool: Option<&sqlx::PgPool>) -> bool {
 
 async fn status_command(mut command: std::process::Command, args: &[&str]) -> Option<i32> {
     crate::config::test_instance::environment::configure_child_command(&mut command).ok()?;
-    crate::services::process::quiet_status(command, args, Duration::from_secs(4)).await
+    crate::services::process::reaping::quiet_status(command, args, Duration::from_secs(4)).await
 }
 
-async fn optional_state(id: &str) -> ProgramState {
+pub(super) async fn optional_state(id: &str) -> ProgramState {
     use ProgramState::*;
     if id == "gh" {
         let Ok(command) = crate::github::gh_command() else {

@@ -238,10 +238,11 @@ fn provider_credential_summary(probe: &ProviderRuntimeProbe) -> String {
     }
 }
 
-fn provider_auth_check_command(provider: &ProviderKind, binary_name: &str) -> String {
-    crate::services::provider::provider_login_args(provider)
-        .map(|args| format!("{binary_name} {}", args.join(" ")))
-        .unwrap_or_else(|| crate::services::provider_auth::auth_check_hint(None, binary_name))
+fn provider_auth_check_command(binary_name: &str) -> String {
+    crate::services::provider_auth::auth_check_hint(
+        crate::domain::provider::provider_auth_check_argv(binary_name),
+        binary_name,
+    )
 }
 
 fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
@@ -251,7 +252,7 @@ fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
         "credential_source": probe.credential_source.clone(),
         "credential_status_basis": "presence_only",
         "auth_usability_verified": false,
-        "auth_check_argv": crate::services::provider::provider_login_args(&probe.provider).map(|args| format!("{} {}", probe.capabilities.binary_name, args.join(" "))),
+        "auth_check_argv": crate::domain::provider::provider_auth_check_argv(probe.capabilities.binary_name).map(|argv| argv.join(" ")),
         "binary_source": probe.resolution.source.clone(),
         "resolved_path": probe.resolution.resolved_path.clone(),
         "canonical_path": probe.resolution.canonical_path.clone(),
@@ -334,7 +335,7 @@ fn check_provider_cli(
                                     .and_then(|row| row.manual)
                                     .unwrap_or("로그인 상태를 확인하세요.")
                                     .to_owned(),
-                                provider_auth_check_command(&provider, binary_name),
+                                provider_auth_check_command(binary_name),
                                 format!("which {}", binary_name),
                                 format!("tail -n 200 {}", log_hint),
                             ])
