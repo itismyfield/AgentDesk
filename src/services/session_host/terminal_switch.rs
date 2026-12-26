@@ -21,7 +21,7 @@ use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
-use crate::services::herdr_launch::runtime_marker::{HOST_KIND_TEMP_EXT, clean};
+use crate::services::herdr_launch::runtime_marker::{Release, release};
 use crate::services::herdr_launch::unplaced;
 use crate::services::provider::ProviderKind;
 
@@ -72,7 +72,7 @@ pub async fn clear_moved(record: &HostedExecution) {
         && super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
             == Some(false)
     {
-        let _ = clean(owner, nonce, Some(HOST_KIND_TEMP_EXT)).await;
+        let _ = release(record, Release::Moved).await;
     }
 }
 
