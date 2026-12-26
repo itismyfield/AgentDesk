@@ -59,6 +59,11 @@ pub struct RuntimeHttpCache {
 }
 
 impl SharedData {
+    pub fn provider_http(&self, ctx: &serenity::Context) -> Arc<serenity::Http> {
+        self.serenity_http_or_token_fallback()
+            .unwrap_or_else(|| ctx.http.clone())
+    }
+
     pub fn serenity_http_or_token_fallback(&self) -> Option<Arc<serenity::http::Http>> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(http) = test_rest::current() {

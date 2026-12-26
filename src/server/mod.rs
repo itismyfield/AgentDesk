@@ -127,6 +127,9 @@ pub(crate) async fn run(
         };
 
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
+    if let Some(registry) = &health_registry {
+        drop(registry.start_command_bot(&cluster_runtime, &config));
+    }
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
     drop(startup_pg_pool);
 

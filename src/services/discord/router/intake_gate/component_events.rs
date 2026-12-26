@@ -69,6 +69,14 @@ pub(super) async fn handle_component_if_applicable(
         return Ok(true);
     }
 
-    handle_model_picker_interaction(ctx, component, data).await?;
+    apply_model_picker(ctx, component, data).await?;
     Ok(true)
+}
+
+pub(super) async fn apply_model_picker(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+) -> Result<(), Error> {
+    handle_model_picker_interaction(ctx, component, data).await
 }

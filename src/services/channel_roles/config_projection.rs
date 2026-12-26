@@ -133,7 +133,7 @@ pub fn remember_channel_name(channel: ChannelId, name: &str) {
     CHANNEL_NAMES.insert(channel.get(), name.into());
 }
 
-pub(crate) fn channel_name(channel: u64) -> Option<String> {
+pub fn channel_name(channel: u64) -> Option<String> {
     CHANNEL_NAMES.get(&channel).map(|name| name.clone())
 }
 

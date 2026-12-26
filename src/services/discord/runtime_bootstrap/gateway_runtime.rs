@@ -1,4 +1,15 @@
 use super::*;
+use crate::services::channel_roles::config_projection::{
+    inherited_settings_parent, remember_channel_identity,
+};
+use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
+use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
+use crate::services::session_host::host_decision::HostDecision;
+use crate::services::tui_o::cutover;
+use adk_runtime::services::discord_http::admitted;
+use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
+use std::sync::atomic::AtomicBool;
+
 use crate::services::discord::router::handle_event;
 
 mod command_guard;
@@ -44,7 +55,13 @@ pub(super) async fn run_bot_start_gateway_runtime(
     let shared_clone = shared.clone();
     let reconcile_for_setup = reconcile.clone();
 
-    let slash_commands = run_bot_build_slash_commands();
+    let mut slash_commands = run_bot_build_slash_commands();
+    let _ = shared
+        .known_slash_commands
+        .set(slash_commands.iter().map(|c| c.name.to_string()).collect());
+    if command_bot_enabled() {
+        slash_commands.clear();
+    }
     let framework = poise::Framework::builder()
         .options(run_bot_framework_options(slash_commands))
         .setup(move |ctx, _ready, framework| {
@@ -63,24 +80,9 @@ pub(super) async fn run_bot_start_gateway_runtime(
         })
         .build();
 
-    let intents = discord_gateway_intents();
-
-    let http = adk_runtime::services::discord_http::build_serenity_http(token);
-    let loopback = http.proxy.is_some();
-    let client = serenity::ClientBuilder::new_with_http(http, intents)
-        .framework(framework)
+    let client = gateway_client(token, discord_gateway_intents(), framework)
         .await
-        .expect("Failed to create Discord client");
-
-    if loopback {
-        let mut url = client.ws_url.lock().await;
-        *url = adk_runtime::services::discord_http::validated_gateway_url(&url).unwrap_or_else(
-            |reason| {
-                eprintln!("Discord loopback Gateway rejected: {reason}");
-                std::process::exit(1);
-            },
-        );
-    }
+        .unwrap_or_else(|_| panic!("Failed to create Discord client"));
 
     let gateway_lease_task = if let Some(lease) = gateway_lease {
         let Some(task) = run_bot_spawn_gateway_lease_keepalive(
@@ -135,5 +137,344 @@ fn inbound_message_id(ctx: &serenity::Context, event: &serenity::FullEvent) -> O
             Some(new_message.id.get())
         }
         _ => None,
+    }
+}
+
+async fn gateway_client(
+    token: &str,
+    intents: serenity::GatewayIntents,
+    framework: impl serenity::Framework + 'static,
+) -> Result<serenity::Client, serenity::Error> {
+    let http = adk_runtime::services::discord_http::build_serenity_http(token);
+    let loopback = http.proxy.is_some();
+    let client = serenity::ClientBuilder::new_with_http(http, intents)
+        .framework(framework)
+        .await?;
+
+    if loopback {
+        let mut url = client.ws_url.lock().await;
+        *url = adk_runtime::services::discord_http::validated_gateway_url(&url).unwrap_or_else(
+            |reason| {
+                eprintln!("Discord loopback Gateway rejected: {reason}");
+                std::process::exit(1);
+            },
+        );
+    }
+
+    Ok(client)
+}
+
+pub(super) struct CommandBot {
+    registry: Arc<health::HealthRegistry>,
+    cluster: ClusterRuntime,
+    guild: serenity::GuildId,
+    options: poise::FrameworkOptions<Data, Error>,
+    manager: Option<Arc<serenity::ShardManager>>,
+}
+
+#[async_trait::async_trait]
+impl serenity::Framework for CommandBot {
+    async fn init(&mut self, client: &serenity::Client) {
+        self.manager = Some(client.shard_manager.clone());
+    }
+
+    async fn dispatch(&self, ctx: serenity::Context, event: serenity::FullEvent) {
+        match event {
+            serenity::FullEvent::Ready { data_about_bot }
+                if Some(data_about_bot.application.id) == ctx.http.application_id() =>
+            {
+                match admitted(ctx.http.get_channels(self.guild)).await {
+                    Ok(channels) => channels.iter().for_each(remember_channel_identity),
+                    Err(_) => tracing::warn!("Command gateway channel names unavailable"),
+                }
+                if self.leader() {
+                    framework_setup::register_commands(&ctx, self.guild, &self.options.commands)
+                        .await;
+                }
+            }
+            serenity::FullEvent::InteractionCreate { interaction }
+                if interaction.guild_id() == Some(self.guild)
+                    && Some(interaction.application_id()) == ctx.http.application_id() =>
+            {
+                self.receive(&ctx, &interaction).await;
+            }
+            _ => {}
+        }
+    }
+}
+
+const UNAVAILABLE: &str =
+    "채널의 에이전트 또는 실행 노드 확인에 실패했습니다. 명령을 실행하지 않았습니다.";
+const DENIED: &str = "이 채널에서 명령을 실행할 권한이 없습니다.";
+
+impl CommandBot {
+    pub(super) fn new(
+        registry: Arc<health::HealthRegistry>,
+        cluster: ClusterRuntime,
+        guild: serenity::GuildId,
+    ) -> Self {
+        Self {
+            registry,
+            cluster,
+            guild,
+            manager: None,
+            options: poise::FrameworkOptions {
+                commands: run_bot_build_slash_commands(),
+                ..Default::default()
+            },
+        }
+    }
+
+    pub(super) async fn start(self) {
+        let Some(http) = self.registry.command_http_clone().await else {
+            tracing::error!("Command bot credentials unavailable");
+            return;
+        };
+        match gateway_client(http.token(), serenity::GatewayIntents::empty(), self).await {
+            Ok(mut client) => {
+                if client.start().await.is_err() {
+                    tracing::error!("Command gateway stopped");
+                }
+            }
+            Err(_) => tracing::error!("Command gateway initialization failed"),
+        }
+    }
+
+    fn leader(&self) -> bool {
+        self.cluster.leader_epoch().is_some()
+    }
+
+    async fn gateway(&self, data: &Data) -> Result<Option<String>, ()> {
+        let pool = data.shared.pg_pool.as_ref().ok_or(())?;
+        let (token, provider) = (&data.shared.token_hash, data.provider.as_str());
+        gateway_holder::registered_gateway_holder(pool, token, provider)
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
+        let gateway = self.gateway(data).await?;
+        if name == "allowall" && self.cluster.is_clustered() {
+            return Ok(gateway.ok_or(())? == self.cluster.instance_id());
+        }
+        let (shared, provider) = (&data.shared, &data.provider);
+        let pool = shared.pg_pool.as_ref().ok_or(())?;
+        let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
+        let home = cutover::with_boot_channels(|boot| Some(boot?.configured_home(policy.get())?.1));
+        let chosen = commands::channel_node_override(pool, provider, channel);
+        let nodes = match host_defer_gate::host_decision_of(shared, provider, channel.get()).await {
+            HostDecision::Hosted { execution_node, .. } => [Some(execution_node), None, home],
+            HostDecision::Unconfigured => [None, chosen.await.map_err(|_| ())?, home],
+            HostDecision::Hold(_) => return Err(()),
+        };
+        let target =
+            command_target(pool, provider.as_str(), gateway, [channel, policy], nodes).await;
+        let target = target.map_err(|_| ())?;
+        Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
+    }
+
+    async fn authorized(&self, data: &Data, user: &serenity::User, name: &str) -> Result<bool, ()> {
+        if user.bot {
+            return Ok(false);
+        }
+        if name == "help" {
+            return Ok(true);
+        }
+        if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
+            return Ok(false);
+        }
+        if name == "allowall" && !check_owner(user.id, &data.shared).await {
+            return Ok(false);
+        }
+        if data
+            .shared
+            .settings
+            .read()
+            .await
+            .allows_human_input(user.id.get())
+        {
+            return Ok(true);
+        }
+        if !self.cluster.is_clustered() {
+            return Ok(data
+                .shared
+                .bot_connected
+                .load(std::sync::atomic::Ordering::SeqCst));
+        }
+        Ok(self.gateway(data).await?.as_deref() == Some(self.cluster.instance_id()))
+    }
+
+    async fn receive(&self, ctx: &serenity::Context, event: &Interaction) {
+        let (channel, payload, user, name) = match event {
+            Interaction::Command(c) | Interaction::Autocomplete(c) => (
+                c.channel_id,
+                c.channel.as_ref(),
+                &c.user,
+                c.data.name.as_str(),
+            ),
+            Interaction::Component(c) => {
+                let id = &c.data.custom_id;
+                let name = if commands::is_node_picker_custom_id(id) {
+                    "node"
+                } else if sidecar_interaction::is_sidecar_custom_id(id) {
+                    "sidecar"
+                } else if commands::parse_model_picker_custom_id(id, c.channel_id)
+                    .is_some_and(|(_, target)| target == c.channel_id)
+                {
+                    "model"
+                } else {
+                    return;
+                };
+                (c.channel_id, c.channel.as_ref(), &c.user, name)
+            }
+            _ => return,
+        };
+        let deadline = commands::autocomplete::interaction_deadline(Some(event.id()));
+        let route = async {
+            let data = command_guard::provider_data(
+                ctx,
+                &self.registry,
+                self.guild,
+                channel,
+                payload,
+                name,
+            )
+            .await?;
+            if !self.owns(&data, channel, name).await? {
+                return Ok(None);
+            }
+            Ok::<_, ()>(Some(data))
+        };
+        let result = tokio::time::timeout_at(deadline.into(), route).await;
+        let notice = match result {
+            Ok(Ok(None)) => return,
+            Ok(Ok(Some(data))) => {
+                let auth = self.authorized(&data, user, name);
+                match tokio::time::timeout_at(deadline.into(), auth).await {
+                    Ok(Ok(true)) if std::time::Instant::now() < deadline => {
+                        return self.run(ctx, event, &data, name).await;
+                    }
+                    Ok(Ok(false)) => DENIED,
+                    _ => UNAVAILABLE,
+                }
+            }
+            _ if self.leader() => UNAVAILABLE,
+            _ => return,
+        };
+        let reply = if event.as_autocomplete().is_some() {
+            Response::Autocomplete(serenity::CreateAutocompleteResponse::new())
+        } else {
+            Response::Message(text_reply::response().content(notice).ephemeral(true))
+        };
+        let _ = ctx
+            .http
+            .create_interaction_response(event.id(), event.token(), &reply, Vec::new())
+            .await;
+    }
+
+    async fn run(&self, ctx: &serenity::Context, event: &Interaction, data: &Data, name: &str) {
+        match event {
+            Interaction::Component(c) => {
+                let result =
+                    crate::services::discord::router::handle_command_panel(ctx, c, data, name)
+                        .await;
+                if result.is_err() {
+                    tracing::warn!("Command panel interaction failed");
+                }
+            }
+            Interaction::Command(c) | Interaction::Autocomplete(c) => {
+                self.dispatch_command(ctx, data, c, event.as_autocomplete().is_some())
+                    .await
+            }
+            _ => {}
+        }
+    }
+
+    async fn dispatch_command(
+        &self,
+        ctx: &serenity::Context,
+        data: &Data,
+        c: &serenity::CommandInteraction,
+        autocomplete: bool,
+    ) {
+        let Some(shard_manager) = &self.manager else {
+            return;
+        };
+        let framework = poise::FrameworkContext {
+            serenity_context: ctx,
+            options: &self.options,
+            user_data: data,
+            shard_manager,
+        };
+        let invocation =
+            tokio::sync::Mutex::new(Box::new(()) as Box<dyn std::any::Any + Send + Sync>);
+        let args = c.data.options();
+        let mut tree = Vec::new();
+        if autocomplete {
+            let sent = AtomicBool::new(false);
+            let _ = poise::dispatch::dispatch_autocomplete(
+                framework,
+                c,
+                &sent,
+                &invocation,
+                &args,
+                &mut tree,
+            )
+            .await;
+            return;
+        }
+        let private = match c.data.name.as_str() {
+            "sidecar" | "usage-footer" => true,
+            "skill" => !args.iter().any(|arg| {
+                arg.name == "skill"
+                    && matches!(
+                        arg.value,
+                        serenity::ResolvedValue::String(
+                            "clear" | "stop" | "health" | "status" | "help"
+                        )
+                    )
+            }),
+            "tool-call" | "thinking" => {
+                let action = self
+                    .options
+                    .commands
+                    .iter()
+                    .find(|cmd| cmd.name == c.data.name.as_str())
+                    .and_then(|cmd| cmd.parameters.first());
+                args.iter().any(|arg| {
+                    let serenity::ResolvedValue::Integer(index) = arg.value else {
+                        return false;
+                    };
+                    action
+                        .and_then(|param| param.choices.get(index as usize))
+                        .is_some_and(|choice| choice.name == "status")
+                })
+            }
+            "status" => args
+                .iter()
+                .any(|arg| matches!(arg.value, serenity::ResolvedValue::Boolean(true))),
+            "compact" => data.provider == ProviderKind::Antigravity,
+            _ => false,
+        };
+        let ack =
+            Response::Defer(serenity::CreateInteractionResponseMessage::new().ephemeral(private));
+        if c.create_response(ctx, ack).await.is_err() {
+            return;
+        }
+        let sent = AtomicBool::new(true);
+        if poise::dispatch::dispatch_interaction(framework, c, &sent, &invocation, &args, &mut tree)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Command dispatch failed");
+            let _ = c
+                .create_followup(
+                    ctx,
+                    text_reply::followup()
+                        .content("명령 처리에 실패했습니다.")
+                        .ephemeral(true),
+                )
+                .await;
+        }
     }
 }

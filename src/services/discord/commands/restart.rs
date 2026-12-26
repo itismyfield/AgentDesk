@@ -314,7 +314,7 @@ async fn run_restart(ctx: Context<'_>, command_name: &'static str) -> Result<(),
     let say = |text: String| async move { text_reply::say(ctx, text).await.map_err(Error::from) };
     let serenity_ctx = ctx.serenity_context();
     restart_channel(
-        &serenity_ctx.http,
+        &ctx.data().shared.provider_http(serenity_ctx),
         ctx.data(),
         ctx.channel_id(),
         (user_name, command_name, ctx.id()),
