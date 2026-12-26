@@ -182,14 +182,13 @@ scripted = script_path.is_file()
 resumed = False
 if scripted:
     script = json.loads(script_path.read_text())
-    if script["pane_env"] == "HERDR_PANE_ID":
-        assert not os.environ.get("TMUX_PANE"), "new thread must not run in tmux"
-    pane = os.environ[script["pane_env"]]
-    assert pane
+    assert not os.environ.get("TMUX_PANE"), "new thread must not run in tmux"
+    nonce = pathlib.Path(os.environ["AGENTDESK_BINDING_CONTEXT"]).stem
+    assert nonce
     executable = pathlib.Path(sys.argv[0]).resolve()
     assert executable == ROOT / "bin" / PROVIDER
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
-        "at": stamp(), "pane": pane})
+        "at": stamp(), "nonce": nonce})
     args = sys.argv[1:]
     if PROVIDER == "codex":
         import tomllib
@@ -230,14 +229,10 @@ else:
     assert isolation == expected_isolation, "T14 actual provider exec environment must remain sealed"
     context = pathlib.Path(os.environ["AGENTDESK_BINDING_CONTEXT"]).resolve(strict=True)
     assert context.is_relative_to(ROOT), "T14 context must be in the owned scratch"
-    herdr_all_env = {k: v for k, v in os.environ.items() if k.startswith("HERDR_")}
-    herdr_env = {k: os.environ[k] for k in ("HERDR_ENV", "HERDR_PANE_ID")}
-    assert herdr_env["HERDR_ENV"] == "1" and herdr_env["HERDR_PANE_ID"], "T14 provider requires pane identity"
-    assert herdr_all_env == herdr_env, "T14 provider must inherit only Herdr pane identity"
     seen = {"pid": os.getpid(), "pgid": os.getpgrp(), "ppid": os.getppid(),
             "provider": PROVIDER, "script": str(pathlib.Path(sys.argv[0]).resolve()),
             "argv": sys.argv, "context": str(context), "context_sha256": hashlib.sha256(context.read_bytes()).hexdigest(),
-            "herdr_env": herdr_env, "herdr_all_env": herdr_all_env, "interpreter": sys.executable,
+            "interpreter": sys.executable,
             "isolation": isolation}
     atomic(CASE / "context-seen.json", seen)
     append(CASE / "provider-starts.jsonl", seen)

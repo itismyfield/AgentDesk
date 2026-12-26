@@ -273,7 +273,7 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }} scope'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HC_BIN" => "${{ steps.setup.outputs.hc-bin }}",
               "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },
@@ -289,7 +289,7 @@ module PrNextestWiring
           },
           "Run planned tests" => {
             "commands" => ['bash scripts/ci/nextest-pr-worker.sh ${{ matrix.worker }}'],
-            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HERDR_BIN" => "${{ steps.setup.outputs.herdr-bin }}",
+            "timeout_minutes" => 60, "env" => {"BASH_ENV" => "/dev/null", "ADK_TEST_HC_BIN" => "${{ steps.setup.outputs.hc-bin }}",
               "BASE_SHA" => "${{ github.event.pull_request.base.sha }}", "GH_TOKEN" => "${{ github.token }}"},
           },
         },

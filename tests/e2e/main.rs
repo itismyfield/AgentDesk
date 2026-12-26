@@ -88,7 +88,7 @@ mod scenario {
         health_url: String,
         attachment_proxy: Option<(Process, String, String)>,
         server: Option<Process>,
-        herdr: Option<Process>,
+        hc: Option<Process>,
         transport: tokio::task::JoinHandle<()>,
     }
 
@@ -112,11 +112,11 @@ mod scenario {
                     self.root.path().join("logs/dcserver.stdout.log"),
                     self.evidence.join("runtime.log"),
                 );
-                let screen = self.screen().unwrap_or_else(|e| e.to_string());
-                let _ = fs::write(self.evidence.join("herdr-pane-screen.txt"), screen);
+                let screen = self.terminal_list().unwrap_or_else(|e| e.to_string());
+                let _ = fs::write(self.evidence.join("hc-terminals.json"), screen);
             }
             self.server.take();
-            self.herdr.take();
+            self.hc.take();
             self.transport.abort();
             eprintln!(
                 "{} elapsed {:?}",
@@ -137,8 +137,8 @@ mod scenario {
                     "early-inputs.jsonl",
                     "hook-receipts.jsonl",
                     "runtime.log",
-                    "herdr-pane-screen.txt",
-                    "herdr.stderr.log",
+                    "hc-terminals.json",
+                    "hc.stderr.log",
                     "provider-inputs.jsonl",
                 ] {
                     let log = fs::read_to_string(self.evidence.join(file)).unwrap_or_default();
@@ -148,7 +148,7 @@ mod scenario {
                             .filter(|line| file != "runtime.log"
                                 || line.contains("WARN")
                                 || line.contains("ERROR")
-                                || line.contains("herdr"))
+                                || line.contains("hc"))
                             .rev()
                             .take(18)
                             .collect::<Vec<_>>()
@@ -163,26 +163,14 @@ mod scenario {
     }
 
     impl Scenario {
-        fn screen(&self) -> std::io::Result<String> {
-            let (method, params) = match self.receipts("starts").last() {
-                Some(start) => (
-                    "pane.read",
-                    json!({"pane_id":start["pane"],"source":"visible","strip_ansi":true}),
-                ),
-                None => ("session.snapshot", json!({})),
-            };
-            self.herdr_read(method, params)
-        }
-
-        fn herdr_read(&self, method: &str, params: Value) -> std::io::Result<String> {
+        fn terminal_list(&self) -> std::io::Result<String> {
             use std::io::{BufRead, BufReader, Write};
-            let mut stream =
-                UnixStream::connect(self.root.path().join("home/.config/herdr/herdr.sock"))?;
+            let mut stream = UnixStream::connect(self.root.path().join("run/hc.sock"))?;
             stream.set_read_timeout(Some(Duration::from_millis(500)))?;
             writeln!(
                 stream,
                 "{}",
-                json!({"id":"evidence","method":method,"params":params})
+                json!({"jsonrpc":"2.0","id":1,"method":"terminal.list","params":{}})
             )?;
             let mut line = String::new();
             BufReader::new(stream).read_line(&mut line)?;
@@ -226,7 +214,7 @@ mod scenario {
             let r = root.path();
             for dir in [
                 "bin",
-                "home/.config/herdr",
+                "home/.config",
                 "tmp",
                 "run",
                 "work",
@@ -237,16 +225,12 @@ mod scenario {
                 fs::create_dir_all(r.join(dir)).unwrap();
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
-            let config = r.join("home/.config/herdr/config.toml");
-            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
-            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
-            let herdr =
-                PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
-                    .canonicalize()
-                    .unwrap();
-            std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
+            let hc = PathBuf::from(std::env::var_os("ADK_TEST_HC_BIN").expect("real hc required"))
+                .canonicalize()
+                .unwrap();
+            std::os::unix::fs::symlink(hc, r.join("bin/hc")).unwrap();
             let provider = r.join("bin").join(binary_name(kind));
-            let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
+            let script = include_str!("../fixtures/hc_t14_fake_provider.py")
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
                 .replace("__PROVIDER__", &json!(kind).to_string());
@@ -257,7 +241,7 @@ mod scenario {
                 )
                 .unwrap();
                 r#"#!/bin/sh
-if [ -n "$HERDR_PANE_ID" ]; then exit 73; fi
+if [ -n "$AGENTDESK_BINDING_CONTEXT" ]; then exit 73; fi
 exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
 "#
                 .to_string()
@@ -279,9 +263,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
                     (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
                 }}],
-                "runtime":{"herdr_turn_enabled":true,"herdr_codex_turn_enabled":true},
-                "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
-                    "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
+                "session_hosts":{"herdr_core":{"default_endpoint":"local","endpoints":{"local":{
+                    "execution_node":"single-node","socket_path":r.join("run/hc.sock")
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data")},"database":{"enabled":true}
@@ -330,7 +313,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             if name == "upgrade-thread" {
                 config["discord"]["bots"]["provider"]["agent"] = json!("scenario");
                 config["discord"]["bots"]["provider_2"]["agent"] = json!("other");
-                config["session_hosts"]["herdr"]
+                config["session_hosts"]["herdr_core"]
                     .as_object_mut()
                     .unwrap()
                     .remove("default_endpoint");
@@ -352,7 +335,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                     "new-thread" | "default-node" | "upgrade-thread" | "missing-workspace"
                 )
             {
-                config["session_hosts"]["herdr"]["channels"] =
+                config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(CHANNEL_ID.to_string()):"local"});
             } else if name == "thread" {
                 let mut thread = config["agents"][0].clone();
@@ -361,7 +344,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 thread["channels"][kind]["id"] = json!(THREAD_ID.to_string());
                 thread["channels"][kind]["name"] = json!("busy-thread");
                 config["agents"].as_array_mut().unwrap().push(thread);
-                config["session_hosts"]["herdr"]["channels"] =
+                config["session_hosts"]["herdr_core"]["channels"] =
                     json!({(THREAD_ID.to_string()):"local"});
             }
             fs::write(
@@ -389,13 +372,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 health_url: format!("http://127.0.0.1:{port}/api/health"),
                 attachment_proxy: None,
                 server: None,
-                herdr: None,
+                hc: None,
                 transport,
             };
-            let mut cmd = test.command(test.root.path().join("bin/herdr"), "herdr");
-            test.herdr = Some(Process(cmd.arg("server").spawn().unwrap()));
-            test.until("Herdr socket", || {
-                UnixStream::connect(test.root.path().join("home/.config/herdr/herdr.sock")).is_ok()
+            let mut cmd = test.command(test.root.path().join("bin/hc"), "hc");
+            test.hc = Some(Process(cmd.arg("serve").spawn().unwrap()));
+            test.until("hc socket", || {
+                UnixStream::connect(test.root.path().join("run/hc.sock")).is_ok()
             })
             .await;
 
@@ -421,11 +404,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .env("XDG_RUNTIME_DIR", r.join("run"))
                 .env("TMPDIR", r.join("tmp"))
                 .env("TMUX_TMPDIR", r.join("tmp"))
-                .env("HERDR_SOCKET_PATH", r.join("home/.config/herdr/herdr.sock"))
-                .env(
-                    "HERDR_CONFIG_PATH",
-                    r.join("home/.config/herdr/config.toml"),
-                )
+                .env("HC_SOCKET", r.join("run/hc.sock"))
                 .env("CODEX_HOME", r.join("codex-home"))
                 .env("CLAUDE_CONFIG_DIR", r.join("claude-config"))
                 .env("SHELL", "/bin/bash")
@@ -653,8 +632,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
         }
 
         fn snapshot(&self) -> Value {
-            let reply = self.herdr_read("session.snapshot", json!({})).unwrap();
-            serde_json::from_str::<Value>(&reply).unwrap()["result"]["snapshot"].clone()
+            let reply = self.terminal_list().unwrap();
+            serde_json::from_str::<Value>(&reply).unwrap()["result"].clone()
         }
 
         fn assert_no_tmux(&self) {
@@ -702,7 +681,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.visible("warm-ok8118").await;
             t.completed(&parent).await;
             t.assert_bound_session().await;
-            let parent_pane = t.receipts("starts")[0]["pane"].clone();
+            let parent_nonce = t.receipts("starts")[0]["nonce"].clone();
             t.channel = THREAD_ID;
             let path = t.evidence.join("script.json");
             let mut control: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -733,16 +712,16 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             assert_eq!(t.count("next-ok8118"), 1);
             assert_eq!(t.receipts("starts").len(), 2);
             assert!(
-                t.snapshot()["panes"]
+                t.snapshot()["terminals"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|pane| pane["pane_id"] == parent_pane)
+                    .any(|pane| pane["labels"]["adk_op"] == parent_nonce)
             );
             t.assert_no_tmux();
         }
 
-        pub(crate) async fn herdr_thread(provider: &'static str, warm: bool) {
+        pub(crate) async fn hc_thread(provider: &'static str, warm: bool) {
             let mut t = Self::start_for(
                 provider,
                 "new-thread",
@@ -765,7 +744,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 inputs.push("parent8118");
                 t.channel = THREAD_ID;
             }
-            let before = t.snapshot();
             let first = t.send("thread9379");
             t.until("thread reply", || {
                 t.count("thread-ok9379") > 0 || t.count("이 입력은 전달되지 않은 것을 확인해") > 0
@@ -783,21 +761,19 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let after = t.snapshot();
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1 + usize::from(warm));
-            let panes = after["panes"].as_array().unwrap();
+            let panes = after["terminals"].as_array().unwrap();
             let pane = |i: usize| {
                 panes
                     .iter()
-                    .find(|p| p["pane_id"] == starts[i]["pane"])
+                    .find(|p| p["labels"]["adk_op"] == starts[i]["nonce"])
                     .unwrap()
             };
             let child = pane(usize::from(warm));
-            let workspace = child["workspace_id"].as_str().unwrap();
-            let spaces = before["workspaces"].as_array().unwrap();
+            assert_eq!(child["labels"]["adk_parent"], CHANNEL_ID.to_string());
+            assert_eq!(child["labels"]["adk_channel"], THREAD_ID.to_string());
             if warm {
-                assert_eq!(pane(0)["workspace_id"], workspace);
-                assert_ne!(pane(0)["tab_id"], child["tab_id"]);
-            } else {
-                assert!(spaces.iter().all(|w| w["workspace_id"] != workspace));
+                assert_eq!(pane(0)["labels"]["adk_channel"], CHANNEL_ID.to_string());
+                assert_ne!(pane(0)["address"], child["address"]);
             }
             let follow = t.send("again8118");
             t.visible("follow-ok8118").await;
@@ -828,9 +804,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 .await;
                 assert_eq!((t.count(cleared), t.count(held)), (1, 0));
                 let snapshot = t.snapshot();
-                let remaining = snapshot["panes"].as_array().unwrap();
-                assert!(!remaining.iter().any(|p| p["pane_id"] == starts[0]["pane"]));
-                assert!(remaining.iter().any(|p| p["pane_id"] == child["pane_id"]));
+                let remaining = snapshot["terminals"].as_array().unwrap();
+                assert!(
+                    !remaining
+                        .iter()
+                        .any(|p| p["labels"]["adk_op"] == starts[0]["nonce"])
+                );
+                assert!(remaining.iter().any(|p| p["address"] == child["address"]));
                 t.channel = THREAD_ID;
             }
             t.send("!clear");
@@ -1445,13 +1425,13 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 let (pane, session): (String, String) = sqlx::query_as("SELECT hosted_execution->'location'->>'pane_id', raw_provider_session_id FROM sessions WHERE channel_id=$1 AND provider=$2 AND identity_kind='discord_channel'")
                     .bind(THREAD_ID.to_string()).bind(t.provider).fetch_one(&pool).await.unwrap();
                 let snapshot = t.snapshot();
-                let panes = snapshot["panes"].as_array().unwrap();
-                assert!(panes.iter().any(|p| p["pane_id"] == pane));
+                let panes = snapshot["terminals"].as_array().unwrap();
+                assert!(panes.iter().any(|p| p["address"] == pane));
                 assert!(!session.is_empty());
                 if let Some((previous_pane, previous_session)) =
                     previous.replace((pane, session.clone()))
                 {
-                    assert!(panes.iter().all(|p| p["pane_id"] != previous_pane));
+                    assert!(panes.iter().all(|p| p["address"] != previous_pane));
                     assert_ne!(session, previous_session);
                 }
             }
@@ -1843,7 +1823,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 test.attachment_proxy =
                     Some((proxy, format!("http://127.0.0.1:{port}"), cert.into()));
             }
-            control["pane_env"] = json!("HERDR_PANE_ID");
             control["endpoint"] = json!(test.health_url.strip_suffix("/api/health").unwrap());
             control["agentdesk"] = json!(binary.canonicalize().unwrap());
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
@@ -1929,11 +1908,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let starts = t.receipts("starts");
             assert_eq!(starts.len(), 1);
             assert!(
-                !t.snapshot()["panes"]
+                !t.snapshot()["terminals"]
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|pane| pane["pane_id"] == starts[0]["pane"])
+                    .any(|pane| pane["labels"]["adk_op"] == starts[0]["nonce"])
             );
             t.send("next10184");
             t.blocked().await;
@@ -2497,7 +2476,6 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 );
             }
             let control = json!({
-                "pane_env":"HERDR_PANE_ID",
                 "endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap(),
                 "steps":{

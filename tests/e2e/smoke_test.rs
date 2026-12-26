@@ -720,7 +720,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_clear_preserves_reference_and_rotates_session_pg() {
+    async fn fake_discord_hc_clear_preserves_reference_and_rotates_session_pg() {
         for provider in ["claude", "codex"] {
             await_within(Scenario::clear_and_turn(provider), WAIT_CAP).await;
         }
@@ -1038,7 +1038,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_restart_mid_turn_joins_each_input_once_pg() {
+    async fn fake_discord_hc_restart_mid_turn_joins_each_input_once_pg() {
         await_within(
             async {
                 let markers = ["first9379", "second9379", "third9379"];
@@ -1073,12 +1073,12 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_restart_reuses_live_worktree_and_input_once_pg() {
+    async fn fake_discord_hc_restart_reuses_live_worktree_and_input_once_pg() {
         await_within(Scenario::restart_with_changed_worktree(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
+    async fn fake_discord_codex_hc_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg() {
         await_within(
             async {
                 let markers = ["first9379", "second9379", "third9379"];
@@ -1600,7 +1600,7 @@ mod fake_discord {
                     let warm = t.send("warm9879");
                     t.visible("ready9879").await;
                     t.completed(&warm).await;
-                    let holds = t.root.path().join("runtime/herdr_input_holds");
+                    let holds = t.root.path().join("runtime/hosted_input_holds");
                     t.until("warm completion", || {
                         t.summaries() == 1
                             && match std::fs::read_dir(&holds) {
@@ -1629,22 +1629,22 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_pending_child_recovers_inputs_pg() {
+    async fn fake_discord_hc_pending_child_recovers_inputs_pg() {
         await_within(Scenario::recover_pending_thread(), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_parent_new_thread_claude_pg() {
-        await_within(Scenario::herdr_thread("claude", false), WAIT_CAP).await;
+    async fn fake_discord_hc_parent_new_thread_claude_pg() {
+        await_within(Scenario::hc_thread("claude", false), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_bound_parent_thread_claude_pg() {
-        await_within(Scenario::herdr_thread("claude", true), WAIT_CAP).await;
+    async fn fake_discord_hc_bound_parent_thread_claude_pg() {
+        await_within(Scenario::hc_thread("claude", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_parent_cold_thread_http_start_claude_pg() {
+    async fn fake_discord_hc_parent_cold_thread_http_start_claude_pg() {
         await_within(Scenario::cold_thread_http_start(), WAIT_CAP).await;
     }
 
@@ -1672,17 +1672,17 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_parent_new_thread_codex_pg() {
-        await_within(Scenario::herdr_thread("codex", false), WAIT_CAP).await;
+    async fn fake_discord_hc_parent_new_thread_codex_pg() {
+        await_within(Scenario::hc_thread("codex", false), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_bound_parent_thread_codex_pg() {
-        await_within(Scenario::herdr_thread("codex", true), WAIT_CAP).await;
+    async fn fake_discord_hc_bound_parent_thread_codex_pg() {
+        await_within(Scenario::hc_thread("codex", true), WAIT_CAP).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_parent_new_thread_agy_pg() {
+    async fn fake_discord_hc_parent_new_thread_agy_pg() {
         await_within(
             Scenario::thread_smoke("antigravity", "new-thread"),
             WAIT_CAP,
@@ -1782,7 +1782,7 @@ mod fake_discord {
                 })
             },
             crate::scenario::FAKE_E2E_WAIT_CAP,
-            "Herdr session after native delivery",
+            "hc session after native delivery",
         )
         .await
         .unwrap();
@@ -2236,7 +2236,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_parent_confirmed_refusal_notifies_once_without_retry_pg() {
+    async fn fake_discord_hc_parent_confirmed_refusal_notifies_once_without_retry_pg() {
         await_within(Scenario::refused_thread(), WAIT_CAP).await;
     }
 
@@ -2337,7 +2337,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_herdr_model_save_does_not_refuse_three_followups_pg() {
+    async fn fake_discord_hc_model_save_does_not_refuse_three_followups_pg() {
         await_within(
             async {
                 let markers = ["warm8688", "one8688", "two8688", "three8688"];
@@ -2645,7 +2645,7 @@ mod fake_discord {
             "provider-inputs.jsonl",
             "dcserver.stdout.log",
             "dcserver.stderr.log",
-            "herdr-pane-screen.txt",
+            "hc-terminals.json",
         ] {
             assert!(dir.join(name).is_file(), "{name}");
         }

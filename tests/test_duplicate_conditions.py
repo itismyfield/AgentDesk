@@ -107,9 +107,9 @@ class DuplicateConditionsTests(unittest.TestCase):
 
     def test_registered_predicate_is_extracted_across_different_guards(self):
         functions = [
-            'fn a(channel: u64, ready: bool) { if ready && herdr_endpoint(select(channel, "(,)" )).is_none() {} }',
-            'fn b(channel: u64, active: bool) { if active || herdr_endpoint(select(channel, "(,)" )).is_none() {} }',
-            'fn c(channel: u64) { if provider == Provider::Claude && herdr_endpoint(select(channel, "(,)" )).is_none() {} }',
+            'fn a(channel: u64, ready: bool) { if ready && core_endpoint(select(channel, "(,)" )).is_none() {} }',
+            'fn b(channel: u64, active: bool) { if active || core_endpoint(select(channel, "(,)" )).is_none() {} }',
+            'fn c(channel: u64) { if provider == Provider::Claude && core_endpoint(select(channel, "(,)" )).is_none() {} }',
         ]
         self.assertEqual(self.scan("\n".join(functions[:2])), [])
         self.scan("\n".join(functions))
@@ -118,7 +118,7 @@ class DuplicateConditionsTests(unittest.TestCase):
                 rows = self.check.scan(self.repo, mode=mode)
                 known = [r for r in rows if all(s["kind"] == "known_accessor" for s in r["sites"])]
                 self.assertEqual([r["count"] for r in known], [3])
-                self.assertTrue(all(s["expression"].startswith("herdr_endpoint(")
+                self.assertTrue(all(s["expression"].startswith("core_endpoint(")
                                     and s["expression"].endswith(".is_none()") for s in known[0]["sites"]))
 
     def test_registered_predicate_keeps_polarity_arguments_and_fields(self):
@@ -126,9 +126,9 @@ class DuplicateConditionsTests(unittest.TestCase):
             guards = ("ready &&", "active ||", "provider == Provider::Claude &&")
             return "\n".join(f"fn f{i}(channel: Channel, ready: bool, active: bool) {{ if {guard} {expr} {{}} }}"
                              for i, (guard, expr) in enumerate(zip(guards, expressions)))
-        base = "herdr_endpoint(channel.left).is_none()"
-        for other in ("herdr_endpoint(channel.left).is_some()", "herdr_endpoint(channel.right).is_none()",
-                      "herdr_endpoint(other(channel.left)).is_none()"):
+        base = "core_endpoint(channel.left).is_none()"
+        for other in ("core_endpoint(channel.left).is_some()", "core_endpoint(channel.right).is_none()",
+                      "core_endpoint(other(channel.left)).is_none()"):
             with self.subTest(other=other):
                 self.assertEqual(self.scan(guarded([base, base, other])), [])
         self.assertEqual(self.scan(guarded(["other_endpoint(channel).is_none()"] * 3)), [])
@@ -137,16 +137,16 @@ class DuplicateConditionsTests(unittest.TestCase):
 
     def test_alpha_locals_and_accessor_argument_receiver_get(self):
         rows = self.scan("""
-            use crate::config::session_hosts::herdr_endpoint as endpoint;
+            use crate::config::session_hosts::core_endpoint as endpoint;
             fn a(channel: ChannelId, ready: bool) {
                 if ready && endpoint(channel.get()).is_none() {}
             }
             fn b(target: u64, active: bool) {
-                if active && crate::config::session_hosts::herdr_endpoint(target).is_none() {}
+                if active && crate::config::session_hosts::core_endpoint(target).is_none() {}
             }
             fn c(other: ChannelId, enabled: bool) {
                 let local = other;
-                if enabled && herdr_endpoint(local.get()).is_none() {}
+                if enabled && core_endpoint(local.get()).is_none() {}
             }
         """)
         self.assertEqual([r["count"] for r in rows], [3, 3])
@@ -156,21 +156,21 @@ class DuplicateConditionsTests(unittest.TestCase):
 
     def test_registered_method_receiver_is_normalized(self):
         rows = self.scan("""
-            fn a(c: u64, config: Config) { if config.herdr_endpoint(c).is_none() {} }
-            fn b(d: u64) { if herdr_endpoint(d).is_none() {} }
-            fn c(e: ChannelId) { if herdr_endpoint(e.get()).is_none() {} }
+            fn a(c: u64, config: Config) { if config.core_endpoint(c).is_none() {} }
+            fn b(d: u64) { if core_endpoint(d).is_none() {} }
+            fn c(e: ChannelId) { if core_endpoint(e.get()).is_none() {} }
         """)
         self.assertEqual([r["count"] for r in rows], [3])
 
     def test_unknown_get_receiver_is_an_explicit_ambiguous_candidate(self):
-        rows = self.scan(self.repeated("herdr_endpoint(x.get()).is_none()"))
+        rows = self.scan(self.repeated("core_endpoint(x.get()).is_none()"))
         self.assertEqual([r["count"] for r in rows], [3])
         self.assertTrue(rows[0]["ambiguous"])
         self.assertIn("unverified ChannelId receiver", rows[0]["sites"][0]["normalization_notes"])
-        self.assertEqual(self.scan(self.repeated("herdr_endpoint(factory().get()).is_none()", 2)
-                                   + self.repeated("herdr_endpoint(factory()).is_none()", 1)), [])
-        self.assertEqual(self.scan(self.repeated("herdr_endpoint(transform(x.get())).is_none()", 2)
-                                   + self.repeated("herdr_endpoint(transform(x)).is_none()", 1)), [])
+        self.assertEqual(self.scan(self.repeated("core_endpoint(factory().get()).is_none()", 2)
+                                   + self.repeated("core_endpoint(factory()).is_none()", 1)), [])
+        self.assertEqual(self.scan(self.repeated("core_endpoint(transform(x.get())).is_none()", 2)
+                                   + self.repeated("core_endpoint(transform(x)).is_none()", 1)), [])
 
     def test_redundant_atom_parentheses_and_numeric_separators(self):
         source = self.repeated("(x) == 1_000 && y", 2) + self.repeated("x == 1000 && (y)", 1)
@@ -184,17 +184,17 @@ class DuplicateConditionsTests(unittest.TestCase):
         """)
         self.assertEqual([r["count"] for r in rows], [3])
         rows = self.scan("""
-            fn a(value: Option<u64>) { match value { Some(channel) if herdr_endpoint(channel).is_some() => {}, _ => {} } }
-            fn b(value: Option<u64>) { match value { Some(id) if herdr_endpoint(id).is_some() => {}, _ => {} } }
-            fn c(value: Option<u64>) { match value { Some(target) if herdr_endpoint(target).is_some() => {}, _ => {} } }
+            fn a(value: Option<u64>) { match value { Some(channel) if core_endpoint(channel).is_some() => {}, _ => {} } }
+            fn b(value: Option<u64>) { match value { Some(id) if core_endpoint(id).is_some() => {}, _ => {} } }
+            fn c(value: Option<u64>) { match value { Some(target) if core_endpoint(target).is_some() => {}, _ => {} } }
         """)
         self.assertEqual([r["count"] for r in rows], [3])
 
     def test_known_host_seed_remains_visible_without_boolean_connective(self):
         rows = self.scan("""
-            fn a(channel_id: ChannelId) { if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some() {} }
-            fn b(channel: u64) { if crate::config::session_hosts::herdr_endpoint(channel).is_some() {} }
-            fn c(thread_channel_id: ChannelId) { if crate::config::session_hosts::herdr_endpoint(thread_channel_id.get()).is_some() {} }
+            fn a(channel_id: ChannelId) { if crate::config::session_hosts::core_endpoint(channel_id.get()).is_some() {} }
+            fn b(channel: u64) { if crate::config::session_hosts::core_endpoint(channel).is_some() {} }
+            fn c(thread_channel_id: ChannelId) { if crate::config::session_hosts::core_endpoint(thread_channel_id.get()).is_some() {} }
         """)
         self.assertEqual([r["count"] for r in rows], [3])
         self.assertEqual({s["kind"] for s in rows[0]["sites"]}, {"known_accessor"})
@@ -218,12 +218,12 @@ class DuplicateConditionsTests(unittest.TestCase):
     def test_get_and_fields_outside_registered_accessor_stay_distinct(self):
         source = self.repeated("x.get() == 1 && y.ready", 2)
         self.assertEqual(self.scan(source + self.repeated("x == 1 && y.ready", 1)), [])
-        source = self.repeated("herdr_endpoint(x.left).is_none() && y", 2)
-        self.assertEqual(self.scan(source + self.repeated("herdr_endpoint(x.right).is_none() && y", 1)), [])
-        source = self.repeated("x.left.herdr_endpoint(y).is_none()", 2)
-        self.assertEqual(self.scan(source + self.repeated("x.right.herdr_endpoint(y).is_none()", 1)), [])
-        source = self.repeated("factory().herdr_endpoint(y).is_none()", 2)
-        self.assertEqual(self.scan(source + self.repeated("other_factory().herdr_endpoint(y).is_none()", 1)), [])
+        source = self.repeated("core_endpoint(x.left).is_none() && y", 2)
+        self.assertEqual(self.scan(source + self.repeated("core_endpoint(x.right).is_none() && y", 1)), [])
+        source = self.repeated("x.left.core_endpoint(y).is_none()", 2)
+        self.assertEqual(self.scan(source + self.repeated("x.right.core_endpoint(y).is_none()", 1)), [])
+        source = self.repeated("factory().core_endpoint(y).is_none()", 2)
+        self.assertEqual(self.scan(source + self.repeated("other_factory().core_endpoint(y).is_none()", 1)), [])
 
     def test_plain_helper_reuse_is_not_copied_logic(self):
         self.assertEqual(self.scan(self.repeated("shared_policy(x, y)", 5)), [])
@@ -269,20 +269,20 @@ class DuplicateConditionsTests(unittest.TestCase):
         """)
         self.assertEqual([r["count"] for r in rows], [3])
         rows = self.scan("""
-            fn a(x: bool, y: Option<u64>) { if x && y.is_some_and(|id| herdr_endpoint(id.get()).is_none()) {} }
-            fn b(a: bool, b: Option<u64>) { if a && b.is_some_and(|n| herdr_endpoint(n).is_none()) {} }
-            fn c(c: bool, d: Option<u64>) { if c && d.is_some_and(|value| herdr_endpoint(value.get()).is_none()) {} }
+            fn a(x: bool, y: Option<u64>) { if x && y.is_some_and(|id| core_endpoint(id.get()).is_none()) {} }
+            fn b(a: bool, b: Option<u64>) { if a && b.is_some_and(|n| core_endpoint(n).is_none()) {} }
+            fn c(c: bool, d: Option<u64>) { if c && d.is_some_and(|value| core_endpoint(value.get()).is_none()) {} }
         """)
         self.assertTrue(any(r["count"] == 3 and "is_some_and" in r["sites"][0]["expression"] for r in rows))
 
     def test_cross_file_module_graph_and_aliased_accessor(self):
         self.write("src/lib.rs", "mod consumer; mod other; mod last; mod test_support;")
-        self.write("src/other.rs", "pub use crate::config::session_hosts::herdr_endpoint as endpoint;"
+        self.write("src/other.rs", "pub use crate::config::session_hosts::core_endpoint as endpoint;"
                    "fn b(c: u64) { if endpoint(c).is_none() {} }")
         self.write("src/last.rs", "use crate::other::endpoint as policy;"
                    "fn c(id: u64) { if policy(id).is_none() {} }")
-        self.write("src/test_support.rs", "#![cfg(test)]\nfn t(id:u64) { if herdr_endpoint(id).is_none() {} }")
-        rows = self.scan("fn a(c: u64) { if herdr_endpoint(c).is_none() {} }")
+        self.write("src/test_support.rs", "#![cfg(test)]\nfn t(id:u64) { if core_endpoint(id).is_none() {} }")
+        rows = self.scan("fn a(c: u64) { if core_endpoint(c).is_none() {} }")
         self.assertEqual([r["count"] for r in rows], [3])
         self.assertEqual({s["path"] for s in rows[0]["sites"]},
                          {"src/consumer.rs", "src/other.rs", "src/last.rs"})

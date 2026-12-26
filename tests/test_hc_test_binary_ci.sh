@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# The Rust test workers install the pinned Herdr test binary in their own step, so a
 # release download outage fails that step as infrastructure instead of failing tests.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FIXTURE="$ROOT_DIR/tests/fixtures/missing_marker_nextest.sh"
 CLASSIFIER="$ROOT_DIR/scripts/ci/infra-failure-rerun.sh"
-WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/herdr-test-binary-ci.XXXXXX")"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/hc-test-binary-ci.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 FAILED=0
 
@@ -25,21 +24,20 @@ path, expected, out = ARGV
 steps = Array(YAML.load_file(path).dig("jobs", "rust_tests", "steps"))
 find = ->(list, &pred) { list.index { |step| step.is_a?(Hash) && pred.call(step) } }
 tests_at = find.call(steps) { |step| step["name"] == "Run planned tests" }
-# The PR worker installs Herdr inside a local composite action; check its steps and the output it exposes.
 setup_at = find.call(steps) { |step| step["uses"].to_s.start_with?("./.github/actions/") }
 if setup_at
   setup = steps[setup_at]
   action = YAML.load_file(File.join(File.dirname(path), "../..", setup["uses"], "action.yml"))
   inner = Array(action.dig("runs", "steps"))
   cache_at = find.call(inner) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") }
-  install_at = find.call(inner) { |step| step["name"] == "Install herdr test binary" }
+  install_at = find.call(inner) { |step| step["name"] == "Install hc test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && setup_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && inner[at] }
   output = install && Array(action["outputs"]).find { |_, o| o["value"] == "${{ steps.#{install["id"]}.outputs.bin }}" }
   bin = output && "${{ steps.#{setup["id"]}.outputs.#{output[0]} }}"
 else
   cache_at = find.call(steps) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") }
-  install_at = find.call(steps) { |step| step["name"] == "Install herdr test binary" }
+  install_at = find.call(steps) { |step| step["name"] == "Install hc test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && install_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && steps[at] }
   bin = install && "${{ steps.#{install["id"]}.outputs.bin }}"
@@ -47,15 +45,15 @@ end
 tests = tests_at && steps[tests_at]
 errors = []
 unless ordered
-  errors << "rust_tests must restore the cache, then install herdr, then run the tests"
+  errors << "rust_tests must restore the cache, then install hc, then run the tests"
 else
-  key = "herdr-0.9.5-#{expected[0, 12]}-linux-x86_64"
+  key = "hc-0.1.23-#{expected[0, 12]}-linux-x86_64"
   errors << "cache key must be #{key}" unless cache.dig("with", "key") == key
-  errors << "cache must hold the install directory" unless cache.dig("with", "path") == "${{ runner.temp }}/herdr-test-bin"
+  errors << "cache must hold the install directory" unless cache.dig("with", "path") == "${{ runner.temp }}/hc-test-bin"
   errors << "install must fail the job" if install.key?("continue-on-error") || install.key?("if")
-  errors << "install must read the cache hit" unless install.dig("env", "HERDR_CACHE_HIT") == "${{ steps.#{cache["id"]}.outputs.cache-hit }}"
+  errors << "install must read the cache hit" unless install.dig("env", "HC_CACHE_HIT") == "${{ steps.#{cache["id"]}.outputs.cache-hit }}"
   errors << "install must pin the fixture sha256" unless install["run"].to_s.include?("expected=#{expected}\n")
-  errors << "Run planned tests must receive ADK_TEST_HERDR_BIN from the install step" unless bin && tests.dig("env", "ADK_TEST_HERDR_BIN") == bin
+  errors << "Run planned tests must receive ADK_TEST_HC_BIN from the install step" unless bin && tests.dig("env", "ADK_TEST_HC_BIN") == bin
   File.write(out, install["run"])
 end
 errors.each { |error| warn "#{path}: #{error}" }
@@ -67,7 +65,7 @@ pr_step="$WORK_DIR/pr-step.sh"
 main_step="$WORK_DIR/main-step.sh"
 check_wiring .github/workflows/ci-pr.yml "PR worker" "$pr_step"
 check_wiring .github/workflows/ci-main.yml "main worker" "$main_step"
-check "main worker installs herdr with the PR worker's script" '[[ -s "$pr_step" ]] && cmp -s "$pr_step" "$main_step"'
+check "main worker installs hc with the PR worker's script" '[[ -s "$pr_step" ]] && cmp -s "$pr_step" "$main_step"'
 
 fakebin="$WORK_DIR/bin"
 mkdir -p "$fakebin"
@@ -97,8 +95,8 @@ run_step() {
   : >"$case_dir/out"
   cp "$script" "$case_dir/log"
   set +e
-  PATH="$fakebin:$PATH" RUNNER_TEMP="$case_dir/tmp" GITHUB_OUTPUT="$case_dir/out" HERDR_CACHE_HIT="$hit" \
-    FAKE_CURL="$mode" FAKE_CURL_CALLS="$case_dir/calls" FAKE_CURL_SOURCE="$WORK_DIR/fake-herdr" \
+  PATH="$fakebin:$PATH" RUNNER_TEMP="$case_dir/tmp" GITHUB_OUTPUT="$case_dir/out" HC_CACHE_HIT="$hit" \
+    FAKE_CURL="$mode" FAKE_CURL_CALLS="$case_dir/calls" FAKE_CURL_SOURCE="$WORK_DIR/fake-hc.tar.gz" \
     bash --noprofile --norc -eo pipefail "$script" >>"$case_dir/log" 2>&1
   echo "$?" >"$case_dir/rc"
   set -e
@@ -116,29 +114,29 @@ if [[ -s "$pr_step" ]]; then
   run_step wrong-bytes "$pr_step" "" junk
   check "a checksum mismatch fails and is not infrastructure" '[[ $(cat "$WORK_DIR/wrong-bytes/rc") != 0 && $(classify wrong-bytes) == unrelated-failure ]]'
 
-  mkdir -p "$WORK_DIR/poisoned/tmp/herdr-test-bin"
-  echo junk >"$WORK_DIR/poisoned/tmp/herdr-test-bin/herdr-0.9.5"
+  mkdir -p "$WORK_DIR/poisoned/tmp/hc-test-bin"
+  echo junk >"$WORK_DIR/poisoned/tmp/hc-test-bin/hc-0.1.23"
   run_step poisoned "$pr_step" true 504
   check "a restored binary with other bytes fails without downloading" '[[ $(cat "$WORK_DIR/poisoned/rc") != 0 && ! -e "$WORK_DIR/poisoned/calls" && ! -s "$WORK_DIR/poisoned/out" ]]'
 
-  # Only the pinned digest is swapped, so the remaining success path runs as written.
-  echo fake-herdr >"$WORK_DIR/fake-herdr"
-  fake_sha="$(sha256sum "$WORK_DIR/fake-herdr" | cut -d ' ' -f 1)"
-  sed "s/$expected/$fake_sha/" "$pr_step" >"$WORK_DIR/repinned-step.sh"
+  echo fake-hc >"$WORK_DIR/herdr-core"
+  tar -czf "$WORK_DIR/fake-hc.tar.gz" -C "$WORK_DIR" herdr-core
+  fake_arc="$(sha256sum "$WORK_DIR/fake-hc.tar.gz" | cut -d ' ' -f 1)"
+  fake_sha="$(sha256sum "$WORK_DIR/herdr-core" | cut -d ' ' -f 1)"
+  sed "s/$expected/$fake_sha/;s/c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d/$fake_arc/" "$pr_step" >"$WORK_DIR/repinned-step.sh"
   run_step download "$WORK_DIR/repinned-step.sh" "" copy
   check "a miss downloads the release once and outputs the binary" \
-    '[[ $(cat "$WORK_DIR/download/rc") == 0 && $(cat "$WORK_DIR/download/out") == "bin=$WORK_DIR/download/tmp/herdr-test-bin/herdr-0.9.5" && -x "$WORK_DIR/download/tmp/herdr-test-bin/herdr-0.9.5" && $(wc -l <"$WORK_DIR/download/calls") -eq 1 ]] && grep -q "https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64" "$WORK_DIR/download/calls"'
-  mkdir -p "$WORK_DIR/hit/tmp/herdr-test-bin"
-  cp "$WORK_DIR/fake-herdr" "$WORK_DIR/hit/tmp/herdr-test-bin/herdr-0.9.5"
+    '[[ $(cat "$WORK_DIR/download/rc") == 0 && $(cat "$WORK_DIR/download/out") == "bin=$WORK_DIR/download/tmp/hc-test-bin/hc-0.1.23" && -x "$WORK_DIR/download/tmp/hc-test-bin/hc-0.1.23" && $(wc -l <"$WORK_DIR/download/calls") -eq 1 ]] && grep -q "https://releases.herdr.dev/core/0.1.23/herdr-core-linux-x86_64.tar.gz" "$WORK_DIR/download/calls"'
+  mkdir -p "$WORK_DIR/hit/tmp/hc-test-bin"
+  cp "$WORK_DIR/herdr-core" "$WORK_DIR/hit/tmp/hc-test-bin/hc-0.1.23"
   run_step hit "$WORK_DIR/repinned-step.sh" true 504
-  check "a cache hit outputs the binary without downloading" '[[ $(cat "$WORK_DIR/hit/rc") == 0 && ! -e "$WORK_DIR/hit/calls" && $(cat "$WORK_DIR/hit/out") == "bin=$WORK_DIR/hit/tmp/herdr-test-bin/herdr-0.9.5" ]]'
+  check "a cache hit outputs the binary without downloading" '[[ $(cat "$WORK_DIR/hit/rc") == 0 && ! -e "$WORK_DIR/hit/calls" && $(cat "$WORK_DIR/hit/out") == "bin=$WORK_DIR/hit/tmp/hc-test-bin/hc-0.1.23" ]]'
 fi
 
-# The fixture uses ADK_TEST_HERDR_BIN without downloading and still rejects other bytes.
 mkdir -p "$WORK_DIR/fixture/tmp"
-echo junk >"$WORK_DIR/fixture/herdr"
+echo junk >"$WORK_DIR/fixture/hc"
 set +e
-PATH="$fakebin:$PATH" RUNNER_TEMP="$WORK_DIR/fixture/tmp" ADK_TEST_HERDR_BIN="$WORK_DIR/fixture/herdr" \
+PATH="$fakebin:$PATH" RUNNER_TEMP="$WORK_DIR/fixture/tmp" ADK_TEST_HC_BIN="$WORK_DIR/fixture/hc" \
   FAKE_CURL=504 FAKE_CURL_CALLS="$WORK_DIR/fixture/calls" \
   bash "$FIXTURE" touch "$WORK_DIR/fixture/ran" >"$WORK_DIR/fixture/log" 2>&1
 echo "$?" >"$WORK_DIR/fixture/rc"
