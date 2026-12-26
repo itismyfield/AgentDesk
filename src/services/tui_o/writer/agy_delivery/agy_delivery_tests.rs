@@ -22,6 +22,17 @@ const fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
 }
 
+fn turn_lease(destination: u64, message: u64) -> TurnLease {
+    TurnLease {
+        key: TurnKey {
+            destination: id(destination),
+            id: id(message),
+            nonce: Uuid::new_v4(),
+        },
+        revision: id(1),
+    }
+}
+
 struct Fixture {
     root: tempfile::TempDir,
     store: OStore,
@@ -51,15 +62,8 @@ impl Fixture {
                 })
             })
             .unwrap();
-        let key = TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        };
-        let lease = TurnLease {
-            key,
-            revision: id(1),
-        };
+        let lease = turn_lease(7, 100);
+        let key = lease.key;
         let gate = OwnershipGate::default();
         gate.acquired();
         Self {
@@ -78,6 +82,10 @@ impl Fixture {
 
     fn open_store(&self) -> ChannelStore {
         self.store.open_channel(&self.era, 7).unwrap().unwrap()
+    }
+
+    fn replay<'a>(&'a self, store: &'a mut ChannelStore, plan: &'a Plan) -> Replay<'a> {
+        Replay::open(store, &self.gate, self.epoch(), self.lease, plan).unwrap()
     }
 
     fn plan(&self, body: &str) -> Plan {
@@ -894,14 +902,7 @@ async fn deferred_tool_precedes_later_cards_across_a_hidden_thought() {
     crate::config_live_reload::install(crate::config::Config::default());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let lease = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(101),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 101);
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let wire = Wire::default();
@@ -969,15 +970,7 @@ async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
     crate::config_live_reload::install(crate::config::Config::default());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
-    let lease = TurnLease {
-        key,
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let execution = Uuid::new_v4();
@@ -1064,15 +1057,8 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
 
     let root_dir = tempfile::tempdir().unwrap();
     let root = root_dir.path();
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
-    let lease = TurnLease {
-        key,
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
+    let key = lease.key;
     let gate = OwnershipGate::default();
     let port = Wire::default();
     let effects = Effects::default();
@@ -1229,16 +1215,8 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
     let wire = Wire::default();
-    let turn = |id_num| TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(id_num),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
-    let old = turn(101);
-    let next = turn(102);
+    let old = turn_lease(7, 101);
+    let next = turn_lease(7, 102);
     let execution = Uuid::new_v4();
     let successor = Uuid::new_v4();
     let card = |ordinal, text: &str| RenderedActivity {
@@ -1323,15 +1301,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         let epoch = gate.acquired();
         let record = |id_num, body: &str| {
             let execution = Uuid::new_v4();
-            let key = TurnKey {
-                destination: id(channel),
-                id: id(id_num),
-                nonce: Uuid::new_v4(),
-            };
-            let lease = TurnLease {
-                key,
-                revision: id(1),
-            };
+            let lease = turn_lease(channel, id_num);
             let plan = Plan::sealed_answer_for_test(root, lease, execution, body);
             (execution, plan)
         };
@@ -1455,15 +1425,8 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     })).unwrap();
     let _home = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
     let seal = |destination, message| {
-        let key = TurnKey {
-            destination: id(destination),
-            id: id(message),
-            nonce: Uuid::new_v4(),
-        };
-        let lease = TurnLease {
-            key,
-            revision: id(1),
-        };
+        let lease = turn_lease(destination, message);
+        let key = lease.key;
         let execution = Uuid::new_v4();
         let plan = Plan::record(
             Seal {
@@ -1496,14 +1459,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
     };
     let execution = seal(7, 100);
     let orphan = Uuid::new_v4();
-    let abandoned = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(102),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let abandoned = turn_lease(7, 102);
     {
         let mut live = LiveReplay::reserve_recorded(
             root.path(),
@@ -1528,14 +1484,7 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         .unwrap();
     }
     let another_orphan = Uuid::new_v4();
-    let another = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(103),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let another = turn_lease(7, 103);
     {
         let mut live = LiveReplay::reserve_recorded(
             root.path(),
@@ -1793,14 +1742,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
     let execution = Uuid::new_v4();
     let relay = format!("ar/{}/relay", execution.simple());
     std::fs::create_dir_all(root.path().join(relay)).unwrap();
-    let lease = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
     LiveReplay::reserve_recorded(
         root.path(),
         &gate,
@@ -1859,14 +1801,7 @@ async fn one_boot_pass_closes_an_orphan_before_the_pool_takes_back_its_connectio
 #[tokio::test]
 async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_input() {
     let root = tempfile::tempdir().unwrap();
-    let lease = TurnLease {
-        revision: id(1),
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-    };
+    let lease = turn_lease(7, 100);
     let execution = Uuid::new_v4();
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
@@ -1936,14 +1871,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 .spawn()
                 .unwrap();
             let task = tokio::spawn(relay.run(child));
-            let old = TurnLease {
-                key: TurnKey {
-                    destination: id(7),
-                    id: id(100),
-                    nonce: Uuid::new_v4(),
-                },
-                revision: id(1),
-            };
+            let old = turn_lease(7, 100);
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             let mut reservation = LiveReplay::reserve_recorded(
@@ -2058,14 +1986,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
                 .spawn()
                 .unwrap();
             let running = tokio::spawn(relay.run(child));
-            let lease = TurnLease {
-                revision: id(1),
-                key: TurnKey {
-                    destination: id(7),
-                    id: id(100),
-                    nonce: Uuid::new_v4(),
-                },
-            };
+            let lease = turn_lease(7, 100);
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             drop(
@@ -2352,14 +2273,7 @@ async fn recorded_agy_tool_spans_match_live_settlement_and_journal_recovery_pg()
     let start = chrono::DateTime::from_timestamp_millis(1_700_000_000_000).unwrap();
     let at = |offset| start.timestamp_millis() + offset;
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
-    let lease = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
     let source = TranscriptSource {
         session_key: "fixture".into(),
         logical_channel: 7,
@@ -2649,15 +2563,8 @@ async fn agy_transcript_keeps_public_activity_on_failure_without_raw_output_pg()
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let key = TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        };
-        let lease = TurnLease {
-            key,
-            revision: id(1),
-        };
+        let lease = turn_lease(7, 100);
+        let key = lease.key;
         ToolCardSwitch::Thinking.set(root, 7, visible, 456).unwrap();
         ToolCardSwitch::Tool.set(root, 7, visible, 456).unwrap();
         let header = Header::new(7, Uuid::new_v4(), "fixture".into());
@@ -2962,14 +2869,7 @@ async fn recover_recorded_turn(
 
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
-    let lease = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
     let header = Header::new(7, Uuid::new_v4(), "fixture".into());
     recorded_fixture_log(
         root,
@@ -3030,14 +2930,7 @@ esac"#])
             .spawn()
             .unwrap();
         let running = tokio::spawn(relay.run(child));
-        let lease = TurnLease {
-            revision: id(1),
-            key: TurnKey {
-                destination: id(7),
-                id: id(100),
-                nonce: Uuid::new_v4(),
-            },
-        };
+        let lease = turn_lease(7, 100);
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         drop(LiveReplay::reserve_recorded(
@@ -3108,14 +3001,7 @@ fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) 
     use crate::services::tui_o::store::agy_delivery::Journal;
 
     let root = tempfile::tempdir().unwrap();
-    let lease = TurnLease {
-        revision: id(1),
-        key: TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        },
-    };
+    let lease = turn_lease(7, 100);
     let execution = Uuid::new_v4();
     let body: String = ('A'..='T')
         .flat_map(|marker| std::iter::repeat_n(marker, 1_950))
@@ -3161,14 +3047,7 @@ async fn only_the_first_agy_text_replies_to_the_original_discord_message() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let lease = TurnLease {
-            key: TurnKey {
-                destination: id(7),
-                id: id(message),
-                nonce: Uuid::new_v4(),
-            },
-            revision: id(1),
-        };
+        let lease = turn_lease(7, message);
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let execution = Uuid::new_v4();
@@ -3474,14 +3353,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     let mut store = fixture.open_store();
     let wire = Wire::default();
     let effects = Effects::default();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More,
@@ -3627,14 +3499,7 @@ async fn no_reply_only_turn_posts_only_its_footer() {
             .spawn()
             .unwrap();
         let running = tokio::spawn(relay.run(child));
-        let lease = TurnLease {
-            revision: id(1),
-            key: TurnKey {
-                destination: id(7),
-                id: id(100),
-                nonce: Uuid::new_v4(),
-            },
-        };
+        let lease = turn_lease(7, 100);
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let mut live = LiveReplay::reserve_recorded(
@@ -3763,14 +3628,7 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     let wire = Wire::default();
     let effects = Effects::default();
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -3786,14 +3644,7 @@ async fn receipt_write_rejection_recovers_the_exact_post() {
     wire.append_unrelated(fixture.key.destination.get(), HISTORY_PAGE - 1);
     drop(replay);
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     wire.history_access_denied.store(true, Ordering::Relaxed);
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
@@ -3821,14 +3672,7 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
     wire.append_unrelated(fixture.key.destination.get(), prior);
     let effects = Effects::default();
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -3879,14 +3723,7 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     let effects = Effects::default();
     effects.active.set(Some(fixture.lease));
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -3973,15 +3810,8 @@ async fn lost_activity_card_is_posted_again_once_after_history_proves_it_absent(
     let root = tempfile::tempdir().unwrap();
     let gate = OwnershipGate::default();
     let epoch = gate.acquired();
-    let key = TurnKey {
-        destination: id(7),
-        id: id(100),
-        nonce: Uuid::new_v4(),
-    };
-    let lease = TurnLease {
-        key,
-        revision: id(1),
-    };
+    let lease = turn_lease(7, 100);
+    let key = lease.key;
     let execution = Uuid::new_v4();
     let source = (execution, &[][..], None);
     let wire = Wire::default();
@@ -4129,14 +3959,7 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
     wire.append_unrelated(fixture.key.destination.get(), 1);
     let effects = Effects::default();
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -4176,14 +3999,7 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
     *wire.minted.lock().unwrap() = Some(posted);
     let effects = Effects::default();
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -4231,14 +4047,7 @@ async fn agy_queue_completion_requires_durable_evidence() {
         ..Effects::default()
     };
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     for _ in 0..(plan.body.len() * 2 + 5) {
         assert_eq!(
             replay.advance(&wire, &Delivery, &effects).await.unwrap(),
@@ -4280,14 +4089,7 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     let millisecond = 1_700_000_000_000_u64 << 22;
     let effects = Effects::default();
     let mut store = fixture.open_store();
-    let mut replay = Replay::open(
-        &mut store,
-        &fixture.gate,
-        fixture.epoch(),
-        fixture.lease,
-        &plan,
-    )
-    .unwrap();
+    let mut replay = fixture.replay(&mut store, &plan);
     *wire.minted.lock().unwrap() = Some(id(millisecond | 5));
     for _ in 0..3 {
         assert_eq!(
@@ -5016,14 +4818,7 @@ IFS= read -r stop
                 plan
             })
         };
-        let key = |message| TurnLease {
-            key: TurnKey {
-                destination: id(channel),
-                id: id(message),
-                nonce: Uuid::new_v4(),
-            },
-            revision: id(1),
-        };
+        let key = |message| turn_lease(channel, message);
         let first = key(channel + 10);
         let next = key(channel + 11);
         if case == 10 {
@@ -5660,14 +5455,10 @@ async fn parked_timer_reservation_retries_the_claimed_nonce_without_taking_new_i
         HostedRecord::Known(_)
     ));
     let next = Uuid::new_v4();
-    let timer = TurnLease {
-        key: TurnKey {
-            destination: id(7),
-            id: id(crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 7),
-            nonce: Uuid::new_v4(),
-        },
-        revision: id(1),
-    };
+    let timer = turn_lease(
+        7,
+        crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE + 7,
+    );
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,channel_id,discord_token_hash,instance_id,hosted_execution,active_turn_nonce)
                  VALUES ('timer-boot','antigravity','turn_active','discord_channel','7','fixture','fixture-node',$1,$2)")
         .bind(sqlx::types::Json(&record)).bind(next.to_string()).execute(&pool).await.unwrap();

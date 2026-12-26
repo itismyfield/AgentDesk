@@ -98,14 +98,7 @@ impl Rig {
     }
 
     async fn deliver(&self, request: &ProviderTurnRequest, placement: Placement, message: u64) {
-        let lease = TurnLease {
-            key: TurnKey {
-                destination: id(CHANNEL),
-                id: id(message),
-                nonce: Uuid::new_v4(),
-            },
-            revision: id(1),
-        };
+        let lease = turn_lease(CHANNEL, message);
         let execution = placement.nonce();
         let transcript = TranscriptSource {
             session_key: self.session_key(),

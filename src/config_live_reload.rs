@@ -993,48 +993,35 @@ mod tests {
     }
 
     #[test]
-    fn restart_required_changes_preserves_split_duplicate_agent_channel_overrides() {
-        let mut old = Config::default();
-        old.agents
-            .push(test_agent_with_claude_channel("123", None, None));
-        old.agents
-            .push(test_agent_with_claude_channel("123", Some(false), None));
-
-        let mut new = Config::default();
-        new.agents
-            .push(test_agent_with_claude_channel("123", None, Some("tui")));
-        new.agents
-            .push(test_agent_with_claude_channel("123", Some(false), None));
-
-        assert_eq!(
-            restart_required_changes(&old, &new),
-            vec!["agents.*.channels.*.runtime"]
-        );
-    }
-
-    #[test]
-    fn restart_required_changes_preserves_duplicate_agent_channel_last_wins() {
-        let mut old = Config::default();
-        old.agents
-            .push(test_agent_with_claude_channel("123", Some(false), None));
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("tui"),
-        ));
-
-        let mut new = Config::default();
-        new.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("tui"),
-        ));
-        new.agents
-            .push(test_agent_with_claude_channel("123", Some(false), None));
-
-        assert_eq!(
-            restart_required_changes(&old, &new),
-            vec!["agents.*.channels.*.runtime"]
-        );
+    fn restart_required_changes_preserves_duplicate_channel_runtime() {
+        let config = |channels: [(Option<bool>, Option<&str>); 2]| {
+            let mut config = Config::default();
+            for (hosting, runtime) in channels {
+                config
+                    .agents
+                    .push(test_agent_with_claude_channel("123", hosting, runtime));
+            }
+            config
+        };
+        let disabled = (Some(false), None);
+        let disabled_tui = (Some(false), Some("tui"));
+        for (case, old, new) in [
+            (
+                "split overrides",
+                [(None, None), disabled],
+                [(None, Some("tui")), disabled],
+            ),
+            (
+                "last wins",
+                [disabled, disabled_tui],
+                [disabled_tui, disabled],
+            ),
+        ] {
+            assert_eq!(
+                restart_required_changes(&config(old), &config(new)),
+                vec!["agents.*.channels.*.runtime"],
+                "{case}"
+            );
+        }
     }
 }

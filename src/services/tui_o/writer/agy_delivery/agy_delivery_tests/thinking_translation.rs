@@ -41,21 +41,10 @@ struct Recorded {
 
 impl Recorded {
     fn new(root: tempfile::TempDir) -> Self {
-        let key = TurnKey {
-            destination: id(7),
-            id: id(100),
-            nonce: Uuid::new_v4(),
-        };
+        let lease = turn_lease(7, 100);
         let gate = OwnershipGate::default();
         gate.acquired();
-        Self {
-            root,
-            lease: TurnLease {
-                key,
-                revision: id(1),
-            },
-            gate,
-        }
+        Self { root, lease, gate }
     }
 
     fn epoch(&self) -> u64 {
@@ -593,42 +582,32 @@ async fn background_speech(first: &str, more: &[Value]) -> Resumed {
 }
 
 #[tokio::test]
-async fn waiting_speech_after_a_blank_chunk_is_delivered_once() {
-    let first = format!("\n\n{}", "a".repeat(1989));
-    let turn = background_speech(&first, &[says("Part three."), thinks(SECOND)]).await;
-    let (shown, stored) = turn.shown_and_stored();
-    assert_eq!(
-        shown,
-        [
-            "Part one.",
-            "git status",
-            first.trim(),
-            "Part three.",
-            &thought(SECOND),
-            "결론"
-        ]
-    );
-    assert_eq!(stored, Some(format!("Part one. {first}Part three.결론")));
-}
-
-#[tokio::test]
-async fn stored_reply_preserves_separately_posted_waiting_speech() {
-    let first = "[System Message]: 미완성";
-    let next = "\n[End System Message]\n중간";
-    let turn = background_speech(first, &[says(next), thinks(SECOND)]).await;
-    let (shown, stored) = turn.shown_and_stored();
-    assert_eq!(
-        shown,
-        [
-            "Part one.",
-            "git status",
-            first,
-            next.trim(),
-            &thought(SECOND),
-            "결론"
-        ]
-    );
-    assert_eq!(stored, Some(format!("Part one. {first}{next}결론")));
+async fn waiting_speech_is_posted_once_and_stored_without_trimming() {
+    let long = format!("\n\n{}", "a".repeat(1989));
+    for (first, next) in [
+        (long.as_str(), "Part three."),
+        ("[System Message]: 미완성", "\n[End System Message]\n중간"),
+    ] {
+        let turn = background_speech(first, &[says(next), thinks(SECOND)]).await;
+        let (shown, stored) = turn.shown_and_stored();
+        assert_eq!(
+            shown,
+            [
+                "Part one.",
+                "git status",
+                first.trim(),
+                next.trim(),
+                &thought(SECOND),
+                "결론"
+            ],
+            "{next:?}"
+        );
+        assert_eq!(
+            stored,
+            Some(format!("Part one. {first}{next}결론")),
+            "{next:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -640,18 +619,18 @@ async fn text_said_while_a_background_tool_runs_is_posted_before_the_tool_ends()
 }
 
 #[tokio::test]
-async fn text_already_posted_before_a_tool_is_not_posted_again_when_the_turn_ends() {
-    let (shown, stored) = Resumed::finished(&[runs("git status")], "end_turn").await;
-    assert_eq!(shown, ["Part one.", "git status"]);
-    assert_eq!(stored.as_deref(), Some("Part one. "));
-}
-
-#[tokio::test]
-async fn blank_text_after_a_tool_is_stored_but_not_posted() {
-    let middle = [runs("git status"), says("\n\n")];
-    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
-    assert_eq!(shown, ["Part one.", "git status"]);
-    assert_eq!(stored.as_deref(), Some("Part one. \n\n"));
+async fn silent_tool_end_preserves_the_transcript_without_another_post() {
+    for (tail, transcript) in [
+        (None, "Part one. "),
+        (Some("\n\n"), "Part one. \n\n"),
+        (Some("NO_REPLY"), "Part one. NO_REPLY"),
+    ] {
+        let mut middle = vec![runs("git status")];
+        middle.extend(tail.map(says));
+        let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
+        assert_eq!(shown, ["Part one.", "git status"], "{tail:?}");
+        assert_eq!(stored.as_deref(), Some(transcript), "{tail:?}");
+    }
 }
 
 #[tokio::test]
@@ -675,14 +654,6 @@ async fn turn_cut_at_the_length_limit_after_a_tool_posts_only_the_notice() {
     let notice = "(agy 응답이 길이 한도에서 잘렸습니다.)";
     assert_eq!(shown, ["Part one.", "git status", notice]);
     assert_eq!(stored, Some(format!("Part one. \n\n{notice}")));
-}
-
-#[tokio::test]
-async fn no_reply_after_a_tool_is_stored_but_not_posted() {
-    let middle = [runs("git status"), says("NO_REPLY")];
-    let (shown, stored) = Resumed::finished(&middle, "end_turn").await;
-    assert_eq!(shown, ["Part one.", "git status"]);
-    assert_eq!(stored.as_deref(), Some("Part one. NO_REPLY"));
 }
 
 #[tokio::test]

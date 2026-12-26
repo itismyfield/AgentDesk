@@ -1,27 +1,12 @@
+use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::session_host;
-use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 
-use super::AppState;
 use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, postgres};
 use crate::services::discord::host_teardown_gate::test_support::Stored;
-
-fn state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    AppState {
-        pg_pool: Some(pool),
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
 
 async fn seed_turn(
     pool: &sqlx::PgPool,
@@ -103,7 +88,7 @@ async fn stop_routes_keep_a_runtime_turn_on_another_host_pg() {
     let _tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
     let (shared, registry) = runtime(&pool).await;
-    let mut state = state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     state.health_registry = Some(registry.clone());
     let provider = crate::services::provider::ProviderKind::Claude;
     let remote = "p6asb-remote";
@@ -193,7 +178,7 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
             "status": "turn_active", "channel_id": thread_id,
             "parent_channel_id": parent_channel});
         let answer = super::super::dispatched_sessions::hook_session(
-            State(state(pool.clone())),
+            State(pg_route_state(pool.clone(), None)),
             Query(Default::default()),
             Json(serde_json::from_value(body).unwrap()),
         );
@@ -274,8 +259,11 @@ async fn stop_reports_unverified_host_and_preserves_the_turn_pg() {
         1_479_671_302_923_000_000 + 12,
     )
     .await;
-    let (status, Json(body)) =
-        super::stop_agent_turn(State(state(pool.clone())), Path(agent.into())).await;
+    let (status, Json(body)) = super::stop_agent_turn(
+        State(pg_route_state(pool.clone(), None)),
+        Path(agent.into()),
+    )
+    .await;
     let after = row_status(&pool, id).await;
     pool.close().await;
     db.drop().await;
@@ -300,7 +288,7 @@ async fn turn_status_preserves_the_current_session_with_stale_history_pg() {
     )
     .await;
     seed_session(&pool, MAIN, "idle", None, 5).await;
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let read = || {
         await_within(
             super::agent_turn(State(state.clone()), Path(agent.into())),
@@ -422,7 +410,11 @@ async fn agent_diag_legacy_row_omits_retired_tmux_probe_pg() {
     .await;
     tmux.take_calls();
 
-    let diag = super::agent_diag(State(state(pool.clone())), Path(agent.to_string())).await;
+    let diag = super::agent_diag(
+        State(pg_route_state(pool.clone(), None)),
+        Path(agent.to_string()),
+    )
+    .await;
     let (status, Json(body)) = diag.expect("diag answers");
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
