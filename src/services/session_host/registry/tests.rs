@@ -122,3 +122,58 @@ fn a_program_that_ended_in_a_block_rex_left_open_is_gone() {
         assert!(running.close().is_ok());
     });
 }
+
+#[test]
+fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let script = directory.path().join("engine-probe");
+    let probe = |body: &str, timeout| {
+        std::fs::write(&script, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        probe_engine(
+            Some(script.clone()),
+            |command| list_hc(command, None),
+            timeout,
+        )
+    };
+    let wait = Duration::from_secs(2);
+    assert_eq!(
+        probe_engine(None, |command| list_hc(command, None), wait),
+        CoreEngineUsability::Absent
+    );
+    assert_eq!(probe("test \"$*\" = ls", wait), CoreEngineUsability::Usable);
+    assert_eq!(
+        probe(
+            "printf 'server rejected the list\\nplease check the socket\\n' >&2; exit 3",
+            wait
+        ),
+        CoreEngineUsability::Unanswered(
+            "server rejected the list\nplease check the socket\n".into()
+        )
+    );
+    assert_eq!(
+        probe("printf 'request failed\\n'; exit 1", wait),
+        CoreEngineUsability::Unanswered("request failed\n".into())
+    );
+    assert_eq!(
+        probe("printf 'token=fixture-only-value\\n' >&2; exit 1", wait),
+        CoreEngineUsability::Unanswered("token=***\n".into())
+    );
+    let before = Instant::now();
+    let timeout = probe("exec /bin/sleep 60", Duration::from_millis(100));
+    assert_eq!(
+        timeout,
+        CoreEngineUsability::Unanswered("list command timed out".into())
+    );
+    assert!(before.elapsed() < Duration::from_secs(10));
+    let large = probe("printf '%020000d' 0 >&2; exit 1", wait);
+    let CoreEngineUsability::Unanswered(detail) = large else {
+        panic!("{large:?}")
+    };
+    assert_eq!(
+        detail,
+        format!("{}\n[output truncated]", "0".repeat(16 * 1024))
+    );
+}
