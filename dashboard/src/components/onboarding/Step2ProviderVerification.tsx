@@ -85,7 +85,7 @@ export function Step2ProviderVerification({
 
   return (
     <div className={stepBox}>
-      <StepIntro headingRef={stepHeadingRef} title={tr("AI 프로바이더 확인", "AI Provider Verification")}>
+      <StepIntro headingRef={stepHeadingRef} title={tr("AI 서비스 확인", "AI Provider Verification")}>
         {tr(
           "에이전트가 일하려면 이 컴퓨터의 터미널에서 AI 도구에 로그인돼 있어야 해요.",
           "Agents need the AI provider CLI to be installed and logged in on this machine.",

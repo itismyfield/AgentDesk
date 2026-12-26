@@ -1,19 +1,17 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
-import type { Pipeline } from "../../api/projects";
-import { CodeBlock } from "../../kit/free/code-block-clean";
+import { plainLine } from "../../lib/plainLine";
 import { momentLabel } from "../../lib/seoulTime";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, Chip, KitCard, Row, RowButton, SectionCard } from "../common/KitPrimitives";
 import { Drawer } from "../common/overlay/Drawer";
-import { stagesOf } from "./PipelineEditor";
+import { stagesOf, useSavedBy } from "./PipelineEditor";
 import { usePipelineRevision, usePipelineRevisions } from "./projectQueries";
 import type { Tr } from "./projectView";
 
 type Stage = NonNullable<ReturnType<typeof stagesOf>>[number];
 
 const revisionName = (revision: number, tr: Tr) => tr(`${revision}번째 정의`, `Revision ${revision}`);
-const savedBy = (revision: Pipeline, isKo: boolean) => `${revision.actor} · ${momentLabel(revision.created_at, isKo)}`;
 
 function stageFacts(stage: Stage, stages: Stage[], tr: Tr): string {
   const nameOf = (id: unknown) => stages.find((known) => known.id === id)?.name ?? String(id);
@@ -28,6 +26,7 @@ function stageFacts(stage: Stage, stages: Stage[], tr: Tr): string {
 
 function RevisionDetail({ projectId, revision, isKo, tr }: { projectId: string; revision: number; isKo: boolean; tr: Tr }) {
   const query = usePipelineRevision(projectId, revision);
+  const savedBy = useSavedBy(isKo);
   const pipeline = query.data;
   if (!pipeline) {
     return query.isError
@@ -39,7 +38,7 @@ function RevisionDetail({ projectId, revision, isKo, tr }: { projectId: string; 
     <div data-testid="pipeline-revision" className="grid min-w-0 gap-4">
       <div className="grid gap-0.5 text-[13.5px] leading-5 [overflow-wrap:anywhere]">
         <span>{pipeline.reason}</span>
-        <Cap>{savedBy(pipeline, isKo)}</Cap>
+        <Cap>{savedBy(pipeline, momentLabel(pipeline.created_at, isKo))}</Cap>
       </div>
       {stages ? (
         <KitCard as="section" aria-label={tr("단계", "Stages")}>
@@ -56,13 +55,13 @@ function RevisionDetail({ projectId, revision, isKo, tr }: { projectId: string; 
           </ol>
         </KitCard>
       ) : <Cap>{tr("이 정의에서 단계를 읽지 못했어요.", "The stages of this definition could not be read.")}</Cap>}
-      <CodeBlock code={JSON.stringify(pipeline.definition, null, 2)} language="json" filename={tr("정의 전체", "Full definition")} wrap />
     </div>
   );
 }
 
 export function PipelineHistory({ projectId, isKo, tr }: { projectId: string; isKo: boolean; tr: Tr }) {
   const query = usePipelineRevisions(projectId);
+  const savedBy = useSavedBy(isKo);
   const [opened, setOpened] = useState<number | null>(null);
   const title = opened === null ? "" : revisionName(opened, tr);
   return (
@@ -79,8 +78,8 @@ export function PipelineHistory({ projectId, isKo, tr }: { projectId: string; is
                   {revisionName(revision.revision, tr)}
                   {index === 0 ? <Chip tone="accent">{tr("지금 정의", "Current")}</Chip> : null}
                 </span>
-                <span className="truncate text-[13px] leading-5 text-[var(--fg-dim)]">{revision.reason}</span>
-                <Cap className="truncate">{savedBy(revision, isKo)}</Cap>
+                <span className="truncate text-[13px] leading-5 text-[var(--fg-dim)]">{plainLine(revision.reason)}</span>
+                <Cap className="truncate">{savedBy(revision, momentLabel(revision.created_at, isKo))}</Cap>
               </span>
               <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-faint)]" />
             </RowButton>

@@ -18,7 +18,7 @@ describe("buildAttention", () => {
     expect(rows.map(({ agent: { id }, reasons }) => [id, reasons.map((reason) => reason.key)])).toEqual([
       ["ada", ["stuck:ada"]],
     ]);
-    expect(rows[0].reasons[0]).toMatchObject({ chip: "막힘 의심" });
+    expect(rows[0].reasons[0]).toMatchObject({ chip: "멈춤 의심" });
   });
 
   it("surfaces a looping turn in attention reasons before stuck fallback", () => {
@@ -47,7 +47,7 @@ describe("buildAttention", () => {
       tr,
     });
     expect(rows).toHaveLength(1);
-    expect(rows[0].reasons[0].chip).toBe("루프 의심");
+    expect(rows[0].reasons[0].chip).toBe("같은 일 반복");
     expect(rows[0].reasons[0].detail).toContain("Read 동일 호출이 4회");
   });
 });

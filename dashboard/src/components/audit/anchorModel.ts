@@ -38,11 +38,21 @@ export function anchorFilterLabel(filter: AnchorFilter, tr: Tr): string {
   const labels: Record<AnchorFilter, [string, string]> = {
     all: ["전체", "All"],
     limit: ["한도 근접·초과", "Near or over limit"],
-    canon: ["정본과 겹침", "Overlaps canon"],
+    canon: ["원본과 겹침", "Overlaps canon"],
     mutual: ["서로 겹침", "Overlaps another"],
   };
   return tr(...labels[filter]);
 }
+
+const ANCHOR_KINDS: Record<string, [string, string]> = {
+  decision: ["결정", "Decision"],
+  procedure: ["절차", "Procedure"],
+  preference: ["선호", "Preference"],
+  fact: ["사실", "Fact"],
+  error: ["실수", "Mistake"],
+};
+
+export const anchorKind = (type: string, tr: Tr) => (ANCHOR_KINDS[type] ? tr(...ANCHOR_KINDS[type]) : type);
 
 /** The server sends no title, so a row shows the start of the first non-empty line. */
 export function anchorTitle(text: string): string {

@@ -309,7 +309,7 @@ export default function AgentSetupWizard({
                           {tr("_shared 병합 순서", "_shared merge order")}
                         </div>
                         <p className="mt-2 text-xs text-(--fg-dim)">
-                          {tr("런타임이 아래 순서로 파일을 합쳐 역할 프롬프트를 만들어요.", "The runtime joins these files in order into the role prompt.")}
+                          {tr("서버가 아래 순서로 파일을 합쳐 역할 프롬프트를 만들어요.", "The runtime joins these files in order into the role prompt.")}
                         </p>
                         <ol className="mt-3 space-y-2 text-xs text-(--fg)">
                           <li>

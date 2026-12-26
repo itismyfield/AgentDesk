@@ -53,7 +53,7 @@ const select = async (edge: string) => {
   await act(async () => input!.click());
 };
 const show = async (cursor: string | null = null, selectedId: string | null = null, control: "running" | "stopped" = "running") => {
-  project = projectFixture({ control, counts: { total: items.length, active: items.length, done: 0, todo: 0, waiting: 0 } });
+  project = projectFixture({ control, counts: { total: items.length, active: items.length, done: 0, todo: 0, waiting: 0, pending: 0 } });
   const cards = items.map(({ depends_on, stages, ...card }) => card);
   await act(async () => root.render(<QueryClientProvider client={client}>
     <ProjectTaskList project={project} board={{ items: cards, finishedCursor: cursor, finishedPages: 1 }}
@@ -127,7 +127,7 @@ it("keeps two of three stage links tied through regrouping, hidden rows and a ne
   await click("아래");
   expect(path("E → F")).toBe(free);
   expect(path("A → C")).not.toBe(tied);
-  const near = container.querySelector<HTMLSelectElement>('select[aria-label="작업 주변 보기"]')!;
+  const near = container.querySelector<HTMLSelectElement>('select[aria-label="일감 주변 보기"]')!;
   await act(async () => {
     near.value = "B";
     near.dispatchEvent(new Event("change", { bubbles: true }));
@@ -152,7 +152,7 @@ it("retains unreceived pages, pruning only on complete current details without r
   const d = items.pop()!;
   await show("next");
   await click("전체 연결 보기");
-  await click("완료 작업 다음 쪽");
+  await click("끝난 일감 더 보기");
   expect(more).toHaveBeenCalledOnce();
   expect(container.textContent).toContain("미확인");
   await click("의존선 닫기");

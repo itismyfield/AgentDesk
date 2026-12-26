@@ -90,7 +90,7 @@ export function buildOnboardingWizardDerived({
   const step1Checklist: ChecklistItem[] = [
     {
       key: "provider-bots",
-      label: tr("프로바이더 봇 검증", "Provider bots validated"),
+      label: tr("AI 서비스 봇 확인", "Provider bots validated"),
       ok: providerBotsReady,
       detail: tr(
         `${validatedProviderCount}/${providerBots.length}개 토큰을 확인했어요.`,
@@ -261,7 +261,7 @@ export function buildOnboardingWizardDerived({
   };
   const stepStatusItems: StepStatusItem[] = [
     { step: 1, label: tr("봇", "Bots"), status: stepStatusFor(1, step1Checklist.every((item) => item.ok)) },
-    { step: 2, label: tr("프로바이더", "Providers"), status: stepStatusFor(2, step2Checklist.every((item) => item.ok)) },
+    { step: 2, label: tr("AI 서비스", "Providers"), status: stepStatusFor(2, step2Checklist.every((item) => item.ok)) },
     { step: 3, label: tr("에이전트", "Agents"), status: stepStatusFor(3, step3Checklist.every((item) => item.ok)) },
     { step: 4, label: tr("채널", "Channels"), status: stepStatusFor(4, step4Checklist.every((item) => item.ok)) },
     {
@@ -289,7 +289,7 @@ export function buildOnboardingWizardDerived({
       key: "settings",
       label: tr("설정 저장", "Settings write"),
       detail: tr(
-        "소유자, 봇, 프로바이더 구성을 서버에 저장해요.",
+        "소유자, 봇, AI 서비스 구성을 서버에 저장해요.",
         "Writes the owner ID, provider/command bot, and provider wiring to the server.",
       ),
     },

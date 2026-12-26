@@ -6,6 +6,7 @@ import { formatRelativeTime } from "../../app/shellFormatting";
 import { PageFrame } from "../../app/PageFrame";
 import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
+import { plainLine } from "../../lib/plainLine";
 import type { Agent } from "../../types";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
@@ -15,7 +16,7 @@ import { NotConnected } from "../common/NotConnected";
 import { agentName, buildTodoItems } from "../home/homeModel";
 import { useWaitingItems } from "../projects/projectQueries";
 import { DecisionDrawer } from "./DecisionDrawer";
-import { decisionStatus, useOpenDecisions, usePastDecisions } from "./decisionModel";
+import { decisionStatus, isTestDecision, useOpenDecisions, usePastDecisions } from "./decisionModel";
 
 type Tr = (ko: string, en: string) => string;
 type View = "open" | "past";
@@ -43,7 +44,7 @@ function DecisionRow({ decision, agent, selected, onOpen, isKo, tr }: {
     <RowButton className={ROW} selected={selected} onClick={() => onOpen(decision.request_id)}>
       <StatusDot tone={status.tone} />
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13.5px] leading-5 text-[var(--fg)]">{decision.title}</span>
+        <span className="block truncate text-[13.5px] leading-5 text-[var(--fg)]">{plainLine(decision.title)}</span>
         <Cap className="block truncate">{detail}</Cap>
         <span className="sr-only">{status.label}</span>
       </span>
@@ -58,9 +59,9 @@ function WaitingTasks({ decisions, isKo, tr }: { decisions: readonly Decision[];
     () => buildTodoItems({ decisions, waiting: waiting.items, tr, isKo }).filter((item) => item.kind === "attention"),
     [decisions, waiting.items, tr, isKo],
   );
-  const title = tr("확인이 필요한 프로젝트 작업", "Project tasks that need attention");
+  const title = tr("확인이 필요한 일감", "Project tasks that need attention");
   const stale = waiting.state === "failed"
-    ? <Cap>{tr("프로젝트의 최신 상태를 읽지 못해 확인이 필요한 작업이 빠졌을 수 있어요.", "Projects could not be refreshed, so tasks that need attention may be missing.")}</Cap>
+    ? <Cap>{tr("프로젝트의 최신 상태를 읽지 못해 확인이 필요한 일감이 빠졌을 수 있어요.", "Projects could not be refreshed, so tasks that need attention may be missing.")}</Cap>
     : null;
   if (items.length === 0) return stale;
   return (
@@ -92,9 +93,9 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
   const byId = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
 
   const query = view === "past" ? past : open;
-  const listed = view === "past"
+  const listed = (view === "past"
     ? past.data?.pages.flatMap((page) => page.decisions).filter((decision) => decision.lifecycle !== "open")
-    : open.data?.decisions;
+    : open.data?.decisions)?.filter((decision) => !isTestDecision(decision));
   const update = (key: "id" | "view", value: string | null, replace: boolean) => setParams((previous) => {
     const next = new URLSearchParams(previous);
     if (value === null) next.delete(key);
@@ -120,7 +121,7 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
       </KitCard>
     );
   } else if (listed && view === "past") {
-    body = <KitCard><CardNote>{tr("지난 결정이 없어요.", "No past decisions.")}</CardNote></KitCard>;
+    body = past.hasNextPage ? null : <KitCard><CardNote>{tr("지난 결정이 없어요.", "No past decisions.")}</CardNote></KitCard>;
   } else if (listed) {
     body = (
       <NotConnected icon={Inbox} title={tr("기다리는 결정이 없어요", "Nothing is waiting for you")}>
@@ -164,7 +165,7 @@ export default function DecisionsPage({ isKo, agents }: { isKo: boolean; agents:
           </Button>
         ) : null}
         {view === "open" ? (
-          <CardBoundary name={tr("확인이 필요한 작업", "tasks that need attention")} isKo={isKo}>
+          <CardBoundary name={tr("확인이 필요한 일감", "tasks that need attention")} isKo={isKo}>
             <WaitingTasks decisions={open.data?.decisions ?? NONE} isKo={isKo} tr={tr} />
           </CardBoundary>
         ) : null}

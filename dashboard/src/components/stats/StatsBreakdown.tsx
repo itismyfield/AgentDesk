@@ -227,8 +227,8 @@ export function StatsBreakdown({
         ) : loading ? (
           <CardSkeleton
             label={category === "models"
-              ? t(msg("모델 분포를 불러오는 중입니다.", "Loading model distribution."))
-              : t(msg("에이전트 캐시 데이터를 불러오는 중입니다.", "Loading agent cache data."))}
+              ? t(msg("모델 기록을 불러오는 중이에요", "Loading model distribution."))
+              : t(msg("에이전트 기록을 불러오는 중이에요", "Loading agent cache data."))}
           />
         ) : (
           <StatsEmpty
@@ -236,8 +236,8 @@ export function StatsBreakdown({
             title={failed
               ? t(msg("분류를 불러오지 못했어요", "The breakdown could not be loaded"))
               : category === "models"
-                ? t(msg("표시할 모델 데이터가 없습니다.", "No model data available."))
-                : t(msg("표시할 에이전트 캐시 데이터가 없습니다.", "No agent cache data available."))}
+                ? t(msg("보여 줄 모델 기록이 없어요", "No model data available."))
+                : t(msg("보여 줄 에이전트 기록이 없어요", "No agent cache data available."))}
             text={failed
               ? t(msg("위의 다시 시도를 누르면 다시 불러와요.", "Use Retry above to load it again."))
               : t(msg("이 분류에는 이 기간 토큰이 없어요. 다른 분류를 골라 보세요.", "Nothing in this breakdown for the range. Try the other tab."))}

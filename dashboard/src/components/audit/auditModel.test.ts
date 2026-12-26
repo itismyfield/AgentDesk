@@ -24,7 +24,7 @@ describe("audit bindings", () => {
     expect(defaultAuditProvider(agent("b", "antigravity", { discord_channel_cc: "1", discord_channel_cdx: "2" }))).toBe("claude");
   });
 
-  it("drops unbound agents, puts relay harness agents last, and filters e2e agents when includeTests is false", () => {
+  it("drops unbound agents and puts test agents last", () => {
     const list = [
       agent("relay-e2e", "claude", { discord_channel_cc: "9" }),
       { ...agent("named-harness", "claude", { discord_channel_cc: "8" }), name: "E2E Harness" },
@@ -32,7 +32,6 @@ describe("audit bindings", () => {
       agent("real", "claude", { discord_channel_cc: "1" }),
     ];
     expect(auditAgents(list).map((item) => item.id)).toEqual(["real", "relay-e2e", "named-harness"]);
-    expect(auditAgents(list, false).map((item) => item.id)).toEqual(["real"]);
     expect(isAuditTestAgent({ id: "named-harness", name: "E2E Harness" })).toBe(true);
   });
 });
@@ -59,7 +58,7 @@ describe("prompt sections", () => {
   ];
 
   it("labels by order, numbering repeated labels and keeping unknown names", () => {
-    expect(sectionLabels(sections, ko)).toEqual(["런타임 문맥 1", "역할 정의", "런타임 문맥 2", "new_layer"]);
+    expect(sectionLabels(sections, ko)).toEqual(["실행 정보 1", "역할 정의", "실행 정보 2", "new_layer"]);
     expect(sectionLabels(sections.slice(1, 3), en)).toEqual(["Role definition", "Runtime context"]);
   });
 

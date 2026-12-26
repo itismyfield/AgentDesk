@@ -10,22 +10,21 @@ import {
 
 const tr = (ko: string) => ko;
 const agent = (id: string, extra: Partial<Agent> = {}) => ({ id, name: id, name_ko: id, status: "idle", ...extra }) as Agent;
-const session = (agentId: string, status: string, lastSeen = "2026-11-18T00:00:00Z", info: string | null = null) =>
-  ({ id: `${agentId}-${status}`, linked_agent_id: agentId, status, last_seen_at: lastSeen, session_info: info }) as unknown as DispatchedSession;
+const session = (agentId: string, status: string, lastSeen = "2026-11-18T00:00:00Z") =>
+  ({ id: `${agentId}-${status}`, linked_agent_id: agentId, status, last_seen_at: lastSeen, session_info: "받은 요청 원문" }) as unknown as DispatchedSession;
 
 describe("home agents", () => {
   it("orders busy agents first and takes each state and line from one session", () => {
-    // The session overlay copied the newer CI wait's summary onto ada, who is reviewing a PR.
     const entries = classifyAgents(
-      [agent("rest"), agent("gone"), agent("ada", { status: "working", session_info: "CI 대기" }), agent("bg")],
+      [agent("rest"), agent("gone"), agent("ada", { status: "working" }), agent("bg")],
       [
-        session("rest", "idle"), session("gone", "disconnected"), session("bg", "awaiting_bg", undefined, "CI 대기"),
-        session("ada", "turn_active", "2026-11-18T00:00:00Z", "PR 리뷰\n둘째 줄"), session("ada", "awaiting_bg", "2026-11-18T01:00:00Z", "CI 대기"),
+        session("rest", "idle"), session("gone", "disconnected"), session("bg", "awaiting_bg"),
+        session("ada", "turn_active"), session("ada", "awaiting_bg", "2026-11-18T01:00:00Z"),
       ],
       false,
     );
-    expect(entries.map(({ agent: { id }, state, info }) => [id, state, info])).toEqual([
-      ["ada", "working", "PR 리뷰"], ["bg", "background", "CI 대기"], ["rest", "resting", null], ["gone", "noSession", null],
+    expect(entries.slice(0, 3).map((entry) => [entry.agent.id, entry.state, agentLine(entry, tr, true).split(" · ")[0]])).toEqual([
+      ["ada", "working", "작업 중"], ["bg", "background", "기다림"], ["rest", "resting", "쉬는 중"],
     ]);
     expect(agentLine(entries[3], tr, true)).toMatch(/^세션 없음 · 마지막 세션 \d+(초|분|시간|일) 전$/);
   });
@@ -42,12 +41,12 @@ describe("home agents", () => {
 
   it("monitors a working agent's live turn, falls back when turn is undefined, and times only in-flight snapshots", () => {
     const [ada] = classifyAgents([agent("ada", { status: "working", session_info: "PR 리뷰", cli_provider: "codex" })], [], false);
-    expect(monitorView(undefined, ada, tr)).toEqual({ started: null, label: "PR 리뷰", kind: "think", role: "codex" });
+    expect(monitorView(undefined, ada, tr)).toEqual({ started: null, label: "작업 중", kind: "think", role: "codex" });
     const turn = { status: "working", started_at: "2026-11-18T00:00:00Z", updated_at: null, provider: "codex", current_tool_line: null };
-    expect(monitorView(turn, ada, tr)).toEqual({ started: null, label: "PR 리뷰", kind: "think", role: "codex" });
+    expect(monitorView(turn, ada, tr)).toEqual({ started: null, label: "생각 중", kind: "think", role: "codex" });
     const live = { ...turn, updated_at: "2026-11-18T00:05:00Z", current_tool_line: "npm test", tool_events: [{ kind: "tool", tool_name: "Bash" }] };
     const now = Date.parse("2026-11-18T00:06:00Z");
-    expect(monitorView(live, ada, tr, now)).toMatchObject({ started: Date.parse(turn.started_at), label: "npm test", kind: "run" });
+    expect(monitorView(live, ada, tr, now)).toMatchObject({ started: Date.parse(turn.started_at), label: "명령 실행 중", kind: "run" });
     expect(monitorView({ ...turn, status: "idle" }, ada, tr, now)).toBeNull();
     // A start well after the snapshot (another time zone) or 13 hours back (a leftover file) hides the clock.
     expect(monitorView({ ...live, started_at: "2026-11-18T09:00:00Z" }, ada, tr, now)?.started).toBeNull();
@@ -71,18 +70,23 @@ describe("home agents", () => {
 
 describe("home to-dos", () => {
   it("lists open decisions first, then waiting items, and never the same decision twice", () => {
-    const decisions = [{ request_id: "d-1", title: "링크 미리보기를 끌까요?", created_at: "2026-12-22T00:00:00Z", agent_id: "ada" }];
+    const decisions = [
+      { request_id: "d-1", title: "issue-11376 설계 리뷰(884e2c0a1f): 대시보드", created_at: "2026-12-22T00:00:00Z", agent_id: "ada" },
+      { request_id: "d-3", title: "시험 결정", created_at: "2026-12-22T00:00:00Z", agent_id: "relay-e2e" },
+    ];
     const project = projectFixture({ id: "p1", name: "새 대시보드" });
     const waiting = [
       { project, item: projectItemFixture({ id: "a", waiting: { reason: "approval", text: "목록에 있는 결정", decision_request_id: "d-1" } }) },
+      { project, item: projectItemFixture({ id: "e", waiting: { reason: "approval", text: "시험 결정", decision_request_id: "d-3" } }) },
       { project, item: projectItemFixture({ id: "b", waiting: { reason: "approval", text: "다른 결정", decision_request_id: "d-2" } }) },
       { project, item: projectItemFixture({ id: "c", title: "#812 권한 확인", agent: { id: "ada", working: false }, waiting: { reason: "blocked", text: "권한이 필요해요", decision_request_id: null } }) },
     ];
-    waiting[2].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
+    waiting[3].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
     const items = buildTodoItems({ decisions, waiting, tr, isKo: true });
     expect(items.map((item) => [item.chip, item.to])).toEqual([
-      ["결정", "/decisions?id=d-1"], ["결정 대기", "/decisions?id=d-2"], ["막힘", "/projects?id=p1&item=c"],
+      ["결정", "/decisions?id=d-1"], ["결정 대기", "/decisions?id=d-2"], ["확인 필요", "/projects?id=p1&item=c"],
     ]);
+    expect(items[0].title).toBe("#11376 설계 리뷰: 대시보드");
     expect(items[2]).toMatchObject({ title: "#812 권한 확인", agentId: "ada", tone: "warn" });
     expect(items[2].detail).toContain("새 대시보드 · 권한이 필요해요");
     expect(todoHeaderLink(items.slice(2), [], tr).to).toBe("/projects");
@@ -102,7 +106,7 @@ describe("home to-dos", () => {
         "turn_presence_unknown:claude:1491250000180000001:none:1:60",
       ],
     };
-    expect(describeHealthReasons(health, tr)).toEqual(["claude 턴 상태 미확인 세션 2개"]);
+    expect(describeHealthReasons(health, tr)).toEqual(["claude 응답 상태 미확인 세션 2개"]);
     const alerts = buildTriageAlerts({
       usageRows: [],
       rule: null,
@@ -114,7 +118,7 @@ describe("home to-dos", () => {
     });
     expect(alerts.map((a) => [a.kind, a.chip, a.to])).toEqual([
       ["health", "서버 주의", "/settings?category=connections"],
-      ["stalled-agent", "막힘 의심", "/agents?agent=nova"],
+      ["stalled-agent", "멈춤 의심", "/agents?agent=nova"],
     ]);
     expect(todoHeaderLink([], alerts, tr)).toEqual({ to: "/settings?category=connections", label: "연결 상태 보기" });
     expect(todoHeaderLink([], [{ ...alerts[0], kind: "quota", to: "/stats" }], tr)).toEqual({ to: "/stats", label: "통계에서 보기" });
@@ -170,12 +174,12 @@ describe("home system", () => {
 
 describe("home projects", () => {
   it("leads with every project under way and leaves out finished ones", () => {
-    const counts = { total: 4, todo: 2, active: 1, done: 1, waiting: 0 };
+    const counts = { total: 4, todo: 2, active: 1, done: 1, waiting: 0, pending: 0 };
     const running = ["a", "b", "c"].map((id) => projectFixture({ id, counts }));
-    const done = projectFixture({ id: "done", counts: { total: 1, todo: 0, active: 0, done: 1, waiting: 0 } });
+    const done = projectFixture({ id: "done", counts: { total: 1, todo: 0, active: 0, done: 1, waiting: 0, pending: 0 } });
     const { rows, shown } = buildProjectRows({ projects: [projectFixture({ id: "planned", status: "planned", counts }), done, ...running], tr, limit: 2 });
     expect([rows.map((row) => row.key), shown]).toEqual([["a", "b", "c", "planned"], 3]);
-    expect(rows[0]).toMatchObject({ ratio: 0.25, line: "진행 1 · 시작 전 2 · 끝남 1" });
+    expect(rows[0]).toMatchObject({ ratio: 0.25, line: "4개 중 1개 끝남 · 진행 중 1 · 시작 전 2" });
   });
 });
 
@@ -234,12 +238,13 @@ describe("home routines and usage", () => {
       { provider: "claude", profile_id: "default", buckets: [{ ...bucket, used: 91, remaining: 9 }], stale: false },
       { provider: "claude", profile_id: "work", buckets: [{ ...bucket, used: 12, remaining: 88 }], stale: true },
       { provider: "codex", profile_id: "default", buckets: [bucket], stale: false },
+      { provider: "codex", profile_id: "copy", source_profile_id: "default", buckets: [bucket], stale: false },
     ], false);
     expect(rows.map(({ group, label, pct, stale }) => [group, label, pct, stale])).toEqual([
-      ["Claude · main", "5h", 35, false],
-      ["Claude · default", "5h", 91, false],
-      ["Claude · work", "5h", 12, true],
-      ["Codex", "5h", 35, false],
+      ["Claude main", "5h", 35, false],
+      ["Claude default account", "5h", 91, false],
+      ["Claude work", "5h", 12, true],
+      ["Codex · in use", "5h", 35, false],
     ]);
   });
 

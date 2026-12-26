@@ -286,7 +286,7 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
       </CardBoundary>
     ),
     system: (
-      <CardBoundary name={tr("머신", "Machines")} isKo={isKo}>
+      <CardBoundary name={tr("컴퓨터", "Machines")} isKo={isKo}>
         <SettingsMachinePanel isKo={isKo} />
       </CardBoundary>
     ),
@@ -294,7 +294,7 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
       <div className="flex min-w-0 items-center gap-6">
         <div className="min-w-0 flex-1">
           <div className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{tr("처음 설정", "First-time setup")}</div>
-          <Cap className="mt-0.5 block break-keep">{tr("봇·프로바이더·에이전트·채널을 단계별로 다시 정해요.", "Go through bots, providers, agents, and channels again.")}</Cap>
+          <Cap className="mt-0.5 block break-keep">{tr("봇, AI 서비스, 에이전트, 채널을 차례로 다시 정해요.", "Go through bots, providers, agents, and channels again.")}</Cap>
         </div>
         <SettingsAction onClick={() => setShowOnboarding(true)}>{tr("다시 하기", "Run again")}</SettingsAction>
       </div>

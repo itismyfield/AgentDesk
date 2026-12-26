@@ -5,6 +5,7 @@ import { answeredFirst, refusalReason, selectOptions, sendOpinion, type Answered
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { Button } from "../../kit/free/button-clean";
 import { TextArea } from "../../kit/free/text-area-clean";
+import { plainLine } from "../../lib/plainLine";
 import { randomHex } from "../../lib/randomHex";
 import type { Agent } from "../../types";
 import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
@@ -257,9 +258,9 @@ export function DecisionDrawer({ id, listed, agents, isKo, tr, onClose }: {
   const query = useDecision(id, listed);
   const decision = query.data ?? listed;
   const missing = refusalReason(query.error) === "decision_not_found";
-  const name = tr("결정", "Decision");
+  const title = decision ? plainLine(decision.title) : tr("결정", "Decision");
   return (
-    <Drawer open={Boolean(id)} onClose={onClose} title={decision?.title ?? name} ariaLabel={decision?.title ?? name} width="min(560px, 100vw)">
+    <Drawer open={Boolean(id)} onClose={onClose} title={title} ariaLabel={title} width="min(560px, 100vw)">
       {query.isError ? (
         <div className={cn(decision && "mb-4")}>
           <SectionErrorRetry

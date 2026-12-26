@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ProjectItem } from "../../api/projects";
 import { readLocalStorageValue } from "../../lib/useLocalStorage";
+import { cardName } from "./projectView";
 
 export type Point = { x: number; y: number };
 export const width = 760;
@@ -41,7 +42,7 @@ export function connections(keys: Set<string>, items: Map<string, ProjectItem>) 
     const [from, to] = JSON.parse(key) as [string, string];
     const source = items.get(from), target = items.get(to);
     const pair = JSON.stringify([source?.board_stage, target?.board_stage]);
-    return { key, from, to, source, target, pair, name: `${from} → ${to}` };
+    return { key, from, to, source, target, pair, name: `${cardName(source, from)} → ${cardName(target, to)}` };
   });
 }
 
@@ -53,7 +54,7 @@ function ports(edges: Edge[], end: "from" | "to", groups: Map<string, string> | 
   for (const edge of edges) {
     const item = end === "from" ? edge.source! : edge.target!;
     const id = groups ? item.board_stage : item.id;
-    labels.set(id, groups?.get(id) ?? id);
+    labels.set(id, groups ? groups.get(id) ?? id : cardName(item, id));
     if (!rows.has(id)) rows.set(id, []);
     rows.get(id)!.push(edge.key);
   }

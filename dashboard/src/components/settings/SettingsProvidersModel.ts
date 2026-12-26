@@ -16,16 +16,6 @@ export function loginAttachInstruction(session: string): string {
   return `tmux attach -t ${session}`;
 }
 
-export function payloadContainsSecrets(value: unknown): boolean {
-  const encoded = JSON.stringify(value ?? {}).toLowerCase();
-  return (
-    encoded.includes("access_token")
-    || encoded.includes("api_key")
-    || encoded.includes("\"token\"")
-    || encoded.includes("sk-")
-  );
-}
-
 export function usageBarPercent(bucket: ProviderAuthUsageBucket): number | null {
   if (typeof bucket.utilization === "number" && Number.isFinite(bucket.utilization)) {
     return Math.max(0, Math.min(100, Math.round(bucket.utilization)));

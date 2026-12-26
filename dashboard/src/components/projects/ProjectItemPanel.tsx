@@ -1,115 +1,121 @@
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { isMissing, type Project, type ProjectItem } from "../../api/projects";
-import { formatRelativeTime } from "../../app/shellFormatting";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
-import { SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
+import { plainLine } from "../../lib/plainLine";
+import { AgentDetailSection, SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
-import { Cap, Chip, KeyValue, StatusDot, type DotTone } from "../common/KitPrimitives";
+import { Cap, cn, StatusDot } from "../common/KitPrimitives";
 import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
 import { ProjectRunEvidence } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, type Tr } from "./projectView";
+import { itemNumber, itemState, itemSteps, leadLine, projectPath, readableBody, stageState, type Tr } from "./projectView";
 
-const HEADING = "m-0 text-[13.5px] leading-5 font-semibold";
-const LINK = "inline-flex min-h-11 max-w-full items-center gap-1.5 text-[13px] font-medium text-[var(--accent-fg)] hover:underline sm:min-h-0";
+const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
+const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
+const PULL_STATES: Record<string, [string, string]> = { open: ["열림", "open"], merged: ["반영됨", "merged"], closed: ["닫힘", "closed"] };
 
-const STAGE_STATES: Record<string, { tone: DotTone; label: [string, string] }> = {
-  waiting: { tone: "neutral", label: ["대기", "Waiting"] },
-  not_started: { tone: "neutral", label: ["대기", "Waiting"] },
-  reserved: { tone: "info", label: ["준비 중", "Preparing"] },
-  consumed: { tone: "info", label: ["준비 중", "Preparing"] },
-  started: { tone: "info", label: ["진행 중", "Running"] },
-  passed: { tone: "ok", label: ["통과", "Passed"] },
-  rejected: { tone: "warn", label: ["돌려보냄", "Sent back"] },
-  failed: { tone: "err", label: ["실패", "Failed"] },
-  errored: { tone: "err", label: ["오류", "Error"] },
-  needs_decision: { tone: "warn", label: ["결정 대기", "Awaiting a decision"] },
-  skipped: { tone: "neutral", label: ["건너뜀", "Skipped"] },
-  cancelled: { tone: "neutral", label: ["취소됨", "Cancelled"] },
-  stopped: { tone: "neutral", label: ["멈춤", "Stopped"] },
-};
+function Fact({ label, testId, clamp, children }: { label: string; testId?: string; clamp?: boolean; children: ReactNode }) {
+  return <><dt className="text-[var(--fg-muted)]">{label}</dt><dd data-testid={testId} className={cn("m-0 min-w-0", clamp && "line-clamp-3")}>{children}</dd></>;
+}
 
 function OutLink({ href, children }: { href: string; children: ReactNode }) {
-  return <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}><span className="truncate">{children}</span><ExternalLink size={13} aria-hidden className="shrink-0" /></a>;
+  return <a href={href} target="_blank" rel="noopener noreferrer" className={LINK}>{children}<ExternalLink size={12} aria-hidden className="ml-1 inline shrink-0" /></a>;
 }
 
 export function ProjectItemPanel({ project, id, listed, language, tr }: { project: Project; id: string; listed?: ProjectItem; language: string; tr: Tr }) {
   const query = useProjectItem(project.id, id);
   const roster = useWorkspaceAgents();
-  const detail = query.data;
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const missing = isMissing(query.error);
+  const detail = missing ? undefined : query.data;
   const item = detail && listed && listed.revision > detail.revision ? listed : detail ?? listed;
-  const stageName = new Map(project.board?.map((stage) => [stage.id, stage.name]));
   const failure = query.isError ? (
     <SectionErrorRetry
-      message={isMissing(query.error) ? tr("이 작업을 찾지 못했어요.", "This task was not found.") : tr("작업 내용을 불러오지 못했어요.", "Could not load the task.")}
+      message={missing ? tr("이 일감을 찾지 못했어요.", "This item was not found.") : tr("일감 내용을 불러오지 못했어요.", "Could not load the item.")}
       retryLabel={tr("다시 시도", "Retry")}
-      onRetry={isMissing(query.error) ? undefined : () => void query.refetch()}
+      onRetry={missing ? undefined : () => void query.refetch()}
     />
   ) : null;
-  if (!item) return failure ?? <SectionLoading label={tr("작업을 불러오는 중", "Loading the task")} />;
+  if (!item) return failure ?? <SectionLoading label={tr("일감을 불러오는 중", "Loading the item")} />;
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
-  const state = itemState(item, tr);
+  const number = itemNumber(item);
+  const unread = query.isError ? tr("불러오지 못했어요", "Could not load") : tr("불러오는 중이에요", "Loading");
+  const { now, next } = itemSteps({ project, item, detail, unread, isKo: language === "ko", tr });
+  const decision = item.waiting?.decision_request_id;
+  const lead = detail && leadLine(detail.body, detail.title);
+  const over = item.status === "done" || item.status === "cancelled";
+  const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
+  const passed = stages.filter(({ state }) => state === "passed" || state === "skipped").length;
+  const needs = project.controls?.tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done") ?? [];
+  const body = detail && readableBody(detail.body);
+  const fold = (key: string) => ({ foldable: true, open: Boolean(open[key]), onToggle: () => setOpen((shown) => ({ ...shown, [key]: !shown[key] })) });
   return (
-    <div data-testid="project-item" className="grid min-w-0 gap-5 [overflow-wrap:anywhere]">
-      <header className="grid min-w-0 gap-2">
-        <span className="font-mono text-xs text-[var(--fg-muted)]">{itemNumber(item)}</span>
-        <h2 className="m-0 text-[16px] leading-6 font-semibold [word-break:keep-all]">{item.title}</h2>
-        <span className="flex min-w-0 flex-wrap items-center gap-2">
-          <Chip>{stageName.get(item.board_stage) ?? item.board_stage}</Chip>
-          {state ? <Chip tone={state.tone} dot>{state.text}</Chip> : null}
-          {item.labels.map((label) => <Chip key={label}>{label}</Chip>)}
-        </span>
+    <div data-testid="project-item" className="grid min-w-0 gap-4 [overflow-wrap:anywhere]">
+      <header className="grid min-w-0 gap-1.5">
+        {number ? <span className="font-mono text-xs text-[var(--fg-muted)]">{number}</span> : null}
+        <h2 data-testid="item-title" className="m-0 text-[16px] leading-6 font-semibold [word-break:keep-all]">{plainLine(item.title)}</h2>
+        {lead ? <p className="m-0 line-clamp-3 text-[13px] leading-5 text-[var(--fg-dim)]">{lead}</p> : null}
       </header>
-      {failure}
-      {item.waiting ? (
-        <section className="grid gap-1.5">
-          <h3 className={HEADING}>{tr("확인할 일", "Needs attention")}</h3>
-          <p className="m-0 text-[13px] leading-5 text-[var(--fg-dim)]">{item.waiting.text}</p>
-          {item.waiting.decision_request_id ? <Link to={decisionPath(item.waiting.decision_request_id)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link> : null}
-        </section>
-      ) : null}
-      <dl className="m-0 grid min-w-0 gap-2">
-        {agent ? <KeyValue dl label={tr("담당", "Assignee")}><span className="inline-flex min-w-0 items-center gap-2"><AgentPersona agent={agent} size={20} />{localeName(language, agent)}</span></KeyValue>
-          : item.agent ? <KeyValue dl label={tr("담당", "Assignee")}>{item.agent.id}</KeyValue> : null}
-        {item.issue ? <KeyValue dl label={tr("이슈", "Issue")}><OutLink href={item.issue.url}>{item.issue.repo}#{item.issue.number}</OutLink></KeyValue> : null}
-        {item.pull_request ? <KeyValue dl label="PR"><OutLink href={item.pull_request.url}>#{item.pull_request.number} · {item.pull_request.state}</OutLink></KeyValue> : null}
-        {detail?.depends_on.length ? <KeyValue dl label={tr("먼저 끝나야 하는 작업", "Depends on")} valueTitle={detail.depends_on.join(", ")}>{detail.depends_on.join(", ")}</KeyValue> : null}
-        <KeyValue dl label={tr("이 단계에 들어온 때", "In this stage since")}>{formatRelativeTime(Date.parse(item.stage_entered_at), language === "ko")}</KeyValue>
+      <dl className={FACTS}>
+        <Fact label={tr("지금", "Now")} testId="item-now"><strong className="font-semibold">{now}</strong></Fact>
+        <Fact label={tr("다음", "Next")} testId="item-next">
+          {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
+        </Fact>
+        {item.waiting ? (
+          <Fact label={decision ? tr("물음", "Question") : tr("까닭", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(item.waiting.text)}</Fact>
+        ) : null}
       </dl>
-      {detail?.stages.length ? (
-        <section className="grid min-w-0 gap-1.5">
-          <h3 className={HEADING}>{tr("단계", "Stages")}</h3>
-          <ol className="m-0 grid list-none gap-1 p-0">
-            {detail.stages.map((stage) => {
-              const known = typeof stage.state === "string" ? STAGE_STATES[stage.state] : undefined;
-              return (
-                <ProjectRunEvidence key={JSON.stringify([detail.uid, stage.id, stage.key, stage.run_id])} item={detail} stage={stage} tr={tr}>
-                  <StatusDot tone={known?.tone ?? "neutral"} />
-                  <span className="min-w-0 flex-1 truncate">{[stageName.get(stage.id) ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
-                  <Cap className="shrink-0">{[known ? tr(...known.label) : typeof stage.state === "string" ? stage.state : null, stage.attempt > 1 && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
-                </ProjectRunEvidence>
-              );
-            })}
-          </ol>
-        </section>
-      ) : null}
-      {detail?.acceptance.length ? (
-        <section className="grid min-w-0 gap-1.5">
-          <h3 className={HEADING}>{tr("완료 기준", "Done when")}</h3>
-          <ul className="m-0 grid list-disc gap-1 pl-4 text-[13px] leading-5 text-[var(--fg-dim)]">{detail.acceptance.map((criterion) => <li key={criterion.id}>{criterion.text}</li>)}</ul>
-        </section>
-      ) : null}
-      {detail?.body.trim() ? (
-        <section className="grid min-w-0 gap-1.5">
-          <h3 className={HEADING}>{tr("내용", "Description")}</h3>
-          <MarkdownContent content={detail.body} allowImages={false} className="min-w-0 text-[13px] leading-5" />
-        </section>
-      ) : null}
-      {!detail && !query.isError ? <SectionLoading label={tr("작업을 불러오는 중", "Loading the task")} /> : null}
+      <dl className={FACTS}>
+        {agent ? <Fact label={tr("담당", "Assignee")}><span className="inline-flex min-w-0 items-center gap-2"><AgentPersona agent={agent} size={20} />{localeName(language, agent)}</span></Fact> : null}
+        {needs.length ? (
+          <Fact label={tr("앞선 일감", "Waits for")}>
+            <span className="grid gap-1">
+              {needs.map((task) => (
+                <Link key={task.id} to={projectPath(project.id, task.id)} className={LINK}>
+                  {[[task.number && `#${task.number}`, plainLine(task.title)].filter(Boolean).join(" "), itemState(task, tr).text].join(" · ")}
+                </Link>
+              ))}
+            </span>
+          </Fact>
+        ) : null}
+        {item.issue ? <Fact label={tr("이슈", "Issue")}><OutLink href={item.issue.url}>#{item.issue.number}</OutLink></Fact> : null}
+        {item.pull_request ? (
+          <Fact label="PR"><OutLink href={item.pull_request.url}>#{item.pull_request.number}{PULL_STATES[item.pull_request.state] ? ` · ${tr(...PULL_STATES[item.pull_request.state])}` : ""}</OutLink></Fact>
+        ) : null}
+      </dl>
+      {failure}
+      <div className="grid min-w-0">
+        {stages.length ? (
+          <AgentDetailSection title={tr("단계", "Stages")} summary={`${passed}/${stages.length}`} fold={fold("stages")}>
+            <ol className="m-0 grid list-none gap-1 p-0">
+              {stages.map((stage) => {
+                const { tone, text } = stageState(stage, item, tr);
+                return (
+                  <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
+                    <StatusDot tone={tone} />
+                    <span className="min-w-0 flex-1 truncate">{[project.board?.find((known) => known.id === stage.id)?.name ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
+                    <Cap className="shrink-0">{[text, stage.attempt > 1 && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
+                  </ProjectRunEvidence>
+                );
+              })}
+            </ol>
+          </AgentDetailSection>
+        ) : null}
+        {detail?.acceptance.length ? (
+          <AgentDetailSection title={tr("완료 기준", "Done when")} summary={detail.acceptance.length} fold={fold("acceptance")}>
+            <ul className="m-0 grid list-disc gap-1 pl-4 text-[13px] leading-5 whitespace-pre-line text-[var(--fg-dim)]">{detail.acceptance.map((criterion) => <li key={criterion.id}>{criterion.text}</li>)}</ul>
+          </AgentDetailSection>
+        ) : null}
+        {body ? (
+          <AgentDetailSection title={tr("이슈 본문", "Issue text")} fold={fold("body")}>
+            <MarkdownContent content={body} allowImages={false} className="min-w-0 text-[13px] leading-5" />
+          </AgentDetailSection>
+        ) : null}
+      </div>
     </div>
   );
 }

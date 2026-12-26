@@ -133,7 +133,7 @@ describe("dashboard widgets under token authentication", () => {
     serve({
       "GET /api/rate-limits": ok({
         providers: [
-          { provider: "claude", profile_id: "default", buckets: [bucket, { ...unknown, name: "7d Opus", utilization: null }], stale: false },
+          { provider: "claude", profile_id: "default", buckets: [bucket, { ...unknown, name: "7d Opus", utilization: null }, { ...bucket, name: "7d Haiku", used: 0, remaining: 100 }], stale: false },
           { provider: "claude", profile_id: "work", buckets: [bucket, unknown], stale: false },
           { provider: "codex", buckets: [bucket, unknown], stale: false },
           { provider: "antigravity", buckets: [{ ...bucket, name: "5h Gemini" }], stale: false },
@@ -150,11 +150,14 @@ describe("dashboard widgets under token authentication", () => {
       </MemoryRouter>,
     );
     expectBearer("GET /api/rate-limits");
-    expect(view.textContent).toContain("Claude · work");
+    expect(view.textContent).toContain("Claude work");
     expect(view.textContent).toContain("Codex");
     expect(view.textContent).toContain("Antigravity");
     expect(view.textContent).toContain("92%");
-    expect(view.querySelector('[aria-label="Claude · default 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
+    expect(view.textContent).not.toContain("7d Haiku");
+    await act(async () => [...view.querySelectorAll("button")].find((button) => button.textContent === "Show 1 unused limits")!.click());
+    expect(view.textContent).toContain("7d Haiku");
+    expect(view.querySelector('[aria-label="Claude default account 5h"]')?.getAttribute("aria-valuetext")).toContain("auto-run pause");
     expect(view.querySelector('[aria-label="Antigravity 5h Gemini"]')?.getAttribute("aria-valuetext")).toContain("Close to the limit");
   });
 

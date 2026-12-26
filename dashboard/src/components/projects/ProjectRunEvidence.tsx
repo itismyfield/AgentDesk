@@ -109,9 +109,9 @@ function Results({ item, stage, tr }: Props) {
       {row(tr("결과", "Result"), [run.outcome ?? run.state, verdict?.choice, run.picked].filter(Boolean).join(" · "))}
       {row(tr("역할", "Role"), <Role item={item} run={run} missing={missing} />)}
       {row(tr("실행 주체", "Executor"), executor.type === "agent" ? [executor.provider, executor.agent ?? executor.lane].filter(Boolean).join(" · ") : executor.type)}
-      {row(tr("호스트", "Host"), host)}
-      {row(tr("관측 모델", "Observed model"), publicText(evidence.model) || (lane &&
-        tr("확인 불가 (레인에서 관측값을 제공하지 않음)", "Unavailable (no observation from the lane)")))}
+      {row(tr("컴퓨터", "Computer"), host)}
+      {row(tr("쓴 모델", "Model used"), publicText(evidence.model) || (lane &&
+        tr("보내온 값이 없어요", "Nothing was reported")))}
       {row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
       {row(tr("판정 이유", "Reasons"), [...new Set(reasons.filter(Boolean))].join("\n"))}
       {row(tr("산출물", "Outputs"), outputs?.length ? outputs : null)}

@@ -5,7 +5,7 @@ import { onLiveSignal, paced, type LiveSignal, type Paced } from "../../lib/live
 import type { DashboardChangedPayload } from "../../types";
 import { DECISIONS_KEY } from "../decisions/decisionModel";
 import {
-  DONE_STAGE, PROJECTS_KEY, TODO_STAGE, USERS_KEY, WORKSPACES_KEY, boardKey, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, waitingKey,
+  PROJECTS_KEY, USERS_KEY, WORKSPACES_KEY, boardKey, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, waitingKey,
   type Board,
 } from "./projectQueries";
 
@@ -13,10 +13,6 @@ const SUMMARY_GAP_MS = 2_000;
 const SPREAD_MS = 1_000;
 
 const spread = () => Math.random() * SPREAD_MS;
-
-function hinted<K extends string>(change: DashboardChangedPayload, key: K): unknown {
-  return change.hint && key in change.hint ? (change.hint as Record<K, unknown>)[key] : undefined;
-}
 
 export function createProjectLive(client: QueryClient): { handle: (signal: LiveSignal) => void; dispose: () => void } {
   const reads = new Map<string, Paced>();
@@ -72,23 +68,13 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
     if (!onBoard) reread(boardKey(project));
     if (!open) client.removeQueries({ queryKey: itemKey(project, change.id), exact: true });
     if (!onBoard && !open) return;
-    const stage = hinted(change, "board_stage");
-    if (typeof stage === "string") {
+    const stage = change.hint && "board_stage" in change.hint ? change.hint.board_stage : null;
+    if (stage) {
       patchBoard(project, (cards) => cards.map((card) => (card.id === change.id && change.revision === card.revision + 1
         ? { ...card, board_stage: stage, revision: change.revision }
         : card)));
     }
     void readItem(project, change.id);
-  }
-
-  function agentChanged(agent: string, working: unknown) {
-    if (typeof working !== "boolean") return;
-    client.setQueriesData<Board>({ queryKey: [...PROJECTS_KEY, "items"] }, (board) => board && {
-      ...board,
-      items: board.items.map((card) => (card.agent?.id === agent && card.agent.working !== working && card.board_stage !== TODO_STAGE && card.board_stage !== DONE_STAGE
-        ? { ...card, agent: { ...card.agent, working } }
-        : card)),
-    });
   }
 
   function projectChanged(change: DashboardChangedPayload) {
@@ -100,6 +86,7 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
     soon(`board:${change.id}`, () => {
       reread(boardKey(change.id));
       reread(pipelineKey(change.id));
+      reread([...PROJECTS_KEY, "item", change.id]);
     }, spread());
   }
 
@@ -113,7 +100,6 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
       switch (change.topic) {
         case "project_item": return itemChanged(change);
         case "project": return projectChanged(change);
-        case "agent": return agentChanged(change.id, hinted(change, "working"));
         case "user": return soon("users", () => reread(USERS_KEY), spread());
         case "decision": return soon("decisions", () => reread(DECISIONS_KEY), spread());
       }

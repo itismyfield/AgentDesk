@@ -14,7 +14,7 @@ vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => []
 
 const base = "/api/projects/p1";
 const task = (id: string, depends_on: string[] = []) => ({
-  ...projectItemFixture({ id, title: id, status: depends_on.length ? "waiting" : "ready", board_stage: "$todo", pinned_pipeline_revision: null }),
+  number: null, ...projectItemFixture({ id, title: id, status: depends_on.length ? "waiting" : "ready", board_stage: "$todo", pinned_pipeline_revision: null }),
   priority: "1", depends_on, acceptance: [{ id: "keep", text: "완료" }], issue_number: 1, repo: "o/r", pinned_spec: null, stages: [],
   retryable: false, run_state: null, ready_after: null,
 });
@@ -33,9 +33,13 @@ const settle = async (fn: () => void) => {
   await act(async () => { fn(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(25); });
 };
-const show = (wsConnected = true) => settle(() => root.render(
-  <QueryClientProvider client={client}><MemoryRouter initialEntries={["/projects?id=p1"]}><ProjectsPage language="ko" wsConnected={wsConnected} /></MemoryRouter></QueryClientProvider>,
-));
+const show = async (wsConnected = true) => {
+  await settle(() => root.render(
+    <QueryClientProvider client={client}><MemoryRouter initialEntries={["/projects?id=p1"]}><ProjectsPage language="ko" wsConnected={wsConnected} /></MemoryRouter></QueryClientProvider>,
+  ));
+  const fold = el.querySelector<HTMLButtonElement>("h3 button[aria-expanded=false]");
+  if (fold) await settle(() => fold.click());
+};
 const button = (name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!;
 const click = (name: string) => settle(() => button(name).click());
 const field = (name: string) => el.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
@@ -81,14 +85,14 @@ it("creates A → B and independent C from board and list, then explicitly activ
   await show();
   for (const id of ["a", "b", "c"]) {
     if (id === "c") await click("목록");
-    await click("작업 추가");
+    await click("일감 추가");
     await fill("id", id);
     await fill("title", id.toUpperCase());
     await fill("issue_number", String(calls.length + 1));
     await fill("acceptance", "검증");
     await fill("priority", "1");
     if (id === "b") await fill("depends_on", "a");
-    await click("작업 저장");
+    await click("일감 저장");
   }
   await click("프로젝트 시작");
   expect(calls).toEqual([
@@ -113,23 +117,23 @@ it("keeps focus, draft, current values and successors on conflict, and locks off
   };
   await show();
   await fill("task", "a");
-  expect(el.textContent).toContain("직접 후속 · b, d");
-  expect(el.textContent).toContain("해제 시 준비 · b");
+  expect(el.textContent).toContain("바로 뒤따르는 일감 · b, d");
+  expect(el.textContent).toContain("이 일감이 끝나면 시작할 수 있는 일감 · b");
   await fill("title", "내 초안");
   field("title").focus();
-  await click("작업 저장");
+  await click("일감 저장");
   expect(sent).toEqual([{ title: "내 초안", expected_revision: 1 }]);
   expect(document.activeElement).toBe(field("title"));
   expect(field("title").value).toBe("내 초안");
   expect(el.textContent).toContain("서버 제목");
   await click("새 버전에 내 변경 적용");
   await show(false);
-  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("일감 저장").disabled).toBe(true);
   expect(button("프로젝트 시작").disabled).toBe(true);
   project.controls.event_seq = 1;
   await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
   await show();
-  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("일감 저장").disabled).toBe(true);
   expect(field("title").value).toBe("내 초안");
 });
 
@@ -152,13 +156,13 @@ it("keeps typing through a background refresh and saves the complete draft after
     return fetch(...args);
   });
   await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
-  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("일감 저장").disabled).toBe(true);
   expect(field("title").readOnly).toBe(false);
   expect(field("acceptance").readOnly).toBe(false);
   expect(field("priority").disabled).toBe(false);
   await fill("title", "초안");
   await settle(release);
-  await click("작업 저장");
+  await click("일감 저장");
   expect(saved).toEqual({ expected_revision: 1, title: "초안" });
 });
 
@@ -211,7 +215,7 @@ it("keeps both stops locked through live, unknown and external work, then separa
     for (const fact of ["sessions", "unknown", "external"] as const) {
       Object.assign(project.controls, { edit_denied: "project_stopping", sessions: 0, external: 0, unknown: 0, unsettled: 1, [fact]: 1 });
       await refresh();
-      for (const name of ["작업 추가", "작업 취소", "재시도 준비", "재개"]) expect(button(name).disabled).toBe(true);
+      for (const name of ["일감 추가", "일감 취소", "재시도 준비", "재개"]) expect(button(name).disabled).toBe(true);
     }
   }
   project.control = "stopped";
@@ -243,7 +247,7 @@ it("edits dependencies of an incomplete draft during a live session and protects
   await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
   expect(field("depends_on").disabled).toBe(false);
   await fill("depends_on", "past");
-  await click("작업 저장");
+  await click("일감 저장");
   expect(saved).toEqual({ path: base + "/items/draft", body: { expected_revision: 1, depends_on: ["past"] } });
 });
 
@@ -260,11 +264,11 @@ it("shows validation and server cycle paths while protecting pinned criteria and
   await fill("task", "a");
   expect(field("acceptance").disabled).toBe(true);
   await fill("depends_on", "missing");
-  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("일감 저장").disabled).toBe(true);
   await fill("depends_on", "b,b");
-  expect(button("작업 저장").disabled).toBe(true);
+  expect(button("일감 저장").disabled).toBe(true);
   await fill("depends_on", "b");
-  await click("작업 저장");
+  await click("일감 저장");
   expect(el.textContent).toContain("a → b → a");
   expect(sent).toEqual([{ expected_revision: 1, depends_on: ["b"] }]);
 });
@@ -272,7 +276,7 @@ it("shows validation and server cycle paths while protecting pinned criteria and
 it("copies only the link, observation, revision, event and state, and never turns an unknown run into completion", async () => {
   project.status = "active";
   const a = task("a");
-  Object.assign(a, { run_state: "unknown", status: "running", title: "private title", waiting: "private note" });
+  Object.assign(a, { run_state: "unknown", status: "running", title: "private title", pending: { reason: "unknown", stage: null, text: "private note" } });
   Object.assign(project.controls, { tasks: [a], unknown: 1, unsettled: 1 });
   Object.assign(project.counts, { done: 1, active: 0 });
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
@@ -280,7 +284,7 @@ it("copies only the link, observation, revision, event and state, and never turn
   await fill("task", "a");
   await click("상태 복사");
   const parts = copy.mock.calls[0][0].split(" · ");
-  expect(parts).toEqual([expect.stringMatching(/\/projects\?id=p1&item=a$/), expect.stringMatching(/^\d{4}-.*Z$/), "r1", "#7", "관측 불명"]);
+  expect(parts).toEqual([expect.stringMatching(/\/projects\?id=p1&item=a$/), expect.stringMatching(/^\d{4}-.*Z$/), "r1", "#7", "확인 불가"]);
   expect(el.querySelector("header")?.textContent).not.toContain("100%");
   copy.mockRestore();
 });

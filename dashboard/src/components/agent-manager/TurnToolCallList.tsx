@@ -24,9 +24,9 @@ export function TurnToolCallList({ calls, tr }: { calls: TurnToolCall[]; tr: Tra
   const [limit, setLimit] = useState(PAGE);
   const statusLabel: Record<TurnToolCallStatus, string> = {
     running: tr("실행 중", "Running"),
-    done: tr("완료", "Done"),
+    done: tr("끝남", "Done"),
     failed: tr("실패", "Failed"),
-    waiting: tr("대기", "Waiting"),
+    waiting: tr("기다림", "Waiting"),
   };
 
   if (calls.length === 0) {

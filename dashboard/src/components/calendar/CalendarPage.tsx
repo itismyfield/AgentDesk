@@ -74,6 +74,7 @@ export default function CalendarPage({ isKo, isMobileViewport, wsConnected }: { 
 
   const monthLabel = isKo ? `${cursor.year}년 ${cursor.month}월` : new Date(Date.UTC(cursor.year, cursor.month - 1, 1)).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
   const dayEntries = days.get(selectedDay) ?? [];
+  const entryKind = (entry: CalendarEntry) => startTime(entry) ?? sourceName(entry.source, tr);
   const entryRow = (entry: CalendarEntry) => (
     <button
       key={entry.id}
@@ -83,7 +84,7 @@ export default function CalendarPage({ isKo, isMobileViewport, wsConnected }: { 
     >
       <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: SOURCE_COLOR[entry.source] }} />
       <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-      <Cap className="shrink-0 tabular-nums">{startTime(entry) ?? sourceName(entry.source, tr)}</Cap>
+      {entry.title.startsWith(entryKind(entry)) ? null : <Cap className="shrink-0 tabular-nums">{entryKind(entry)}</Cap>}
     </button>
   );
 

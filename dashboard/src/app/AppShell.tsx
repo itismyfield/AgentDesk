@@ -58,11 +58,6 @@ interface AppShellProps {
   wsConnected: boolean;
   notifications: Notification[];
   pushNotification: (message: string, type?: Notification["type"]) => string;
-  updateNotification: (
-    id: string,
-    message: string,
-    type?: Notification["type"],
-  ) => void;
   dismissNotification: (id: string) => void;
 }
 
@@ -78,7 +73,6 @@ export default function AppShell({
   wsConnected,
   notifications,
   pushNotification,
-  updateNotification,
   dismissNotification,
 }: AppShellProps) {
   const navigate = useNavigate();
@@ -410,10 +404,10 @@ export default function AppShell({
           );
         }
         refreshAgents();
-        pushNotification(tr(`${label} 턴을 중단했어요.`, `Stopped ${label}'s turn.`), "success");
+        pushNotification(tr(`${label}의 응답을 중단했어요.`, `Stopped ${label}'s turn.`), "success");
       } catch (error) {
         pushNotification(
-          error instanceof Error ? error.message : tr("턴 중단에 실패했어요.", "Failed to stop turn."),
+          error instanceof Error ? error.message : tr("응답을 중단하지 못했어요.", "Failed to stop turn."),
           "error",
         );
       }
@@ -426,7 +420,7 @@ export default function AppShell({
         setSessions((prev) =>
           prev.map((s) => (s.session_key === sessionKey ? { ...s, status: "idle", last_seen_at: Date.now() } : s)),
         );
-        pushNotification(tr("세션 턴을 정리했어요.", "Reconciled session turn."), "success");
+        pushNotification(tr("멈춘 응답을 정리했어요.", "Reconciled session turn."), "success");
       } else {
         pushNotification(
           tr("현재 살아 있는 미연결 세션이에요. 에이전트 화면에서 확인해요.", "This unlinked lane is actively running; opening Agents."),
@@ -643,7 +637,6 @@ export default function AppShell({
                         setAgentsPageTab,
                         settings,
                         stats,
-                        updateNotification,
                         visibleDispatchedSessions,
                         wsConnected,
                         refreshAgents,
@@ -717,28 +710,28 @@ export default function AppShell({
         title={
           activeStopTaskPrompt?.kind === "agent"
             ? tr(
-                `${activeStopTaskPrompt.label}의 실행 중인 턴을 중단할까요?`,
+                `${activeStopTaskPrompt.label}의 응답을 중단할까요?`,
                 `Stop ${activeStopTaskPrompt.label}'s running turn?`,
               )
             : tr(
-                "이 미연결 세션의 멈춘 턴 정리를 시도할까요?",
+                "이 세션의 멈춘 응답을 정리할까요?",
                 "Try reconciling this unlinked session's turn?",
               )
         }
         description={
           activeStopTaskPrompt?.kind === "agent"
             ? tr(
-                "현재 진행 중인 응답 생성을 즉시 멈춥니다. 대기열에 남은 작업은 유지됩니다.",
+                "지금 하던 응답을 바로 멈춰요. 기다리는 메시지는 그대로 남아요.",
                 "Immediately stops the current turn in progress. Queued items remain intact.",
               )
             : tr(
-                "실제로 멈춘 세션이면 유휴 상태로 되돌리고, 아직 실행 중이면 에이전트 화면으로 이동합니다.",
+                "정말 멈춘 세션이면 쉬는 중으로 되돌리고, 아직 일하고 있으면 에이전트 화면을 열어요.",
                 "Marks the session idle if its turn is stale, or opens Agents if it is still actively running.",
               )
         }
         confirmLabel={
           activeStopTaskPrompt?.kind === "agent"
-            ? tr("턴 중단", "Stop turn")
+            ? tr("응답 중단", "Stop turn")
             : tr("세션 정리", "Reconcile")
         }
         cancelLabel={tr("취소", "Cancel")}

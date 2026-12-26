@@ -1,11 +1,12 @@
 import { useIsFetching, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useState, type PointerEvent } from "react";
 import { getProjectItem, type Project, type ProjectItem } from "../../api/projects";
+import { plainLine } from "../../lib/plainLine";
 import { readLocalStorageValue, removeLocalStorageValue, writeLocalStorageValue } from "../../lib/useLocalStorage";
 import { cn, TONE_COLOR } from "../common/KitPrimitives";
 import { boardKey, itemKey, type Board } from "./projectQueries";
 import { connections, crosses, edgeKey, layout, place, readTies, retained, width, type Point, type Tie } from "./projectTies";
-import { isFinished, itemState, type Tr } from "./projectView";
+import { cardName, itemNumber, itemState, type Tr } from "./projectView";
 
 type Props = {
   project: Project; board: Board; visible: Map<string, number>; selectedId: string | null;
@@ -184,7 +185,7 @@ function Dependencies(props: Props & { storage: string }) {
     setDrag(undefined);
     choose();
   };
-  const state = (item?: ProjectItem) => item && (itemState(item, tr) ?? { tone: isFinished(item) ? "ok" : "neutral", text: item.status } as const);
+  const state = (item?: ProjectItem) => item && itemState(item, tr);
   const tieName = (id: number) => tr(`타이 ${id}`, `Tie ${id}`);
   return <section aria-label={tr("의존선", "Dependencies")} className="grid min-w-0 gap-2 rounded-[var(--r-lg)] border border-[var(--line)] p-3"
     onKeyDown={(event) => { if (event.key === "Escape") cancel(); }}>
@@ -200,9 +201,9 @@ function Dependencies(props: Props & { storage: string }) {
     </div>
     <div className={row}>
       <button className={control} aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>{tr("단계별 집계", "Group by stage")}</button>
-      <select className={cn(control, "max-w-full")} aria-label={tr("작업 주변 보기", "Task neighborhood")} value={near} onChange={(event) => setNear(event.target.value)}>
-        <option value="">{tr("모든 작업", "All tasks")}</option>
-        {board.items.map(({ id, title }) => <option key={id} value={id}>{tr("주변", "Around")} · {id} {title}</option>)}
+      <select className={cn(control, "max-w-full")} aria-label={tr("일감 주변 보기", "Item neighborhood")} value={near} onChange={(event) => setNear(event.target.value)}>
+        <option value="">{tr("모든 일감", "All items")}</option>
+        {board.items.map((item) => <option key={item.id} value={item.id}>{tr("주변", "Around")} · {[itemNumber(item), plainLine(item.title)].filter(Boolean).join(" ")}</option>)}
       </select>
       <button className={control} disabled={zoom <= 0.5} onClick={() => setZoom(zoom - 0.25)} aria-label={tr("축소", "Zoom out")}>−</button>
       {zoom * 100}%
@@ -222,7 +223,7 @@ function Dependencies(props: Props & { storage: string }) {
             const hit = keys.some((key) => highlighted.has(key));
             const x = side ? width - 76 : 76;
             const task = hit && traced ? (side ? traced.to : traced.from) : null;
-            const caption = task ?? label;
+            const caption = task ? cardName(items.get(task), task) : label;
             return <g key={JSON.stringify([side, id])} data-node={task ?? id} data-highlighted={hit}>
               <rect x={x - 70} y={y - height / 2} width="140" height={height} rx="7"
                 fill={hit ? "var(--accent-soft)" : "var(--bg-3)"} stroke={hit ? "var(--accent)" : "var(--line)"} />
@@ -279,7 +280,7 @@ function Dependencies(props: Props & { storage: string }) {
       <strong>{tr("연결 목록", "Connections")}</strong>
       <span role="status">{!complete && tr("일부 확인 · ", "Partial · ")}{counts([...known])}</span>
       {!all && !complete && <button className={control} onClick={() => setAll(true)}>{tr("전체 연결 보기", "All connections")}</button>}
-      {all && board.finishedCursor && <button className={control} onClick={props.onMoreFinished}>{tr("완료 작업 다음 쪽", "Next completed page")}</button>}
+      {all && board.finishedCursor && <button className={control} onClick={props.onMoreFinished}>{tr("끝난 일감 더 보기", "More finished items")}</button>}
       {failed.length > 0 && <button className={control} onClick={() => failed.forEach((read) => void read.refetch())}>{tr("다시 시도", "Retry")}</button>}
     </div>
     <ul className="m-0 max-h-64 list-none overflow-auto p-0">
@@ -287,7 +288,7 @@ function Dependencies(props: Props & { storage: string }) {
         <label className="flex min-h-11 min-w-11 flex-1 items-center gap-2 [overflow-wrap:anywhere]">
           <input type="checkbox" aria-label={name} disabled={!keys.has(key)} checked={picked.includes(key)} onChange={() => toggle(key)} />
           <span>{name} · {state(source)?.text} → {state(target)?.text}
-            <span className="block text-xs text-[var(--fg-muted)]">{source?.title} → {target?.title}</span>
+            <span className="block text-xs text-[var(--fg-muted)]">{plainLine(source?.title ?? "")} → {plainLine(target?.title ?? "")}</span>
           </span>
         </label>
         {!keys.has(key) ? tr("미확인", "Unverified") : !onScreen.has(key) && tr("숨김", "Hidden")}

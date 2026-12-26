@@ -17,8 +17,7 @@ import AppShell from "./app/AppShell";
 import { useI18n } from "./i18n";
 
 export default function App() {
-  const { notifications, pushNotification, updateNotification, dismissNotification } =
-    useNotifications();
+  const { notifications, pushNotification, dismissNotification } = useNotifications();
   const bootstrapQuery = useQuery({
     queryKey: dashboardBootstrapQueryKey,
     queryFn: fetchDashboardBootstrap,
@@ -41,14 +40,13 @@ export default function App() {
     const lastFired = new Map<string, number>();
     onApiError((url, error) => {
       // Throttle per endpoint (query stripped) so one outage can't flood toasts.
-      const apiPath = url.replace(/^\/api\//, "");
       const throttleKey = url.replace(/\?.*$/, "");
       const now = Date.now();
       const last = lastFired.get(throttleKey) ?? 0;
       if (now - last < 3000) return;
       lastFired.set(throttleKey, now);
-      const prefix = tRef.current({ ko: "API 오류", en: "API error", ja: "APIエラー", zh: "API 错误" });
-      pushNotification(`${prefix}: ${apiPath} - ${error.message}`, "error");
+      console.error("API request failed", throttleKey, error);
+      pushNotification(tRef.current({ ko: "요청을 처리하지 못했어요. 잠시 뒤 다시 해 주세요.", en: "That request did not go through. Please try again shortly." }), "error");
     });
     return () => onApiError(null);
   }, [pushNotification]);
@@ -88,7 +86,6 @@ export default function App() {
           wsConnected={wsConnected}
           notifications={notifications}
           pushNotification={pushNotification}
-          updateNotification={updateNotification}
           dismissNotification={dismissNotification}
         />
       </SettingsProvider>

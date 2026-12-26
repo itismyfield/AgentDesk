@@ -52,6 +52,7 @@ vi.mock("../src/api/httpClient", () => ({
         providers: [{ name: "claude", connected: false, active_turns: 0, queue_depth: 0, sessions: 0, restart_pending: false, last_turn_at: null }],
       };
     }
+    if (String(path).includes("/api/decision-inbox")) return { decisions: [], open_count: 0, next_cursor: null };
     if (String(path).includes("/turn")) {
       return {
         status: "working",
@@ -280,6 +281,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         />
         <HomeSystemCard
           healthState={{ data: health, failed: false, at: now }}
+          mementoState={{ data: null, failed: false, at: now }}
           tr={tr}
         />
       </div>,
@@ -316,7 +318,6 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
     await renderWithProviders(
       <HomeAgentsCard
         entries={[entry]}
-        isMobile={true}
         tr={tr}
         isKo={true}
         onOpenAgent={() => {}}

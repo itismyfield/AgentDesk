@@ -33,7 +33,7 @@ const workingAgent = { id: "chef-goat", name: "Chef", name_ko: "최고의 셰프
 it("draws resting list avatars with lightweight CSS eye-blinking and state in the label", async () => {
   const target = await render(<AgentPersona agent={idleAgent} size={40} />);
   const persona = target.querySelector('[role="img"]');
-  expect(persona?.getAttribute("aria-label")).toBe("최고의 셰프 · 대기");
+  expect(persona?.getAttribute("aria-label")).toBe("최고의 셰프 · 쉬는 중");
   expect(persona?.getAttribute("data-persona-motion")).toBe("blink");
   expect(persona?.getAttribute("data-bot-avatar")).toBe(botAvatarFor("chef-goat").definition.id);
   const src = persona?.querySelector("img")?.getAttribute("src") ?? "";

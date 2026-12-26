@@ -5,11 +5,11 @@ import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import { getServerVersion } from "../api/settingsRuntime";
 import type { AgentManagerTab } from "../components/agent-manager/useAgentManagerController";
 import { ROW_HOVER_CLASS, StatusDot, cn } from "../components/common/KitPrimitives";
-import { useOpenDecisions } from "../components/decisions/decisionModel";
+import { isTestDecision, useOpenDecisions } from "../components/decisions/decisionModel";
 import { WorkspaceSwitcher } from "../components/projects/WorkspaceSwitcher";
 import { useProjectScope } from "../components/projects/workspaces";
 import { useProjects } from "../components/projects/projectQueries";
-import { isOpenProject, projectPath, projectTone } from "../components/projects/projectView";
+import { isOpenProject, projectPath, projectState } from "../components/projects/projectView";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
 
 interface AppSidebarProps {
@@ -67,6 +67,7 @@ const SECTION_LABELS: Partial<Record<AppSectionId, [string, string]>> = {
 };
 
 function SidebarProjects({ isKo }: { isKo: boolean }) {
+  const tr = (ko: string, en: string) => (isKo ? ko : en);
   const scope = useProjectScope();
   const query = useProjects();
   const { pathname, search } = useLocation();
@@ -74,7 +75,7 @@ function SidebarProjects({ isKo }: { isKo: boolean }) {
   const open = scope.projects.filter(isOpenProject);
   const selected = pathname.startsWith("/projects") ? new URLSearchParams(search).get("id") : null;
   if (query.isError && !query.data) {
-    return <p className="m-0 px-2 py-1 text-xs leading-4 text-[var(--fg-muted)]">{isKo ? "목록을 불러오지 못했어요." : "Could not load the list."}</p>;
+    return <p className="m-0 px-2 py-1 text-xs leading-4 text-[var(--fg-muted)]">{tr("목록을 불러오지 못했어요.", "Could not load the list.")}</p>;
   }
   return (
     <>
@@ -86,9 +87,9 @@ function SidebarProjects({ isKo }: { isKo: boolean }) {
           aria-current={selected === project.id ? "page" : undefined}
           className={cn(ITEM_CLASS, "gap-2.5 px-2")}
         >
-          <span aria-hidden className="grid size-4 shrink-0 place-items-center"><StatusDot tone={projectTone(project)} /></span>
+          <span aria-hidden className="grid size-4 shrink-0 place-items-center"><StatusDot tone={projectState(project, tr).tone} /></span>
           <span className="min-w-0 flex-1 truncate">{project.name}</span>
-          <span className="shrink-0 text-[11px] text-[var(--fg-faint)] tabular-nums">{project.counts.todo + project.counts.active}</span>
+          <span className="shrink-0 text-[11px] text-[var(--fg-faint)] tabular-nums">{project.counts.total - project.counts.done}</span>
         </Link>
       ))}
     </>
@@ -111,7 +112,8 @@ export function AppSidebar({
   const { search } = useLocation();
   const version = useQuery({ queryKey: ["shell", "server-version"], queryFn: getServerVersion, staleTime: Infinity, retry: false }).data;
   const toggleLabel = collapsed ? tr("사이드바 펼치기", "Expand sidebar") : tr("사이드바 접기", "Collapse sidebar");
-  const waiting = useOpenDecisions().data?.open_count ?? 0;
+  const open = useOpenDecisions().data;
+  const waiting = open ? open.open_count - open.decisions.filter(isTestDecision).length : 0;
   const projectOpen = currentRouteId === "projects" && !collapsed && Boolean(
     scope?.projects.some((project) => project.id === new URLSearchParams(search).get("id")),
   );
