@@ -3366,19 +3366,18 @@ impl RunningTurn {
         root: &Path,
         channel: u64,
     ) -> Self {
+        use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
         use sha2::{Digest, Sha256};
         let owner = active_owner(shared, channel).await;
-        let (id, ticket, ordinal) = poll_within(
+        let (id, ticket) = poll_within(
             async || {
                 let store = owner.lock().await;
                 store
                     .settlement()
                     .attempts()
                     .filter(|(_, attempt)| attempt.phase.may_have_sent())
-                    .find_map(|(id, attempt)| {
-                        let ordinal = attempt.phase.source()?.ordinal;
-                        Some((id.clone(), store.native_ticket(id)?, ordinal))
-                    })
+                    .filter(|(_, attempt)| attempt.phase.source().is_some())
+                    .find_map(|(id, _)| Some((id.clone(), store.native_ticket(id)?)))
                     .ok_or_else(|| "no sent input holds a bound source".to_string())
             },
             WAIT_CAP,
@@ -3401,9 +3400,9 @@ impl RunningTurn {
                 source.target["owner"].as_str().unwrap(),
                 source.target["execution_nonce"].as_str().unwrap(),
             ),
-            |mut event| {
-                event.seq = ordinal;
-                vec![event]
+            |event| {
+                let log = ChannelBindingLog::new(channel, event.provider);
+                log.binding_events_since(channel, 0).unwrap()
             },
         );
         native_poll(&mut capture, shared).await;
