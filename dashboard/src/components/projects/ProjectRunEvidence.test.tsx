@@ -116,8 +116,11 @@ it("keeps review evidence and masks credentials within the reason", async () => 
   const reason = "src/domain/tool_text.rs:7 계정 전환 뒤 중복 제출";
   const unavailable = "사용 가능한 계정 또는 레인 자리가 없습니다.";
   const credential = ["private", "credential"].join("-");
+  const pat = ["github", "pat", "a".repeat(22), "b".repeat(59)].join("_");
+  const access = ["AK", "IA", "Z".repeat(16)].join("");
+  const home = "/Users/private-user";
   respond = (id) => ({ ...run(id, "codex"), outcome: "failed",
-    failures: [{ class: "default", keys: [], reasons: [reason], tests: ["tests/submit.rs"], from: null }],
+    failures: [{ class: "default", keys: [], reasons: [reason, `접근 거부 ${pat} ${access} ${home}/src/review.rs:9`], tests: ["tests/submit.rs"], from: null }],
     verdict: { report: { reason: unavailable, criteria: [{ id: "correct", pass: false, reason: `${reason} Bearer ${credential}` }] } },
   });
   await show("failed-review");
@@ -127,6 +130,9 @@ it("keeps review evidence and masks credentials within the reason", async () => 
   const reasons = Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === "판정 이유")?.nextElementSibling;
   expect(reasons?.textContent).toContain(reason);
   expect(reasons?.textContent).toContain("tests/submit.rs");
+  expect(reasons?.textContent).toContain("접근 거부 [REDACTED] [REDACTED]");
+  expect(reasons?.textContent).toContain("src/review.rs:9");
+  for (const secret of [pat, access, home]) expect(container.textContent).not.toContain(secret);
   expect(container.textContent).not.toContain("private");
 });
 

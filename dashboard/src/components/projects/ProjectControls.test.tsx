@@ -133,6 +133,35 @@ it("keeps focus, draft, current values and successors on conflict, and locks off
   expect(field("title").value).toBe("내 초안");
 });
 
+it("keeps typing through a background refresh and saves the complete draft afterwards", async () => {
+  project.status = "active";
+  project.controls.tasks = [task("a")];
+  let saved;
+  write = (_, body) => {
+    saved = body;
+    return reply({ item: project.controls.tasks[0] });
+  };
+  await show();
+  await fill("task", "a");
+  await fill("title", "초");
+  const fetch = globalThis.fetch;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+    await pending;
+    return fetch(...args);
+  });
+  await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
+  expect(button("작업 저장").disabled).toBe(true);
+  expect(field("title").readOnly).toBe(false);
+  expect(field("acceptance").readOnly).toBe(false);
+  expect(field("priority").disabled).toBe(false);
+  await fill("title", "초안");
+  await settle(release);
+  await click("작업 저장");
+  expect(saved).toEqual({ expected_revision: 1, title: "초안" });
+});
+
 it("reconciles a lost finish response and never repeats the escalation against a later run", async () => {
   project.status = "active";
   project.controls.stop_modes = ["finish", "immediate"];
@@ -209,6 +238,9 @@ it("edits dependencies of an incomplete draft during a live session and protects
   await fill("task", "past");
   expect(field("depends_on").disabled).toBe(true);
   await fill("task", "draft");
+  expect(field("depends_on").disabled).toBe(false);
+  Object.assign(project.controls, { external: 1, unknown: 1, unsettled: 2 });
+  await settle(() => { void client.invalidateQueries({ queryKey: projectKey("p1") }); });
   expect(field("depends_on").disabled).toBe(false);
   await fill("depends_on", "past");
   await click("작업 저장");

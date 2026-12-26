@@ -1588,6 +1588,90 @@ async fn planned_graph_explains_invalid_edges_and_only_the_next_ready_successors
     site.close().await;
 }
 
+#[tokio::test]
+async fn a_misspelled_stop_precondition_cannot_stop_a_project_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    let stop = json!({"mode":"immediate","reason":"점검","expected_epoch":3});
+    site.send("POST", "/projects/code/stop", stop)
+        .await
+        .refused(400, "invalid_body");
+    assert_eq!(
+        site.get("/projects/code").await["project"]["control"],
+        "running"
+    );
+    site.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_revived_session_defers_one_issue_until_stopped_again_pg() {
+    use super::world::{SOON, World, thread};
+    use crate::db::dispatched_sessions::{HookSessionUpsert, upsert_hook_session_pg};
+
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let turn = world.turn().await;
+    world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    let site = &world.site;
+    let path = "/projects/code/stop";
+    site.done("POST", path, json!({"mode":"finish","reason":"점검"}))
+        .await;
+    world.write(&turn).await;
+    world
+        .until("/projects/code", "project", |p| p["control"] == "stopped")
+        .await;
+
+    upsert_hook_session_pg(
+        &site.pool,
+        HookSessionUpsert {
+            session_key: "again",
+            agent_id: Some("lab-agent"),
+            provider: &turn.provider,
+            status: "idle",
+            thread_channel_id: Some(&turn.channel.to_string()),
+            channel_id: Some(&turn.parent.to_string()),
+            instance_id: None,
+            session_info: None,
+            model: None,
+            tokens: None,
+            cwd: None,
+            claude_session_id: None,
+            raw_provider_session_id: None,
+            turn_start_nonce: None,
+            dispatched_origin: false,
+        },
+    )
+    .await
+    .unwrap();
+    let children = [child(7), child(8)];
+    site.synced(&children).await;
+    let read = site.get("/projects/code").await;
+    let project = &read["project"];
+    assert_eq!(project["sources"]["github"]["status"], "ok", "{project}");
+    assert_eq!(site.item("issue-7").await["title"], "초안");
+    assert_eq!(site.item("issue-8").await["title"], "일 8");
+    assert_eq!(project["controls"]["stop_modes"], json!(["immediate"]));
+    site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
+        .await
+        .refused(409, "project_session_live");
+    let stop = json!({"mode":"immediate","reason":"세션 종료","expected_control_epoch":project["control_epoch"]});
+    site.done("POST", path, stop).await;
+    let stopped = world
+        .until("/projects/code", "project", |p| {
+            p["controls"]["can_resume"] == true
+        })
+        .await;
+    assert_eq!(stopped["controls"]["stop_modes"], json!([]));
+    site.synced(&children).await;
+    assert_eq!(site.item("issue-7").await["title"], "일 7");
+    world.close(server).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
@@ -1619,6 +1703,20 @@ async fn unknown_and_external_runs_keep_both_stop_modes_locked_pg() {
                 .await;
             drop(server);
             let site = &world.site;
+            let items = "/projects/code/items";
+            let next = site
+                .done("POST", items, json!({"id":"next","title":"새 일감"}))
+                .await;
+            let edge = json!({"expected_revision":next["item"]["revision"],"depends_on":["fix"]});
+            site.done("PATCH", "/projects/code/items/next", edge).await;
+            assert_eq!(site.item("next").await["depends_on"], json!(["fix"]));
+            site.done(
+                "POST",
+                items,
+                json!({"id":"later","title":"후속","depends_on":["next"]}),
+            )
+            .await;
+            assert_eq!(site.item("later").await["depends_on"], json!(["next"]));
             let stopped = site
                 .done(
                     "POST",
