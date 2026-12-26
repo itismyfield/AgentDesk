@@ -95,7 +95,7 @@ impl RemoteAgentsConfig {
                         && b.service == CALLABLE_SERVICE
                         && b.reply_bot
                             .as_deref()
-                            .is_some_and(crate::credential::is_valid_bot_name)
+                            .is_some_and(crate::domain::bot_role::is_valid_bot_name)
                         && b.ingress_bot_user_id != p.reply_bot_user_id),
                 "publication requires a dedicated dot binding"
             );
