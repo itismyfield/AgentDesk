@@ -14,7 +14,8 @@ use crate::services::tui_o::shadow::{ShadowProvider, UnitKey};
 pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
 use crate::services::tui_o::store::ledger::{
     LedgerState,
-    tool_cards::{Row, card_key},
+    exclusion_reason::TOOL_CALL_REPL,
+    tool_cards::{CardEntry, CardState, ReplChange, Row, card_key},
 };
 use crate::services::tui_o::store::tool_card_level::Level;
 
@@ -44,7 +45,7 @@ pub(super) struct ToolCardRun {
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
     scripts: Scripts,
-    pub(super) closed: Vec<Vec<Row>>,
+    pub(super) entries: Vec<CardEntry>,
     pub(super) edits: Edits,
 }
 
@@ -62,13 +63,13 @@ impl ToolCardRun {
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
             scripts: Scripts::default(),
-            closed: Vec::new(),
+            entries: Vec::new(),
             edits: Edits::default(),
         }
     }
 
     pub(super) fn projection_debt(&self) -> usize {
-        usize::from(!self.rows.is_empty()) + self.closed.len() + self.edits.dirty()
+        usize::from(!self.rows.is_empty()) + self.entries.len() + self.edits.dirty()
     }
 
     pub(super) fn restore(&mut self, ledger: &LedgerState) {
@@ -86,7 +87,7 @@ impl ToolCardRun {
                 self.unpublished
                     .insert(key.clone(), (content, members.collect()));
             }
-            self.edits.track(key.clone(), &card.original, &card.edited);
+            self.edits.track(key.clone(), &card.original, Some(card));
         }
     }
 
@@ -124,6 +125,7 @@ impl ToolCardRun {
             }
             self.edits.fail_settled(&id);
         }
+        self.settle_repls(value);
         if self
             .first_at
             .zip(self.observed_at)
@@ -190,9 +192,51 @@ impl ToolCardRun {
                     claude_poll: claude && name == "Poll",
                     repl_parent: self.repl_calls.parent(id),
                     minimal: false,
+                    repl_eval: None,
+                    repl_calls: Vec::new(),
                 }
             })
             .collect()
+    }
+
+    fn pending_repl(&self, eval: u64) -> Option<String> {
+        self.rows
+            .iter()
+            .chain(self.edits.rows())
+            .find(|row| row.status == '?' && row.meta.repl_eval == Some(eval))
+            .map(|row| row.meta.id.clone())
+    }
+
+    fn change_repl(&mut self, id: &str, change: ReplChange) -> bool {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
+            return row.change_repl(&change) && row.meta.minimal;
+        }
+        self.edits.change_repl(id, change, &mut self.entries)
+    }
+
+    fn settle_repls(&mut self, value: &Value) {
+        let result = &value["toolUseResult"];
+        if result["asyncDispatched"] == true
+            && let Some(id) = value
+                .pointer("/message/content/0/tool_use_id")
+                .and_then(Value::as_str)
+            && let Some(eval) = result["evalId"].as_u64()
+        {
+            if let Some(other) = self.pending_repl(eval)
+                && other != id
+            {
+                self.change_repl(&other, ReplChange::Dispatch(None));
+            }
+            self.change_repl(id, ReplChange::Dispatch(Some(eval)));
+        }
+        for (eval, failed) in settled_evals(value) {
+            if let Some(id) = self.pending_repl(eval)
+                && self.change_repl(&id, ReplChange::Settled(failed))
+                && failed
+            {
+                self.repl_calls.failure = Some((eval, id));
+            }
+        }
     }
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
@@ -216,6 +260,22 @@ impl ToolCardRun {
             meta,
             status: '?',
         };
+        if !known
+            && !self.inputs.recorded_cards.contains(&key)
+            && let Some((parent, index)) = self.repl_calls.parents.get(&row.meta.id)
+            && index.is_none_or(|index| {
+                self.edits.change_repl(
+                    parent,
+                    ReplChange::Inner(index, row.meta.label.clone()),
+                    &mut self.entries,
+                )
+            })
+        {
+            return vec![Derived::Excluded {
+                unit_key: key,
+                reason: TOOL_CALL_REPL.into(),
+            }];
+        }
         if self.rows.len() == MAX_ROWS
             || units(&render(
                 self.rows.iter().chain([&row]).map(Line::from),
@@ -272,7 +332,9 @@ impl ToolCardRun {
             Some(false) => '✓',
             None => '·',
         };
-        if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
+        if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id)
+            && row.meta.repl_eval.is_none()
+        {
             row.status = status;
         }
         self.edits.resolve(id, status);
@@ -288,8 +350,8 @@ impl ToolCardRun {
             .extend(rows.iter().map(|row| (row.key.clone(), false)));
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
         let piece = piece(key.clone(), payload(&rows, false), members);
-        self.edits.track(key, &rows, &[]);
-        self.closed.push(rows);
+        self.edits.track(key, &rows, None);
+        self.entries.push(CardEntry::Closed { rows });
         self.first_at = None;
         self.deadline = None;
         vec![piece]
@@ -386,18 +448,22 @@ impl Scripts {
 #[derive(Clone, Default)]
 pub struct ReplCalls {
     seen: HashSet<(String, u64)>,
-    pending: Vec<(String, String)>,
+    pending: Vec<(String, u64, String)>,
+    failure: Option<(u64, String)>,
     overlapped: bool,
-    parents: HashMap<String, String>,
+    parents: HashMap<String, (String, Option<u64>)>,
 }
 
 impl ReplCalls {
     pub fn parent(&self, id: &str) -> Option<String> {
-        self.parents.get(id).cloned()
+        self.parents
+            .get(id)
+            .and_then(|(parent, index)| index.map(|_| parent.clone()))
     }
 
     pub fn observe(&mut self, value: &Value) {
         self.parents.clear();
+        let mut failure = self.failure.take();
         if value["type"] == "data-flow-records" {
             let live = value["snapshot"] != true;
             for call in value["records"].as_array().into_iter().flatten() {
@@ -406,10 +472,21 @@ impl ReplCalls {
         } else if value["type"] == "assistant" && value["isVirtual"] == true {
             let content = value.pointer("/message/content").and_then(Value::as_array);
             for block in content.into_iter().flatten() {
-                if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str())
-                    && let Some(parent) = self.proven_parent(name)
-                {
-                    self.parents.insert(id.into(), parent);
+                if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                    if let Some((parent, index)) = self.proven_parent(name) {
+                        self.parents.insert(id.into(), (parent, Some(index)));
+                    } else if block["type"] == "tool_use"
+                        && name == "REPL"
+                        && id.starts_with("repl-error-")
+                        && let Some((eval, parent)) = &failure
+                        && block
+                            .pointer("/input/evalId")
+                            .and_then(Value::as_u64)
+                            .is_none_or(|n| n == *eval)
+                    {
+                        self.parents.insert(id.into(), (parent.clone(), None));
+                        failure = None;
+                    }
                 }
             }
         }
@@ -423,18 +500,39 @@ impl ReplCalls {
         ) && self.seen.insert((parent.into(), index))
             && live
         {
-            self.overlapped |= self.pending.iter().any(|(other, _)| other != parent);
-            self.pending.push((parent.into(), name.into()));
+            self.overlapped |= self.pending.iter().any(|(other, _, _)| other != parent);
+            self.pending.push((parent.into(), index, name.into()));
         }
     }
 
-    fn proven_parent(&mut self, name: &str) -> Option<String> {
-        let at = self.pending.iter().position(|(_, call)| call == name)?;
-        let (parent, _) = self.pending.remove(at);
+    fn proven_parent(&mut self, name: &str) -> Option<(String, u64)> {
+        let at = self.pending.iter().position(|(_, _, call)| call == name)?;
+        let (parent, index, _) = self.pending.remove(at);
         let proven = !self.overlapped;
         self.overlapped &= !self.pending.is_empty();
-        proven.then_some(parent)
+        proven.then_some((parent, index))
     }
+}
+
+fn settled_evals(value: &Value) -> Vec<(u64, bool)> {
+    let (attachment, result) = (&value["attachment"], &value["toolUseResult"]);
+    let events: Vec<&str> = if attachment["type"] == "poll_events" {
+        let envelopes = attachment["envelopes"].as_array().into_iter().flatten();
+        envelopes.filter_map(Value::as_str).collect()
+    } else if result["eventCount"].is_u64() {
+        result["content"].as_str().into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let outcome = |event: &str| {
+        let (head, body) = event.split_once('>')?;
+        let settled = head.contains(" kind=\"repl-eval\"") && head.contains(" status=\"settled\"");
+        let eval = head.split_once(" eval=\"")?.1.split('"').next()?;
+        let failed = body.lines().any(|line| line.starts_with("<error>"));
+        settled.then_some((eval.parse().ok()?, failed))
+    };
+    let events = events.iter().flat_map(|text| text.split("<event ").skip(1));
+    events.filter_map(outcome).collect()
 }
 
 fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
@@ -476,6 +574,8 @@ impl ActivityTools {
             claude_poll: false,
             repl_parent: None,
             minimal: false,
+            repl_eval: None,
+            repl_calls: Vec::new(),
         };
         self.0.push((meta, status));
     }
@@ -554,7 +654,8 @@ impl<'a> From<&'a Row> for Line<'a> {
 
 impl Line<'_> {
     fn hidden_poll(&self) -> bool {
-        self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+        let quiet = self.status == '✓' || self.meta.minimal && self.status == '?';
+        self.meta.claude_poll && quiet && self.meta.summary.is_none()
     }
 
     fn hidden_inner(&self) -> bool {
@@ -611,18 +712,20 @@ fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
         return None;
     }
     let mut counts: Vec<(&str, usize)> = Vec::new();
-    rows.retain(|row| {
-        let folded = (row.status == '✓' || row.hidden_inner())
-            && row.meta.repl_parent.as_ref() == Some(&repl.id);
-        if folded {
-            let label = row.meta.label.as_str();
-            match counts.iter_mut().find(|(seen, _)| *seen == label) {
-                Some((_, count)) => *count += 1,
-                None => counts.push((label, 1)),
-            }
+    let folded = |row: &Line<'_>| {
+        (row.status == '✓' || row.hidden_inner()) && row.meta.repl_parent.as_ref() == Some(&repl.id)
+    };
+    let early = rows
+        .iter()
+        .filter(|row| folded(row))
+        .map(|row| &row.meta.label);
+    for label in early.chain(repl.repl_calls.iter().map(|(_, label)| label)) {
+        match counts.iter_mut().find(|(seen, _)| *seen == label.as_str()) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((label, 1)),
         }
-        !folded
-    });
+    }
+    rows.retain(|row| !folded(row));
     let counts: Vec<_> = counts
         .into_iter()
         .map(|(label, count)| format!("{} {count}", label.replace('_', "\\_")))

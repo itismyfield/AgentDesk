@@ -20,6 +20,10 @@ pub struct ToolMeta {
     pub(crate) repl_parent: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) minimal: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repl_eval: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) repl_calls: Vec<(u64, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +31,42 @@ pub struct Row {
     pub(crate) key: UnitKey,
     pub(crate) meta: ToolMeta,
     pub(crate) status: char,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplChange {
+    Dispatch(Option<u64>),
+    Settled(bool),
+    Inner(u64, String),
+}
+
+impl Row {
+    pub(crate) fn accepts_inner(&self) -> bool {
+        self.meta.minimal && self.meta.repl_eval.is_some()
+    }
+
+    pub(crate) fn change_repl(&mut self, change: &ReplChange) -> bool {
+        match change {
+            ReplChange::Dispatch(eval)
+                if self.meta.label == "REPL"
+                    && self.status == '?'
+                    && self.meta.repl_eval != *eval =>
+            {
+                self.meta.repl_eval = *eval;
+            }
+            ReplChange::Settled(failed) if self.status == '?' => {
+                self.status = if *failed { '✗' } else { '✓' };
+            }
+            ReplChange::Inner(index, label) if self.accepts_inner() => {
+                if self.meta.repl_calls.iter().any(|(seen, _)| seen == index) {
+                    return false;
+                }
+                self.meta.repl_calls.push((*index, label.clone()));
+            }
+            _ => return false,
+        }
+        true
+    }
 }
 
 pub(crate) fn card_key(last: &UnitKey) -> UnitKey {
@@ -38,8 +78,18 @@ pub(crate) fn card_key(last: &UnitKey) -> UnitKey {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CardEntry {
-    Closed { rows: Vec<Row> },
-    Edited { key: UnitKey, statuses: Vec<char> },
+    Closed {
+        rows: Vec<Row>,
+    },
+    Edited {
+        key: UnitKey,
+        statuses: Vec<char>,
+    },
+    Repl {
+        key: UnitKey,
+        at: usize,
+        change: ReplChange,
+    },
 }
 
 impl From<CardEntry> for LedgerEntry {
@@ -50,17 +100,21 @@ impl From<CardEntry> for LedgerEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CardState {
     pub(crate) members: Vec<UnitKey>,
     pub(crate) original: Vec<Row>,
     pub(crate) edited: Vec<char>,
+    pub(crate) changes: Vec<(usize, ReplChange)>,
+    pub(crate) dirty: bool,
 }
 
 impl CardState {
     fn release_rows(&mut self) {
-        self.original = Vec::new();
-        self.edited = Vec::new();
+        *self = Self {
+            members: std::mem::take(&mut self.members),
+            ..Self::default()
+        };
     }
 }
 
@@ -97,8 +151,7 @@ impl Cards {
                 key.clone(),
                 CardState {
                     members,
-                    original: Vec::new(),
-                    edited: Vec::new(),
+                    ..CardState::default()
                 },
             );
         }
@@ -141,9 +194,23 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
                 CardState {
                     members,
                     original: rows,
-                    edited: Vec::new(),
+                    ..CardState::default()
                 },
             );
+        }
+        CardEntry::Repl { key, at, change } => {
+            let Some(card) = state.tool_cards.groups.get_mut(&key) else {
+                return state.violate("REPL update missing card".into());
+            };
+            let Some(row) = card.original.get_mut(at) else {
+                return state.violate("REPL update missing parent".into());
+            };
+            if let ReplChange::Dispatch(eval) = change {
+                row.meta.repl_eval = eval;
+            } else {
+                card.changes.push((at, change));
+                card.dirty = true;
+            }
         }
         CardEntry::Edited { key, statuses } => {
             if state.tool_card_message(&key).is_none() {
@@ -155,7 +222,8 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             if statuses.len() != card.original.len() || statuses.is_empty() {
                 return state.violate("tool card edit changed membership".into());
             }
-            if statuses.contains(&'?') {
+            card.dirty = false;
+            if statuses.contains(&'?') || card.original.iter().any(Row::accepts_inner) {
                 card.edited = statuses;
             } else {
                 card.release_rows();
@@ -170,7 +238,11 @@ pub(super) fn posted(state: &mut LedgerState, serial: u64) {
     };
     if piece.unit_key.kind == UnitKind::Tool
         && let Some(card) = state.tool_cards.groups.get_mut(&piece.unit_key)
-        && card.original.iter().all(|row| row.status != '?')
+        && !card.dirty
+        && card
+            .original
+            .iter()
+            .all(|row| row.status != '?' && !row.accepts_inner())
     {
         card.release_rows();
     }
