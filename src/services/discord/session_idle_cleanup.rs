@@ -649,9 +649,10 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
 mod agy_idle_tests {
     use super::*;
     use crate::db::dispatched_sessions::hosted_execution::{
-        self, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
-        test_support::{owner, record},
+        HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+        load_hosted_execution_pg, retire_pg, test_support::record,
     };
+    use crate::services::{provider::ProviderKind::Antigravity, turn_host::expected_owner};
 
     #[tokio::test]
     async fn expired_agy_retire_keeps_the_selector_and_rejects_a_successor_pg() {
@@ -661,19 +662,20 @@ mod agy_idle_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        let owned = hosted_execution::HostedOwner {
-            provider: "antigravity".into(),
-            ..owner("810900111")
-        };
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let channel = 810900111000000001;
+        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
+        let key = "antigravity/idle/test-node:AgentDesk-agy-t810900111000000001";
+        let owned = expected_owner(&Antigravity, channel, Some(key)).unwrap();
         let execution = |nonce| {
             let mut value = record(&owned, nonce, HostedState::Bound);
+            value.source_ref.initial_source = Some("recorded-relay".into());
             value.expected.as_mut().unwrap().binding_provider = owned.provider.clone();
             value
         };
         let current = execution("old");
         let next = execution("new");
         let session = "59744e19-74a8-409b-b7a5-f0567861cc58";
-        let key = &owned.logical_key;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO sessions(session_key,provider,identity_kind,channel_id,discord_token_hash,
                                   instance_id,status,raw_provider_session_id,cwd,last_heartbeat,hosted_execution)
@@ -688,11 +690,12 @@ mod agy_idle_tests {
         .bind(sqlx::types::Json(&current))
         .fetch_one(&pool)
         .await.unwrap();
-        let lookup =
-            || hosted_execution::load_hosted_execution_pg(&pool, HostedLookupKey::SessionKey(key));
-        let HostedLookup::Found(seen) = lookup().await else {
-            panic!("canonical hosted row must be visible");
+        let lookup_key = HostedLookupKey::SessionKey(key);
+        let lookup = async || match load_hosted_execution_pg(&pool, lookup_key).await {
+            HostedLookup::Found(row) => row,
+            other => panic!("expected hosted row, got {other:?}"),
         };
+        let seen = lookup().await;
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
             idle_agy_selector(&mut tx, id, &current).await.unwrap(),
@@ -701,57 +704,52 @@ mod agy_idle_tests {
         tx.rollback().await.unwrap();
         sqlx::query("UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '6 hours 1 minute', hosted_execution=$2 WHERE id=$1")
             .bind(id).bind(sqlx::types::Json(&next)).execute(&pool).await.unwrap();
+        let status =
+            || sqlx::query_scalar::<_, String>("SELECT status FROM sessions WHERE id=$1").bind(id);
+        let mut tx = pool.begin().await.unwrap();
         sqlx::query("UPDATE sessions SET active_turn_nonce='still-active' WHERE id=$1")
             .bind(id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await
             .unwrap();
-        let mut tx = pool.begin().await.unwrap();
         assert_eq!(idle_agy_selector(&mut tx, id, &next).await.unwrap(), None);
+        assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "idle");
         tx.rollback().await.unwrap();
-        sqlx::query("UPDATE sessions SET active_turn_nonce=NULL WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
-        let HostedLookup::Found(seen_next) = lookup().await else {
-            panic!("successor must be visible");
-        };
+        let seen_next = lookup().await;
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(
             idle_agy_selector(&mut tx, id, &current).await.unwrap(),
             None
         );
         assert_eq!(
-            hosted_execution::retire_pg(&mut *tx, &seen, &owned, "old")
-                .await
-                .unwrap(),
-            HostedCasOutcome::Stale
+            retire_pg(&mut *tx, &seen, &owned, "old").await,
+            Ok(HostedCasOutcome::Stale)
+        );
+        assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "idle");
+        assert_eq!(
+            idle_agy_selector(&mut tx, id, &next).await.unwrap(),
+            Some(Some(session.to_owned()))
         );
         assert_eq!(
-            idle_agy_selector(&mut tx, id, &next)
-                .await
-                .unwrap()
-                .flatten()
-                .as_deref(),
-            Some(session)
+            retire_pg(&mut *tx, &seen_next, &owned, "new").await,
+            Ok(HostedCasOutcome::Written)
         );
-        assert_eq!(
-            hosted_execution::retire_pg(&mut *tx, &seen_next, &owned, "new")
-                .await
-                .unwrap(),
-            HostedCasOutcome::Written
-        );
+        assert_eq!(status().fetch_one(&mut *tx).await.unwrap(), "disconnected");
         tx.commit().await.unwrap();
-        let HostedLookup::Found(after) = lookup().await else {
-            panic!("idle retire must not delete the original row");
-        };
+        let after = lookup().await;
         assert!(
             matches!(after.record, HostedRecord::Known(ref known) if known.execution_nonce == "new" && known.state == HostedState::Retired)
         );
         let selector = after.provider_session_ids(&pool).await.unwrap().unwrap();
         assert_eq!(selector.raw_provider_session_id.as_deref(), Some(session));
         assert_eq!(selector.cwd.as_deref(), Some("/workspace"));
+        let resume = crate::services::tui_o::writer::agy_delivery::recorded_resume_selector(
+            &pool,
+            (root.path(), &owned.discord_token_hash),
+            (channel, Some(key)),
+        )
+        .await;
+        assert_eq!(resume.as_deref(), Some(session));
         pool.close().await;
         db.drop().await;
     }
