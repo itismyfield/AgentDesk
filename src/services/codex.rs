@@ -779,6 +779,7 @@ mod verified_admission_tests {
         cancel: Arc<CancelToken>,
     ) -> CodexHerdrTurn<'a> {
         CodexHerdrTurn {
+            session_id: None,
             pool,
             owner: idle.row.owner.clone(),
             channel_id: idle.row.owner.channel_id.parse().unwrap(),
