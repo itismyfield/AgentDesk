@@ -1,4 +1,4 @@
-use super::{CATALOG, Control, Surface, SurfaceError};
+use super::{CATALOG, Control, Phase, Surface, SurfaceError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
@@ -245,7 +245,7 @@ fn oversize_surface_posts_fallback() {
 fn korean_two_column_table_uses_mobile_labels() {
     let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
-    let rendered = card.card("t", 0, false).unwrap();
+    let rendered = card.card("t", 0, Phase::Live).unwrap();
     let msg = &rendered.message.components[0]["components"][0]["content"];
     assert_eq!(
         msg,
@@ -266,7 +266,7 @@ fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
     }
     let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
         "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}))?;
-    surface.card("t", 0, false)?;
+    surface.card("t", 0, Phase::Live)?;
     Surface::publication(&surface.snapshot())
 }
 
@@ -281,7 +281,7 @@ fn select(id: &str, count: usize) -> Value {
 fn modal_select_fields_become_card_menus() {
     let comment = json!({"id":"comment","label":"내용"});
     let kinds = |surface: &Surface| {
-        let card = surface.card("t", 0, false).unwrap();
+        let card = surface.card("t", 0, Phase::Live).unwrap();
         let mut kinds = Vec::new();
         for part in card.message.components[0]["components"].as_array().unwrap() {
             let inner = part["components"].as_array().into_iter().flatten();
@@ -302,7 +302,7 @@ fn modal_select_fields_become_card_menus() {
     ] {
         let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
         assert_eq!(kinds(&form), mixed);
-        let controls = form.card("t", 0, false).unwrap().controls;
+        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
         let modal = controls.values().find_map(|control| match control {
             Control::Modal { data, .. } => Some(data),
             _ => None,
@@ -343,7 +343,7 @@ fn modal_select_rejects_invalid_forms() {
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
             "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}));
         assert!(
-            surface.and_then(|s| s.card("t", 0, false)).is_err(),
+            surface.and_then(|s| s.card("t", 0, Phase::Live)).is_err(),
             "{component}"
         );
     }
@@ -360,7 +360,7 @@ fn modal_select_choices_reach_submission() {
         json!({"many":[],"one":null}),
         json!({"many":["0","2"],"one":null}),
     ] {
-        let controls = form.card("t", 0, false).unwrap().controls;
+        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
         assert!(controls.values().any(|control| matches!(control,
             Control::Modal { selections, ready: true, .. } if json!(selections) == expected)));
         form.activate(0, Some(&["0".to_owned(), "2".to_owned()]))

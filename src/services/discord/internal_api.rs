@@ -276,6 +276,6 @@ pub async fn get_kv_value_async(
     .map_err(|err| format!("load pg kv_meta {key}: {err}"))
 }
 
-pub async fn post_card_input(path: &str, body: &Value) -> Result<Value, String> {
-    request_body(Method::POST, path, body).await
+pub async fn post_card_input(path: &str, body: &Value) -> Result<reqwest::Response, String> {
+    send(Method::POST, path, |request| request.json(body)).await
 }
