@@ -1307,7 +1307,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 async fn get_view(state: &AppState, id: &str) -> Value {
     let store = super::helpers::routine_store(state).unwrap();
     let routine = store.get_routine(id).await.unwrap().expect("routine row");
-    super::responses::routine_view(state, &store, routine)
+    super::responses::routine_view(&state.config.routines, &store, routine)
         .await
         .expect("routine view")
 }

@@ -1,7 +1,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::super::AppState;
+use crate::config::RoutinesConfig;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
@@ -24,7 +24,7 @@ pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
 }
 
 pub(super) async fn routine_view(
-    state: &AppState,
+    config: &RoutinesConfig,
     store: &RoutineStore,
     routine: RoutineRecord,
 ) -> AppResult<Value> {
@@ -34,8 +34,8 @@ pub(super) async fn routine_view(
         .map_err(store_error)?
         .remove(&routine.id)
         .map(|row| row.projection());
-    let loader = RoutineScriptLoader::new_shared(&state.config.routines.script_dirs()).ok();
-    let mut view = json!(public_record(state, loader.as_ref(), routine));
+    let loader = RoutineScriptLoader::new_shared(&config.script_dirs()).ok();
+    let mut view = json!(public_record(config, loader.as_ref(), routine));
     if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
         && let Value::Object(fields) = json!(execution)
     {
@@ -74,7 +74,7 @@ pub(super) struct PublicRoutineRecord {
 }
 
 fn script_description(loader: &RoutineScriptLoader, script_ref: &str) -> Option<String> {
-    let key = super::helpers::normalize_script_ref(script_ref).ok()?;
+    let key = crate::services::routines::script_refs::normalize_script_ref(script_ref)?;
     let script = loader.get_script(&key).ok()??;
     let text = script.metadata.get("description")?.as_str()?.trim();
     (!text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
@@ -83,7 +83,7 @@ fn script_description(loader: &RoutineScriptLoader, script_ref: &str) -> Option<
 }
 
 pub(super) fn public_record(
-    state: &AppState,
+    config: &RoutinesConfig,
     loader: Option<&RoutineScriptLoader>,
     routine: RoutineRecord,
 ) -> PublicRoutineRecord {
@@ -94,7 +94,7 @@ pub(super) fn public_record(
             .and_then(|loader| script_description(loader, routine.script_ref.as_deref()?)),
         description: routine.description,
         is_test: routine.is_test,
-        schedule_timezone: state.config.routines.default_timezone.clone(),
+        schedule_timezone: config.default_timezone.clone(),
         script_ref: routine.script_ref,
         name: routine.name,
         status: routine.status,

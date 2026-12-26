@@ -1978,6 +1978,9 @@ async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
         r#"agentdesk.routines.register({
         name: "quick", tick(ctx) {
             if (ctx.routine.name !== "quick") throw new Error("changed input");
+            if (ctx.checkpoint && ctx.checkpoint.once) {
+                return {action:"agent", prompt:ctx.routine.name};
+            }
             if (ctx.routine.agent_id === "boot-agent") {
                 return {action:"pause", human_gate:{type:"screen"}};
             }
@@ -1993,12 +1996,37 @@ async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
         description: Some(Some("예약 시각에 작업을 확인해요.".into())),
         ..Default::default()
     };
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
     for schedule in [Some("20 * * * *"), Some("@every 1h"), None] {
         let mut new = routine("quick.js", "fresh", None);
         new.schedule = schedule.map(str::to_owned);
         new.next_due_at = Some(Utc::now() + Duration::hours(1));
-        new.agent_id = None;
-        let row = store.attach_routine(new).await.unwrap();
+        let row = if schedule.is_none() {
+            new.checkpoint = Some(json!({"once": true}));
+            new.post_prompt = Some(false);
+            let channel = ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs("quick.js"),
+            };
+            store
+                .attach_routine_with_choice(
+                    new,
+                    Some(&channel),
+                    3,
+                    &ProviderChoice::default(),
+                    None,
+                    crate::services::routines::store::RoutineLifecycle {
+                        one_shot: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+        } else {
+            new.agent_id = None;
+            store.attach_routine(new).await.unwrap()
+        };
         let edited = store
             .patch_routine(&row.id, rename())
             .await
@@ -2012,13 +2040,27 @@ async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
             .execute(&pool)
             .await
             .unwrap();
-        let (count, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
+        let (count, outcomes) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
             .await
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(outcomes[0].status, "succeeded", "{outcomes:?}");
         assert_eq!(outcomes[0].routine_id, row.id);
-        assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+        let after = store.get_routine(&row.id).await.unwrap().unwrap();
+        if schedule.is_none() {
+            assert_eq!(after.pause_reason.as_deref(), Some("completed"));
+            assert_eq!(after.next_due_at, None);
+            let starts = bot.starts.lock().unwrap();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].0.prompt, "quick");
+            assert_eq!(starts[0].0.channel_id, PARENT);
+        } else {
+            assert!(after.next_due_at.is_some_and(|due| due > Utc::now()));
+        }
+        assert!(
+            store.claim_due_runs(1).await.unwrap().is_empty(),
+            "{schedule:?}"
+        );
     }
     let row = store
         .attach_routine_with_execution(

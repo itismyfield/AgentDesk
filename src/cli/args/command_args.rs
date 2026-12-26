@@ -1,4 +1,4 @@
-use clap::Args;
+use clap::{Args, Subcommand};
 
 use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
@@ -219,7 +219,7 @@ pub(crate) struct DiscordSendcardArgs {
     pub(crate) source: CardSource,
 }
 
-#[derive(clap::Subcommand)]
+#[derive(Subcommand)]
 pub(crate) enum RoutineAction {
     #[command(
         about = "한국어 이름과 한 줄 설명으로 루틴 등록",

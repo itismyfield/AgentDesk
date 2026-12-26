@@ -1168,6 +1168,7 @@ mod tests {
             "agents",
             "diag",
             "config",
+            "routine",
             "api",
             "doctor",
             "release-migrate-postgres",
