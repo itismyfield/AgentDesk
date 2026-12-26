@@ -237,10 +237,5 @@ impl CleanupHostRefusal {
 pub fn agy_process_ended(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
 ) -> bool {
-    let registry = super::herdr_endpoints();
-    let (Some(view), Some(target)) = (registry.view(record), registry.target(record)) else {
-        return false;
-    };
-    let reading = view.read_execution();
-    view.ended(record, &reading) && target.provider_absent() == Ok(true)
+    super::registry::CoreExecution::of(record).is_some_and(|core| core.gone())
 }

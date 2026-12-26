@@ -57,7 +57,7 @@ impl Drop for LaunchInFlight {
     }
 }
 
-fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), String> {
+pub(crate) fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), String> {
     let since = match in_flight().get(nonce) {
         Some(None) => return Err("launch in flight".into()),
         Some(Some(ended)) => *ended,

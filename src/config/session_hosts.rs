@@ -21,8 +21,7 @@ use boot::BOOT;
 #[cfg(any(test, feature = "test-support"))]
 use boot::FORCED;
 pub(crate) use boot::configured_channel_ids;
-#[cfg(unix)]
-pub(crate) use boot::recorded_channel_endpoint;
+
 pub use boot::{
     BootSessionHosts, ChannelEndpoint, CoreConfig, CoreSection, EndpointConfig, EndpointMode,
     HerdrSection, SessionHostsConfig, core_endpoint, has_herdr_endpoint, herdr_endpoint,
@@ -160,7 +159,7 @@ struct HostAssignments {
 
 impl HostAssignments {
     fn unassigned_tui_channels(&self, config: &Config) -> BTreeSet<u64> {
-        tui_binding_ids(config)
+        tui_binding_ids(config, config.agy_acp.enabled && self.default.is_some())
             .flatten()
             .filter(|id| !self.cores.contains_key(id))
             .collect()
@@ -263,8 +262,9 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64) -> Result<()> {
         let provider = provider.trim().to_ascii_lowercase();
         let tui = channel_effective_tui_request(config, binding, &provider);
         ensure!(
-            matches!(provider.as_str(), "claude" | "codex") && tui,
-            "{key}: channel {channel} is not a claude or codex TUI channel"
+            matches!(provider.as_str(), "claude" | "codex") && tui
+                || cfg!(unix) && provider == "antigravity",
+            "{key}: channel {channel} cannot use this session host"
         );
     }
     ensure!(found, "{key}: channel {channel} is not registered");

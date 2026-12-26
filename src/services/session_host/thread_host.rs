@@ -94,9 +94,28 @@ pub(crate) fn selected_home(channel: u64) -> Option<String> {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
+    policy_for(channel, || relation(channel))
+}
+
+#[cfg(unix)]
+pub(crate) fn recorded_channel_endpoint(channel: u64, logical: u64) -> Option<ChannelEndpoint> {
+    let policy = policy_for(channel, || {
+        if channel == logical {
+            relation(channel)
+        } else {
+            Relation::Child { parent: logical }
+        }
+    });
+    let PolicyHost::Hosted { endpoint, .. } = policy else {
+        return None;
+    };
+    (local_node().as_ref() == Some(&endpoint.execution_node)).then_some(endpoint)
+}
+
+fn policy_for(channel: u64, relation: impl FnOnce() -> Relation) -> PolicyHost {
     let (configured, via_parent) = match core_endpoint(channel) {
         Some(endpoint) => (Some(endpoint), None),
-        None => match relation(channel) {
+        None => match relation() {
             Relation::NotChild => (None, None),
             Relation::Unresolved => return PolicyHost::Unknown("thread parent unresolved"),
             Relation::Child { parent } => (core_endpoint(parent), Some(parent)),

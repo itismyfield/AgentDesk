@@ -78,10 +78,6 @@ impl Rig {
     async fn prepare(&self, request: &ProviderTurnRequest) -> Result<Placement, ProduceFailure> {
         let transition =
             UnplacedLease::try_acquire(&self.transition, ChannelId::new(CHANNEL)).unwrap();
-        let port = OwnerPort {
-            close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
-            retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
-        };
         let (placement, _) = prepare_recorded(
             &self.root,
             &self.pool,
@@ -89,7 +85,7 @@ impl Rig {
             (&self.session_key(), &self.owner.discord_token_hash),
             request,
             ProviderExecutionContext::default(),
-            (&transition, (&self.gate, self.epoch), port),
+            (&transition, (&self.gate, self.epoch)),
         )
         .await?;
         Ok(placement)

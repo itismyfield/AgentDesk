@@ -175,22 +175,6 @@ pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 }
 
-#[cfg(unix)]
-pub(crate) fn recorded_channel_endpoint(
-    channel: u64,
-    logical_channel: u64,
-) -> Option<ChannelEndpoint> {
-    with_boot(|boot| {
-        let boot = boot?;
-        let endpoint = boot.herdr_endpoint(channel).or_else(|| {
-            (logical_channel != channel)
-                .then(|| boot.herdr_endpoint(logical_channel))
-                .flatten()
-        })?;
-        (boot.local_node() == Some(endpoint.execution_node.as_str())).then(|| endpoint.clone())
-    })
-}
-
 pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
 }

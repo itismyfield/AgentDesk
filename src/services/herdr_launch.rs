@@ -595,14 +595,15 @@ pub(crate) async fn reserve_alone(
     prepare: Prepare<'_>,
     preparation: Option<ResumePreparation>,
     core: HostedLaunch,
+    relay: &RecordedRelay,
 ) -> Result<Reserved, HerdrLaunchError> {
-    let open = open(pool, &launch, (CHANNEL_OWNER, &None), preparation.as_ref()).await?;
+    let open = open(pool, &launch, (CHANNEL_OWNER, relay), preparation.as_ref()).await?;
     vacant(&launch, &open.observed.record).await?;
-    let child = child_policy(&launch, &open.endpoint, false)?;
+    let child = child_policy(&launch, &open.endpoint, relay.is_some())?;
     let how = Reservation {
         core: Some(core),
         identity: CHANNEL_OWNER,
-        relay: &None,
+        relay,
         policy: child.map(|(_, policy)| policy),
         beside: None,
     };

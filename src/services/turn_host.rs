@@ -222,7 +222,7 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
 
 #[cfg(unix)]
 pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
-    session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
+    thread_host::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)
 }
 
 pub async fn for_planned_turn(
@@ -329,8 +329,7 @@ async fn resolve(
 ) -> (TurnHost, bool) {
     #[cfg(unix)]
     if let Some(plan) = recorded {
-        let host = match session_hosts::recorded_channel_endpoint(channel_id, plan.logical_channel)
-        {
+        let host = match thread_host::recorded_channel_endpoint(channel_id, plan.logical_channel) {
             Some(endpoint) if *provider == ProviderKind::Antigravity => {
                 recorded_turn(pool, plan, provider, channel_id, session_key, endpoint).await
             }

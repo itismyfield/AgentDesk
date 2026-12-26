@@ -7,12 +7,13 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{Journal, LiveReplay, LiveTransport, Plan, TurnLease, translate::Translations};
+use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
-    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg, retire_pg,
+    HostedOwner, HostedRecord, HostedState, bind_pg, load_hosted_execution_pg,
 };
 use crate::domain::provider_error::FailureCause;
 use crate::services::agy_acp::ProviderTurnRequest;
@@ -28,40 +29,32 @@ use crate::services::agy_acp::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::discord::runtime_store::usage_footer;
 use crate::services::herdr_launch::{
-    self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrLaunchOutcome, OwnerPort,
-    unplaced::{self, Resolution, Unplaced},
+    self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchOutcome, unplaced,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
-    herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
-    herdr_endpoints,
-};
-use crate::services::termination_audit::host_terminate::herdr_terminate::{
-    HerdrTerminateResult, terminate_placed_recovery_once,
+    HostLiveness, hosted_turn_launch::Place, registry, thread_host::recorded_channel_endpoint,
 };
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
-use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+
 use crate::services::turn_host::{self, TurnHost};
 use crate::services::turn_summary_line::quota::Quota;
 
 pub struct Placement {
     pub(super) execution: ExecutionPlan,
     pub(super) launch: Arc<RelayLaunch>,
-    pub(super) host: Arc<dyn HerdrLaunchHost>,
     pub(super) selector: Option<String>,
     pub(super) reattach: bool,
 }
 
 impl Placement {
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(launch: Arc<RelayLaunch>, host: Arc<dyn HerdrLaunchHost>) -> Self {
+    pub fn for_test(launch: Arc<RelayLaunch>) -> Self {
         Self {
             execution: ExecutionPlan::select(true, true, Some(launch.plan().clone())),
             launch,
-            host,
             selector: None,
             reattach: false,
         }
@@ -85,12 +78,6 @@ pub(super) fn lookup(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLo
             channel_id: &owner.channel_id,
         },
     }
-}
-
-enum Resident {
-    Same,
-    Ended,
-    Unknown,
 }
 
 fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spec> {
@@ -124,85 +111,13 @@ pub fn can_reattach(
     })
 }
 
-fn resident(execution: &HostedExecution) -> Resident {
-    use crate::services::session_host::{
-        HostRecovery, SocketHerdrReader, agy_process_ended, recover,
-    };
-    if SocketHerdrReader::of(execution)
-        .is_some_and(|reader| recover(execution, &reader) == HostRecovery::SameExecution)
-    {
-        Resident::Same
-    } else if agy_process_ended(execution) {
-        Resident::Ended
-    } else {
-        Resident::Unknown
-    }
-}
-
-fn on_endpoint(record: &HostedExecution, endpoint: &HerdrLaunchEndpoint) -> bool {
-    record.location.as_ref().is_some_and(|at| {
-        at.execution_node == endpoint.execution_node
-            && at.endpoint_config_key == endpoint.config_key
-            && at.socket_addr == endpoint.socket_addr
-            && at.named_session == endpoint.herdr_session
-    })
-}
-
-fn close_admission(gate: Arc<OwnershipGate>, epoch: u64) -> Arc<WriteAdmission> {
-    Arc::new(move |write: FrameWrite<'_>| {
-        gate.admit(|current| (current == epoch).then(write))
-            .flatten()
-            .ok_or_else(|| HerdrTransportError::NotSent("agy Pending lost authority".into()))?
-    })
-}
-
-fn placed_ended(record: &HostedExecution, admission: Arc<WriteAdmission>) -> Result<bool, String> {
-    let owner = &record.owner;
-    let context = execution_context(&owner.provider, &record.execution_nonce)?;
-    if context.tmux_session != owner.logical_key
-        || context.channel_id != owner.channel_id.parse().ok()
-        || context.owner_runtime_root != owner.runtime_root
-        || !herdr_launch::relay_inactive(record).map_err(problem)?
-    {
-        return Ok(false);
-    }
-    let target = herdr_endpoints()
-        .placed_pending_target(record)
-        .ok_or("agy placed Pending endpoint unavailable")?;
-    let created = context.created_at.into();
-    if let Some(warrant) = target.observe(created)? {
-        let fence = target.fence().map_err(problem)?;
-        let closed = terminate_placed_recovery_once(warrant.recovery(admission), &fence);
-        match closed {
-            HerdrTerminateResult::Acknowledged => {
-                target.confirm_recovery_end(created)?;
-            }
-            HerdrTerminateResult::Indeterminate(_) => {
-                if target.observe(created)?.is_some() {
-                    return Ok(false);
-                }
-            }
-            other => {
-                fence.reopen();
-                return Err(problem(other));
-            }
-        }
-    }
-    herdr_launch::relay_inactive(record).map_err(problem)
-}
-
-pub(super) type PendingAdmission<'a> = (
-    unplaced::BorrowedLease<'a>,
-    (&'a Arc<OwnershipGate>, u64),
-    OwnerPort,
-);
+pub(super) type PendingAdmission<'a> = (unplaced::BorrowedLease<'a>, (&'a Arc<OwnershipGate>, u64));
 
 pub(super) async fn available(
     pool: &PgPool,
     owner: &HostedOwner,
-    endpoint: &HerdrLaunchEndpoint,
-    host: Arc<dyn HerdrLaunchHost>,
-    (transition, (gate, epoch), owner_port): PendingAdmission<'_>,
+    endpoint: &ChannelEndpoint,
+    (transition, (gate, epoch)): PendingAdmission<'_>,
     expected: Option<&HostedExecution>,
 ) -> Result<HostedObservation, String> {
     let resolve = async {
@@ -225,56 +140,49 @@ pub(super) async fn available(
             return Ok(current);
         }
         if record.source_ref.initial_source.is_none()
-            || record.location.is_some() && !on_endpoint(record, endpoint)
             || unplaced::launch_in_flight(&record.execution_nonce)
         {
             return Err("agy pending launch is unverified".into());
         }
-        let close = close_admission(Arc::clone(gate), epoch);
         if record.location.is_none() {
-            let target = Unplaced {
-                pool,
-                owner,
-                nonce: &record.execution_nonce,
-                endpoint,
-                host,
-                quiet: unplaced::quiet(),
-                close_unrecorded: owner_port.close_unrecorded,
-            };
-            return match unplaced::resolve_leased(transition, &target, Some(close), expected).await
-            {
-                Resolution::Retired => retired_row(pool, record).await,
-                Resolution::Adopted => Err("agy adopted execution still holds its channel".into()),
-                Resolution::Held(reason) => Err(reason),
-            };
+            let nonce = &record.execution_nonce;
+            let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                &owner.provider,
+                nonce,
+            )?;
+            unplaced::quiet_since(nonce, context.created_at.into(), unplaced::quiet())?;
         }
-        let pending = record.clone();
-        let ended = tokio::task::spawn_blocking(move || {
-            if pending.expected.is_some() {
-                Ok(matches!(resident(&pending), Resident::Ended))
-            } else {
-                placed_ended(&pending, close)
-            }
+        let (db, pending, endpoint, gate) =
+            (pool.clone(), record.clone(), endpoint.clone(), gate.clone());
+        tokio::task::spawn_blocking(move || {
+            let channel = pending.owner.channel_id.parse().map_err(problem)?;
+            let kind = endpoint.host;
+            let endpoint = turn_host::launch_endpoint(endpoint);
+            let place = Place::recorded(
+                &db,
+                (channel, &pending.owner),
+                (kind, &endpoint),
+                None,
+                (&gate, epoch),
+            )?;
+            place.settle_pending(&pending)
         })
         .await
         .map_err(problem)??;
-        if !ended {
-            return Err("agy recorded execution still holds its channel".into());
-        }
-        retire(pool, &current, record).await
+        retired_row(pool, record).await
     };
     super::guarded(gate, epoch, resolve, || Ok(()))
         .await
         .map_err(problem)?
 }
 
-pub(super) type BootHost = (unplaced::OwnedLease, (OwnerPort, Arc<dyn HerdrLaunchHost>));
+pub(super) type BootHost = unplaced::OwnedLease;
 
 pub(super) async fn retire_unadmitted_pending(
     pool: &PgPool,
     record: HostedExecution,
     (gate, epoch): (&Arc<OwnershipGate>, u64),
-    (transition, (port, host)): BootHost,
+    transition: BootHost,
 ) -> Result<bool, String> {
     let channel = record
         .owner
@@ -284,14 +192,13 @@ pub(super) async fn retire_unadmitted_pending(
     let target = crate::services::tui_o::cutover::boot_snapshot()
         .and_then(|boot| boot.agy_target(channel))
         .ok_or("agy Pending destination is not authorized")?;
-    let endpoint = turn_host::recorded_endpoint(channel, target.logical_channel())
+    let endpoint = recorded_channel_endpoint(channel, target.logical_channel())
         .ok_or("agy Pending endpoint is not local")?;
     let resolved = available(
         pool,
         &record.owner,
         &endpoint,
-        host,
-        (&transition, (gate, epoch), port),
+        (&transition, (gate, epoch)),
         Some(&record),
     )
     .await?;
@@ -306,14 +213,9 @@ async fn retire(
     current: &HostedObservation,
     record: &HostedExecution,
 ) -> Result<HostedObservation, String> {
-    let (owner, nonce) = (&record.owner, &record.execution_nonce);
-    if retire_pg(pool, current, owner, nonce)
+    registry::retire(pool, current, herdr_launch::retire::Scope::Ended)
         .await
-        .map_err(problem)?
-        != HostedCasOutcome::Written
-    {
-        return Err("agy ended execution changed before retirement".into());
-    }
+        .map_err(problem)?;
     retired_row(pool, record).await
 }
 
@@ -407,12 +309,10 @@ pub async fn prepare_recorded(
             owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
         })
         .ok_or("agy recorded owner is unavailable")?;
-    let endpoint = turn_host::recorded_endpoint(channel, logical_channel)
+    let endpoint = recorded_channel_endpoint(channel, logical_channel)
         .ok_or("agy recorded endpoint is not local")?;
-    let host = crate::services::claude::hosted_turn::boot_launch_host()
-        .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let mut current = available(pool, &owner, &endpoint, host.clone(), admission, None).await?;
+    let mut current = available(pool, &owner, &endpoint, admission, None).await?;
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
@@ -425,17 +325,22 @@ pub async fn prepare_recorded(
         }
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
-            if !on_endpoint(record, &endpoint)
+            if !record
+                .location
+                .as_ref()
+                .is_some_and(|at| at.is_at(&endpoint))
                 || !can_reattach(root, channel, nonce, selector.is_none(), record)
             {
                 return Err("agy recorded execution is still unsettled".into());
             }
             let expected = record.clone();
-            match tokio::task::spawn_blocking(move || resident(&expected))
-                .await
-                .map_err(problem)?
+            match tokio::task::spawn_blocking(move || {
+                registry::CoreExecution::of(&expected).map(|core| core.liveness())
+            })
+            .await
+            .map_err(problem)?
             {
-                Resident::Same => {
+                Some(HostLiveness::Live) => {
                     execution_nonce = nonce;
                     source = Some(
                         record
@@ -445,13 +350,13 @@ pub async fn prepare_recorded(
                             .ok_or("agy relay source is missing")?,
                     );
                 }
-                Resident::Ended => {
+                Some(HostLiveness::DeadOrAbsent) => {
                     if let Some(spec) = resident_spec(record) {
                         spec.report_ended(selector.as_deref());
                     }
                     current = retire(pool, &current, record).await?;
                 }
-                Resident::Unknown => {
+                Some(HostLiveness::ProbeError) | None => {
                     return Err("agy recorded server or process is unverified".into());
                 }
             }
@@ -466,11 +371,16 @@ pub async fn prepare_recorded(
         return Err("agy recorded resume selector is invalid".into());
     }
 
-    let check = host.clone();
     let target = endpoint.clone();
-    let witness = tokio::task::spawn_blocking(move || check.current_witness(&target))
-        .await
-        .map_err(problem)??;
+    let witness = tokio::task::spawn_blocking(move || {
+        let core = registry::core_host(target.host, &target.socket_path)?
+            .ok_or("no local session core")?;
+        core.answers().map_err(problem)?;
+        crate::services::session_host::herdr::transport::socket_witness(&target.socket_path)
+            .map_err(problem)
+    })
+    .await
+    .map_err(problem)??;
     let root = root.join("ar");
     let launch_request = request.clone();
     let provider_launch = tokio::task::spawn_blocking(move || {
@@ -486,7 +396,7 @@ pub async fn prepare_recorded(
     })?;
     let mut place = RecordedStdio {
         logical_channel,
-        endpoint,
+        endpoint: turn_host::launch_endpoint(endpoint),
         owner,
         identity,
         execution_nonce,
@@ -535,7 +445,6 @@ pub async fn prepare_recorded(
         Placement {
             execution,
             launch: Arc::new(launch),
-            host,
             selector,
             reattach,
         },
@@ -582,7 +491,7 @@ pub struct ApprovedTurn<'a> {
     pub request: &'a ProviderTurnRequest,
     pub pool: &'a PgPool,
     pub root: &'a Path,
-    pub gate: &'a OwnershipGate,
+    pub gate: &'a Arc<OwnershipGate>,
     pub epoch: NonZeroU64,
     pub lease: TurnLease,
     pub origin: Option<&'a Origin>,
@@ -655,39 +564,58 @@ pub(super) async fn launch_bound(
     pool: &PgPool,
     channel: u64,
     relay: &Arc<RelayLaunch>,
-    host: Arc<dyn HerdrLaunchHost>,
-    gate: &OwnershipGate,
+    gate: &Arc<OwnershipGate>,
     epoch: u64,
 ) -> Result<(), String> {
     let plan = relay.plan();
     let owner = &plan.owner;
-    let create = herdr_launch::launch_herdr_session_as(
-        pool,
-        HerdrLaunch {
-            child: None,
-            endpoint: Some(plan.endpoint.clone()),
-            owner: owner.clone(),
-            channel_id: Some(channel),
-            expected_native_session_id: None,
-            resume: false,
-            resume_start: None,
-            provider_root: None,
-        },
-        (plan.identity, Some(relay.clone())),
-        |_| {
-            Ok(HerdrLaunchCommand {
-                cwd: relay.cwd().to_owned(),
-                command: relay.command().to_owned(),
-            })
-        },
-        host,
-    );
+    let create = async {
+        let endpoint = recorded_channel_endpoint(channel, plan.logical_channel)
+            .ok_or("agy recorded endpoint is not local")?;
+        let (db, relay, gate) = (pool.clone(), relay.clone(), gate.clone());
+        tokio::task::spawn_blocking(move || {
+            let plan = relay.plan();
+            let owner = &plan.owner;
+            let kind = endpoint.host;
+            let endpoint = turn_host::launch_endpoint(endpoint);
+            let place = Place::recorded(
+                &db,
+                (channel, owner),
+                (kind, &endpoint),
+                Some(relay.clone()),
+                (&gate, epoch),
+            )?;
+            let start = place.starter(None, None)?;
+            start(
+                HerdrLaunch {
+                    child: None,
+                    endpoint: Some(endpoint.clone()),
+                    owner: owner.clone(),
+                    channel_id: Some(channel),
+                    expected_native_session_id: None,
+                    resume: false,
+                    resume_start: None,
+                    provider_root: None,
+                },
+                Box::new(|_, _| {
+                    Ok(HerdrLaunchCommand {
+                        cwd: relay.cwd().to_owned(),
+                        command: relay.command().to_owned(),
+                    })
+                }),
+                None,
+            )
+            .map_err(problem)
+        })
+        .await
+        .map_err(problem)?
+    };
     let bind = async {
         let HerdrLaunchOutcome::Launched {
             execution_nonce,
             location,
             evidence: Ok(()),
-        } = create.await.map_err(problem)?
+        } = create.await?
         else {
             return Err("agy launch is not bound to its approved execution".to_owned());
         };
@@ -730,7 +658,6 @@ async fn launch_and_prompt(
             turn.pool,
             turn.lease.key.destination.get(),
             &turn.placement.launch,
-            turn.placement.host,
             turn.gate,
             turn.epoch.get(),
         )

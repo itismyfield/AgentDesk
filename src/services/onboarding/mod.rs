@@ -2579,7 +2579,7 @@ mod role_map_retirement_tests {
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
-    async fn agy_completion_enables_acp_without_a_terminal_binding() {
+    async fn agy_completion_uses_the_selected_core_for_acp() {
         use crate::services::session_host::registry::use_core_binary_for_test;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut config = crate::config::Config::default();
@@ -2606,8 +2606,9 @@ mod role_map_retirement_tests {
             write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
             let saved = saved_config().unwrap();
             assert!(saved.agy_acp.enabled);
-            assert!(!saved.session_hosts.herdr_core.channels.contains_key(id));
-            assert!(!saved.session_hosts.rex.channels.contains_key(id));
+            let _boot = crate::config::session_hosts::force_config_for_test(&saved);
+            let endpoint = crate::config::session_hosts::core_endpoint(id.parse().unwrap());
+            assert_eq!(endpoint.map(|at| at.host.label()), body.engine.as_deref());
         }
         let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
         let reply = steps::first_reply(id, Some(skip), None).await.unwrap();

@@ -101,11 +101,11 @@ fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Re
     let environment = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
     let child = format!(
-        "{} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
+        "unset {CONTEXT_ENV} {RELAY_ENV} && {} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
         unset_herdr_env(false)
     );
     Ok(format!(
-        "unset {CONTEXT_ENV} {RELAY_ENV} && /bin/sh -c {} relay {} {} {}",
+        "/bin/sh -c {} relay {} {} {}",
         crate::services::process::shell_escape(&child),
         quote(context),
         quote(spec_path),
