@@ -18,21 +18,26 @@ pub(super) async fn run_bot_framework_setup(
     let _ = shared_for_migrate
         .known_slash_commands
         .set(cmd_names.clone());
-    for guild in &ready.guilds {
-        if let Err(e) = admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
-        {
-            tracing::warn!(
-                "  ⚠ Failed to register commands in guild {}: {}",
-                guild.id,
-                e
-            );
-        }
-    }
-    audit_or_prune_global_slash_commands(ctx, cmd_names.clone()).await;
-    tracing::info!(
-        "  ✓ Bot connected — Registered commands in {} guild(s)",
-        ready.guilds.len()
-    );
+    sync_slash_commands(
+        crate::config::test_instance::requested(),
+        commands,
+        async |commands| {
+            for guild in &ready.guilds {
+                if let Err(e) =
+                    admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
+                {
+                    tracing::warn!(
+                        "  ⚠ Failed to register commands in guild {}: {}",
+                        guild.id,
+                        e
+                    );
+                }
+            }
+            audit_or_prune_global_slash_commands(ctx, cmd_names).await;
+        },
+    )
+    .await;
+    tracing::info!("  ✓ Bot connected");
     shared_for_migrate
         .bot_connected
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -115,6 +120,16 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
     slash_commands
 }
 
+async fn sync_slash_commands(
+    test_instance: bool,
+    commands: &[poise::Command<Data, Error>],
+    register: impl AsyncFnOnce(&[poise::Command<Data, Error>]),
+) {
+    if !test_instance {
+        register(commands).await;
+    }
+}
+
 async fn audit_or_prune_global_slash_commands(
     ctx: &serenity::Context,
     current_guild_command_names: std::collections::HashSet<String>,
@@ -173,6 +188,25 @@ async fn audit_or_prune_global_slash_commands(
 #[cfg(test)]
 mod slash_command_registration_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_production_registers_the_full_slash_command_list() {
+        let commands = run_bot_build_slash_commands();
+        let mut registered = Vec::new();
+        for test_instance in [false, true] {
+            sync_slash_commands(test_instance, &commands, async |sent| {
+                registered.push(sent.iter().map(|cmd| cmd.name.clone()).collect::<Vec<_>>());
+            })
+            .await;
+            assert_eq!(
+                registered,
+                [commands
+                    .iter()
+                    .map(|cmd| cmd.name.clone())
+                    .collect::<Vec<_>>()]
+            );
+        }
+    }
 
     #[test]
     fn node_command_is_registered() {
