@@ -12,3 +12,11 @@ stateDiagram-v2
     Connected --> Retired: Forced offline unbind
     Retired --> Retired: New input refused, nothing launched
     Retired --> [*]
+    [*] --> Registered: Bind from a running provider
+    Registered --> Registered: Message queued, live writer, unknown read or failed launch
+    Registered --> Managed: Original exited, history available, no other writer, same ID bound
+    Registered --> Released: Conversation changed or release requested
+    Managed --> Managed: In order delivery or restart with a pending release
+    Managed --> Released: Release requested and current answer settled
+    Released --> Released: Reject old thread
+    Released --> [*]
