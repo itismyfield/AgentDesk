@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { matchPath, useLocation, useNavigate } from "react-router";
 import { ROW_HOVER_CLASS, cn } from "../common/KitPrimitives";
 import { focusMenuItem, handleMenuKeys } from "../common/menuKeys";
+import { timelineSearch } from "./projectView";
 import { useProjectScope, type WorkspaceEntry } from "./workspaces";
 
 export function WorkspaceMark({ workspace, className }: { workspace: WorkspaceEntry; className?: string }) {
@@ -23,7 +24,7 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   useEffect(() => {
     if (!open) return;
@@ -51,7 +52,10 @@ export function WorkspaceSwitcher({ isKo, compact = false }: { isKo: boolean; co
     trigger.current?.focus();
     if (id === workspace.id) return;
     selectWorkspace(id);
-    if (matchPath({ path: "/projects", end: false }, pathname)) void navigate("/projects");
+    if (matchPath({ path: "/projects", end: false }, pathname)) {
+      const params = new URLSearchParams(search);
+      void navigate(params.get("view") === "timeline" ? `/projects?${timelineSearch(params, { ws: id })}` : "/projects");
+    }
   };
   const label = isKo ? `워크스페이스: ${workspace.name}` : `Workspace: ${workspace.name}`;
   return (

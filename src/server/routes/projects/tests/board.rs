@@ -1915,3 +1915,35 @@ async fn review_screenshot_in_one_issue_keeps_sibling_sync_pg() {
     );
     site.close().await;
 }
+
+#[tokio::test]
+async fn timeline_uses_overlapping_runs_and_their_own_revision_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    site.coord().await;
+    site.add("fix").await;
+    site.finish("fix", "make", json!({"status":"ok","outputs":{"doc":1}}))
+        .await;
+    site.add("sample").await;
+    site.sql("UPDATE project_items SET eval = '{}' WHERE id = 'sample'")
+        .await;
+    site.sql(
+        "UPDATE stage_runs SET reserved_at = '2026-12-24 22:00Z',
+         started_at = '2026-12-25 02:00Z', settled_at = '2026-12-25 02:00Z'",
+    )
+    .await;
+    let range = "from=2026-12-25T00:00:00Z&to=2026-12-25T01:00:00Z";
+    let path = format!("/project-timeline?project=code&{range}");
+    let data = site.get(&path).await;
+    let workspace = format!("/project-timeline?workspace=lab&{range}");
+    assert_eq!(data, site.get(&workspace).await);
+    assert_eq!(seqs(&data["items"]), ["fix"]);
+    let run = &data["items"][0]["runs"][0];
+    assert_eq!(run["name"], "만들기");
+    assert_eq!(run["start"], "2026-12-24T22:00:00Z");
+    assert_eq!(run["end"], "2026-12-25T02:00:00Z");
+    assert!(run.get("input").is_none());
+    let later = "/project-timeline?project=code&from=2026-12-25T02:00:00Z&to=2026-12-25T03:00:00Z";
+    assert_eq!(site.get(later).await["items"][0]["runs"], json!([]));
+    site.close().await;
+}

@@ -9,3 +9,4 @@
 - Per-file imports: `pro/command-menu.tsx` from `b6d2ab1`, used by `components/CommandPalette.tsx` (⌘K); `pro/breakdown-chart.tsx` synced from `8d013f6368` (`itismyfield/agentdesk-ui-kit` `main`).
 - `pro/token-budget.tsx` vendored from `764099e82b` (`itismyfield/agentdesk-ui-kit` `main`).
 - `free/dialog-clean.tsx` and `free/select-clean.tsx` carry the upstream fixes from `11fee972e6` (Escape in an open list closes only that list; lists never scroll sideways).
+- `pro/workflow-run-timeline.tsx` is the clean-room component copied verbatim from `agentdesk-ui-kit` at `11fee972e6`.
