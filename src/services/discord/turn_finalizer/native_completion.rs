@@ -16,7 +16,7 @@ use crate::services::discord::{ChannelId, SharedData};
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 use crate::services::tui_o::writer::input_facts::native::{Evidence, classify, typed};
-use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use crate::services::tui_o::writer::input_notices::{NoticeOrigin, has_input_notice};
 use crate::services::tui_o::{
     shadow::{
         IDENTITY_VERSION, ShadowProvider,
@@ -364,16 +364,14 @@ pub(in crate::services::discord::turn_finalizer) async fn persist_ticketless(
             input,
         )
     } else {
-        let Some(uuid) = opener["uuid"].as_str() else {
+        let Some(uuid) = record_id(&opener) else {
             return Ok(());
         };
-        let input = classify(&opener).filter(|_| !payload.events.is_empty());
-        let input = input.as_ref().and_then(|input| typed(input, &opener));
-        (
-            format!("claude-run:{channel}:{uuid}"),
-            uuid.to_owned(),
-            input.unwrap_or_default().to_owned(),
-        )
+        let input =
+            classify(&opener).filter(|_| !payload.events.is_empty() || has_input_notice(&opener));
+        let text = input.as_ref().and_then(|input| typed(input, &opener));
+        let turn_id = format!("claude-run:{channel}:{uuid}");
+        (turn_id, uuid, text.unwrap_or_default().to_owned())
     };
     let (provider, hash) = (&shared.provider, &shared.token_hash);
     let preferred = build_namespaced_session_key(hash, provider, &origin.logical_session);

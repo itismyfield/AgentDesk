@@ -85,10 +85,11 @@ fn may_be_input(line: &[u8]) -> bool {
 /// Only a row that may become a notice needs its binding origin, which reads the whole binding log.
 pub(crate) fn needs_origin(record: &CapturedRecord) -> bool {
     may_be_input(&record.line)
-        && serde_json::from_slice(&record.line)
-            .ok()
-            .and_then(|value| native_input(&value))
-            .is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
+        && serde_json::from_slice(&record.line).is_ok_and(|row| has_input_notice(&row))
+}
+
+pub fn has_input_notice(row: &serde_json::Value) -> bool {
+    native_input(row).is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
 }
 
 fn notice_owner(
