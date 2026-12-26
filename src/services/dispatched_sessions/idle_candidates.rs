@@ -14,7 +14,6 @@ use sqlx::PgPool;
 use tokio::time::{Instant, timeout_at};
 
 use crate::app_state::AppState;
-use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, idle_cleanup_minutes_sql, load_idle_cleanup_rows_pg,
@@ -25,10 +24,9 @@ use crate::services::session_forwarding::{
     resolve_forward_target, trusted_request,
 };
 use crate::services::session_host::herdr_host::{
-    HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg,
-    idle_cleanup_support,
+    HostedIdlePort, confirm_idle_cleanup_key_pg, eligible_hosted_pg, idle_cleanup_support,
 };
-use crate::services::session_host::operation_policy::terminate_enabled;
+use crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;
 
 use super::{error_reply, found_session, now_unix_nanos, resolve_forwarded_session};
 
@@ -64,7 +62,7 @@ impl Decision {
     }
 
     fn for_row(row: &CleanupRow, eligible: &[(i64, i64, chrono::DateTime<chrono::Utc>)]) -> Self {
-        match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_owner_enabled) {
+        match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_execution_enabled) {
             Ok(()) if eligible.iter().any(|(id, ..)| *id == row.id) => Self {
                 supported: true,
                 reason: None,
@@ -222,11 +220,6 @@ fn unavailable(message: &str) -> Error {
     error_reply(StatusCode::SERVICE_UNAVAILABLE, message)
 }
 
-const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
-    local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
-    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
-};
-
 pub async fn cleanup_idle_session_impl<R: HostedIdlePort>(
     state: &AppState<R>,
     headers: &HeaderMap,
@@ -291,25 +284,18 @@ async fn cleanup_with_context(
     if !primary {
         return preserve("session_occupied_or_recent").await;
     }
-    let guard = match confirm_idle_cleanup_key_pg(
-        pool,
-        session_key,
-        Some(minimum_idle_minutes.unwrap_or_default()),
-        HOSTED_IDLE_POLICY,
-    )
-    .await
+    let requested = minimum_idle_minutes.unwrap_or_default();
+    let guard =
+        match confirm_idle_cleanup_key_pg(pool, session_key, requested, HOSTED_IDLE_POLICY).await {
+            Ok(guard) => guard,
+            Err(refusal) => return preserve(refusal.candidate_reason()).await,
+        };
+    if runtime_channel_id
+        .as_deref()
+        .is_some_and(|id| id != guard.channel_id())
     {
-        Ok(Some(guard))
-            if runtime_channel_id
-                .as_deref()
-                .is_none_or(|id| id == guard.channel_id()) =>
-        {
-            guard
-        }
-        Ok(Some(_)) => return preserve("host_row_conflict").await,
-        Ok(None) => return preserve("unsupported_host").await,
-        Err(refusal) => return preserve(refusal.candidate_reason()).await,
-    };
+        return preserve("host_row_conflict").await;
+    }
     let Some(port) = hosted else {
         return preserve("idle_runtime_unavailable").await;
     };

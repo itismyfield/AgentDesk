@@ -343,7 +343,16 @@ impl World {
                 let blocks: Vec<_> = own.into_iter().chain(other).collect();
                 Ok(json!({"blocks": blocks}))
             }
+            "block.close" => {
+                let index = block(field("block_id"))?;
+                if index != session(field("session_id"))? {
+                    return Err(GONE);
+                }
+                self.sessions[index].end(None);
+                Ok(Value::Null)
+            }
             "session.destroy" => {
+                self.beside = false;
                 let index = session(field("session_id"))?;
                 if self.refuse_destroy {
                     return Err((3, "conflict"));
