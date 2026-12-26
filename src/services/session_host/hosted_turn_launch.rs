@@ -388,7 +388,7 @@ impl<'a> Place<'a> {
                 kind: self.kind,
                 name: &found.handle,
             };
-            end_session(&*host, session, nonce, &|| host.liveness(session))
+            end_session(&*host, session, nonce, false, &|| host.liveness(session))
                 .map_err(|why| format!("launch {nonce}: {why:?}"))?;
         }
         let retired = retire_own_pending(self.pool, self.owner, nonce, None);

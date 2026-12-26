@@ -554,12 +554,11 @@ fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
         sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours' WHERE session_key = $1")
             .bind(&node.key).execute(&node.pool).await.unwrap();
         let policy = HostedIdlePolicy {
-            local_owner_enabled: |owner| owner == herdr::NODE,
+            local_execution_enabled: |record| record.owner.owner_node == herdr::NODE,
             minimum_idle_minutes: || 360,
         };
-        let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, Some(360), policy)
+        let guard = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy)
             .await
-            .unwrap()
             .unwrap();
         rig.restore_shell();
         let request = OperatorTerminate {
@@ -677,10 +676,11 @@ mod session_core_tests {
             let aged = "UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours'";
             sqlx::query(aged).execute(&node.pool).await.unwrap();
             let policy = HostedIdlePolicy {
-                local_owner_enabled: |owner| owner == herdr::NODE,
+                local_execution_enabled: |record| record.owner.owner_node == herdr::NODE,
                 minimum_idle_minutes: || 360,
             };
-            let confirmed = confirm_idle_cleanup_key_pg(&node.pool, &node.key, Some(360), policy);
+            std::fs::write(node.marker(), "herdr").unwrap();
+            let confirmed = confirm_idle_cleanup_key_pg(&node.pool, &node.key, 360, policy);
             assert!(confirmed.await.is_err(), "{:?}", core.kind());
             assert_eq!((node.row().await, live(core)), (node.bound(), true));
         });

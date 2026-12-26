@@ -63,6 +63,14 @@ impl RexHost {
         }
     }
 
+    fn owns_block(&self, target: Terminal<'_>, key: &str, sole: bool) -> Result<bool, HostError> {
+        let params = json!({"session_id": target.session});
+        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
+        let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
+        let blocks = listed.as_ref().and_then(|it| it["blocks"].as_array());
+        Ok(blocks.is_some_and(|all| (!sole || all.len() == 1) && all.iter().any(ours)))
+    }
+
     fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
         let read = Terminal::of(handle).and_then(|target| self.cli.terminal(target, "process"));
         Ok(found(read)?.filter(|it| it["last_exit"].is_null() && !it["child"].is_null()))
@@ -226,13 +234,23 @@ impl InteractiveSessionHost for RexHost {
             .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
     }
 
-    fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
+    fn terminate_idle(
+        &self,
+        session: HostSessionRef<'_>,
+        key: &str,
+    ) -> Result<TerminateOutcome, HostError> {
         let target = Terminal::of(session.name)?;
-        let params = json!({"session_id": target.session});
-        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
-        let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
-        let blocks = listed.as_ref().and_then(|it| it["blocks"].as_array());
-        if !blocks.is_some_and(|all| matches!(&all[..], [only] if ours(only))) {
+        if !self.owns_block(target, key, false)? {
+            return Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing));
+        }
+        let params = json!({"session_id": target.session, "block_id": target.block});
+        self.cli
+            .api("block.close", &params, MUTATION_WAIT)
+            .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
+    }
+
+    fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
+        if !self.owns_block(Terminal::of(session.name)?, key, true)? {
             return Ok(false);
         }
         let now = self.processes(session)?;
