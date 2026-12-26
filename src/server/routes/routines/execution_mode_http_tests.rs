@@ -2165,8 +2165,14 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
 
     let (mailboxes, queue_token) = shared.queue_fixture_parts();
     let (user_a, user_b) = (854_000_000_000_000_001, 854_000_000_000_000_002);
+    let bot = 854_000_000_000_000_003;
+    shared.settings.write().await.allowed_bot_ids.push(bot);
     let mut turns = Vec::new();
-    for (channel, user, message) in [(8_540_001, user_a, 11), (8_540_002, user_b, 21)] {
+    for (channel, user, message) in [
+        (8_540_001, user_a, 11),
+        (8_540_002, user_b, 21),
+        (8_540_003, bot, 41),
+    ] {
         let mailbox = mailboxes.handle(ChannelId::new(channel));
         let token = Arc::new(CancelToken::new());
         let (owner, message) = (UserId::new(user), MessageId::new(message));
@@ -2278,6 +2284,18 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         }
         call("POST", "/api/automations/control", body).await
     };
+    let bot_list = "/api/automations?requester=me&caller_channel_id=8540003";
+    for (status, body) in [
+        call("GET", bot_list, Value::Null).await,
+        stop(json!({"scope":"item", "id":a, "caller_channel_id":"8540003"})).await,
+    ] {
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert_eq!(body["code"], "policy");
+        assert_eq!(body["context"]["reason"], "automation_requester_unverified");
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("사람이 연 턴") && error.contains("agentdesk guide automation"));
+        assert!(body.get("items").is_none());
+    }
     for other in [
         routine(&watch_b),
         routine(&unknown),
@@ -2323,6 +2341,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         &no_requester,
         turn_a,
         "turn:8540002:21",
+        "turn:8540003:41",
         "input:8540002:32",
     ];
     assert_eq!(ids(&all), set(&left), "{all}");

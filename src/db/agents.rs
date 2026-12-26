@@ -183,7 +183,7 @@ impl AgentChannelBindings {
         })
     }
 
-    pub(crate) fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+    pub fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
         let configured: Option<serde_json::Value> = row.try_get("provider_channels")?;
         let provider_channels = configured
             .as_ref()

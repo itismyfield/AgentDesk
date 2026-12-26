@@ -73,9 +73,12 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     sync_provider_file(config, "codex", &path, merge_codex_servers)
 }
 
+pub fn claude_config_path() -> Option<PathBuf> {
+    Some(provider_home("CLAUDE_CONFIG_DIR", "")?.join(".claude.json"))
+}
+
 pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
-    let home = provider_home("CLAUDE_CONFIG_DIR", "").ok_or("Claude home unavailable")?;
-    let path = home.join(".claude.json");
+    let path = claude_config_path().ok_or("Claude home unavailable")?;
     sync_provider_file(config, "claude", &path, merge_claude_servers)
 }
 
