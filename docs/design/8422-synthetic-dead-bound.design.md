@@ -110,7 +110,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 |---|---|---|---|
 | HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
 | Routine | routines/agent_executor/owner_input.rs | 탄다. 채널 키 여부는 `owner_start_takes_channel` | 채널 키면 같은 수리, 아니면 Legacy(변화 없음) |
-| EffortContinue | v2_types/effort_restart.rs:64 | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
+| EffortContinue | v2_types/effort_restart.rs | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
 | Decision | decision_drain | 탄다(`is_person`이지만 `joins_running_turn=false`, origin.rs:36-38) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
 | RestartSeed | restart_seed.rs:95 | 안 탄다(owner_input.rs:964-967 `Wait::Go`, greeting permit이 판정) | 없음. 재시작 뒤 Bound는 S3b-2 범위 |
 | Discord·iMessage(사람) | intake | 안 탄다(`joins_running_turn`, Wait::Go) → claim 뒤 `OwnerTurn::early` | 공통 함수로 바뀐 #8212 경로(Claude만, owned_busy.rs:111). 증명 범위가 Missing→Ended로 넓어지고, transition guard를 borrow한다. Refused 정산도 Completed→Failed로 바뀐다(T10) |

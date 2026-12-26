@@ -174,7 +174,6 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
     }
 }
 
-/// Evidence of `row`, whose origin the writer has not bound yet.
 fn unbound_evidence(row: serde_json::Value, start: u64) -> LedgerEntry {
     use crate::services::tui_o::shadow::{
         ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind,

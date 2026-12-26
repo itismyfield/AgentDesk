@@ -1,5 +1,3 @@
-// close 송신 시험(fake rig)
-
 use super::*;
 use crate::services::session_host::herdr_for_test::policy::permit::{
     ExistingMutationEvidence, grant_for_test,

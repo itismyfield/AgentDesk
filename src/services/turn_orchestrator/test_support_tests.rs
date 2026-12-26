@@ -15,8 +15,6 @@ use super::{
 
 pub const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
-/// Uses the crate-wide environment lock so root-mutating tests share one guard.
-/// Retains `.lock()` for existing callers.
 pub(crate) struct SharedEnvLock;
 
 impl SharedEnvLock {
@@ -35,14 +33,12 @@ pub fn lock_test_env() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Fails the channel's next `count` queue saves.
 pub fn fail_queue_saves(channel: super::ChannelId, count: usize) {
     for _ in 0..count {
         super::pending_queue_persistence::save_fault::fail_next(channel);
     }
 }
 
-/// Queue-save faults not yet consumed; disarms them when `clear`.
 pub fn queue_save_faults(channel: super::ChannelId, clear: bool) -> usize {
     super::pending_queue_persistence::save_fault::armed(channel, clear)
 }

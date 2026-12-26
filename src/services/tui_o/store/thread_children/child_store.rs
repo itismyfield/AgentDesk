@@ -1,5 +1,3 @@
-//! The thread GC's view of O's thread child stores.
-
 use futures::future::BoxFuture;
 
 pub trait ChildStore: Sync {
@@ -13,7 +11,6 @@ pub trait ChildStore: Sync {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
-/// No child store to retire.
 impl ChildStore for () {
     type Pinned = std::convert::Infallible;
     fn pin(&self, _thread: u64) -> Option<Self::Pinned> {

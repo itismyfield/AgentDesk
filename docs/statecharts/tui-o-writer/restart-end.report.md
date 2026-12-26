@@ -27,7 +27,7 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 | RestartSecondCut 436 | `src/services/tui_o/writer/physical_end.rs:54`, `src/services/tui_o/writer/input_facts.rs:420` | E1 이후 E2의 실행 귀속 |
 | RestartSecondBoundary 441 | `src/services/tui_o/writer/restart_end.rs:231,314`, `src/services/tui_o/writer/input_facts.rs:320` | E2의 opener 일치 |
 | RestartSeal 446 | `src/services/tui_o/writer/rotation/owe.rs:67`, `src/services/tui_o/writer/pieces.rs:239,274`, `src/services/tui_o/writer/deliver.rs:541` | owed 행의 기존 파생과 Prepared |
-| RestartLateInstall 453 | `src/services/tui_o/writer/actor/publishing.rs:176,205`, `src/services/tui_o/writer/actor.rs:703` | 설치 지연을 가정한 반례 |
+| RestartLateInstall 453 | `src/services/tui_o/writer/actor/publishing.rs:176,205`, `src/services/tui_o/writer/actor.rs` | 설치 지연을 가정한 반례 |
 | RestartReplayOld 458 | `src/services/tui_o/writer/rotation/missing_park.rs:6`, `src/services/tui_o/writer/rotation/retained_capture.rs:203` | 흡수된 prompt도 재생 검증에 포함 |
 | RestartSuccessor 463 | `src/services/tui_o/writer/rotation/claude_boundary.rs:279`, `src/services/tui_o/writer/rotation/retained_capture.rs:138,143` | 선행 소스 배출 후 후속 소스 진행 |
 | RestartPost 470 | `src/services/tui_o/writer/deliver.rs:500,541` | Prepared 이후 요청과 불확실 응답 |
@@ -46,10 +46,10 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 |---|---|
 | 생산자 | [T3 이전 tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/effort_restart/tmux.rs#L342) → `src/services/tui_o/writer/physical_end.rs:54` → `src/services/tui_o/writer/input_facts.rs:420` |
 | 일반·관찰 reader | `src/services/discord/turn_presence/activity/effort_restart.rs:55` → `src/services/tui_o/writer/input_facts.rs:476,802` → `src/services/tui_o/shadow/capture.rs:385` 또는 `src/services/tui_o/shadow/capture/observation.rs:54` |
-| live | `src/services/tui_o/writer/actor.rs:703` → `src/services/tui_o/writer/rotation/claude_boundary.rs:279` → `src/services/tui_o/writer/rotation/retained_capture.rs:7,138`. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
+| live | `src/services/tui_o/writer/actor.rs` → `src/services/tui_o/writer/rotation/claude_boundary.rs:279` → `src/services/tui_o/writer/rotation/retained_capture.rs:7,138`. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
 | 부팅·park 해제 | `src/services/tui_o/writer/actor/publishing.rs:205` → `src/services/tui_o/writer/rotation/replay_order.rs:21` → `src/services/tui_o/writer/rotation/readers.rs:143,166` → `src/services/tui_o/writer/rotation/missing_park.rs:6,31` |
 | Claude 명시 재귀속·자동 판정 | `src/services/tui_o/writer/rotation/claude_boundary.rs:51,121` → `src/services/tui_o/writer/rotation/retained_capture.rs:271,306` |
-| Codex fresh 판정 | `src/services/tui_o/writer/rotation/codex_fresh.rs:240` → `src/services/tui_o/writer/rotation/retained_capture.rs:271,306` |
+| Codex fresh 판정 | `src/services/tui_o/writer/rotation/codex_fresh.rs:223` → `src/services/tui_o/writer/rotation/retained_capture.rs:271,306` |
 | 공통 소유권 | `src/services/tui_o/writer/rotation/retained_capture.rs:151,173,203` → `src/services/tui_o/writer/rotation/owe.rs:67,135,192` → `src/services/tui_o/writer/pieces.rs:239,274` → `src/services/tui_o/store/ledger/input_notices.rs:165` |
 | 중복 억제 | `src/services/tui_o/writer/replay.rs:17` → `src/services/tui_o/writer/deliver.rs:694` → `src/services/tui_o/writer/confirm.rs:132` |
 

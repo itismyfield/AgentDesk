@@ -1,5 +1,3 @@
-//! Apply the body policy to persisted work from writers that posted raw tool results.
-
 use std::collections::BTreeSet;
 
 use super::deliver::{ChannelWriter, Step};
@@ -9,7 +7,6 @@ use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
-    /// Outcomes remain intact: an uncertain Prepared is still settled from Discord history.
     pub(super) fn exclude_stored_tool_results(&mut self) {
         let ledger = self.store().ledger();
         if ledger.violation().is_some() {
@@ -27,7 +24,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
     }
 
-    /// Also guards saved/operator/shared-receipt payloads that bypass native derivation.
     pub(super) fn exclude_tool_result(&mut self, key: &UnitKey) -> Option<Step> {
         self.exclude_tool_result_at(key, None)
     }

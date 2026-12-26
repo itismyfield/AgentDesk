@@ -27,7 +27,6 @@ struct Port {
     unreadable: std::sync::atomic::AtomicBool,
     messages: Mutex<Vec<SeenMessage>>,
     posts: Mutex<Vec<String>>,
-    /// While the POST with this payload is in flight, another thread takes this session's authority.
     contend: Mutex<Option<(String, String)>>,
     holder: Arc<Mutex<Option<Holder>>>,
 }
@@ -309,7 +308,6 @@ fn start_migration(actor: &mut Host) {
         .writer_mut_for_test()
         .record_for_test(LedgerEntry::InputNotice {
             entry: Box::new(NoticeEntry::MigrationStarted {
-                // Frozen before the binding log named the source, so all of it is new.
                 snapshot: MigrationSnapshot {
                     sources: Vec::new(),
                     binding_checkpoint: 0,

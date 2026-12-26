@@ -1,6 +1,3 @@
-//! Source rotation state: the consumed binding seq and each bound source's start boundary.
-//! Both files are replaced atomically; only resolution or explicit provisional refinement changes a decided boundary.
-
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
@@ -32,7 +29,6 @@ pub(crate) struct FreshSelection {
 }
 
 impl ChannelStore {
-    /// The stored fresh selection's nonce, for upper-crate tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn fresh_selection_nonce_for_test(&self) -> Result<Option<String>, StoreError> {
         Ok(self.fresh_selection()?.map(|selection| selection.nonce))
@@ -79,11 +75,8 @@ impl ChannelStore {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Boundary {
-    /// Still inside the inherited prefix; nothing from the source is owed yet.
     Undecided,
-    /// Records starting at or after `from` are owed.
     Owed { from: u64 },
-    /// The source spools but posts nothing until its delivery start is known.
     Pending { candidates: Vec<u64> },
 }
 
@@ -97,7 +90,6 @@ impl Boundary {
 pub struct SourceLink {
     pub source: SourceId,
     pub seq: u64,
-    /// The verified parent; rows whose identities its consumed bytes hold are not owed again.
     pub parent: Option<SourceId>,
     pub committed_at: DateTime<Utc>,
     pub boundary: Boundary,
@@ -105,7 +97,6 @@ pub struct SourceLink {
     pub hot_candidate: Option<HotCandidate>,
 }
 
-/// Fixed at first hot attachment; an old Pending never gains this eligibility on restore.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotCandidate {
     pub channel: u64,
@@ -114,7 +105,6 @@ pub struct HotCandidate {
     pub parent: SourceId,
 }
 
-/// The binding and captured snapshots that justified an automatic start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundaryEvidence {
     pub candidate: HotCandidate,
@@ -125,22 +115,16 @@ pub struct BoundaryEvidence {
     pub parent_hash: String,
 }
 
-/// The source an old one was rotated to and what that hop measured. The extra fields sit beside
-/// the source's own, so a reader that knows only `SourceId` reads the same identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Successor {
     #[serde(flatten)]
     pub source: SourceId,
-    /// Seq of the bind that made the hop; absent in records written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tmux_session: Option<String>,
-    /// The old source's length when the hop was applied; the successor waits until it is spooled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain_to: Option<u64>,
-    /// Seq of the provider record showing the old source's session was left, or of the hop's own
-    /// bind when a confirmed clear end shows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proof: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,7 +132,6 @@ pub struct Successor {
 }
 
 impl From<SourceId> for Successor {
-    /// The shape of a record written before the hop's fields were kept.
     fn from(source: SourceId) -> Self {
         Self {
             source,
@@ -163,14 +146,10 @@ impl From<SourceId> for Successor {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rotation {
-    /// Sources a bind attached, by spool key.
     pub links: BTreeMap<String, SourceLink>,
-    /// The source each old one was rotated to; binding a source again clears its entry.
     pub successors: BTreeMap<String, Successor>,
-    /// Devices linked by a prefix-verified rekey, indexed by the installed source key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) devices: BTreeMap<String, Vec<u64>>,
-    /// Presence records the warning; a settled prefix also permits skipping replay.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) missing_parked: BTreeMap<String, Option<SettledParkedPrefix>>,
 }
@@ -516,14 +495,12 @@ impl ChannelStore {
         }))
     }
 
-    /// Only a source whose owed start is known may lose spool segments.
     pub(super) fn gc_allowed(&self, source: &SourceId) -> Result<bool, StoreError> {
         let rotation = self.rotation()?;
         let boundary = rotation.link(source).map(|link| &link.boundary);
         Ok(matches!(boundary, None | Some(Boundary::Owed { .. })))
     }
 
-    /// Moves each pending boundary to the start its durable `BoundaryResolved` names.
     pub fn apply_resolved_boundaries(&mut self) -> Result<Vec<SourceId>, StoreError> {
         self.apply_resolved_boundaries_filtered(|_| true)
     }
@@ -571,7 +548,6 @@ impl ChannelStore {
         })
     }
 
-    /// Appends/fsyncs proof before applying parent and start together through the resolution path.
     pub(crate) fn resolve_automatic_boundary(
         &mut self,
         source: &SourceId,
@@ -620,8 +596,6 @@ impl ChannelStore {
         Ok(true)
     }
 
-    /// Appends/fsyncs a start of 0 for a fresh Codex source's `Pending{[0]}` link bound at `seq`,
-    /// then applies it through the resolution path.
     pub(crate) fn resolve_codex_fresh_boundary(
         &mut self,
         source: &SourceId,
@@ -657,8 +631,6 @@ impl ChannelStore {
 }
 
 impl OStore {
-    /// The channel's binding checkpoint read without opening the channel: nothing is swept or
-    /// recovered, and a checkpoint naming another channel is damage.
     pub fn peek_binding_checkpoint(&self, channel: u64) -> Result<Option<u64>, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
@@ -667,7 +639,6 @@ impl OStore {
         Checkpoint::read(&dir, channel).map(|read| read.map(|checkpoint| checkpoint.seq))
     }
 
-    /// The channel's rotation record read without opening the channel.
     pub fn peek_rotation(&self, channel: u64) -> Result<Rotation, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {
@@ -677,8 +648,6 @@ impl OStore {
         Ok(read.unwrap_or_default())
     }
 
-    /// The channel's cursors read without opening it, an init source without a file at its delivery
-    /// start as opening recovers it; an unreadable cursor is an error, never an absent one.
     pub fn peek_cursors(&self, channel: u64) -> Result<Vec<super::spool::Cursor>, StoreError> {
         let dir = self.channel_dir(channel);
         let Some(_publication) = super::source_refresh::snapshot(&dir)? else {

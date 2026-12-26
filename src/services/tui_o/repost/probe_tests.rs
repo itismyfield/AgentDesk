@@ -51,7 +51,6 @@ impl DiscordPort for Legacy {
 async fn legacy_confirmation_without_a_known_post_remains_unresolved() {
     let gateway = GatewayPort::new(Arc::new(serenity::Http::new("test-token")), BOT);
     let legacy = Legacy(gateway);
-    // Without a known post to read back, an empty history proves nothing.
     let (verdict, _) = confirm::settle(&legacy, CHANNEL, ANCHOR, PAYLOAD, false, &[]).await;
     assert!(
         matches!(verdict, confirm::Verdict::Unresolved(_)),

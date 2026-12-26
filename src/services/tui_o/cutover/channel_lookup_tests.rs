@@ -90,7 +90,6 @@ async fn missing_placement_provider_keeps_reservation_and_never_uses_another_bot
     boot.reserve_boot_children(&[(72, 71)]);
     let _lookups = test_override::force_channel_lookups();
     let other = install("claude", Ok(Some(discord(72, 71))));
-    // Placement's provider takes precedence even when a different parent provider is installed.
     let route = for_input_placement("codex", 72).await;
     assert!(
         matches!(route, IntakeRoute::Hold(ref detail) if detail.contains("provider=codex")),

@@ -1,5 +1,3 @@
-//! The origins of inputs the owner removes unrun, and the terminal receipts it owes for them until
-//! the database holds them; a reader outside the actor finds an origin still in a queue file.
 use super::super::compat::{SnapshotRead, inspect};
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
@@ -8,7 +6,6 @@ use crate::db::turns::TerminalOutcome;
 use crate::domain::agent_handoff::InterruptPolicy;
 use crate::services::agents::origin_metadata::metadata_receipt_origins;
 
-/// Wall-clock milliseconds, the instant a removal owes its receipt at.
 pub(super) fn now_ms() -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
@@ -23,8 +20,6 @@ fn origins_of(bind: &AdmissionBind) -> impl Iterator<Item = String> {
 }
 
 impl SnapshotV2 {
-    /// Owes a receipt for each queued item at `removed` that carries an origin; runs before the
-    /// removal in the same snapshot, so the commit that removes it also owes it.
     pub(super) fn owe_queued(
         &mut self,
         removed: impl IntoIterator<Item = usize>,
@@ -50,7 +45,6 @@ impl SnapshotV2 {
         }
     }
 
-    /// Owes a receipt for a retained input through the binds its attempt carries.
     pub(super) fn owe_attempt(
         &mut self,
         input: &InputAttempt,
@@ -129,12 +123,10 @@ impl Owner {
         })
     }
 
-    /// The owed receipts as committed; reading leaves them owed.
     pub fn owed_drops(&self) -> Vec<OwedDrop> {
         self.snapshot.owed_drop_receipts.clone()
     }
 
-    /// Removes exactly the owed receipts the database now holds.
     pub fn ack_owed_drops(&mut self, done: &[OwedDrop]) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         next.owed_drop_receipts.retain(|owed| !done.contains(owed));
@@ -145,7 +137,6 @@ impl Owner {
     }
 }
 
-/// Where a queue file still holds an origin: admitted and waiting, or removed with its receipt owed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Waiting {
     Accepted,
@@ -153,8 +144,6 @@ pub enum Waiting {
     Owed(OwedDrop),
 }
 
-/// Reads `channel`'s queue file under every token of `provider`, the empty one included, without
-/// its owner; an unreadable file is an error, never an absent origin.
 pub fn waiting_origin(
     provider: &str,
     channel: u64,

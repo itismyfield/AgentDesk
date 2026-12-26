@@ -1,5 +1,3 @@
-//! Byte framing for the Herdr socket. The schema does not specify stream
-//! framing, so it sits behind a trait; line-delimited JSON is an unverified guess.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::fmt;
@@ -7,14 +5,11 @@ use std::io::{self, BufRead, Write};
 
 use super::model::{HerdrCall, HerdrReply};
 
-/// Largest reply frame read before the connection is dropped.
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameError {
-    /// The peer closed before sending any byte of the frame.
     Closed,
-    /// The peer closed mid-frame after this many bytes.
     Partial(usize),
     Oversize(usize),
     Timeout,
@@ -46,7 +41,6 @@ pub trait HerdrFraming: Send + Sync {
     -> Result<Vec<u8>, FrameError>;
 }
 
-/// One JSON object per `\n`-terminated line.
 pub struct LineJsonFraming;
 
 impl HerdrFraming for LineJsonFraming {
@@ -89,7 +83,6 @@ impl HerdrFraming for LineJsonFraming {
     }
 }
 
-/// A write that failed after `written` bytes; any byte out means the server may act.
 #[derive(Debug)]
 pub(crate) struct WriteFailure {
     pub written: usize,
@@ -165,7 +158,6 @@ mod tests {
         }
     }
 
-    /// Smallest value the schema accepts: required fields only, one item per array.
     fn minimal(root: &Value, node: &Value, depth: usize) -> Value {
         let node = resolve(root, node);
         assert!(depth < 12, "schema recursion");
@@ -209,7 +201,6 @@ mod tests {
             .unwrap_or_else(|| panic!("schema has no result {tag}"))
     }
 
-    /// The requests a pre-0.9.3 server already understood; observation reads only.
     fn observation_requests() -> Vec<HerdrRequest> {
         vec![
             HerdrRequest::Ping {},
@@ -229,8 +220,6 @@ mod tests {
         ]
     }
 
-    // Pins the vendored schemas: every request we send is valid there, and the
-    // smallest schema-valid reply of each result we read still decodes.
     #[test]
     fn herdr_wire_matches_the_vendored_schema() {
         let launch = vec![

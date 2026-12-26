@@ -1,5 +1,3 @@
-//! When the host starts a halted channel writer again in this process, and how long it waits first.
-
 use std::time::Duration;
 
 use adk_failure_policy::{Alarm, Disposition, Failure, RetryBudget, resolve};
@@ -13,12 +11,10 @@ const MAX_WAIT: Duration = Duration::from_secs(300);
 const MAX_ATTEMPTS: u32 = 5;
 const PROOF_WAIT_CAP: Duration = Duration::from_secs(900);
 
-/// Only a halt from a store write that failed for lack of space or a passing condition resumes.
 pub fn resumable(cause: &StopCause) -> bool {
     matches!(cause.alarm, WriterAlarm::Halted { .. }) && cause.io.is_some_and(transient_io)
 }
 
-/// The wait before each attempt, doubling up to `MAX_WAIT`.
 #[derive(Debug)]
 pub struct Backoff {
     next: Duration,

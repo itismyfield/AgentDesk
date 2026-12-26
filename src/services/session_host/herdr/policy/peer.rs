@@ -1,5 +1,3 @@
-//! Typed peer observations are verified without consulting AgentDesk's own HOME or PATH.
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -15,7 +13,6 @@ use super::file::{self, FileToken};
 mod loaded_image;
 pub(crate) use loaded_image::{LoadedImage, SUPPORTED};
 
-/// Match this process's mapped executable and generation to the already pinned image token.
 pub fn verify_current_image(checker: &FileToken) -> Result<(), Unverified> {
     let pid = std::process::id();
     let start = provenance::process_start(pid).map_err(|_| Unverified::Peer)?;
@@ -61,8 +58,6 @@ pub(crate) struct PeerEnvironment {
 pub(crate) struct ExecutableImage {
     pub checker: PathBuf,
     pub checker_token: FileToken,
-    /// This must identify the loaded image, rather than only statting its pathname; a refusal
-    /// keeps its reason for diagnostics.
     pub loaded: Result<LoadedImage, Unverified>,
 }
 
@@ -70,7 +65,6 @@ pub(crate) struct PeerObservation {
     pub expected_socket: PathBuf,
     pub socket_dir: (u64, u64),
     pub hello: ServerHello,
-    /// Reread after the environment and loaded-image observations.
     pub current: ServerWitness,
     pub process: ProcessStart,
     pub environment: PeerEnvironment,
@@ -160,11 +154,9 @@ pub(crate) fn validate(observed: PeerObservation) -> Result<PeerSnapshot, Unveri
     })
 }
 
-/// Synchronous OS reads belong to the async owner's blocking task, never the gate.
 pub(crate) struct SocketPeerSource {
     hello: Box<dyn Fn() -> Result<ServerHello, Unverified> + Send + Sync>,
     witness: Box<dyn Fn() -> Result<ServerWitness, Unverified> + Send + Sync>,
-    /// The peer's exec generation, read before and after the snapshot where the OS offers it.
     generation: Box<dyn Fn() -> Result<Option<PeerToken>, Unverified> + Send + Sync>,
     expected_socket: PathBuf,
     checker: Mutex<Option<FileToken>>,
@@ -228,7 +220,6 @@ impl PeerSource for SocketPeerSource {
         #[cfg(test)]
         loaded_image::after_image_for_test();
         let current = (self.witness)()?;
-        // An exec of the same pid keeps its pid and start but never its generation.
         if (self.generation)()? != before {
             return Err(Unverified::Changed);
         }

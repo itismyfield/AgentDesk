@@ -1,6 +1,3 @@
-//! Confirmed Claude pane ends. A `!clear` can prove an existing writer's next hop.
-//! Launch absence records live separately and are read for first adoption.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -18,7 +15,6 @@ use crate::services::tui_o::shadow::SourceId;
 pub(crate) const DIR_NAME: &str = "o_clear_ends";
 const ABSENT_DIR: &str = "o_claude_launch_ends";
 pub(crate) const LAUNCH_ABSENCE: &str = "confirmed_tmux_absence";
-/// Records kept per channel; an older one only proves a hop O has not applied yet.
 pub(crate) const MAX_RECORDS: usize = 16;
 const MAX_BYTES: u64 = 16 << 10;
 const SCHEMA: u32 = 1;
@@ -29,11 +25,8 @@ pub struct ClearEnd {
     pub channel: u64,
     pub provider: String,
     pub tmux_session: String,
-    /// The execution whose end was confirmed.
     pub execution_nonce: String,
-    /// The pane's source that execution was writing.
     pub source: SourceId,
-    /// The channel's last binding seq when the pane was checked.
     pub binding_seq: u64,
     pub host: Option<String>,
     pub ended_at: DateTime<Utc>,
@@ -47,8 +40,6 @@ struct Records {
     records: Vec<ClearEnd>,
 }
 
-/// How an append left the record: durable, or published by its rename but with its directory
-/// entry unsynced, so a host crash may still lose it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Appended {
     Durable,
@@ -71,12 +62,10 @@ fn version_sender(channel: u64) -> watch::Sender<u64> {
         .clone()
 }
 
-/// Bumped after each append that published a record of `channel`.
 pub(crate) fn subscribe(channel: u64) -> watch::Receiver<u64> {
     version_sender(channel).subscribe()
 }
 
-/// The channel's records, oldest first; a missing file has none.
 pub fn read(runtime_root: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> {
     read_in(&runtime_root.join(DIR_NAME), channel)
 }
@@ -101,7 +90,6 @@ fn read_in(dir: &Path, channel: u64) -> Result<Vec<ClearEnd>, String> {
     Ok(records.records)
 }
 
-/// Adds `record`, dropping the oldest past `MAX_RECORDS`; an error means nothing was published.
 pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String> {
     append_in(&runtime_root.join(DIR_NAME), record)
 }
@@ -123,7 +111,6 @@ fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
     }
     let appended = match durable::replace(&target, &bytes) {
         Ok(()) => Appended::Durable,
-        // The rename may have published the file before the failure; what it holds decides.
         Err(error) if fs::read(&target).is_ok_and(|now| now == bytes) => {
             Appended::PublishedUnsynced(error.to_string())
         }
@@ -155,7 +142,6 @@ impl OStore {
 mod tests;
 
 impl ChannelStore {
-    /// The clear ends of this channel, read beside the store under the same runtime root.
     pub(crate) fn clear_ends(&self) -> Result<Vec<ClearEnd>, String> {
         read(self.runtime_root()?, self.init.channel)
     }

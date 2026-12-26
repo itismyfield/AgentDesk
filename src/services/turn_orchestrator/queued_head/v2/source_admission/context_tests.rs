@@ -1,4 +1,3 @@
-// Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
 #![cfg(unix)]
 
 use super::*;

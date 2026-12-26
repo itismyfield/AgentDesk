@@ -1,6 +1,3 @@
-//! Mutation gate for one recorded pane: admission, endpoint policy, exact execution.
-//! Every write stays pinned to the server that the policy permitted.
-
 #[cfg(unix)]
 #[path = "herdr_gate/root_replaced.rs"]
 pub(crate) mod root_replaced;
@@ -43,24 +40,15 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::herdr_admission::{self, StopCause};
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
-/// Why the gate let nothing through; every case is decided before any input is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HerdrGateRefusal {
     AdmissionStopped(StopCause),
     PolicyUnverified(Unverified),
-    /// The row holds no Pending or Bound execution with a location and launch evidence.
     NoStoredExecution,
-    /// The logical key's `.host_kind` marker names another host.
     MarkerOtherHost,
-    /// The marker is absent, unrecognized or unreadable.
     MarkerUnverified,
-    /// A pane reading came from another server than the permitted witness.
     ServerChanged,
-    /// The pane did not read as one root shell running one provider; `transient` marks a gap
-    /// the next whole judgment may not meet.
-    PaneUnverified {
-        transient: bool,
-    },
+    PaneUnverified { transient: bool },
     OtherNonce,
     RootReplaced,
     ProviderReplaced,
@@ -71,11 +59,8 @@ pub enum HerdrGateRefusal {
     ConversationMoved,
 }
 
-/// What one server reports of the recorded pane: a reading for a reconnect or a retire, never an
-/// input judgment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneReading {
-    /// A complete snapshot of the server has no such pane.
     Missing,
     Unreadable(String),
     Present {
@@ -92,14 +77,11 @@ enum WitnessChanged {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneProvider {
-    /// The root shell is the only foreground process.
     Exited,
-    /// The one foreground child of the root shell, its environment naming this execution.
     Execution(ProcessStamp),
     Unverified(EvidenceGap),
 }
 
-/// What an input does to the pane: a cancel key only stops work, so admission lets it through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mutation {
     Input,
@@ -107,12 +89,10 @@ pub enum Mutation {
     Terminate,
 }
 
-/// How long a read-only confirmation reads a pane again past a gap a short-lived process leaves.
 const CONFIRM_WINDOW: Duration = Duration::from_secs(2);
 pub const HERDR_MUTATION_WAIT: Duration = contract::HERDR_IO_TIMEOUT;
 pub(super) const CORE_MUTATION_WAIT: Duration = Duration::from_secs(15);
 
-/// Herdr key names a cancel judgment may carry.
 const CANCEL_KEYS: &[&str] = &["esc", "ctrl+c"];
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
@@ -158,7 +138,6 @@ fn execution_fence(endpoint: &HerdrEndpoint, pane: &str, nonce: &str) -> Arc<Exe
 }
 
 fn fence_at(key: FenceKey) -> Arc<ExecutionFence> {
-    // Closing tombstones must outlive targets so a fresh target cannot reuse an uncertain nonce.
     execution_fences()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -167,8 +146,6 @@ fn fence_at(key: FenceKey) -> Arc<ExecutionFence> {
         .clone()
 }
 
-/// Restores the fence a restart lost for a Bound execution a reconnect matched exactly, so a
-/// notice admission finds it; an existing entry keeps its closing tombstone.
 pub fn restore_execution_fence(stored: &HostedExecution) -> bool {
     stored_fence(stored).is_some()
 }
@@ -287,7 +264,6 @@ pub fn try_notice_fence<R>(
 
 pub struct TerminationFence(MutationPermit, bool);
 impl TerminationFence {
-    /// A pre-write refusal can reopen only this execution, never a successor nonce.
     pub fn reopen(&self) {
         self.0
             .fence
@@ -298,7 +274,6 @@ impl TerminationFence {
     }
 }
 
-/// One gate decision; only the gate makes one, and one send consumes it.
 struct Judged {
     witness: ServerWitness,
     mutation: Mutation,
@@ -316,17 +291,12 @@ struct PaneGate {
     evidence: Result<ExistingMutationEvidence, Unverified>,
     os: Arc<dyn ProcessOs>,
     next_id: AtomicU64,
-    /// The latest judgment, waiting for the send it admits.
     pinned: Mutex<Option<Judged>>,
-    /// How many writes were sent, and the server the latest one went to.
     last_sent: Mutex<(u64, Option<ServerWitness>)>,
     fence: Arc<ExecutionFence>,
-    /// An operator asked a terminate to stand on the exact pane proof when the marker is absent.
     marker_absent_by_pane: bool,
 }
 
-/// A recorded Herdr pane on this node's registered endpoint; every input to it passes the gate.
-/// Its calls block on the socket, so callers stay off the async runtime.
 #[derive(Clone)]
 pub struct HerdrTarget(Arc<PaneGate>);
 
@@ -349,7 +319,6 @@ impl PartialEq for HerdrTarget {
 
 impl Eq for HerdrTarget {}
 
-/// The stored location names exactly this endpoint.
 pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -> bool {
     location.execution_node == endpoint.execution_node()
         && location.endpoint_config_key == endpoint.config_key()
@@ -429,8 +398,6 @@ impl HerdrTarget {
         })))
     }
 
-    /// A terminate admits an absent `.host_kind` marker; the close still needs the recorded root
-    /// shell, provider and binding nonce. A shared target is returned unchanged.
     pub fn verified_by_pane(self) -> Self {
         match Arc::try_unwrap(self.0) {
             Ok(gate) => Self(Arc::new(PaneGate {
@@ -447,7 +414,6 @@ impl HerdrTarget {
         Self(Arc::new(PaneGate { os, ..gate }))
     }
 
-    /// Test seam: holds this pane's execution fence for `mutation` until the guard drops.
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn acquire_for_test(
         &self,
@@ -456,7 +422,6 @@ impl HerdrTarget {
         self.0.fence.acquire(mutation)
     }
 
-    /// Keeps this nonce closed and excludes all pane writes through settlement.
     pub fn termination_fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
         self.0.refuse_external_close()?;
         self.0.fence.exclude_termination()
@@ -479,12 +444,10 @@ impl HerdrTarget {
         &self.0.pane
     }
 
-    /// The execution this target is pinned to.
     pub fn execution_nonce(&self) -> &str {
         &self.0.nonce
     }
 
-    /// Judges the next input and keeps the judgment for the send that follows it.
     pub fn pin(&self, mutation: Mutation) -> Result<(), HerdrGateRefusal> {
         let mut pinned = self.0.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         *pinned = None;
@@ -497,7 +460,6 @@ impl HerdrTarget {
                 judged
             })
         });
-        // A refusal also drops an older judgment, so no later send can use it.
         match judged {
             Ok(judged) => {
                 *pinned = Some(judged);
@@ -510,7 +472,6 @@ impl HerdrTarget {
         }
     }
 
-    /// How many writes this gate has sent.
     pub(crate) fn writes_sent(&self) -> u64 {
         self.0
             .last_sent
@@ -519,8 +480,6 @@ impl HerdrTarget {
             .0
     }
 
-    /// An input judged again to follow the `writes`-th write: unless that write is still the
-    /// latest and went to the judged server, the judgment is dropped unsent.
     pub(crate) fn pin_after_write(&self, writes: u64) -> Result<(), HerdrGateRefusal> {
         self.pin(Mutation::Input)?;
         let last = self
@@ -559,7 +518,6 @@ impl HerdrTarget {
         self.pin_terminate()
     }
 
-    /// Pins only a termination judgment; ordinary stop verdicts grant no close authority.
     pub(crate) fn pin_terminate(&self) -> Result<(), HerdrGateRefusal> {
         self.pin(Mutation::Terminate)
     }
@@ -617,7 +575,6 @@ impl HerdrTarget {
         result
     }
 
-    /// Drops a judgment no send will use, so a later send without its own judgment writes nothing.
     pub fn discard_pin(&self) {
         let mut pinned = self.0.pinned.lock().unwrap_or_else(PoisonError::into_inner);
         *pinned = None;
@@ -634,8 +591,6 @@ impl HerdrTarget {
         self.send_content(HerdrRequest::PaneSendText { pane_id, text })
     }
 
-    /// One bracketed paste, as tmux `paste-buffer -p` delivers it; a body holding the end
-    /// marker would close the paste early, so it is refused unsent.
     pub(crate) fn send_paste(&self, text: &str) -> Result<HostMutation, HostError> {
         if text.contains(PASTE_END) {
             self.discard_pin();
@@ -655,12 +610,10 @@ impl HerdrTarget {
         self.send_pinned(HerdrRequest::PaneSendKeys { pane_id, keys })
     }
 
-    /// The stop owner already pinned Cancel; sending Escape consumes that same judgment.
     pub fn interrupt(&self) -> Result<HostMutation, HostError> {
         self.send_keys(&[HostKey::Escape])
     }
 
-    /// Content passes the owner fence first; a refused write drops its judgment unsent.
     fn send_content(&self, request: HerdrRequest) -> Result<HostMutation, HostError> {
         let mut sent = None;
         let physical = format!(
@@ -681,8 +634,6 @@ impl HerdrTarget {
         }
     }
 
-    /// Sends `request` to the server the pinned judgment named, consuming it; without one
-    /// nothing is written.
     fn send_pinned(&self, request: HerdrRequest) -> Result<HostMutation, HostError> {
         let judged = self
             .0
@@ -703,7 +654,6 @@ impl HerdrTarget {
         contract::window_title_result(&call, outcome, &self.0.pane)
     }
 
-    /// Whether a complete snapshot of the endpoint shows the pane.
     pub(crate) fn present(&self) -> bool {
         let call = self.0.call(HerdrRequest::SessionSnapshot {});
         let (outcome, _) = self.0.transport.call(&call);
@@ -711,7 +661,6 @@ impl HerdrTarget {
             == HostPresence::Present
     }
 
-    /// Whether the stored execution still runs in the pane, read on one server.
     pub fn execution_alive(&self) -> bool {
         self.0
             .transport
@@ -719,8 +668,6 @@ impl HerdrTarget {
             .is_ok_and(|witness| self.0.verify_pane(&witness).is_ok())
     }
 
-    /// The same read for an attach or reconnect: a gap a short-lived pane process leaves, as the
-    /// launch probe allows, is read again for a moment on the same server; each attempt is the whole proof.
     pub fn execution_confirmed(&self) -> bool {
         let witness = self.0.transport.server_witness();
         let confirmed = witness
@@ -777,7 +724,6 @@ pub(super) fn adopted_marker_absent(logical_key: &str) -> Result<(), HerdrGateRe
     }
 }
 
-/// The close of `pane`; every close this gate sends is built here.
 pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
         next_id,
@@ -787,7 +733,6 @@ pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     )
 }
 
-/// Sends a close only on a connection to `witness`'s server.
 fn deliver_close(
     transport: &dyn HerdrTransport,
     witness: &ServerWitness,
@@ -806,7 +751,6 @@ fn next_call(next_id: &AtomicU64, request: HerdrRequest) -> HerdrCall {
     }
 }
 
-/// The reads of one pane on one transport, shared by the input gate and the read-only view.
 struct Reads<'a> {
     transport: &'a dyn HerdrTransport,
     next_id: &'a AtomicU64,
@@ -862,8 +806,6 @@ impl Reads<'_> {
     }
 }
 
-/// A recorded pane read, never written, on this node's registered endpoint. Unlike a target it
-/// needs only the stored location, so an execution without launch evidence can still be read.
 pub struct HerdrPaneView {
     transport: Arc<dyn HerdrTransport>,
     pane: String,
@@ -884,7 +826,6 @@ impl HerdrPaneView {
         Self::new(endpoint, transport, stored)
     }
 
-    /// A Pending or Bound execution whose stored location names exactly `endpoint`; no I/O.
     pub(crate) fn new(
         endpoint: &HerdrEndpoint,
         transport: Arc<dyn HerdrTransport>,
@@ -915,7 +856,6 @@ impl HerdrPaneView {
         &self.pane
     }
 
-    /// The pane's presence, root shell and provider, every answer from one server; no input.
     pub fn read_execution(&self) -> PaneReading {
         self.read_execution_with_peer().0
     }
@@ -997,7 +937,6 @@ impl HerdrPaneView {
         Ok(PaneReading::Present { root, provider })
     }
 
-    /// `confirmed_ended` of `reading` over this view's process reads.
     pub fn ended(&self, record: &HostedExecution, reading: &PaneReading) -> bool {
         confirmed_ended(self.os.as_ref(), record, reading)
     }
@@ -1007,8 +946,6 @@ fn confirmed_ended(os: &dyn ProcessOs, record: &HostedExecution, reading: &PaneR
     ended_across(os, record, reading, &|| None)
 }
 
-/// `record`'s execution is over: its pane is gone, or a lone shell is left that is its recorded
-/// root or outlives both recorded processes; only that last check reads the OS and `rebooted`.
 fn ended_across(
     os: &dyn ProcessOs,
     record: &HostedExecution,
@@ -1063,8 +1000,6 @@ impl PaneGate {
         next_call(&self.next_id, request)
     }
 
-    /// Admission first (no I/O), the `.host_kind` marker, then endpoint policy and the exact
-    /// pane execution on its permitted server.
     fn judge(&self, mutation: Mutation) -> Result<Judged, HerdrGateRefusal> {
         if mutation == Mutation::Terminate {
             self.refuse_external_close()?;
@@ -1100,7 +1035,6 @@ impl PaneGate {
         }
     }
 
-    /// The host marker and endpoint policy select the server every later read and write must reach.
     fn restore_witness(&self, mutation: Mutation) -> Result<ServerWitness, HerdrGateRefusal> {
         if mutation == Mutation::Terminate {
             self.refuse_external_close()?;
@@ -1151,7 +1085,6 @@ impl PaneGate {
             .map_err(HerdrGateRefusal::PolicyUnverified)
     }
 
-    /// The launch's provenance rule read once more on `witness`'s server, within `window`.
     fn provider_on(
         &self,
         expected: &ExpectedExecution,
@@ -1173,8 +1106,6 @@ impl PaneGate {
         )
     }
 
-    /// The provenance rule on `witness`'s server must name the recorded root shell and provider
-    /// processes.
     fn verify_pane(&self, witness: &ServerWitness) -> Result<(), HerdrGateRefusal> {
         self.verify_pane_within(witness, Duration::ZERO)
     }
@@ -1227,7 +1158,6 @@ impl PaneGate {
         })
     }
 
-    /// Writes `request` only on a connection to the judged server.
     fn send(&self, judged: Judged, request: HerdrRequest) -> Result<HostMutation, HostError> {
         if pane_of(&request) != Some(self.pane.as_str()) {
             return Ok(refused("herdr_input_for_another_pane"));
@@ -1292,8 +1222,6 @@ impl From<CloseEffect>
     }
 }
 
-/// The bare shell a create left when its reply was lost: removed only while it is still the
-/// untouched workspace the create made, and only on the server it was made on.
 #[cfg(unix)]
 pub(crate) mod residue {
     use std::sync::atomic::AtomicU64;
@@ -1309,7 +1237,6 @@ pub(crate) mod residue {
     const GONE_POLLS: u32 = 15;
     const GONE_POLL: Duration = Duration::from_millis(200);
 
-    /// The shell a create left, with its workspace identity and root process.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct CreateResidue {
         pub child_tab: bool,
@@ -1319,8 +1246,6 @@ pub(crate) mod residue {
         pub root: ProcessStamp,
     }
 
-    /// Reads the residue again on `witness`'s server, closes it, and returns once the pane and its
-    /// root shell are both gone; any other reading closes nothing.
     pub(crate) fn dispose_create_residue(
         transport: &dyn HerdrTransport,
         os: &dyn ProcessOs,
@@ -1371,7 +1296,6 @@ pub(crate) mod residue {
         Err(format!("residue not confirmed gone after {closed:?}"))
     }
 
-    /// A labeled snapshot that `witness`'s server answered.
     pub(crate) fn snapshot_on(
         transport: &dyn HerdrTransport,
         witness: &ServerWitness,
@@ -1401,7 +1325,6 @@ pub(crate) mod residue {
         deliver_close(transport, witness, &call, None) == CloseEffect::Acknowledged
     }
 
-    /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
         if residue.child_tab {
             return snapshot.child_close_safe(&residue.pane_id, &residue.label);
@@ -1415,7 +1338,6 @@ pub(crate) mod residue {
         })
     }
 
-    /// Exactly one matching workspace has a single tab and pane, and contains the named pane.
     pub(super) fn single_pane(
         snapshot: &HerdrSnapshot,
         pane_id: &str,

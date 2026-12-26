@@ -1,4 +1,3 @@
-//! One restart's continuation identity survives admission retries and daemon generations.
 use serde::{Deserialize, Serialize};
 
 pub const SOURCE: &str = "agentdesk_effort_continue";
@@ -18,14 +17,11 @@ pub struct Request {
     pub cut: Option<Cut>,
 }
 
-/// The process a restart is about to end, so a restarted server can tell whether it did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
     pub tmux: String,
     #[serde(default)]
     pub bind_nonce: Option<String>,
-    /// The Herdr execution ended in place of a tmux pane; its retired row is the one the next
-    /// launch resumes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr: Option<String>,
 }
@@ -38,8 +34,6 @@ pub struct EffortRestart<Original> {
     pub desired_revision: u64,
     pub ready: bool,
     pub continuation: Option<Continuation<Original>>,
-    /// Closed without its continuation: the user dropped it, the end failed, or its start failed
-    /// before any key was sent. Kept so a late ready cannot reopen the same operation.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cancelled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

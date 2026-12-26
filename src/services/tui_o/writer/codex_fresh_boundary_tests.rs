@@ -1,5 +1,3 @@
-//! A Codex source an Unknown bind held is owed from 0 only when its own fresh execution proves it.
-
 use crate::services::session_host;
 use std::time::SystemTime;
 
@@ -73,7 +71,6 @@ fn message(role: &str, id: &str, text: &str) -> Vec<u8> {
     )
 }
 
-/// Four turns, the first opened by the launch prompt, each answered once.
 fn turns() -> Vec<u8> {
     let mut body = Vec::new();
     for (index, answer) in ANSWERS.iter().enumerate() {
@@ -167,8 +164,6 @@ fn held() -> Boundary {
     }
 }
 
-/// An adopted source I bound at seq 1, then O bound by a Startup of another execution at seq 2,
-/// so O holds a link of its own as the incident's predecessor did.
 fn adopted_then_startup() -> (Harness, Arc<FakeBindings>, SourceId, SourceId) {
     let mut init = None;
     let harness = Harness::build_channel(CHANNEL, |root| {
@@ -202,7 +197,6 @@ fn adopted_then_startup() -> (Harness, Arc<FakeBindings>, SourceId, SourceId) {
     (harness, bindings, init, old)
 }
 
-/// A writer reporting to its own health, with the Sources, deriver and collector of one process.
 struct Engine {
     health: Arc<AlarmHealth>,
     writer: FreshWriter,
@@ -270,8 +264,6 @@ impl Engine {
     }
 }
 
-/// The incident disk: old source O, then F held by an Unknown bind while its context was
-/// unreadable, its four answers spooled, retired after a proven hop to N.
 struct Ops {
     harness: Harness,
     bindings: Arc<FakeBindings>,
@@ -348,7 +340,6 @@ impl Ops {
         ops
     }
 
-    /// Runs `run` while F's execution context cannot be read.
     fn hidden(&self, run: impl FnOnce()) {
         let aside = self.context.with_extension("aside");
         std::fs::rename(&self.context, &aside).unwrap();
@@ -373,7 +364,6 @@ async fn the_incident_store_is_owed_from_zero_on_deploy_and_posts_each_answer_on
     engine.deliver().await;
     assert_eq!(ops.harness.port.posts(), ANSWERS);
 
-    // A new process replays the spool against the ledger and owes nothing again.
     drop(engine);
     let mut engine = Engine::start(&ops.harness, &ops.bindings, ShadowProvider::Codex);
     engine.resume().unwrap();
@@ -404,8 +394,6 @@ async fn a_resolution_logged_before_a_crash_is_applied_without_a_second_entry() 
     assert_eq!(ops.harness.port.posts(), ANSWERS);
 }
 
-/// I adopted and O bound, then `prior` events and F's bind by `cause` in F's own execution,
-/// replacing whichever source was bound last.
 struct Rebound {
     harness: Harness,
     bindings: Arc<FakeBindings>,
@@ -456,8 +444,6 @@ fn first(_: &Path, _: &SourceId, _: &SourceId, _: &str) -> Vec<BindingEvent> {
     Vec::new()
 }
 
-/// Records each owed record's source and range, so a re-derivation shows up even when its unit
-/// is sealed.
 #[derive(Default)]
 struct Ranges {
     ranges: Vec<(PathBuf, u64, u64)>,

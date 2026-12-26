@@ -128,8 +128,6 @@ fn policy_peer_checks_version_protocol_start_and_current_witness() {
     assert_eq!(validate(stepped_back).unwrap().started, earlier);
 }
 
-// Newer stable releases of our protocol pass; another protocol, an older release or any
-// version that is not a plain `MAJOR.MINOR.PATCH` is refused rather than guessed.
 #[cfg(unix)]
 #[test]
 fn policy_peer_admits_newer_stable_releases_of_its_protocol_only() {

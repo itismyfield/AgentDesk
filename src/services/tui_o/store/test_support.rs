@@ -39,7 +39,6 @@ impl OStore {
         Ok((source.clone(), from))
     }
 
-    /// Seeds a durable approval for writer replay tests without an operator command.
     pub fn record_operator_resume(
         &self,
         channel: u64,

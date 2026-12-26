@@ -19,7 +19,6 @@ use crate::services::tui_o::repost::o_piece_delivery::load;
 use crate::services::tui_o::repost::runner::{DispatchIntent, Runner};
 use crate::services::tui_o::repost::send::DispatchReport;
 
-/// Holds the lease while alive; the writer's `held` counts live holds.
 #[derive(Debug)]
 struct TestLease(Arc<AtomicUsize>);
 
@@ -29,14 +28,12 @@ impl Drop for TestLease {
     }
 }
 
-/// A writer whose ledger is a list: Prepared entries and the reports that ended them.
 struct TestWriter {
     gate: Arc<OwnershipGate>,
     guard: Result<(), String>,
     lease_busy: bool,
     held: Arc<AtomicUsize>,
     live: Arc<AtomicBool>,
-    /// `(epoch, slot)` of every Prepared appended.
     prepared: Arc<StdMutex<Vec<(u64, u8)>>>,
     records: Vec<DispatchReport>,
 }
@@ -121,7 +118,6 @@ fn runner(pool: &PgPool, run: &RunScope) -> Runner {
     Runner::new(pool.clone(), BOT, run.clone())
 }
 
-/// Fresh absence evidence of `key` as `run` would gather it now.
 async fn evidence(pool: &PgPool, key: &PieceKey, run: &RunScope) -> Box<NotFoundEvidence> {
     let row = load(pool, key).await.unwrap().unwrap();
     let spent = attempts(pool, key).await.unwrap();
@@ -147,11 +143,9 @@ async fn f5_t01_lost_commit_reply_never_recreates_a_permit_pg() {
     let evidence = evidence(&pool, &key, &run).await;
     let intent = DispatchIntent::Auto(evidence);
     let first = runner.try_next_dispatch(&mut writer, intent);
-    // The committed grant's answer is lost with its permit.
     assert!(matches!(first.await.unwrap(), Admission::Granted { .. }));
     let again = DispatchIntent::Auto(kept);
     let second = runner.try_next_dispatch(&mut writer, again);
-    // The evidence is refused as stale, before any grant could find the slot open.
     let second = second.await.unwrap();
     assert!(matches!(second, Admission::ObserveOnly), "{second:?}");
     assert_eq!(slots(&pool, &key).await.len(), 2);

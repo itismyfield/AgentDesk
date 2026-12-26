@@ -1,13 +1,8 @@
-//! Gateway and PG execution-owner roles for TUI intake and output.
-
 use super::channel_policy::BootChannels;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
-/// Degraded reason a non-gateway node carries for each provider whose writer channels only the
-/// gateway may serve.
 pub const TUI_OUTPUT_REQUIRES_GATEWAY: &str = "tui_output_requires_gateway";
 
-/// How this process holds the Discord gateway for one provider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostRole {
     Gateway,
@@ -15,8 +10,6 @@ pub enum HostRole {
     Standby,
 }
 
-/// How many of `provider`'s boot writer channels this node leaves to the gateway; `None` when
-/// the boot list is unknown, which health must not read as zero.
 pub fn gateway_only_channels(
     provider: &str,
     role: HostRole,
@@ -25,7 +18,6 @@ pub fn gateway_only_channels(
     gateway_only_channel_ids(provider, role, boot).map(|channels| channels.len())
 }
 
-/// The writer channels this role leaves to the gateway, with the same unknown-list semantics.
 pub fn gateway_only_channel_ids(
     provider: &str,
     role: HostRole,

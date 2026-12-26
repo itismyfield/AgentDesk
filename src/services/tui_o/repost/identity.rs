@@ -1,16 +1,11 @@
-//! Which pieces a re-post may cover, and the identity every node derives for one.
-
 pub use super::o_piece_delivery::PieceKey;
 use super::o_piece_delivery::{kind_name, provider_name};
 pub use crate::services::tui_o::payload::payload_sha256;
 use crate::services::tui_o::store::ledger::PieceRecord;
 
-/// Bumped when the key fields change meaning; a stored row of another version is a conflict.
 pub const IDENTITY_VERSION: i32 = 1;
-/// Bumped when a body splits differently; a stored piece is re-sent as stored, never re-split.
 pub const SPLIT_VERSION: i32 = 1;
 
-/// The piece a ledger record prepared, when a re-post may cover it.
 pub fn piece_of(record: &PieceRecord) -> Option<PieceKey> {
     if !record.has_nonblank_payload() {
         return None;
@@ -18,8 +13,6 @@ pub fn piece_of(record: &PieceRecord) -> Option<PieceKey> {
     PieceKey::new(record.unit_key.clone(), record.piece_index)
 }
 
-/// The marker every send of the piece carries outside its content, the same on every node and
-/// slot. It names the whole key, channel first; the native key sits between fixed fields.
 pub fn marker(key: &PieceKey) -> String {
     let unit = key.unit();
     let (provider, kind) = (provider_name(unit.provider), kind_name(unit.kind));

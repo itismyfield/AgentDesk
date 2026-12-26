@@ -1,4 +1,3 @@
-//! The evidence reduction: one pass over a prefix's facts that settles each registered input.
 use super::super::enqueued::{
     Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed,
 };
@@ -6,7 +5,6 @@ use super::window::{Window, accepts_row};
 use super::*;
 use std::collections::HashMap;
 
-/// Positions by body hash, so a lookup visits only the entries that share a hash with its query.
 #[derive(Default)]
 pub(super) struct BodyIndex {
     by_hash: HashMap<String, Vec<usize>>,
@@ -19,7 +17,6 @@ impl BodyIndex {
         }
     }
 
-    /// The positions a linear `same_body` scan accepts: ascending, each once.
     pub(super) fn candidates(&self, query: &[String]) -> Vec<usize> {
         let mut found: Vec<usize> = query
             .iter()
@@ -164,7 +161,6 @@ pub(super) fn reduce(
                             continue;
                         };
                         let window = &windows[owner];
-                        // An assistant opener has no input receipt. The preceding command does.
                         let opens_command = input.command
                             && record.event.is_none()
                             && pending.range.0 >= previous_boundary
@@ -270,7 +266,6 @@ pub(super) fn reduce(
                 });
             }
             Event::Dequeue => {
-                // `fifo` only ever turns false, so the first queued input never moves back.
                 while inputs.get(fifo_head).is_some_and(|input| !input.fifo) {
                     fifo_head += 1;
                 }
@@ -326,8 +321,6 @@ pub(super) fn reduce(
                     })
                     .collect();
                 if let [at] = matches.as_slice() {
-                    // Claude can log consumption as a bare remove followed by its command.
-                    // Require both exact bodies and the unique enqueue's registered owner.
                     if !delivered
                         && let Some(owner) = inputs[*at].owner
                         && let Some(remove) = &record.receipt
@@ -448,7 +441,6 @@ pub(super) fn reduce(
                     && matches.is_empty()
                     && run.is_none()
                 {
-                    // A confirmed command may be the only input row before the run starts.
                     bodies.push(inputs.len(), body);
                     inputs.push(Input {
                         exact: None,

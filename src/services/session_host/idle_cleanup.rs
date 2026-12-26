@@ -8,7 +8,6 @@ use sqlx::PgPool;
 
 pub struct IdleWorkspaceSweep<'a> {
     pub logical_key: &'a str,
-    /// Current executions' pane IDs and their launch markers.
     pub current: &'a [(String, String)],
     pub dispatch_in_flight: bool,
     pub idle_for: std::time::Duration,

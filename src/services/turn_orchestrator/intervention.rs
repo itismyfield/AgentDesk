@@ -1,4 +1,3 @@
-//! Queued message payloads and their per-source ownership metadata.
 use std::time::Instant;
 
 use poise::serenity_prelude::{MessageId, UserId};
@@ -94,14 +93,12 @@ impl Intervention {
         SOURCE_CLOCK_SAMPLE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
-    /// The first route any source resolved before queueing; `None` resolves again on replay.
     pub fn queued_route(&self) -> Option<QueuedRoute> {
         self.source_message_queued_generations
             .iter()
             .find_map(|source| source.route)
     }
 
-    /// Stamps every source with the route, so merges and per-source exits keep it.
     pub fn with_route(mut self, route: QueuedRoute) -> Self {
         if self.source_message_queued_generations.is_empty() {
             self.source_message_queued_generations = self.source_message_queued_generations();
@@ -112,7 +109,6 @@ impl Intervention {
         self
     }
 
-    /// Consecutive soft inputs from one author merge unless a reply boundary or two routes split them.
     pub(crate) fn merges_with(&self, incoming: &Intervention) -> bool {
         self.mode == InterventionMode::Soft
             && incoming.mode == InterventionMode::Soft
@@ -123,7 +119,6 @@ impl Intervention {
             && !incoming.has_reply_boundary
             && match (self.queued_route(), incoming.queued_route()) {
                 (Some(held), Some(arrived)) => held == arrived,
-                // A route-less input resolves again in this channel, so it takes the other's route.
                 _ => true,
             }
     }

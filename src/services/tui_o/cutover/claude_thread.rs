@@ -1,5 +1,3 @@
-//! A Claude thread reserves the source frontier its writer will own.
-
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, ChannelBindingLog,
 };
