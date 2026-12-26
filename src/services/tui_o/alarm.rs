@@ -257,7 +257,10 @@ fn stalls_output(alarm: &WriterAlarm) -> bool {
             | WriterAlarm::SchemaBlocked { .. }
             | WriterAlarm::LedgerViolation { .. }
             | WriterAlarm::Halted { .. }
-            | WriterAlarm::Unresolved { .. }
+            | WriterAlarm::Unresolved {
+                stalls_output: true,
+                ..
+            }
             | WriterAlarm::SpoolFull
             | WriterAlarm::BindingGap { .. }
             | WriterAlarm::BindingLogUnavailable { .. }
@@ -683,6 +686,15 @@ mod tests {
         let channels: Vec<_> = notices.iter().map(|(channel, _)| *channel).collect();
         assert_eq!(channels, [FAILING, FAILING + 1, FAILING]);
         assert!(notices.iter().all(|(_, text)| !text.contains("private")));
+        let unresolved = |stalls_output| WriterAlarm::Unresolved {
+            serial: 1,
+            reason: "unconfirmed".into(),
+            stalls_output,
+        };
+        alarms.raise(FAILING, unresolved(false));
+        assert_eq!(sent(&recorder), notices);
+        alarms.raise(FAILING, unresolved(true));
+        assert_eq!(sent(&recorder).len(), notices.len() + 1);
 
         let (operator, recorder, _) = router(Some(ALERT));
         operator.raise(ALERT, ledger());
