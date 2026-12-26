@@ -13,9 +13,9 @@ ENV_FLAGS = {
     "ADK_INTAKE_ROUTING_MODE": {"disabled", "observe", "enforce"},
     "ADK_IMSG_OBLIGATIONS": {"0"},
 }
-CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
+CHANNEL_FLAG = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-OPTIONAL_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents"}
+RUN_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents"}
 
 
 class Unevaluable(InstanceError):
@@ -39,10 +39,22 @@ def snowflake(value):
     return value
 
 
+def resolve_profile(profile, features):
+    if not isinstance(profile, dict) or not isinstance(features, dict):
+        raise InstanceError("invalid declaration fields")
+    options = profile.get("features")
+    if isinstance(options, dict):
+        features.update({key: options[key] for key in RUN_FEATURE_KEYS & options.keys()})
+    flags = features.get("env")
+    if isinstance(flags, dict) and CHANNEL_FLAG in flags:
+        if flags[CHANNEL_FLAG] != "all":
+            raise InstanceError("invalid feature channel selection")
+        flags[CHANNEL_FLAG] = profile.get("channels")
+    return {**profile, "features": features}
+
+
 def validate_profile(profile):
     required = {"schema_version", "name", "bots", "channels", "category_id"}
-    if isinstance(profile, dict) and set(profile) == required:
-        raise Unevaluable("missing feature declarations")
     human = isinstance(profile, dict) and "human_user" in profile
     exact_keys(profile, required | ({"features", "human_user"} if human else {"features"}))
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1 or profile["name"] != PROFILE_NAME:
@@ -59,7 +71,7 @@ def validate_profile(profile):
     if len(set(ids)) != len(ids):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
-    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - OPTIONAL_FEATURE_KEYS:
+    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - RUN_FEATURE_KEYS:
         raise InstanceError("invalid feature fields")
     if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
@@ -72,22 +84,21 @@ def validate_profile(profile):
             r"tests/fixtures/dev_instance_roles/[a-z][a-z0-9_-]{0,63}\.md", agent["role_file"])):
         raise InstanceError("role file must be a named dev-instance test fixture")
     flags = features["env"]
-    if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | CHANNEL_FLAGS):
+    if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | {CHANNEL_FLAG}):
         raise InstanceError("feature environment key is not allowed")
-    if set(flags) != ENV_FLAGS.keys() | CHANNEL_FLAGS:
+    if set(flags) != ENV_FLAGS.keys() | {CHANNEL_FLAG}:
         raise Unevaluable("missing feature flags")
     applied = {}
     for key, allowed in ENV_FLAGS.items():
         if not isinstance(flags[key], str) or flags[key] not in allowed:
             raise InstanceError("invalid feature flag value")
         applied[key] = flags[key]
-    for key in sorted(CHANNEL_FLAGS):
-        selected = flags[key]
-        if not isinstance(selected, list) or len(set(map(str, selected))) != len(selected):
-            raise InstanceError("invalid feature channel selection")
-        if any(snowflake(value) not in channels for value in selected):
-            raise InstanceError("feature channel outside test allowlist")
-        applied[key] = ",".join(selected)
+    selected = flags[CHANNEL_FLAG]
+    if not isinstance(selected, list) or len(set(map(str, selected))) != len(selected):
+        raise InstanceError("invalid feature channel selection")
+    if any(snowflake(value) not in channels for value in selected):
+        raise InstanceError("feature channel outside test allowlist")
+    applied[CHANNEL_FLAG] = ",".join(selected)
     for key in ("tui_writer", "tui_turn", "routines", "peer_agents"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
@@ -114,6 +125,6 @@ def require_preconditions(manifest, witness):
     if (not all(features[key] for key in ("tui_writer", "tui_turn"))
             or manifest["applied_env"]["ADK_INTAKE_ROUTING_MODE"] != "enforce"
             or manifest["applied_env"]["ADK_TURN_PRESENCE_TAIL"] != "1"
-            or set(manifest["applied_env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"].split(","))
+            or set(manifest["applied_env"][CHANNEL_FLAG].split(","))
             != set(manifest["profile"]["channels"])):
         raise Unevaluable("required feature gate is off")

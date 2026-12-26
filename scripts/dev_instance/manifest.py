@@ -18,7 +18,7 @@ from .config import (_native_codex, build_config, build_org, check_claude_slot, 
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
 from .lease import seat_key
-from .profile import PROVIDERS, same_json, validate_profile
+from .profile import PROVIDERS, resolve_profile, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -227,6 +227,9 @@ def receipt_for(manifest):
 
 def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_port=None, claude_login=None, codex_login=None):
     reject_database_env(ambient)
+    head = worktree_identity(worktree)
+    source = _committed_text(worktree, head, "scripts/dev_instance/features.json")
+    profile = resolve_profile(profile, json.loads(source, object_pairs_hook=_unique_object))
     validate_profile(profile)
     root = instance_root(base, instance_id)
     if claude_login is not None:
@@ -238,7 +241,6 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
         check_codex_slot(codex_login)
         if not _native_codex(codex_login["cli"], root.parents[3]):
             raise InstanceError("Codex native executable is unavailable")
-    head = worktree_identity(worktree)
     manifest = declared_manifest(base, instance_id, worktree, head, profile,
                                  allocate_port(api_port, API_PORTS, profile["channels"]),
                                  allocate_port(pg_port, PG_PORTS, profile["channels"]), claude_login, codex_login)
@@ -258,16 +260,20 @@ def _role_fixture(manifest):
     source = manifest["profile"]["features"].get("claude_agent", {}).get("role_file")
     if source is None:
         return None
-    git = ["git", "--no-replace-objects", "-C", manifest["worktree"]]
+    return _committed_text(manifest["worktree"], manifest["head"], source)
+
+
+def _committed_text(worktree, head, source):
+    git = ["git", "--no-replace-objects", "-C", worktree]
     options = {"env": {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, "stderr": subprocess.DEVNULL}
     try:
-        entry = subprocess.check_output([*git, "ls-tree", "-l", manifest["head"], "--", source], **options)
+        entry = subprocess.check_output([*git, "ls-tree", "-l", head, "--", source], **options)
         mode, kind, oid, size, name = entry.split()
         if mode != b"100644" or kind != b"blob" or name != source.encode() or not 0 < int(size) <= 65536:
             raise ValueError()
         return subprocess.check_output([*git, "cat-file", "blob", oid], **options).decode("utf-8")
     except (OSError, ValueError, subprocess.CalledProcessError):
-        raise InstanceError("role file must be a committed regular UTF-8 fixture of at most 64 KiB") from None
+        raise InstanceError("declaration must be a committed regular UTF-8 file of at most 64 KiB") from None
 
 
 def _prompt_templates(manifest):

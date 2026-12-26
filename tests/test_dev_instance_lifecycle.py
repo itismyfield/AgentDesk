@@ -668,7 +668,7 @@ sys.exit({exit_code})
     def test_gateways_of_one_bot_start_five_seconds_apart_after_slow_preparation(self):
         digest, second, starts = self.binary_fixture(), str(uuid.uuid4()), []
         selected = declarations.profile()
-        selected["channels"] = selected["features"]["env"]["ADK_BUSY_INJECT_DISCORD_CHANNELS"] = SECOND
+        selected["channels"] = SECOND
         prepared, head = threading.Barrier(2), self.manifest["head"]
         spawn = lambda *args, **kwargs: starts.append(time.monotonic()) or subprocess.Popen(*args, **kwargs)
         with (mock.patch.object(lease.sys, "platform", "linux"), mock.patch.object(lifecycle, "admit_memory"),
@@ -828,7 +828,7 @@ from unittest import mock
 from scripts.dev_instance import resources
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, prepare, resource_plan
-from tests.test_dev_instance import profile
+from tests.test_dev_instance import FEATURES, install_features, profile
 
 
 class ResourceFixture(unittest.TestCase):
@@ -849,7 +849,8 @@ class ResourceFixture(unittest.TestCase):
         (self.worktree / "fixture").write_text("synthetic resource declaration\n")
         (self.worktree / "prompts").mkdir()
         (self.worktree / "prompts/fixture.md").write_text("Synthetic prompt.\n")
-        git("add", "fixture", "prompts")
+        install_features(self.worktree)
+        git("add", "fixture", "prompts", FEATURES)
         git("commit", "-qm", "resource fixture")
         self.instance_id = str(uuid.uuid4())
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
