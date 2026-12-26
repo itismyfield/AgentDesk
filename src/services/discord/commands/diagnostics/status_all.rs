@@ -2,7 +2,7 @@ use super::{Context, Error};
 use crate::services::cluster::node_registry::{SELF_INSTANCE_ID, list_worker_nodes};
 use crate::services::discord::turn_presence::supervisor;
 use adk_runtime::services::discord_http::admitted;
-use poise::serenity_prelude::{ChannelType, Permissions};
+use poise::serenity_prelude::{ChannelType, GuildId, Http, Permissions, UserId};
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::HashMap;
@@ -12,7 +12,8 @@ pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
     let ttl = crate::config::runtime_config().cluster.lease_ttl_secs;
     let nodes = list_worker_nodes(pool, ttl).await?;
     let rows = crate::db::agent_read::list_open_session_rows(pool).await?;
-    let visible = visible_channels(ctx).await?;
+    let gid = ctx.guild_id().ok_or("guild")?;
+    let visible = visible_channels(ctx.http(), gid, ctx.author().id).await?;
     let mut sessions = Sessions::new();
     for row in &rows {
         let channel: Option<&str> = row.try_get("runtime_channel_id")?;
@@ -26,9 +27,11 @@ pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
     Ok(render(sessions, &nodes, &supervisor::snapshot(), here))
 }
 
-async fn visible_channels(ctx: Context<'_>) -> Result<HashMap<String, Permissions>, Error> {
-    let gid = ctx.guild_id().ok_or("guild")?;
-    let (http, user) = (ctx.http(), ctx.author().id);
+async fn visible_channels(
+    http: &Http,
+    gid: GuildId,
+    user: UserId,
+) -> Result<HashMap<String, Permissions>, Error> {
     let guild = admitted(http.get_guild(gid)).await?;
     let member = admitted(http.get_member(gid, user)).await?;
     let mut visible = HashMap::new();
