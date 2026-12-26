@@ -223,6 +223,47 @@ async fn thread_child_retired_before_a_restart_boots_with_no_writer_candidate_un
 }
 
 #[tokio::test]
+async fn dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg"
+    )) {
+        return;
+    }
+    use crate::services::discord::{turn_presence::supervisor, turn_retirement::confirm_at_boot};
+    use crate::services::tui_o::store::OStore;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
+    stored(root.path(), parent, child);
+    let config = super::thread_child_tests::config(parent);
+    let boot = BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap();
+    let store = OStore::existing(root.path()).unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    let child_store = store.open_channel(&era, child).unwrap().unwrap();
+    cutover::test_override::bind_and_retire_child(&boot, child_store);
+    install(parent);
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Claude;
+    let (_registry, shared) = runtime(&pool, provider.clone(), parent, "gateway").await;
+    let _server = gateway_context(&shared, parent).await;
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&provider, Some(&pool)).await;
+    supervisor::register(
+        &provider,
+        &confirm_at_boot(&provider, config.tui_o.as_ref()),
+    );
+    assert!(hosted(&shared, parent).await);
+    assert_eq!(supervisor::registered(&provider), [parent]);
+
+    for_input_placement("claude", child).await;
+    assert!(hosted(&shared, child).await);
+    assert_eq!(supervisor::registered(&provider), [parent, child]);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn thread_child_writer_owing_output_refuses_retirement_and_keeps_writer_and_store_pg() {
     if !cutover::test_override::isolated_binding_case(concat!(
         module_path!(),
