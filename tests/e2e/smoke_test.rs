@@ -1,9 +1,3 @@
-//! E2E Smoke Test — shared server + API lifecycle verification
-//!
-//! Splits the original full-lifecycle smoke test into focused scenarios while
-//! reusing a single agentdesk process per test binary for faster, clearer
-//! failures.
-
 use adk_runtime::db::postgres;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
@@ -17,7 +11,6 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-/// A shared AgentDesk server process reused across smoke tests.
 struct TestServer {
     child: Mutex<Child>,
     port: u16,
@@ -115,8 +108,6 @@ fn run_db<T: Send + 'static>(task: impl AsyncFnOnce() -> T + Send + 'static) -> 
     .unwrap()
 }
 
-/// The base must name its server like the lib fixtures' (`fixture_target.rs`): sqlx
-/// fills a missing host or port from PGHOST/PGPORT, which could be any server.
 fn explicit_fixture_base(base: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(base).map_err(|error| format!("not a URL: {error}"))?;
     let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
@@ -131,7 +122,6 @@ fn explicit_fixture_base(base: &str) -> Result<url::Url, String> {
     Ok(url)
 }
 
-/// `base` pointed at `database`: replaces the path and drops `dbname`, which sqlx reads last.
 fn fixture_database_url(base: &url::Url, database: &str) -> String {
     let mut url = base.clone();
     url.set_path(&format!("/{database}"));
@@ -230,7 +220,6 @@ database:
         format!("{}/api{}", self.base_url(), path)
     }
 
-    /// Poll health endpoint until the server is ready (max 30 seconds).
     async fn wait_ready(&self) {
         let client = Client::new();
         let url = self.api_url("/health");
@@ -510,8 +499,6 @@ fn find_by_id<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
         .iter()
         .find(|item| item["id"].as_str().is_some_and(|value| value == id))
 }
-
-// ── Smoke Tests ────────────────────────────────────────────────
 
 #[tokio::test]
 #[cfg_attr(
