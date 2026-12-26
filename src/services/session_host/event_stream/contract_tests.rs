@@ -693,7 +693,7 @@ fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     let read = |kind: Option<&str>, title: &str, time: u64| {
         let result = serde_json::json!({"records":[
             {"id":"child", "record":{"state":"done"}},
-            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "updated_at":time}}
+            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "msg":"approve Bash: make", "updated_at":time}}
         ]});
         std::fs::write(&reply, result.to_string()).unwrap();
         let HostStatusObservation::Reported(status) = host.observe_status(session) else {
@@ -704,6 +704,7 @@ fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     };
     let first = read(Some("permission"), "one", 1);
     assert_eq!(first.kind, Some(BlockedKind::Permission));
+    assert!(first.says("approve Bash: make"));
     assert_eq!(first, read(Some("permission"), "one", 2));
     assert_ne!(first, read(Some("permission"), "two", 2));
     assert_eq!(
