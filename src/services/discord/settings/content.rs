@@ -193,7 +193,6 @@ mod role_prompt_cache_tests {
         fs::write(&path, "v1").unwrap();
 
         assert_eq!(load_role_prompt(&binding(&path)).as_deref(), Some("v1"));
-        std::thread::sleep(std::time::Duration::from_millis(5));
         fs::write(&path, "v2 with different len").unwrap();
 
         assert_eq!(

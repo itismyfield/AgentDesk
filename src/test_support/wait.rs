@@ -127,16 +127,18 @@ mod tests {
 
         let ready = Arc::new(AtomicBool::new(false));
         let published = ready.clone();
+        let (sampled, first) = mpsc::channel();
         let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
+            recv_within(&first, WAIT_CAP);
             published.store(true, Ordering::Release);
         });
         let result = poll_within(
             async || {
-                ready
-                    .load(Ordering::Acquire)
-                    .then_some(7)
-                    .ok_or_else(|| "external publication is pending".into())
+                if ready.load(Ordering::Acquire) {
+                    return Ok(7);
+                }
+                let _ = sampled.send(());
+                Err("external publication is pending".into())
             },
             WAIT_CAP,
             "external publication",

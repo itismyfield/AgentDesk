@@ -206,7 +206,7 @@ mod migration_pg_tests {
     use crate::db::intake_outbox_status::IntakeOutboxStatus;
     use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
-    use sqlx::{AssertSqlSafe, Row};
+    use sqlx::AssertSqlSafe;
 
     const MIGRATION_0080: &str =
         include_str!("../../migrations/postgres/0080_intake_outbox_provider.sql");
@@ -645,18 +645,13 @@ mod migration_pg_tests {
             .await
             .expect("seed row");
 
-        let row = sqlx::query(
-            "SELECT created_at, updated_at FROM intake_outbox
+        let initial_updated_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+            "SELECT updated_at FROM intake_outbox
              WHERE channel_id='ch-trig' AND user_msg_id='msg-T' AND attempt_no=1",
         )
         .fetch_one(&pool)
         .await
-        .expect("load timestamps");
-        let initial_updated_at: chrono::DateTime<chrono::Utc> = row
-            .try_get("updated_at")
-            .expect("decode initial updated_at");
-
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        .expect("load initial timestamp");
 
         sqlx::query(
             "UPDATE intake_outbox SET last_error='probe'
