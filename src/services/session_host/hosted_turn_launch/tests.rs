@@ -1641,7 +1641,7 @@ mod bind_resume {
     impl Drop for Writer {
         fn drop(&mut self) {
             drop(self.stop.take());
-            self.thread.take().unwrap().join().unwrap();
+            crate::test_support::wait::join_within(self.thread.take().unwrap(), WAIT_CAP);
         }
     }
 
