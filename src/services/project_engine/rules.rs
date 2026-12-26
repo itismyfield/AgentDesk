@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::{Engine, agent, decision::asker};
 use crate::config::{Config, WorkspaceConfig};
+use crate::db::projects::pipelines::{proposals, save_locked};
 use crate::db::projects::{self, Project, ProjectError, evals, events, invalid, pipelines};
 use crate::domain::pipeline::{Catalog, digest};
 
@@ -42,23 +43,36 @@ impl Engine {
         let mut pending = events::pending_rules(&mut tx, &project.id, false).await?;
         if let Some(mut answer) = pending.pop() {
             let actor = answer["actor"].as_str().context("actor")?.to_owned();
-            let posted = answer["request"].is_string();
-            let kind = if posted {
-                "rule_selected"
-            } else {
-                "rule_answer"
+            let automatic = answer["automatic"].take();
+            let posted = answer["request"].as_str().map(str::parse).transpose()?;
+            let proposed = &answer["proposals"];
+            let deferred = automatic[0].is_object();
+            let selected = !answer["chosen"].is_null();
+            let stale = answer["revision"] != rev;
+            let (kind, edits) = match posted {
+                Some(_) if stale || !deferred => ("rule_selected", proposed),
+                None if !stale && deferred && proposed[0].is_object() => {
+                    ("rule_proposed", &automatic)
+                }
+                _ => ("rule_answer", &automatic),
             };
-            let chosen = |edit: &&Value| edit["key"].is_string() && edit["key"] == answer["chosen"];
-            let proposals = answer["proposals"].as_array();
-            if answer["revision"] != rev {
+            if stale {
                 answer["error"] = json!("pipeline_revision_conflict");
-            } else if let Some(edit) = proposals.and_then(|v| v.iter().find(chosen)) {
-                answer["proposals"] = json!([edit]);
-                apply(pool, &mut tx, config, &mut project, &actor, &answer).await?;
+            } else if edits[0].is_object() {
+                let p = &mut project;
+                let (ready, left) = prepare(pool, &mut tx, config, p, edits, selected).await?;
+                anyhow::ensure!(left.is_empty(), "unapproved changes");
+                for (_, def, why) in ready {
+                    let at = (p.pipeline_revision, false);
+                    save_locked(&mut tx, p, at, &def, &actor, &why, true).await?;
+                }
+                answer["revision"] = json!(p.pipeline_revision);
             }
             events::record(&mut tx, project.at(), kind, &actor, answer).await?;
-            tx.commit().await?;
-            return Ok(());
+            if let Some(id) = posted.filter(|_| !deferred && !selected) {
+                return (self.close_decision)(tx, id, stale).await;
+            }
+            return Ok(tx.commit().await?);
         }
         let who = asker(config, &project);
         let route = agent::parent_of(&mut *tx, who, None).await?;
@@ -73,7 +87,7 @@ impl Engine {
         let task = format!(
             r#"단계 정의를 점검하세요. 모든 제출에 "rule_review":"{project_id}"를 넣으세요. 독립 수정안은 최대 4개, 한 곳씩 교체하고 삭제는 null로 적으세요.
 {{"rule_review":"{project_id}","proposals":[{{"path":"/stages/1/run/brief","value":"새 설명","reason":"까닭"}}]}}
-고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 설명만 고치거나 과거 실행으로 개선이 확인되면 바로 저장됩니다.
+고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 설명 수정과 과거 실행으로 개선이 확인된 제안은 작업이 끝나면 자동으로 저장됩니다.
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
 {definition}"#
@@ -91,44 +105,38 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
     }
 }
 
-pub async fn apply(
+type Save = (Value, Value, String);
+
+pub async fn prepare(
     pool: &PgPool,
     tx: &mut PgConnection,
     config: &Config,
-    p: &mut Project,
-    actor: &str,
-    review: &Value,
-) -> Result<Vec<Value>, ProjectError> {
-    let ws = config
-        .workspaces
-        .get(&p.workspace_id)
-        .ok_or_else(|| projects::missing("workspace", &p.workspace_id))?;
-    let proposals = &review["proposals"];
+    p: &Project,
+    changes: &Value,
+    selected: bool,
+) -> Result<(Vec<Save>, Vec<Value>), ProjectError> {
+    let missing = || projects::missing("workspace", &p.workspace_id);
+    let ws = config.workspaces.get(&p.workspace_id).ok_or_else(missing)?;
     let bad = || invalid("invalid_proposals", "수정안과 이유를 최대 4개까지 내세요.");
     let mut base = pipelines::get(tx, &p.id, p.pipeline_revision).await?;
-    let mut edits = pipelines::proposals(tx, &base, proposals).await?;
-    if proposals.as_array().map(Vec::len) != Some(edits.len()) {
+    let mut edits = proposals(tx, &base, changes).await?;
+    if changes.as_array().map(Vec::len) != Some(edits.len()) {
         return Err(bad());
     }
     edits.sort_by_key(|(_, _, proof)| proof.is_none());
-    let mut left = Vec::new();
+    let (mut ready, mut left) = (Vec::new(), Vec::new());
     for (mut edit, mut def, proof) in edits {
-        if base.revision != p.pipeline_revision {
-            base = pipelines::get(tx, &p.id, p.pipeline_revision).await?;
-        }
-        if review["revision"] != base.revision {
-            (edit, def, _) = pipelines::proposals(tx, &base, &json!([edit]))
-                .await?
-                .pop()
-                .ok_or_else(bad)?;
+        if !ready.is_empty() {
+            let mut revised = proposals(tx, &base, &json!([edit])).await?;
+            (edit, def, _) = revised.pop().ok_or_else(bad)?;
         }
         if def == base.definition {
             continue;
         }
         check(pool, ws, &def).await?;
         let result = match proof {
-            _ if review["chosen"].is_string() => "사용자 선택".to_owned(),
-            Some(n) if review["revision"] == base.revision => {
+            _ if selected => "사용자 선택".to_owned(),
+            Some(n) if ready.is_empty() => {
                 format!("잘못된 통과 {n}건 차단, 정상 통과 손실 0건")
             }
             _ if edit["brief"] == true => "설명 수정".to_owned(),
@@ -142,8 +150,8 @@ pub async fn apply(
             "{result} · {} → {} — {}",
             edit["before"], edit["value"], edit["reason"]
         );
-        let at = (base.revision, false);
-        pipelines::save_locked(tx, p, at, &def, actor, &why, true).await?;
+        base.definition = def.clone();
+        ready.push((edit, def, why));
     }
-    Ok(left)
+    Ok((ready, left))
 }

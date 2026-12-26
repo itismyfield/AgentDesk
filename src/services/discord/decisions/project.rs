@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgPool, PgTransaction};
 use uuid::Uuid;
 
 use super::{Ask, AskError, followup, images, recommendation, requester, runtime, store_on};
@@ -14,9 +14,10 @@ use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{Artifact, Draft, Run, digest};
 use crate::services::discord::internal_api;
 use crate::services::project_engine::{
+    DecisionClose,
     agent::parent_of,
     decision::{asker, can_retry},
-    rules::apply,
+    rules::prepare,
 };
 
 const IMAGES: usize = 4;
@@ -68,9 +69,11 @@ pub(crate) async fn submit(
     let scope = (actor, route.1, owner);
     let mut created = None;
     if let Some(project) = report["rule_review"].as_str() {
-        let mut p = projects::lock(&mut tx, project).await?;
+        let p = projects::lock(&mut tx, project).await?;
         let pending = events::pending_rules(&mut tx, project, true).await?;
-        let ours = |r: &Value| r["review"] == id.to_string() && valid(&p, r);
+        let ours = |r: &Value| {
+            r["review"] == id.to_string() && r["proposals"] != json!([]) && valid(&p, r)
+        };
         let mut review = pending.into_iter().find(ours).ok_or_else(denied)?;
         if review["revision"] != p.pipeline_revision {
             let code = "pipeline_revision_conflict";
@@ -90,22 +93,21 @@ pub(crate) async fn submit(
             }
             review["request"] = json!(request);
         } else {
-            review["proposals"] = report["proposals"].clone();
-            let left = apply(pool, &mut tx, config, &mut p, actor, &review).await?;
+            let (ready, left) =
+                prepare(pool, &mut tx, config, &p, &report["proposals"], false).await?;
+            review["automatic"] = ready.into_iter().map(|(edit, _, _)| edit).collect();
             if !left.is_empty() {
                 kind = "rule_proposed";
-                review["revision"] = json!(p.pipeline_revision);
-                review["proposals"] = json!(left);
             }
+            review["proposals"] = Value::Array(left);
         }
         events::record(&mut tx, p.at(), kind, actor, review.clone()).await?;
         finish(pool, tx, created).await?;
         if kind == "rule_proposed" {
             return Err(approval(&review));
         }
-        return Ok(
-            json!({"accepted":true,"revision":p.pipeline_revision,"request_id":review["request"]}),
-        );
+        let request = &review["request"];
+        return Ok(json!({"accepted":true,"revision":p.pipeline_revision,"request_id":request}));
     }
     let uid = runs::get(pool, id).await?.item_uid;
     let mut open = runs::open(&mut tx, uid, false, &config.workspaces).await?;
@@ -158,7 +160,7 @@ pub(crate) async fn submit(
 
 async fn finish(
     pool: &PgPool,
-    tx: Transaction<'_, Postgres>,
+    tx: PgTransaction<'_>,
     created: Option<(Uuid, Ask)>,
 ) -> Result<(), ProjectError> {
     tx.commit().await?;
@@ -179,7 +181,7 @@ fn approval(review: &Value) -> ProjectError {
 }
 
 async fn ask_for_run(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgTransaction<'_>,
     (agent, channel, owner): (&str, u64, &str),
     id: Uuid,
     spec: &Value,
@@ -259,33 +261,18 @@ async fn ask_for_run(
     Ok((request, created.then_some((request, ask))))
 }
 
-pub(crate) async fn close_brief(pool: &PgPool, config: &Config) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
-    let old: Option<(Uuid, String, String, Value)> = sqlx::query_as(
-        "SELECT q.request_id,a.project_id,a.actor,a.payload FROM project_events a
-         JOIN decision_requests q ON q.request_id=(a.payload->>'request')::uuid AND q.request_ref=a.payload->>'review'
-         WHERE a.kind='rule_answer' AND q.record_only AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM decision_input_events e WHERE e.request_id=q.request_id AND e.kind='selection')
-           AND a.payload->'proposals'->0->>'path' ~ '^/stages/[0-9]+/run/brief$'
-           AND jsonb_array_length(a.payload->'proposals')=1 FOR UPDATE OF q")
-        .fetch_optional(&mut *tx).await?;
-    if let Some((id, project, actor, review)) = old {
-        let chosen = sqlx::query(
-            "SELECT 1 FROM decision_input_events WHERE request_id=$1 AND kind='selection'",
-        );
-        if chosen.bind(id).fetch_optional(&mut *tx).await?.is_none() {
-            let mut p = projects::lock(&mut tx, &project).await?;
-            let why = if review["revision"] != p.pipeline_revision {
-                "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다."
-            } else {
-                let left = apply(pool, &mut tx, config, &mut p, &actor, &review).await?;
-                anyhow::ensure!(left.is_empty(), "unapproved changes");
-                "더 묻지 않습니다. 설명 글만 고치는 제안이라 묻지 않고 반영합니다."
-            };
-            followup::close_locked(tx, id, why, true)
-                .await
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+pub(crate) fn conclude(mut tx: PgTransaction<'static>, id: Uuid, stale: bool) -> DecisionClose {
+    Box::pin(async move {
+        use crate::db::decisions::discussion::end_if_decided;
+        if end_if_decided(&mut tx, id).await?.is_some() {
+            return Ok(());
         }
-    }
-    Ok(())
+        let why = if stale {
+            "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다."
+        } else {
+            "더 묻지 않습니다. 설명 글만 고치는 제안이라 묻지 않고 반영합니다."
+        };
+        let closed = followup::close_locked(tx, id, why, true).await;
+        closed.map(drop).map_err(|e| anyhow::anyhow!("{e:?}"))
+    })
 }

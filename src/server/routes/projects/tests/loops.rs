@@ -202,6 +202,7 @@ async fn a_global_stop_plans_no_run_and_calls_no_tool_until_resume_pg() {
     let pool = world.site.pool.clone();
     let config = crate::config::snapshot().unwrap();
     let engine = Engine {
+        close_decision: crate::services::discord::decisions::project::conclude,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: Some(world.bots()),

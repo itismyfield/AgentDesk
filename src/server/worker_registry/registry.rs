@@ -387,24 +387,12 @@ impl SupervisedWorkerRegistry {
                     let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
                         let engine = Engine {
+                            close_decision: crate::services::discord::decisions::project::conclude,
                             pool: pool.clone(),
                             node: node.clone(),
                             bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
                         };
-                        let wakeups = woken(&pool);
-                        async move {
-                            if let Some(config) = crate::config::snapshot()
-                                && let Err(error) =
-                                    crate::services::discord::decisions::project::close_brief(
-                                        &engine.pool,
-                                        &config,
-                                    )
-                                    .await
-                            {
-                                tracing::warn!(%error,"pending brief review not closed");
-                            }
-                            planner_loop(engine, wakeups, pg_wakeup::FALLBACK).await
-                        }
+                        planner_loop(engine, woken(&pool), pg_wakeup::FALLBACK)
                     });
                 } else {
                     let Some(root) = crate::config::runtime_root() else {

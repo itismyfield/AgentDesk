@@ -353,6 +353,7 @@ async fn a_paused_make_frees_project_and_lane_seats_in_the_same_tick_pg() {
     let pool = &world.site.pool;
     let config = &world.site.config;
     let engine = Engine {
+        close_decision: crate::services::discord::decisions::project::conclude,
         pool: pool.clone(),
         node: world.node.to_owned(),
         bots: None,
@@ -498,6 +499,7 @@ fn tick_engine(
     bots: Option<Arc<dyn crate::services::routines::discord_port::RoutineBotHttpPort>>,
 ) -> crate::services::project_engine::Engine {
     crate::services::project_engine::Engine {
+        close_decision: crate::services::discord::decisions::project::conclude,
         pool: world.site.pool.clone(),
         node: world.node.to_owned(),
         bots,
@@ -627,6 +629,7 @@ async fn an_unrelated_paused_node_does_not_hide_an_active_workspaces_lane_pg() {
     .await
     .unwrap();
     let engine = Engine {
+        close_decision: crate::services::discord::decisions::project::conclude,
         pool: pool.clone(),
         node: "active-node".to_owned(),
         bots: None,

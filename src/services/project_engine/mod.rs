@@ -25,7 +25,10 @@ use crate::utils::format::safe_prefix;
 const ACTOR: &str = "project-engine";
 const WHY_LIMIT: usize = 1024;
 
+pub type DecisionClose = futures::future::BoxFuture<'static, Result<()>>;
+
 pub struct Engine {
+    pub close_decision: fn(sqlx::PgTransaction<'static>, uuid::Uuid, bool) -> DecisionClose,
     pub pool: PgPool,
     pub node: String,
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,
