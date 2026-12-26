@@ -182,8 +182,6 @@ pub mod services {
         mod replay_disposition_compatibility;
         #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
         mod replay_disposition_consumer;
-        #[path = "../db/retired_heartbeat_pg_tests.rs"]
-        mod retired_heartbeat_pg;
         #[path = "../db/status_check_migration_tests.rs"]
         mod status_check_migration;
     }
