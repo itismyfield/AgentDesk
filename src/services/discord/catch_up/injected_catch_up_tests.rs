@@ -176,6 +176,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
         scan_instant: Instant::now(),
         max_age: Duration::from_secs(300),
         current_bot_user_id: Some(CURRENT_BOT_ID),
+        fresh_install: false,
         foreign_channels: HashSet::new(),
     };
     let bots = SweepBotIds::resolve(&context).await;
@@ -277,6 +278,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         scan_instant: Instant::now(),
         max_age: Duration::from_secs(300),
         current_bot_user_id: Some(CURRENT_BOT_ID),
+        fresh_install: false,
         foreign_channels: HashSet::new(),
     };
     let bots = SweepBotIds::resolve(&context).await;

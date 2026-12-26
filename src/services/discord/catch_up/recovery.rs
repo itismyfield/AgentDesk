@@ -213,6 +213,10 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
     let unanswered = pass.unanswered;
     let current_bot = context.current_bot_user_id;
     let noticed = classification::noticed_messages(history.scanned, current_bot);
+    let own = |m: &&serenity::Message| Some(m.author.id.get()) == current_bot;
+    let last_post = (context.fresh_install && unanswered.is_none())
+        .then(|| history.scanned.iter().rfind(own))
+        .flatten();
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
         shared.pg_pool.as_ref(),
         messages
@@ -292,6 +296,9 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                     && !bots.allowed.contains(&author)
                     && bots.command.user_id() != Some(author)
                     && bots.notify.user_id() != Some(author);
+                if human && last_post.is_some_and(|post| mid < post.id.get()) {
+                    settled.insert(mid);
+                }
                 let held = (human || provider == &ProviderKind::Antigravity)
                     && pass.recovery_after.is_some_and(|after| mid > after);
                 let limit = if held {
