@@ -58,7 +58,6 @@ function releaseVisibilityListenerIfIdle(): void {
 const noopSubscribe = () => () => {};
 const getServerSnapshot = () => Date.now();
 
-/** Shared reactive clock: deduplicates `setInterval` per `intervalMs` and pauses while hidden. */
 export function useNow(intervalMs = 1_000, enabled = true): number {
   const safeIntervalMs = Math.max(1, Math.floor(intervalMs));
   const lastNowRef = useRef<number | null>(null);
