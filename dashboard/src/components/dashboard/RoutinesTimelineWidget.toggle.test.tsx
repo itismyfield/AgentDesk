@@ -31,6 +31,7 @@ function routine(id: string, status: string): RoutineRecord {
     agent_id: null,
     ...routineDefaults, script_ref: `${id}.js`,
     name: id,
+    script_description: `작업 ${id}`,
     status,
     schedule: "0 9 * * *",
     next_due_at: null,
@@ -165,7 +166,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await mountPage();
     expect(container.querySelector("[data-testid='routines-run-window']")).toBeTruthy();
     expect(button("실행 기록")).toBeDefined();
-    await click(button("활성")!);
+    await click(button("켜짐")!);
     expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
     await click(button("실행 기록")!);
     expect(api.getRoutines).toHaveBeenLastCalledWith(undefined);
@@ -216,6 +217,80 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(container.querySelector("[data-testid='routines-run-window']")).toBeTruthy();
   });
 
+  it("asks for Korean text and selects the new routine without triggering a run", async () => {
+    const created = { ...routine("new", "enabled"), name: "새 글 확인", description: "매일 아침 새 글을 확인해요." };
+    api.getRoutines.mockResolvedValueOnce([]).mockResolvedValue([created]);
+    const post = vi.fn().mockResolvedValue(Response.json({ routine: created }, { status: 201 }));
+    vi.stubGlobal("fetch", post);
+    const click = async (label: string) => {
+      const button = Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes(label))!;
+      await act(async () => button.click());
+      await flush();
+    };
+    await mount();
+    await click("새 루틴");
+    await click("취소");
+    await click("새 루틴");
+    const name = document.querySelector<HTMLInputElement>("input[name=name]")!;
+    name.value = "internal";
+    document.querySelector<HTMLTextAreaElement>("textarea[name=description]")!.value = created.description;
+    document.querySelector<HTMLInputElement>("input[name=script_ref]")!.value = "new.js";
+    await click("저장");
+    expect(document.querySelector("form [role=alert]")?.textContent).toContain("한국어");
+    expect(post).not.toHaveBeenCalled();
+    name.value = created.name;
+    await click("저장");
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0][0]).toBe("/api/routines");
+    expect(JSON.parse(post.mock.calls[0][1].body)).toMatchObject({name: created.name, description: created.description, schedule: null});
+    expect(document.querySelector("[data-testid=routine-detail]")?.textContent).toContain(created.description);
+  });
+
+  it("edits only the description, keeps a failed draft and groups test runs separately", async () => {
+    const row = { ...routine("real", "enabled"), name: "소식 확인", description: "매일 소식을 확인해요." };
+    const test = { ...routine("sample", "enabled"), is_test: true };
+    const changed = "아침 9시에 새 글을 확인해요.";
+    api.getRoutines.mockResolvedValue([row, test]);
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json({}, { status: 422 }))
+      .mockResolvedValueOnce(Response.json({ routine: { ...row, description: changed } }));
+    vi.stubGlobal("fetch", fetchMock);
+    await mount();
+    expect(container.querySelector("[data-row=sample], [data-timeline-row=sample]")).toBeNull();
+    const click = async (button: HTMLButtonElement) => { await act(async () => button.click()); await flush(); };
+    const label = (value: string) => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes(value))!;
+    await click(label("시험용 루틴"));
+    expect(container.querySelector("[data-timeline-row=sample]")).toBeTruthy();
+    await click(container.querySelector<HTMLButtonElement>("[data-row=real]")!);
+    await click(label("이름과 설명 수정"));
+    const field = () => document.querySelector<HTMLTextAreaElement>("textarea[name=description]")!;
+    field().value = changed;
+    await click(label("저장"));
+    expect(field().value).toBe(changed);
+    expect(document.querySelector("form [role=alert]")).toBeTruthy();
+    api.getRoutines.mockResolvedValue([{ ...row, description: changed }, test]);
+    await click(label("저장"));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].body).toBe(JSON.stringify({ description: changed }));
+    expect(container.querySelector("[data-row=real]")?.textContent).toContain(changed);
+    expect(container.querySelector("[data-row=sample]")).toBeTruthy();
+    expect(api.pauseRoutine).not.toHaveBeenCalled();
+  });
+
+  it("shows screen wait instead of running and locks edits while the same run is held", async () => {
+    api.getRoutines.mockResolvedValue([{
+      ...routine("held", "paused"), pause_reason: "screen", in_flight_run_id: "waiting",
+    }]);
+    await mount();
+    await act(async () => container.querySelector<HTMLButtonElement>("li button[aria-expanded]")!.click());
+    const row = container.querySelector<HTMLButtonElement>("[data-row=held]")!;
+    expect(row.textContent).toContain("화면 대기");
+    expect(switchOf("held").disabled).toBe(true);
+    await act(async () => row.click());
+    const detail = document.querySelector("[data-testid=routine-detail]")!;
+    expect(detail.textContent).toContain("화면 대기");
+    expect(detail.textContent).not.toContain("이름과 설명 수정");
+  });
+
   it("pauses at once, locks only that switch, then reloads the list and the detail follows", async () => {
     api.getRoutines
       .mockResolvedValueOnce([routine("rt-a", "enabled"), routine("rt-b", "enabled"), routine("rt-c", "detached")])
@@ -224,11 +299,13 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     api.pauseRoutine.mockReturnValue(request.promise);
     await mount();
 
+    expect(switchOf("rt-c")).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>("li button[aria-expanded]")!.click());
     expect(switchOf("rt-c").disabled).toBe(true);
     expect(switchOf("rt-c").getAttribute("aria-label")).toContain("분리된 루틴이라 켜고 끌 수 없어요");
     await act(async () => container.querySelector<HTMLButtonElement>("[data-row='rt-a']")!.click());
     const pane = () => document.querySelector("[role='dialog'] [data-testid='routine-detail']")!;
-    expect(pane().textContent).toContain("활성");
+    expect(pane().textContent).toContain("켜짐");
 
     await act(async () => switchOf("rt-a").click());
     expect(api.pauseRoutine).toHaveBeenCalledWith("rt-a");
@@ -250,13 +327,14 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     api.resumeRoutine.mockRejectedValue(new Error("paused routine rt-b not found"));
     await mount();
 
+    await act(async () => container.querySelector<HTMLButtonElement>("li button[aria-expanded]")!.click());
     expect(switchOf("rt-b").checked).toBe(false);
     await act(async () => switchOf("rt-b").click());
     await flush();
     expect(api.resumeRoutine).toHaveBeenCalledWith("rt-b");
     expect(switchOf("rt-b").checked).toBe(false);
     expect(switchOf("rt-b").disabled).toBe(false);
-    expect(document.body.textContent).toContain("rt-b 다시 켜지 못했어요: paused routine rt-b not found");
+    expect(document.body.textContent).toContain("작업 rt-b 다시 켜지 못했어요.");
     expect(api.getRoutines).toHaveBeenCalledTimes(1);
   });
 
@@ -309,7 +387,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   async function mountEnglish(rows: RoutineRecord[]) {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-01T01:00:00Z"));
-    api.getRoutines.mockResolvedValue(rows);
+    api.getRoutines.mockResolvedValue(rows.map(row => ({ ...row, script_description: null })));
     await act(async () => {
       root.render(<ToastProvider><RoutinesTimelineWidget t={enT} localeTag="en-US" language="en" /></ToastProvider>);
     });
@@ -331,6 +409,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
         "https://discord.com/channels/1/2/3\n",
       ].map((source_message_url, index) => ({ ...routine(`rt-invalid-${index}`, "paused"), source_message_url })),
     ]);
+    await act(async () => container.querySelector<HTMLButtonElement>("li button[aria-expanded]")!.click());
     const threadLink = container.querySelector<HTMLAnchorElement>("[data-testid='routine-thread-rt-en']");
     const sourceLink = container.querySelector<HTMLAnchorElement>("[data-testid='routine-source-rt-en']");
     expect(threadLink?.href).toBe(threadUrl);
