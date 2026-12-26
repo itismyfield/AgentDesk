@@ -864,6 +864,13 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
         (
             Level::Minimal,
             true,
+            Some(calls().chain([dispatch()]).collect()),
+            vec![success()],
+            vec![],
+        ),
+        (
+            Level::Minimal,
+            true,
             Some(vec![dispatch()]),
             vec![success()],
             vec![],
@@ -881,6 +888,37 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
             Some(vec![]),
             [failed()].into_iter().chain(repl_error()).collect(),
             vec![],
+        ),
+        (
+            Level::Minimal,
+            false,
+            Some(vec![failed()]),
+            repl_error().into(),
+            vec![],
+        ),
+        (
+            Level::Minimal,
+            false,
+            None,
+            [failed(), flow()].into_iter().chain(repl_error()).collect(),
+            vec![],
+        ),
+        (
+            Level::Minimal,
+            false,
+            None,
+            repl_error().into_iter().chain([failed()]).collect(),
+            vec![],
+        ),
+        (
+            Level::Minimal,
+            false,
+            None,
+            vec![
+                success(),
+                captured(serde_json::json!({"type":"system","subtype":"stop_hook_summary"})),
+            ],
+            calls().collect(),
         ),
         (
             Level::Detail,
@@ -938,9 +976,14 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
         [
             "-# ▸ REPL  (Bash 3)  ✓",
             "-# ▸ REPL  (Bash 3)  ✓",
+            "-# ▸ REPL  (Bash 3)  ✓",
             "-# ▸ REPL  ✓",
             "-# ▸ REPL  (Bash 3)  ✓",
             "-# ▸ REPL  ✗",
+            "-# ▸ REPL  ✗",
+            "-# ▸ REPL  ✗",
+            "-# ▸ REPL  ✗",
+            "-# ▸ REPL  ✓",
             "-# ▸ REPL  ✓ / -# ▸ Bash ×3  cargo check  ✓",
         ]
     );
