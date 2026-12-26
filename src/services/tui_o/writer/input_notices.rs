@@ -14,8 +14,8 @@ use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 pub use crate::services::tui_o::store::ledger::input_notices::NoticeOrigin;
 use crate::services::tui_o::store::ledger::input_notices::RecordId;
-use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
+use crate::services::tui_prompt_dedupe::{self, claude_notice_input as native_input};
 
 pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
@@ -48,14 +48,6 @@ fn handed_over(channel: u64) -> bool {
     found
 }
 
-pub(crate) fn discord_input(prompt: &str) -> bool {
-    tui_prompt_dedupe::is_discord_relayed_user_prompt(prompt)
-}
-
-pub(crate) fn native_input(row: &serde_json::Value) -> Option<NativeInput> {
-    tui_prompt_dedupe::extract_claude_writer_input_with_entry_id(row)
-}
-
 impl NativeInput {
     pub(crate) fn notice(&self) -> Option<String> {
         if self.scheduled {
@@ -73,11 +65,15 @@ fn may_be_input(line: &[u8]) -> bool {
 
 pub(crate) fn needs_origin(record: &CapturedRecord) -> bool {
     may_be_input(&record.line)
-        && serde_json::from_slice(&record.line).is_ok_and(|row| has_input_notice(&row))
+        && serde_json::from_slice(&record.line)
+            .is_ok_and(|row| native_input(&row).is_some_and(|i| i.notice().is_some()))
 }
 
 pub fn has_input_notice(row: &serde_json::Value) -> bool {
-    native_input(row).is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
+    tui_prompt_dedupe::extract_claude_writer_input_with_entry_id(row).is_some_and(|input| {
+        !tui_prompt_dedupe::is_discord_relayed_user_prompt(&input.prompt)
+            && input.notice().is_some()
+    })
 }
 
 fn notice_owner(
@@ -135,9 +131,6 @@ impl Projection {
         let Some(input) = native_input(&value) else {
             return Ok(None);
         };
-        if discord_input(&input.prompt) {
-            return Ok(None);
-        }
         let Some(payload) = input.notice() else {
             return Ok(None);
         };

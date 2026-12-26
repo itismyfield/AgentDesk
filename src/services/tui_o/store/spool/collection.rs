@@ -6,9 +6,7 @@ use crate::services::tui_o::shadow::identity::{
 use crate::services::tui_o::shadow::unit_plan::split_payload;
 use crate::services::tui_o::shadow::{ShadowProvider, TURN_SUMMARY_SUFFIX, UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::settlement::ReplayScope;
-use crate::services::tui_prompt_dedupe::{
-    extract_claude_writer_input_with_entry_id, is_discord_relayed_user_prompt,
-};
+use crate::services::tui_prompt_dedupe::claude_notice_input;
 use std::time::{Duration, SystemTime};
 
 const SPOOL_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -53,8 +51,7 @@ fn tail_settled(
     let notices = ledger.input_notices();
     let id = (source.clone(), record.start, record.end);
     if (provider == ShadowProvider::Claude && ClaudeRecord::new(&value).refusal())
-        || (extract_claude_writer_input_with_entry_id(&value)
-            .is_some_and(|input| !is_discord_relayed_user_prompt(&input.prompt))
+        || (claude_notice_input(&value).is_some()
             && !notices.evidence.contains_key(&id)
             && !notices.settled.contains_key(&id))
     {
