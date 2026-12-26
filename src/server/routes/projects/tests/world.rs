@@ -86,6 +86,8 @@ impl Turn {
 
 struct Bots {
     http: Arc<Http>,
+    pool: PgPool,
+    auto_limit: Arc<AtomicBool>,
     started: UnboundedSender<Turn>,
     busy: Arc<AtomicBool>,
     held: watch::Sender<bool>,
@@ -130,18 +132,76 @@ impl RoutineBotHttpPort for Bots {
                 "the thread is busy"
             );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
-            self.started.send(Turn {
+            let turn = Turn {
                 origin: request.origin_id,
                 provider: request.provider,
                 parent: request.parent_channel_id,
                 channel: request.channel_id,
                 prompt: request.prompt,
-            })?;
+            };
+            if turn.origin.starts_with("project-limit:") && self.auto_limit.load(Ordering::SeqCst) {
+                answer_limit(&self.pool, &turn, "escalate", "lab-agent").await?;
+            } else {
+                self.started.send(turn)?;
+            }
             let mut stalled = self.stalled.subscribe();
             stalled.wait_for(|stalled| !stalled).await?;
             Ok(RoutineTurnStartOutcome { turn_id, status })
         })
     }
+}
+
+async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str, agent: &str) -> anyhow::Result<()> {
+    let turn_id = finish_turn(pool, turn, TerminalOutcome::Completed, agent, Utc::now()).await?;
+    record_choice(pool, turn, &turn_id, choice, agent).await
+}
+
+pub(super) async fn finish_turn(
+    pool: &PgPool,
+    turn: &Turn,
+    outcome: TerminalOutcome,
+    agent: &str,
+    confirmed_at: DateTime<Utc>,
+) -> anyhow::Result<String> {
+    let turn_id = discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64);
+    let receipt = TurnReceipt {
+        turn_id: &turn_id,
+        channel_id: &turn.channel.to_string(),
+        agent_id: Some(agent),
+        provider: &turn.provider,
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &[turn.origin.clone()],
+        outcome,
+        confirmed_at,
+    };
+    record_turn_receipt(pool, &receipt).await?;
+    Ok(turn_id)
+}
+
+async fn record_choice(
+    pool: &PgPool,
+    turn: &Turn,
+    turn_id: &str,
+    choice: &str,
+    agent: &str,
+) -> anyhow::Result<()> {
+    let id = turn.origin.split(':').nth(1).unwrap();
+    let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///srv/demo/note \
+        https://example.test/blob?sig=demo-only C:\\drafts\\demo";
+    let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
+                 VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(turn_id)
+    .bind(turn.channel.to_string())
+    .bind(&turn.provider)
+    .bind(agent)
+    .bind(json!([{"kind":"assistant","content":text},{"kind":"result","status":"success","content":text}]))
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +334,7 @@ pub(super) struct World {
     pub held: watch::Sender<bool>,
     pub stalled: watch::Sender<bool>,
     pub busy: Arc<AtomicBool>,
+    pub auto_limit: Arc<AtomicBool>,
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
     pub closer: Value,
@@ -533,6 +594,7 @@ impl World {
             held: watch::Sender::new(false),
             stalled: watch::Sender::new(false),
             busy: Arc::default(),
+            auto_limit: Arc::new(AtomicBool::new(true)),
             deleted,
             parent: Some(4),
             closer: Value::Null,
@@ -556,6 +618,8 @@ impl World {
     pub fn bots(&self) -> Arc<dyn RoutineBotHttpPort> {
         Arc::new(Bots {
             http: self.discord.http.clone(),
+            pool: self.site.pool.clone(),
+            auto_limit: self.auto_limit.clone(),
             started: self.started.clone(),
             busy: self.busy.clone(),
             held: self.held.clone(),
@@ -760,6 +824,24 @@ impl World {
             .unwrap();
     }
 
+    pub async fn answer_limit(&self, turn: &Turn, choice: &str) {
+        answer_limit(&self.site.pool, turn, choice, "lab-agent")
+            .await
+            .unwrap();
+    }
+
+    pub async fn record_choice(&self, turn: &Turn, turn_id: &str, choice: &str) {
+        record_choice(&self.site.pool, turn, turn_id, choice, "lab-agent")
+            .await
+            .unwrap();
+    }
+
+    pub async fn foreign_limit(&self, turn: &Turn) {
+        answer_limit(&self.site.pool, turn, "retry", "fixture-other-agent")
+            .await
+            .unwrap();
+    }
+
     pub async fn turn(&mut self) -> Turn {
         let next = async || match self.turns.try_recv() {
             Ok(turn) => Ok(turn),
@@ -826,21 +908,10 @@ impl World {
         self.finish_turn(turn, TerminalOutcome::Completed).await;
     }
 
-    pub async fn finish_turn(&self, turn: &Turn, outcome: TerminalOutcome) {
-        let (channel, origins) = (turn.channel.to_string(), [turn.origin.clone()]);
-        let receipt = TurnReceipt {
-            turn_id: &discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64),
-            channel_id: &channel,
-            agent_id: Some("lab-agent"),
-            provider: "claude",
-            session_key: None,
-            started_at: None,
-            consumed_origin_ids: &origins,
-            outcome,
-            confirmed_at: Utc::now(),
-        };
-        let left = record_turn_receipt(&self.site.pool, &receipt);
-        left.await.unwrap();
+    pub async fn finish_turn(&self, turn: &Turn, outcome: TerminalOutcome) -> String {
+        finish_turn(&self.site.pool, turn, outcome, "lab-agent", Utc::now())
+            .await
+            .unwrap()
     }
 
     pub async fn pass(&mut self, project: &str, id: &str) {
