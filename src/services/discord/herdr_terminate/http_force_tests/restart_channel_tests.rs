@@ -390,6 +390,7 @@ fn clear_in_a_thread_after_terminal_drops_the_moved_conversation_pg() {
         let data = data(&node);
         let asked = switch_terminal_for_tests(&data, channel(), "rex", "900812821");
         let told = tokio::time::timeout(WAIT, asked).await.unwrap().unwrap();
+        assert!(told[0].contains("진행 중 턴 1회 손실 가능"), "{told:?}");
         assert_eq!(switching(CHANNEL), Some(HostKind::Rex), "{told:?}");
         assert_eq!(herdr::row(&node.pool, &node.key).await, retired());
         clear_drops_the_moved_conversation(&node).await;
@@ -2647,6 +2648,11 @@ fn leaves_rex_as_its_turn_ends(name: &str, during_close: bool) {
             turn.settling(&node.shared).await;
         }
         let told = ask_hc(&node, "900812842").await;
+        assert_eq!(
+            told[0].contains("진행 중 턴 1회 손실 가능"),
+            during_close,
+            "{told:?}"
+        );
         left_rex(&node, &cores, &told).await;
         node.finish().await;
     });

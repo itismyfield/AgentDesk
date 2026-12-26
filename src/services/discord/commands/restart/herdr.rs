@@ -27,7 +27,7 @@ use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
 use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
-use crate::services::discord::turn_finalizer::active_supply::restart_ended;
+use crate::services::discord::turn_finalizer::active_supply::{interrupts_response, restart_ended};
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::terminal_switch::Switch;
@@ -99,7 +99,9 @@ where
             return say(response).await;
         }
     };
-    if target.as_ref().is_some_and(|target| target.live()) {
+    if let Some(target) = target.as_ref().filter(|target| target.live())
+        && interrupts_response(&shared, channel, &target.record.execution_nonce).await
+    {
         warn().await?;
     }
     let requester = requester.to_string();

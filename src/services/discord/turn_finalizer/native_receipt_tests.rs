@@ -2421,6 +2421,12 @@ async fn codex_rollout_completes_and_marks_the_original_input_pg() {
 
 #[tokio::test]
 async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
+    for received in [false, true] {
+        codex_exit_after_replacement(received).await;
+    }
+}
+
+async fn codex_exit_after_replacement(received: bool) {
     use super::terminal::{hosted_row, install_next_execution, serve_writer};
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedRecord, retire_pg,
@@ -2432,13 +2438,14 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_007_681;
     let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
-    let (_, prompt_end) = codex_rollout(&f);
-    File::options()
-        .write(true)
-        .open(&f.ticket.source.as_ref().unwrap().transcript)
-        .unwrap()
-        .set_len(prompt_end)
-        .unwrap();
+    let source = f.ticket.source.as_ref().unwrap();
+    let mut rollout = File::create(&source.transcript).unwrap();
+    if received {
+        codex_prompt(&mut rollout, &source.session_id, 1_796_439_600_250);
+    } else {
+        let meta = json!({"type":"session_meta","payload":{"id":source.session_id}});
+        writeln!(rollout, "{meta}").unwrap();
+    }
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     let finish_writer = serve_writer(
@@ -2484,8 +2491,10 @@ async fn a_codex_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
     super::terminal::settled_by_its_writer(&owner, &id).await;
     finish_writer().await;
     let notices = notices().await;
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    assert_eq!(notices.len(), usize::from(received), "{notices:?}");
+    if received {
+        assert!(notices[0].contains("공급자 프로세스가 종료되어"));
+    }
     retired(&owner, &id, ResultKind::Cancelled).await;
     pool.close().await;
     db.drop().await;
