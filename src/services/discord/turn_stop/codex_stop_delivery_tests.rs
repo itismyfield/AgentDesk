@@ -875,12 +875,12 @@ fn stop_restarted_turns(surfaces: &[&str]) {
                         .unwrap();
                 }
                 let stored = StoredRuntime::at(settlement.path());
-                let before = stored.restart(case.shared.clone());
+                let before = stored.restart(case.shared.clone()).await;
                 if surface != "unrecorded" {
                     let recorded = if surface == "previous" { "previous-turn" } else { "turn-nonce" };
                     record_running_turn(case, &before, recorded).await;
                 }
-                let shared = stored.restart(before);
+                let shared = stored.restart(before).await;
                 let registry = Arc::new(HealthRegistry::new());
                 if surface != "unserved" {
                     registry
