@@ -2,6 +2,7 @@ use super::*;
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
 };
+use crate::services::tui_prompt_control::local_command_stdout;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -219,7 +220,7 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
             }
             CompactionStep::Open => start = index,
             CompactionStep::Closed => closed[start..index].fill(true),
-            CompactionStep::ManualClosed => {
+            CompactionStep::ManualClosed | CompactionStep::LocalClosed => {
                 let turnless = records[..start]
                     .iter()
                     .zip(&closed)
@@ -234,7 +235,7 @@ fn scan_compactions(records: &[Value]) -> (Vec<bool>, CompactionScan) {
     }
     scan.open = !matches!(
         compaction,
-        IdleCompaction::Outside | IdleCompaction::Quiet { .. }
+        IdleCompaction::Outside | IdleCompaction::Quiet(_)
     );
     (closed, scan)
 }
@@ -246,6 +247,7 @@ pub(crate) enum CompactionStep {
     Inside,
     Closed,
     ManualClosed,
+    LocalClosed,
     Quiet,
     Broken,
 }
@@ -254,20 +256,12 @@ pub(crate) enum CompactionStep {
 pub(crate) enum IdleCompaction {
     #[default]
     Outside,
-    Boundary {
-        manual: bool,
-    },
-    Summary {
-        manual: bool,
-    },
+    Boundary(bool),
+    Summary(bool),
     Caveat,
-    Command {
-        prompt: Value,
-        compact: bool,
-    },
-    Quiet {
-        after_mode: bool,
-    },
+    Compact(LocalCommand),
+    Command(Value, CompactionStep),
+    Quiet(bool),
 }
 
 const COMPACT: &str = "<command-name>/compact</command-name>";
@@ -279,13 +273,11 @@ fn local_caveat(text: &str) -> bool {
 }
 
 fn compact_stdout(text: &str) -> bool {
-    text.strip_prefix("<local-command-stdout>")
-        .and_then(|body| body.strip_suffix("</local-command-stdout>"))
-        .is_some_and(|body| {
-            crate::services::codex_tui::input::strip_ansi_escape_sequences(body)
-                .trim()
-                .starts_with("Compacted (")
-        })
+    local_command_stdout(text).is_some_and(|body| {
+        crate::services::codex_tui::input::strip_ansi_escape_sequences(body)
+            .trim()
+            .starts_with("Compacted (")
+    })
 }
 
 impl IdleCompaction {
@@ -305,57 +297,64 @@ impl IdleCompaction {
         }
         let text = row.user_text();
         match self {
-            Self::Outside | Self::Quiet { .. } if row.kind == Kind::CompactBoundary => {
-                *self = Self::Boundary {
-                    manual: row.raw["compactMetadata"]["trigger"] == "manual",
-                };
+            Self::Outside | Self::Quiet(_) if row.kind == Kind::CompactBoundary => {
+                *self = Self::Boundary(row.raw["compactMetadata"]["trigger"] == "manual");
                 Step::Open
             }
-            Self::Outside | Self::Quiet { .. } if local_caveat(text) => {
+            Self::Outside | Self::Quiet(_) if local_caveat(text) => {
                 *self = Self::Caveat;
                 Step::Open
             }
             Self::Outside => Step::Outside,
-            Self::Boundary { manual } if row.kind == Kind::User && row.compact_summary => {
-                *self = Self::Summary { manual: *manual };
+            Self::Boundary(manual) if row.kind == Kind::User && row.compact_summary => {
+                *self = Self::Summary(*manual);
                 Step::Inside
             }
-            Self::Summary { .. } if row.idle_compaction_notice() => {
+            Self::Summary(_) if row.idle_compaction_notice() => {
                 *self = Self::Outside;
                 Step::Closed
             }
-            Self::Summary { manual: true } if local_caveat(text) => Step::Inside,
-            Self::Summary { manual: true } if text.starts_with(COMPACT) => {
-                *self = Self::Command {
-                    prompt: row.raw["promptId"].clone(),
-                    compact: true,
-                };
+            Self::Summary(true) if local_caveat(text) => Step::Inside,
+            Self::Summary(true) if text.starts_with(COMPACT) => {
+                *self = Self::Command(row.raw["promptId"].clone(), Step::ManualClosed);
                 Step::Inside
+            }
+            Self::Caveat if text.starts_with(COMPACT) => {
+                *self = Self::Compact(LocalCommand::from_prompt(row));
+                Step::Inside
+            }
+            Self::Compact(command)
+                if command.matches(row.raw)
+                    && row.raw["content"]
+                        .as_str()
+                        .and_then(local_command_stdout)
+                        .is_some() =>
+            {
+                *self = Self::Quiet(false);
+                Step::ManualClosed
             }
             Self::Caveat if text.starts_with(COMMAND) => {
-                *self = Self::Command {
-                    prompt: row.raw["promptId"].clone(),
-                    compact: false,
-                };
+                *self = Self::Command(row.raw["promptId"].clone(), Step::LocalClosed);
                 Step::Inside
             }
-            Self::Command { prompt, compact }
+            Self::Command(prompt, closed)
                 if (row.local_output() || LocalCommand::output(row.raw))
-                    && (!*compact || compact_stdout(text))
+                    && (*closed == Step::LocalClosed || compact_stdout(text))
                     && (prompt.is_null()
                         || row.raw["promptId"].is_null()
                         || *prompt == row.raw["promptId"]) =>
             {
-                *self = Self::Quiet { after_mode: false };
-                Step::ManualClosed
+                let closed = *closed;
+                *self = Self::Quiet(false);
+                closed
             }
-            Self::Quiet { after_mode }
+            Self::Quiet(after_mode)
                 if (*after_mode && row.kind == Kind::PermissionMode) || row.bookkeeping() =>
             {
                 *after_mode = row.kind == Kind::Mode;
                 Step::Quiet
             }
-            Self::Boundary { .. } | Self::Summary { .. } | Self::Caveat | Self::Command { .. }
+            Self::Boundary(_) | Self::Summary(_) | Self::Caveat | Self::Command(..)
                 if row.kind != Kind::User && row.bookkeeping() =>
             {
                 Step::Inside
@@ -470,7 +469,7 @@ impl<'a> ClaudeRecord<'a> {
             .filter(|id| !id.is_empty())
     }
 
-    fn user_text(self) -> &'a str {
+    pub(crate) fn user_text(self) -> &'a str {
         if self.kind == Kind::User {
             self.content.as_str().unwrap_or("").trim()
         } else {

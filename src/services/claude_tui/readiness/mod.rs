@@ -486,10 +486,7 @@ fn compact_open(source: &Source) -> bool {
         return false;
     };
     let ended = evidence::read(&source.path).is_some_and(|tail| {
-        tail.stamp.len < floor
-            || tail.from > floor
-            || tail.activity.min(tail.terminal) > floor
-            || tail.control_end > floor
+        tail.stamp.len < floor || tail.from > floor || tail.compact_progress > floor
     });
     if ended && let Some(entry) = ledger().entries.get_mut(source) {
         entry.compact = entry.compact.filter(|&newer| newer > floor);

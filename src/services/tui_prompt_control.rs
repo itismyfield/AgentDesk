@@ -54,7 +54,7 @@ pub fn classify_local_only_slash_control(prompt: &str) -> Option<LocalOnlySlashC
             kind: "/compact".to_string(),
         });
     }
-    if starts_with_complete_local_command_stdout(&normalized) {
+    if local_command_stdout(&normalized).is_some() {
         return Some(LocalOnlySlashControl {
             kind: "local-command-stdout".to_string(),
         });
@@ -165,12 +165,10 @@ fn strip_leading_local_command_caveat(text: &str) -> (&str, bool) {
     (&text[end + CLOSE.len()..], true)
 }
 
-fn starts_with_complete_local_command_stdout(normalized: &str) -> bool {
-    const OPEN: &str = "<local-command-stdout>";
-    const CLOSE: &str = "</local-command-stdout>";
-    normalized
-        .strip_prefix(OPEN)
-        .is_some_and(|rest| rest.trim_end().ends_with(CLOSE))
+pub(crate) fn local_command_stdout(text: &str) -> Option<&str> {
+    text.strip_prefix("<local-command-stdout>")?
+        .trim_end()
+        .strip_suffix("</local-command-stdout>")
 }
 
 fn starts_with_compacted_local_command_stdout(normalized: &str) -> bool {

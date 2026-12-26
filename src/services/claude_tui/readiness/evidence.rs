@@ -1,7 +1,7 @@
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
 };
-use crate::services::tui_turn_state::{CompactionStep, IdleCompaction, claude_interrupt_text};
+use crate::services::tui_turn_state::{CompactionStep::*, IdleCompaction, claude_interrupt_text};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
@@ -50,7 +50,7 @@ pub(super) struct Tail {
     completed_reply: bool,
     confirmed: bool,
     pub terminal: u64,
-    pub control_end: u64,
+    pub compact_progress: u64,
     pub activity: u64,
     pub activity_start: u64,
     pub assistant: Option<String>,
@@ -103,7 +103,7 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         completed_reply: false,
         confirmed: false,
         terminal: 0,
-        control_end: 0,
+        compact_progress: 0,
         activity: 0,
         activity_start: 0,
         assistant: None,
@@ -117,7 +117,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     };
     let mut local_command = LocalCommand::default();
     let mut after_mode = false;
-    let mut control_end = 0;
     let (mut compaction, mut before) = (IdleCompaction::default(), None);
     while reader.read_until(b'\n', &mut line).ok()? > 0 {
         let record_start = offset;
@@ -136,36 +135,35 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
         if local_command.pending() && tail.end == End::None && (tail.activity > 0 || start > 0) {
             local_command = LocalCommand::default();
         }
-        if local_end || row.local_output() {
-            control_end = offset;
-        }
         let step = compaction.step(row);
         if start > 0
             && bytes == 256 * 1024
             && tail.terminal == 0
-            && (step == CompactionStep::Open
-                || (step == CompactionStep::Outside && IdleCompaction::fragment(row)))
+            && (step == Open || (step == Outside && IdleCompaction::fragment(row)))
         {
             let wider = read_window(path, 1024 * 1024)?;
             return (wider.stamp == tail.stamp).then_some(wider);
         }
         match step {
-            CompactionStep::Open => before = Some(tail.clone()),
-            CompactionStep::Closed | CompactionStep::ManualClosed => {
+            Open => before = Some(tail.clone()),
+            Closed | ManualClosed | LocalClosed => {
                 let native = tail.native.take();
                 tail = before.take()?;
                 tail.native = native;
+                if step == ManualClosed {
+                    tail.compact_progress = offset;
+                }
                 tail.empty |= start == 0 && tail.activity == 0 && tail.terminal == 0;
                 after_mode = false;
                 line.clear();
                 continue;
             }
-            CompactionStep::Quiet if row.kind != Kind::PermissionMode => {
+            Quiet if row.kind != Kind::PermissionMode => {
                 after_mode = row.kind == Kind::Mode;
                 line.clear();
                 continue;
             }
-            CompactionStep::Broken => before = None,
+            Broken => before = None,
             _ => {}
         }
         let ended = tail.end != End::None;
@@ -246,6 +244,9 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
             Kind::Missing => return None,
             _ => tail.unlisted(row),
         }
+        if !local_end && tail.terminal == offset {
+            tail.compact_progress = tail.compact_progress.max(tail.activity);
+        }
         if ended && tail.end == End::None {
             let kind = |key: &str| record[key].as_str().unwrap_or("-").to_owned();
             tail.cleared_by = Some(format!("{}/{}", kind("type"), kind("subtype")));
@@ -256,7 +257,6 @@ fn read_window(path: &Path, bytes: u64) -> Option<Tail> {
     if Stamp::read(path).as_ref() != Some(&tail.stamp) {
         return None;
     }
-    tail.control_end = control_end;
     Some(tail)
 }
 

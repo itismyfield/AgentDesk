@@ -112,6 +112,22 @@ fn setting_command(name: &str) -> [Value; 3] {
 }
 
 #[test]
+fn delayed_effort_output_does_not_release_a_running_compact() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let r = Rig::new();
+    r.append(end_turn());
+    r.terminal();
+    assert!(r.ready());
+    compacting(&r.session, || (), |_| true);
+    setting_command("effort")
+        .into_iter()
+        .for_each(|row| r.append(row));
+    assert!(!r.ready());
+    append_local_compact(&r);
+    assert!(r.ready());
+}
+
+#[test]
 fn a_session_without_a_turn_takes_the_next_setting_command() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let marks =
