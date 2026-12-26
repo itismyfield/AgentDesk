@@ -17,7 +17,7 @@ const rollout = { hash: "sha256:" + "c".repeat(64), kind: "data", value: { deplo
 const stamp = "2026-01-02T03:04:05Z";
 const run = (id: string, provider = "claude") => ({
   id, item_uid: `uid-${id}`, stage_id: "implement", instance_key: "one", attempt: 3, kind: "work",
-  pipeline_revision_id: "pinned", outcome: "passed", input: { refs: [] },
+  pipeline_revision_id: "pinned", state: "settled", started_at: stamp, outcome: "passed", input: { refs: [] },
   executor: { type: "agent", lane: "lane", provider, model: "private-setting" },
   handle: { run_id: id, host: "mac", provider, account: "private-account", log: [
     `${stamp} dispatch turn=1`, `${stamp} refused turn=2 reason=/private/path`, `${stamp} exit turn=1 code=0`,
@@ -66,10 +66,10 @@ beforeEach(() => {
       { ...stage, state: "passed", attempt: 3, duration_ms: 122000, retry_reasons: ["대기 시간 초기화", "main과 충돌"] },
     ] : [stage];
     const item = { ...projectItemFixture({ id }), uid: `uid-${id}`, pinned_pipeline_revision: 1, body: "", acceptance: [], stages, depends_on: [] };
-    const work = { stage: { round }, inputs: { deploy: { rollout } }, submit: "private-form", previous: { handle: "private-log" } };
+    const work = { stage: { round }, inputs: { deploy: { rollout } }, submit: id === "make" || id === "archive" ? { outputs: { commit: "commit" } } : "private-form", previous: { handle: "private-log" } };
     if (path.includes("/items/")) return Response.json({ item });
     if (path.includes("/project-runs/")) return Response.json({ run: await respond(id), work });
-    if (path.includes("/pipeline/revisions/")) return Response.json({ pipeline: { id: "pinned", definition: { stages: [{ id: stage.id, run: { agent: "writer" } }] } } });
+    if (path.includes("/pipeline/revisions/")) return Response.json({ pipeline: { id: "pinned", definition: { stages: [{ id: stage.id, run: { agent: "reviewer" } }] } } });
     if (id === thread) return Response.json({ id, guild_id: guild });
     return new Response(null, { status: 404 });
   });
@@ -103,9 +103,9 @@ it("opens only the selected stage and reads its commit and public events without
   expect(calls).toEqual(["GET /api/projects/p1/items/make"]);
   await expand();
   expect(container.textContent).toContain(commit);
-  expect(container.textContent).toContain("writer");
+  expect(container.textContent).toContain("역할심사");
   expect(container.textContent).toContain("exit turn=1 code=0");
-  expect(container.textContent).toContain("쓴 모델보내온 값이 없어요");
+  expect(container.textContent).toContain("쓴 모델확인 불가");
   expect(container.textContent).not.toContain("private");
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
   expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/make"]);
@@ -130,7 +130,7 @@ it("keeps the retry verdict, observed model and log when an earlier verifier rep
   release();
   await settle();
   expect(container.textContent).not.toContain("old-model");
-  for (const fact of ["failed", "observed-model", "2 / 3", "중복 제출", "required_failed = 1", "dispatch turn=1"]) expect(container.textContent).toContain(fact);
+  for (const fact of ["결과통과 못 함", "observed-model", "2 / 3", "중복 제출", "required_failed = 1", "dispatch turn=1"]) expect(container.textContent).toContain(fact);
 });
 
 it("keeps review evidence and masks credentials within the reason", async () => {
@@ -149,6 +149,7 @@ it("keeps review evidence and masks credentials within the reason", async () => 
   expect(container.textContent).toContain(`correct ✗ ${reason} Bearer [REDACTED]`);
   expect(container.textContent).toContain(unavailable);
   const reasons = Array.from(container.querySelectorAll("dt")).find((term) => term.textContent === "판정 이유")?.nextElementSibling;
+  expect(reasons?.textContent).not.toContain("default");
   expect(reasons?.textContent).toContain(reason);
   expect(reasons?.textContent).toContain("tests/submit.rs");
   expect(reasons?.textContent).toContain("접근 거부 [REDACTED] [REDACTED]");
@@ -159,10 +160,11 @@ it("keeps review evidence and masks credentials within the reason", async () => 
 
 it("shows the human reason for an accepted decision", async () => {
   respond = (id) => ({ ...run(id), executor: { type: "decision" }, handle: null,
+    input: { refs: [], ask: { options: [{ key: "approve", label: "승인" }] } },
     verdict: { choice: "approve", comment: "운영자 확인 후 승인" } });
   await show("decision");
   await expand();
-  expect(container.textContent).toContain("approve");
+  expect(container.textContent).toContain("결과통과 · 승인");
   expect(container.textContent).toContain("판정 이유운영자 확인 후 승인");
 });
 
@@ -184,8 +186,9 @@ it("shows only the referenced deployment receipt when a historical run has no lo
   await show("archive");
   await expand();
   expect(container.textContent).toContain(rollout.value.deployed);
+  expect(container.textContent).toContain("산출물확인 불가");
   expect(container.textContent).toContain(commit);
-  expect(container.textContent).toContain("실행 로그확인 불가");
+  expect(container.textContent).not.toContain("실행 로그");
   expect(container.textContent).not.toContain("private");
 });
 
@@ -213,9 +216,34 @@ it("withholds evidence from a different item, instance, stage, run or round", as
 it("links the existing thread even without a log and never dispatches a session", async () => {
   respond = (id) => ({ ...run(id), handle: null, outcome: "cancelled", executor: { type: "agent", agent: "helper", provider: "claude" } });
   await show("tui");
+  await settle();
+  expect(container.querySelector("h3 button")?.getAttribute("aria-expanded")).toBe("false");
+  expect(container.querySelector("a")?.href).toBe(`https://discord.com/channels/${guild}/${thread}`);
   await expand();
   expect(container.querySelector("a")?.href).toBe(`https://discord.com/channels/${guild}/${thread}`);
-  expect(container.textContent).toContain("cancelled");
-  expect(container.textContent).toContain("실행 로그확인 불가");
+  expect(container.textContent).toContain("결과취소됨");
+  expect(container.textContent).not.toContain("실행 로그");
   expect(calls.filter((call) => !call.startsWith("GET "))).toEqual([]);
+});
+
+it("omits pending and optional facts and uses only observed thread data after settlement", async () => {
+  const agent = { type: "agent", provider: "codex", agent: "helper", model: "private-setting" };
+  respond = (id) => ({ ...run(id), executor: agent, state: "started", outcome: null, handle: null });
+  await show("running");
+  await expand();
+  const facts = () => container.querySelector("li dl")!.textContent;
+  expect(facts()).toContain("역할심사");
+  expect(facts()).not.toMatch(/started|reviewer|결과|컴퓨터|쓴 모델|판정 이유|산출물|검증|실행 로그|확인 불가|private/);
+  respond = (id) => ({ ...run(id), executor: agent, handle: null, evidence: {
+    session: { host: "mac-book-release", model: "session-model" },
+  } });
+  await show("finished");
+  await expand();
+  expect(facts()).toContain("컴퓨터맥북쓴 모델session-model");
+  expect(facts()).not.toMatch(/확인 불가|private|release/);
+  respond = (id) => ({ ...run(id), executor: agent, handle: null, evidence: { model: "turn-model", session: { model: "later" } } });
+  await show("transcript");
+  await expand();
+  expect(facts()).toContain("컴퓨터확인 불가쓴 모델turn-model");
+  expect(facts()).not.toMatch(/later|private/);
 });

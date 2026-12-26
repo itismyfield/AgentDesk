@@ -1,3 +1,4 @@
+import type { ProjectRunOutcome } from "../../api/generated/dashboardResponses";
 import type { Project, ProjectItem, ProjectItemDetail, TaskState } from "../../api/projects";
 import { plainLine } from "../../lib/plainLine";
 import { dayLabel, seoulDate, seoulTime } from "../../lib/seoulTime";
@@ -156,7 +157,16 @@ const STAGE_LABELS: Record<string, [DotTone, string, string]> = {
   failed: ["err", "통과 못 함", "Did not pass"],
   errored: ["err", "오류", "Error"],
   stopped: ["neutral", "멈춤", "Stopped"],
+  superseded: ["neutral", "다른 실행으로 대체됨", "Superseded"],
+  not_started: ["neutral", "시작하지 않음", "Did not start"],
+  not_skipped: ["neutral", "건너뛰지 않음", "Not skipped"],
+  granted: ["ok", "승인됨", "Approved"],
 };
+
+export function runOutcome(outcome: ProjectRunOutcome, tr: Tr) {
+  const [, ko, en] = STAGE_LABELS[outcome] ?? STAGE_LABELS.unknown;
+  return tr(ko, en);
+}
 
 export function stageState(stage: ProjectItemDetail["stages"][number], { status, phases }: ProjectItem, tr: Tr): StateLabel {
   const over = status === "done" || status === "cancelled";

@@ -361,13 +361,37 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
     assert_eq!(&again.session.as_ref().unwrap().cwd, tree);
     assert!(world.quiet());
     let mut turn = again;
+    let report_on = async |world: &World,
+                           turn: &world::Turn,
+                           report: Value,
+                           host: &str,
+                           model: &str| {
+        world.until(&turn.run(), "run", started).await;
+        sqlx::query(
+            "INSERT INTO sessions (agent_id, provider, thread_channel_id, instance_id, model, last_heartbeat)
+             VALUES ('lab-agent', $1, $2, $3, $4, now())",
+        )
+        .bind(&turn.provider)
+        .bind(turn.channel.to_string())
+        .bind(host)
+        .bind(model)
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+        world.report(turn, report).await;
+        let shown = world.site.get(&turn.run()).await;
+        assert_eq!(
+            shown["run"]["evidence"]["session"],
+            json!({"host":host, "model":model})
+        );
+    };
     let mut previous = None;
     for pass in [false, true] {
         git(tree, "commit --allow-empty -m work");
         let head = git(tree, "rev-parse HEAD");
         let mut report = world::built();
         report["outputs"]["commit"] = json!(head);
-        world.report(&turn, report).await;
+        report_on(&world, &turn, report, "mac-book-release", "observed-writer").await;
         let mut review = world.turn().await;
         let judge = review.session.as_ref().unwrap();
         assert_eq!((&*review.provider, review.parent), ("claude", 4242));
@@ -414,7 +438,14 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
             assert_eq!(git(retried, "status --porcelain"), "");
             review = next;
         }
-        world.report(&review, result).await;
+        report_on(
+            &world,
+            &review,
+            result,
+            "mac-mini-release",
+            "observed-judge",
+        )
+        .await;
         if !pass {
             previous = Some(review.channel);
             turn = world.turn().await;
