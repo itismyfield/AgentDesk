@@ -965,7 +965,7 @@ mod tests {
         );
         let mut config = Config::default();
         config.mcp_servers.insert(
-            "memento".into(),
+            "anchormind".into(),
             McpServerConfig {
                 url: "http://memento.test/mcp".into(),
                 auth: Some(McpServerAuthConfig {
@@ -983,7 +983,7 @@ mod tests {
                 "conversationId": "conversation",
                 "hookEventName": "PreToolUse",
                 "toolCall": {"id": id, "name": "call_mcp_tool", "args": {
-                    "ServerName": "memento",
+                    "ServerName": "anchormind",
                     "ToolName": tool,
                     "Arguments": {"content": content, "topic": "family"},
                 }},

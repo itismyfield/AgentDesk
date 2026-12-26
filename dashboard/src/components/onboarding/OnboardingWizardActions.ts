@@ -21,7 +21,7 @@ type Setter<T> = Dispatch<SetStateAction<T>>;
 // Provider probes, prompt generation and Discord setup run server-side for a long time.
 const ONBOARDING_ACTION_TIMEOUT_MS = 5 * 60_000;
 
-function postOptions(body: unknown) {
+export function postOptions(body: unknown) {
   return {
     method: "POST",
     body: JSON.stringify(body),
@@ -50,6 +50,7 @@ interface UseOnboardingWizardActionsArgs {
   customDescEn: string;
   customName: string;
   customNameEn: string;
+  engine: string | null;
   hasExistingSetup: boolean;
   notifyToken: string;
   onComplete: () => void;
@@ -93,6 +94,7 @@ export function useOnboardingWizardActions({
   customDescEn,
   customName,
   customNameEn,
+  engine,
   hasExistingSetup,
   notifyToken,
   onComplete,
@@ -349,6 +351,7 @@ export function useOnboardingWizardActions({
         guild_id: selectedGuild,
         owner_id: ownerId || null,
         provider: primaryProvider,
+        engine,
         template: selectedTemplate || null,
         rerun_policy: hasExistingSetup && confirmRerunOverwrite ? "replace_existing" : "reuse_existing",
         channels: channelAssignments.map((assignment) => ({
@@ -391,6 +394,7 @@ export function useOnboardingWizardActions({
     providerBots,
     completionReady,
     confirmRerunOverwrite,
+    engine,
     hasExistingSetup,
     notifyToken,
     onComplete,
