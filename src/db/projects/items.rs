@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use chrono::{DateTime, Utc};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::types::Json;
@@ -78,6 +80,42 @@ pub struct ItemInput {
 }
 
 impl Item {
+    pub(super) fn issue_changed(&self) -> bool {
+        let (Some(old), Some(_)) = (&self.pinned_spec, self.issue_number) else {
+            return false;
+        };
+        let new = &self.spec;
+        if old.body == new.body {
+            return old.acceptance != new.acceptance;
+        }
+        static PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^(?:완료 기준|진행) [0-9]+개 중 [0-9]+개 끝남$").unwrap()
+        });
+        static BOX: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"(?m)^([ \t]*(?:[-*+] )?)\[([ xX])\]").unwrap());
+        let body = |text: &str| {
+            let lines = text.lines().filter(|line| !PROGRESS.is_match(line.trim()));
+            BOX.replace_all(&lines.collect::<Vec<_>>().join("\n"), "${1}[ ]")
+                .into_owned()
+        };
+        if body(&old.body) != body(&new.body) {
+            return true;
+        }
+        let checks = BOX.captures_iter(&old.body);
+        let toggled: Vec<_> = checks
+            .zip(BOX.captures_iter(&new.body))
+            .enumerate()
+            .filter(|(_, (a, b))| (&a[2] == " ") != (&b[2] == " "))
+            .map(|(i, _)| format!("dod-{}", i + 1))
+            .collect();
+        let (before, after) = (&old.acceptance, &new.acceptance);
+        let keep = |rule: &&Criterion| {
+            let same = |other: &Criterion| other.id == rule.id;
+            !toggled.contains(&rule.id) || before.iter().any(same) && after.iter().any(same)
+        };
+        before.iter().filter(keep).ne(after.iter().filter(keep))
+    }
+
     pub fn at(&self) -> Place<'_> {
         Place {
             project: &self.project_id,

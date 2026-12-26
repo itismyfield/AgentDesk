@@ -227,6 +227,61 @@ impl Open {
         self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
     }
 
+    fn pin(&mut self) {
+        self.item.pipeline_revision_id = Some(self.case.revision_id);
+        self.item.pinned_spec = Some(self.case.spec.clone());
+    }
+
+    pub(super) async fn repinned(
+        &self,
+        conn: &mut PgConnection,
+        workspaces: &Workspaces,
+        reason: &str,
+    ) -> Result<Self> {
+        let mut item = self.item.clone();
+        item.pipeline_revision_id = None;
+        item.pinned_spec = None;
+        let mut fresh = load(conn, &self.project, vec![item], workspaces)
+            .await?
+            .remove(0);
+        fresh.before.clone_from(&self.item);
+        fresh.pin();
+        let pinned = json!({"revision": self.project.pipeline_revision, "reason": reason});
+        fresh.notes.push(("item_repinned", pinned));
+        Ok(fresh)
+    }
+
+    async fn reserve(
+        &mut self,
+        conn: &mut PgConnection,
+        workspaces: &Workspaces,
+        seat: Seat<'_>,
+    ) -> Result<Plan> {
+        let refresh = seat.seat
+            && self.startable()
+            && !self.blocked
+            && self.item.eval.is_none()
+            && self.item.status == ItemStatus::Running
+            && !self.case.runs.iter().any(Run::open)
+            && self.item.issue_changed();
+        let mut fresh = if refresh {
+            Some(self.repinned(conn, workspaces, "이슈 내용 변경").await?)
+        } else {
+            None
+        };
+        let open = fresh.as_mut().unwrap_or(self);
+        let free = !seat.seat || files_available(conn, open).await?;
+        let plan = open.replan_with_files(seat, free);
+        if let Some(fresh) = fresh {
+            if plan.reserved.is_empty() {
+                self.item.status_reason = fresh.item.status_reason;
+            } else {
+                *self = fresh;
+            }
+        }
+        Ok(plan)
+    }
+
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
         self.replan_with_files(seat, true)
     }
@@ -271,8 +326,7 @@ impl Open {
             load: seat.load,
         });
         if self.item.pipeline_revision_id.is_none() && !self.case.runs.is_empty() {
-            self.item.pipeline_revision_id = Some(self.case.revision_id);
-            self.item.pinned_spec = Some(self.case.spec.clone());
+            self.pin();
         }
         if self.item.pipeline_revision_id.is_some() {
             self.item.status = plan.status;
@@ -591,8 +645,7 @@ pub async fn plan(
     let mut tx = pool.begin().await?;
     let mut open = open(&mut tx, uid, true, workspaces).await?;
     release_hold(&mut tx, &mut open, actor).await?;
-    let free = !seat.seat || files_available(&mut tx, &open).await?;
-    let plan = open.replan_with_files(seat, free);
+    let plan = open.reserve(&mut tx, workspaces, seat).await?;
     open.save(&mut tx, actor).await?;
     tx.commit().await?;
     let mut runs = open.case.runs;
@@ -617,8 +670,7 @@ pub async fn next(
             load: &|_, _, _| Ok(0),
             ..NO_SEAT
         };
-        let free = files_available(&mut tx, &open).await?;
-        let plan = open.replan_with_files(seat, free);
+        let plan = open.reserve(&mut tx, workspaces, seat).await?;
         let reserved = |run: &Run| plan.reserved.contains(&run.id);
         runs.extend(open.case.runs.into_iter().filter(reserved));
         tx.rollback().await?;
@@ -654,16 +706,13 @@ pub async fn claim(
     if let Some(run) = open.case.runs.iter().find(|run| held(run)) {
         return Ok(run.clone());
     }
-    let free = files_available(&mut tx, &open).await?;
-    let plan = open.replan_with_files(
-        Seat {
-            owner: Owner::Coord,
-            only: Some((stage, key)),
-            seat: true,
-            load: &|_, _, _| Ok(0),
-        },
-        free,
-    );
+    let seat = Seat {
+        owner: Owner::Coord,
+        only: Some((stage, key)),
+        seat: true,
+        load: &|_, _, _| Ok(0),
+    };
+    let plan = open.reserve(&mut tx, workspaces, seat).await?;
     let run = open
         .case
         .runs

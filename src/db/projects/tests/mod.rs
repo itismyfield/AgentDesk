@@ -14,6 +14,7 @@ use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::pipeline::{ItemStatus, Outcome, Plan, Run, State};
 
+mod auto_repin;
 mod graph;
 mod reservations;
 mod rounds;
