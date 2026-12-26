@@ -44,17 +44,21 @@ pub async fn store_provider_selector_pg(
     };
     let cleared: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM channel_session_clear_boundaries
-                        WHERE channel_id = $1 AND cleared_at >= $2)",
+                        WHERE channel_id = $1 AND (cleared_at >= $2 OR
+                            (recent_context ? 'native_clear_request'
+                             AND recent_context #>> '{previous_session,provider}' = 'codex'
+                             AND recent_context #>> '{previous_session,session_id}' = $3)))",
     )
     .bind(channel_id)
     .bind(started)
+    .bind(session)
     .fetch_one(&mut *tx)
     .await
     .map_err(failed)?;
     if cleared {
         return Ok(false);
     }
-    super::hosted_execution::set_selector(&mut *tx, id, session)
+    super::hosted_execution::set_selector(&mut *tx, id, session, Some(started))
         .await
         .map_err(failed)?;
     tx.commit().await.map_err(failed)?;
@@ -301,6 +305,7 @@ pub async fn clear_selector_pg(
             let previous_session = current
                 .selector
                 .as_deref()
+                .or(current.raw_selector.as_deref())
                 .filter(|id| uuid::Uuid::parse_str(id).is_ok())
                 .map(
                     |session_id| crate::db::session_transcripts::PreviousProviderSession {
