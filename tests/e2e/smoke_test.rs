@@ -1275,7 +1275,7 @@ mod fake_discord {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_placed_clear_pg() {
-        use adk_runtime::services::session_host::herdr::pane_probe::PROVIDER_WINDOW;
+        use adk_runtime::services::session_host::event_stream::FIRST_STATUS_WAIT;
         await_within(
             async {
                 let t = Scenario::start_for("codex", "placed9636", json!({})).await;
@@ -1288,7 +1288,7 @@ mod fake_discord {
                             .then_some(())
                             .ok_or_else(|| "launch evidence still pending".to_string())
                     },
-                    PROVIDER_WINDOW + Duration::from_secs(12),
+                    FIRST_STATUS_WAIT + Duration::from_secs(12),
                     "placed without launch evidence",
                 )
                 .await
@@ -1297,7 +1297,7 @@ mod fake_discord {
                 t.visible("세션을 초기화했어요.").await;
                 assert!(t.receipts("inputs").is_empty());
             },
-            WAIT_CAP + PROVIDER_WINDOW,
+            WAIT_CAP + FIRST_STATUS_WAIT,
         )
         .await;
     }

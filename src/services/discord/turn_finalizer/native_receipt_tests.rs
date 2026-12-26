@@ -1877,7 +1877,6 @@ async fn receipt_kickoff(dir: &Path, rig: &SessionFixture, refused: bool) {
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].matches(ORIGINAL).count(), 1);
     assert_eq!(rig.keys().iter().filter(|k| *k == "enter").count(), 1);
-    assert!(sent[1]["text"].as_str().is_none_or(str::is_empty));
     let (c_id, c_ticket) = poll_within(
         async || {
             let state = owner.lock().await;
