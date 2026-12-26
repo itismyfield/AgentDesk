@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, Query};
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,7 @@ use crate::db::projects::evals::{self, EvalInput};
 use crate::db::projects::runs;
 use crate::domain::pipeline::{Owner, Run};
 use crate::error::AppResult;
+use crate::services::discord::decisions::project;
 use crate::services::project_engine::work::brief;
 
 #[derive(Serialize)]
@@ -85,6 +87,7 @@ pub async fn next(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Submit {
+    owner: Option<String>,
     token: Option<String>,
     report: Value,
 }
@@ -94,14 +97,23 @@ pub async fn submit(
     Author(actor): Author,
     Path(id): Path<Uuid>,
     body: Body<Submit>,
-) -> AppResult<Json<ProjectRunSubmitResponse>> {
+) -> AppResult<Response> {
     let body = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
     let token = body.token.as_deref();
+    let (pool, config, report) = (&scope.pool, &scope.config, &body.report);
+    let owner = body.owner.as_deref().unwrap_or_default();
+    if report.get("rule_review").is_some()
+        || report.get("decision").is_some()
+        || report["choice"] == "retry"
+    {
+        let saved = project::submit(pool, config, id, &actor, token, report, owner);
+        return Ok(json_result(saved.await)?.into_response());
+    }
     let sent = runs::submit(&scope.pool, workspaces, id, token, &body.report, &actor).await;
     let (accepted, _) = sent.map_err(error)?;
     let run = runs::get(&scope.pool, id).await.map_err(error)?;
-    Ok(Json(ProjectRunSubmitResponse { accepted, run }))
+    Ok(Json(ProjectRunSubmitResponse { accepted, run }).into_response())
 }
 
 pub async fn evaluate(

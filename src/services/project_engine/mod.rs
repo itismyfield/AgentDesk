@@ -1,5 +1,5 @@
-mod agent;
-mod decision;
+pub mod agent;
+pub mod decision;
 mod lane;
 pub mod planner;
 pub mod retention;
@@ -12,15 +12,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::config::Config;
 use crate::db::projects::Cause;
 use crate::db::projects::runs::{self, Open};
-use crate::domain::decision_options::AskOption;
 use crate::domain::pipeline::{Outcome, Run};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::utils::format::safe_prefix;
@@ -32,21 +29,7 @@ pub struct Engine {
     pub pool: PgPool,
     pub node: String,
     pub bots: Option<Arc<dyn RoutineBotHttpPort>>,
-    pub post: PostDecision,
 }
-
-pub struct Question {
-    pub run_id: Uuid,
-    pub agent_id: String,
-    pub channel_id: u64,
-    pub title: String,
-    pub context: String,
-    pub options: Vec<AskOption>,
-    pub images: Vec<(String, Vec<u8>)>,
-}
-
-pub type PostDecision =
-    Box<dyn Fn(Question) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
 fn excused(run: &Run) -> bool {
     run.excused()
