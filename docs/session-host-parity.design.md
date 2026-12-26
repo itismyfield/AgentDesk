@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `c9a0805d55` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
+기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `f2a5492ed0` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
 
 **결론: 전환은 아직 끝나지 않았다.** hc와 rex는 다섯 효과가 모두 `InteractiveSessionHost`를 지난다. Herdr는 다섯 효과 모두에 trait을 거치지 않는 길이 남아 있고, 운영 채널이 아직 그 길을 쓴다.
 
@@ -689,7 +689,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | O1 턴 시작 전 묶인 실행 확인 | `src/services/session_host/thread_launch.rs:118` | 보지 않고 넘긴다. 다음 단계 C1·C2가 확인한다 | `src/services/session_host/thread_launch.rs:190` | 마지막 Herdr 채널을 옮긴 뒤 / `judge` |
 | O2 살아 있나 | `src/services/discord/health/thread_turn.rs:315`, `src/services/discord/shared_data.rs:61` | `src/services/session_host/registry.rs:827` | `src/services/session_host/registry.rs:828` | 〃 / `registry::execution_alive` |
 | O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:740` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
-| O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:930` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
+| O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:929` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
 | O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:835`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:845`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
 | O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, API `src/services/dispatched_sessions/output.rs:164`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:809`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤 / `capture_execution` |
 | O7 주인 없는 활동 판정 | `src/services/discord/turn_presence/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/discord/turn_presence/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/discord/turn_presence/activity/unbound/live_scope.rs:115` |
@@ -822,7 +822,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/session_host/registry.rs:792` | `execution_host` | 대상 1 | 공통 창구 |
 | `src/services/session_host/registry.rs:828` | `execution_alive` | 관찰 1 | O2 |
 | `src/services/session_host/registry.rs:842,845` | `end_reader` | 관찰 1 대상 1 | O5 |
-| `src/services/session_host/registry.rs:914` | `reader_of` | 대상 1 | O4 |
+| `src/services/session_host/registry.rs:913` | `reader_of` | 대상 1 | O4 |
 | `src/services/session_host/thread_launch.rs:190` | `observe_bound` | 관찰 1 | O1 |
 | `src/services/termination_audit/host_terminate.rs:146` | `terminate_herdr_once` | 종료 1 | T6 |
 | `src/services/termination_audit/host_terminate.rs:156` | `terminate_placed_recovery_once` | 종료 1 | C4·T10 |
