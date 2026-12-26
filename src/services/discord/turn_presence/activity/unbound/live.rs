@@ -49,7 +49,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
     };
     let marker = match session_host::read_host_kind_marker(name) {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
-        HostKindMarker::Known(session_host::HostKind::Retired) => {
+        stored if stored.is_retired() => {
             return LocalTrace {
                 marker: HostKindMarker::Absent,
                 runtime: runtime

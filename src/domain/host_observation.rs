@@ -73,6 +73,10 @@ pub enum HostKindMarker {
 }
 
 impl HostKindMarker {
+    pub fn is_retired(&self) -> bool {
+        matches!(self, Self::Known(HostKind::Retired))
+    }
+
     pub fn names_a_session_host(&self) -> bool {
         matches!(self, Self::Known(_))
     }
