@@ -56,7 +56,7 @@ class Runner(unittest.TestCase):
         self.now = 1_700_000_000.0
         self.enterContext(mock.patch.object(time, "time", side_effect=lambda: self.now))
         self.config = {"enabled": True, "state_dir": str(self.state),
-                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "codex/herdr"],
+                       "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex"],
                        "resource": {"guild": "1", "parents": ["2", "3"], "bot_set": ["4", "5"]},
                        "driver": [sys.executable, str(self.root / "driver.py")],
                        "budget": {p: {"daily_turns": 10, "daily_tokens": 10**6, "daily_time_s": 600} for p in ("claude", "codex")},
@@ -190,7 +190,10 @@ class Runner(unittest.TestCase):
         record = json.loads(next((self.state / "runs").glob("*.json")).read_text())
         self.assertEqual([r["status"] for r in record["occurrences"]], ["PASS", "PASS"])
         self.setUp()
-        self.config["capabilities"].remove("codex/herdr")
+        manifest = plan.load()
+        manifest["capability_gaps"]["E-51"] = {"status": "BLOCKED_CAPABILITY", "reason": "missing"}
+        self.config["manifest"] = str(self.root / "manifest.json")
+        write_json(self.root / "manifest.json", manifest)
         self.submit("without-codex")
         run = read_json(self.state / "runs" / f"{self.tick(5000.0)['run_id']}.json", {})
         self.assertEqual([r["status"] for r in run["occurrences"]], ["PASS", "BLOCKED_CAPABILITY"])
