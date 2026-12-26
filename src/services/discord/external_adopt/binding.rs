@@ -13,13 +13,12 @@ async fn blocking<T: Send + 'static, E: Send + 'static>(
 }
 
 async fn state(pool: &PgPool, thread: u64) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar::<_, Option<String>>(
-        "SELECT bind_state FROM external_threads WHERE thread_id=$1",
+    sqlx::query_scalar(
+        "SELECT bind_state FROM external_threads WHERE thread_id=$1 AND bind_state IS NOT NULL",
     )
     .bind(thread.to_string())
     .fetch_optional(pool)
     .await
-    .map(Option::flatten)
 }
 
 pub(super) async fn bind(
@@ -131,14 +130,8 @@ pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
 }
 
 pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusal>> {
-    let saved=sqlx::query_scalar::<_,String>("UPDATE external_threads SET release_requested=TRUE WHERE thread_id=$1 AND bind_state IS NOT NULL RETURNING bind_state")
-        .bind(thread).fetch_optional(pool).await;
-    match saved {
-        Ok(state) => Some(Ok(
-            json!({"ok":true,"thread_id":thread,"state":state?,"release_requested":true}),
-        )),
-        Err(e) => Some(Err(unavailable(e))),
-    }
+    let state = external::request_release(pool, thread).await.transpose()?;
+    Some(state.map(|state| json!({"ok":true,"thread_id":thread,"state":state,"release_requested":true})).map_err(unavailable))
 }
 
 pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bool {

@@ -424,7 +424,7 @@ pub async fn retire_external_on_tx(
     Ok(HostedCasOutcome::Written)
 }
 
-pub(crate) async fn cancel_open(
+async fn cancel_open(
     tx: &mut Transaction<'_, Postgres>,
     identity: &OwnerIdentity,
 ) -> sqlx::Result<()> {
@@ -437,6 +437,37 @@ pub(crate) async fn cancel_open(
     sqlx::query(sqlx::AssertSqlSafe(cancel))
         .bind(identity.raw_channel_id())
         .execute(&mut **tx)
-        .await?;
-    Ok(())
+        .await
+        .map(drop)
+}
+
+pub async fn request_release(pool: &PgPool, thread: &str) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("UPDATE external_threads SET release_requested=TRUE WHERE thread_id=$1 AND bind_state IS NOT NULL RETURNING bind_state")
+        .bind(thread).fetch_optional(pool).await
+}
+
+pub(crate) async fn mark_managed(db: impl sqlx::PgExecutor<'_>, channel: u64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE external_threads SET bind_state='managed' WHERE thread_id=$1 AND bind_state='registered'")
+        .bind(channel.to_string()).execute(db).await.map(drop)
+}
+
+pub(crate) async fn begin_release(
+    pool: &PgPool,
+    thread: &OwnerIdentity,
+) -> sqlx::Result<Option<Transaction<'static, Postgres>>> {
+    let id = thread.raw_channel_id();
+    let mut tx = pool.begin().await?;
+    channel_custody_lock::lock(&mut tx, thread).await?;
+    lock_thread_claim(&mut tx, id).await?;
+    let released = sqlx::query("UPDATE external_threads SET bind_state='released' WHERE thread_id=$1 AND release_requested AND bind_state IN ('registered','managed')")
+        .bind(id).execute(&mut *tx).await?;
+    if released.rows_affected() != 1 {
+        return Ok(None);
+    }
+    sqlx::query("UPDATE sessions SET hosted_execution=NULL, claude_session_id=NULL, raw_provider_session_id=NULL, status='disconnected'
+            WHERE channel_id=$1 AND provider=$2").bind(id).bind(thread.provider()).execute(&mut *tx).await?;
+    sqlx::query("UPDATE intake_session_owners SET status='released', updated_at=NOW() WHERE raw_channel_id=$1 AND provider=$2 AND status='active'")
+        .bind(id).bind(thread.provider()).execute(&mut *tx).await?;
+    cancel_open(&mut tx, thread).await?;
+    Ok(Some(tx))
 }
