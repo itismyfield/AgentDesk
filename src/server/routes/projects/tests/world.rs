@@ -80,8 +80,26 @@ impl Turn {
     }
 
     pub fn run(&self) -> String {
-        let id = self.told("run show").split_whitespace().last().unwrap();
+        let id = self.told("run submit").split_whitespace().nth(4).unwrap();
         format!("/project-runs/{id}")
+    }
+
+    pub fn task(&self) -> Value {
+        serde_json::from_str(self.prompt.lines().last().unwrap()).unwrap()
+    }
+
+    pub fn decision(&self) -> Value {
+        let task = self.task();
+        let options = task["options"].as_array().unwrap();
+        let mut spec = decision(options.len());
+        for (i, option) in options.iter().enumerate() {
+            spec["options"][i]["key"] = if option["key"].is_null() {
+                option["label"].clone()
+            } else {
+                option["key"].clone()
+            };
+        }
+        spec
     }
 }
 
@@ -176,11 +194,9 @@ pub async fn answer_limit(
     let id = turn.origin.split(':').nth(1).unwrap().parse().unwrap();
     let token = turn.told("run submit").split_whitespace().nth(8);
     let config = crate::config::snapshot().unwrap();
-    let run = crate::db::projects::runs::get(pool, id).await?;
-    let count = run.input.ask.unwrap().options.len();
     let report = match choice {
         "retry" => json!({"choice":"retry","reason":"src/a.rs 입력/출력 기준 누락을 보완합니다."}),
-        _ => json!({"decision":decision(count)}),
+        _ => json!({"decision":turn.decision()}),
     };
     let owner = crate::domain::pipeline::digest(&turn.origin);
     crate::services::discord::decisions::project::submit(

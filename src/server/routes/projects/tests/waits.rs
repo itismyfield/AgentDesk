@@ -7,8 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
 use super::world::{
-    PASSED, SOON, World, answer_limit, decision, draft, finish_turn, headless, pending, reasons,
-    thread,
+    PASSED, SOON, Turn, World, answer_limit, draft, finish_turn, headless, pending, reasons, thread,
 };
 use super::*;
 use crate::config_live_reload::install;
@@ -158,6 +157,15 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
         let rejected =
             |runs: &[Value]| runs.iter().filter(|by| by["outcome"] == "rejected").count();
         assert_eq!(rejected(&runs), 3);
+        let failed = |turn: &Turn| {
+            turn.task()["failed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["round"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(failed(&turn), [1, 2, 3]);
         if id == "retry" {
             world.answer_limit(&turn, id).await;
             let path = format!("/project-runs/{run_id}");
@@ -168,6 +176,7 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             world.add("code", "witness", "초안").await;
             world.status("code", "witness", "done").await;
             let next = world.turn().await;
+            assert_eq!(failed(&next), [4, 5, 6]);
             assert!(
                 answer_limit(&world.site.pool, &next, "retry", "lab-agent")
                     .await
@@ -267,6 +276,32 @@ async fn item_list_shows_the_pending_agent_question_and_clears_it_on_escalation_
 }
 
 #[tokio::test]
+async fn a_sent_pre_thread_limit_is_resumed_on_upgrade_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.add("code", "fix", "제목").await;
+    let old = world.turn().await;
+    let run = world
+        .until(&old.run(), "run", |r| {
+            r["evidence"]["limit_review"]["sent"] == true
+        })
+        .await;
+    drop(server);
+    world.sql("UPDATE stage_runs SET evidence=evidence #- '{limit_review,thread}' #- '{limit_review,token}' WHERE id=$1", &run).await;
+    let engine = tick_engine(&world, Some(world.bots()));
+    engine.tick(&world.site.config).await.unwrap();
+    engine.tick(&world.site.config).await.unwrap();
+    let next = world.turn().await;
+    assert_eq!(next.run(), old.run());
+    assert_ne!(next.channel, next.parent);
+    assert!(world.quiet());
+    world.answer_limit(&next, "escalate").await;
+    assert_eq!(world.question("code", "fix").await["id"], run["id"]);
+    world.site.close().await;
+}
+
+#[tokio::test]
 async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
@@ -310,7 +345,15 @@ async fn an_owner_must_complete_the_decision_and_repeated_submissions_post_once_
     let turn = world.turn().await;
     let run = world.site.get(&turn.run()).await["run"].take();
     let options = run["input"]["ask"]["options"].as_array().unwrap();
-    let mut spec = decision(options.len());
+    assert_eq!(run["attempt"], 2);
+    let task = turn.task();
+    assert_eq!(
+        task["failed"],
+        json!([{"round":1,"reasons":["제목이 빠졌습니다"]}])
+    );
+    assert!(task.get("attempt").is_none());
+    assert!(!turn.prompt.contains("run show"));
+    let mut spec = turn.decision();
     let submit = async |spec: &Value| {
         let file = world.file("decision.json", &json!({"decision":spec}).to_string());
         world
@@ -323,7 +366,7 @@ async fn an_owner_must_complete_the_decision_and_repeated_submissions_post_once_
     assert!(reply.to_string().contains("recommend"));
     spec["recommend"] = json!("가".repeat(1401));
     assert_eq!(submit(&spec).await.0, 422);
-    spec = decision(options.len());
+    spec = turn.decision();
     spec["options"][0]["key"] = json!("foreign");
     assert_eq!(submit(&spec).await.0, 422);
     let count = || {
@@ -333,7 +376,7 @@ async fn an_owner_must_complete_the_decision_and_repeated_submissions_post_once_
         .fetch_one(&world.site.pool)
     };
     assert_eq!(count().await.unwrap(), 0);
-    let spec = decision(options.len());
+    let spec = turn.decision();
     for _ in 0..3 {
         let (status, reply) = submit(&spec).await;
         assert_eq!(status, 200, "{reply}");
@@ -690,6 +733,12 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
         assert!(request.expires_at.is_none());
         assert!(request.closed_at.is_none());
         assert!(request.record_only);
+        let percentages: Vec<_> = request
+            .options
+            .iter()
+            .map(|o| o.recommendation_percent)
+            .collect();
+        assert_eq!(percentages, [Some(50), Some(50)]);
         questions.push(question);
     }
     assert_eq!(posts().await.unwrap() as usize, cases.len());

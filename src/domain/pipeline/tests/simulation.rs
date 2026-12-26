@@ -570,7 +570,7 @@ fn video_judges_after_the_merge_can_blame_one_scene() {
     );
 }
 
-fn approval(flow: &Flow, id: Uuid) -> Option<Vec<String>> {
+fn approval(flow: &Flow, id: Uuid) -> Option<Vec<(String, String)>> {
     let run = flow.run(id);
     if run.stage_id != "approve" || run.input.ask.is_none() {
         return None;
@@ -579,8 +579,10 @@ fn approval(flow: &Flow, id: Uuid) -> Option<Vec<String>> {
     Some(
         taken
             .into_iter()
-            .flat_map(|(_, runs)| runs)
-            .map(|r| flow.case.place(r))
+            .flat_map(|(stage, runs)| {
+                runs.into_iter()
+                    .map(move |r| (stage.id.clone(), flow.case.place(r)))
+            })
             .collect(),
     )
 }
@@ -613,7 +615,14 @@ fn a_scene_over_its_limit_uses_its_best_round_and_the_final_approval_lists_it() 
         let mut missed = flow.at("clip", "s03")[0].failures.iter().flatten();
         assert!(missed.any(|by| by.reasons == ["틀렸다"]), "{trace:#?}");
         assert_eq!(asked.len(), 1);
-        assert_eq!(asked[0], ["s03 1회차", "s02 2회차"]);
+        assert_eq!(
+            asked[0],
+            [
+                ("frame".to_owned(), "s03 1회차".to_owned()),
+                ("clip".to_owned(), "s02 2회차".to_owned()),
+                ("clip".to_owned(), "s03 1회차".to_owned()),
+            ]
+        );
         finished(&flow);
     }
 }
@@ -643,9 +652,11 @@ fn a_person_sends_only_the_second_scene_back_from_the_final_approval() {
         let again = ["compose", "edit", "edit_review", "approve"].map(|stage| flow.works(stage));
         assert_eq!(again, [2, 3, 2, 2], "{trace:#?}");
         assert_eq!((flow.works("frame[s02]"), flow.asks("clip")), (1, 0));
-        let listed = asked
-            .iter()
-            .map(|question| question.iter().any(|place| place.starts_with("s02 ")));
+        let listed = asked.iter().map(|question| {
+            question
+                .iter()
+                .any(|(stage, place)| stage == "clip" && place.starts_with("s02 "))
+        });
         assert_eq!(listed.collect::<Vec<_>>(), [true, false]);
         finished(&flow);
     }

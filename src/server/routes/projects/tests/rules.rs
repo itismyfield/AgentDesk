@@ -88,13 +88,22 @@ async fn reply(world: &World, turn: &Turn, changes: Value) {
     if status == 409 {
         let context = &response["context"];
         assert_eq!(context["reason"], "rule_approval_required", "{response}");
-        let count = context["proposals"].as_array().unwrap().len();
-        let (posted, body) = send(world, turn, json!({"decision":decision(count+1)})).await;
+        let (posted, body) = send(world, turn, json!({"decision":rule_options(context)})).await;
         assert_eq!(posted, 200, "{body}");
     } else {
         assert_eq!(status, 200, "{response}");
     }
     tick(world).await;
+}
+
+fn rule_options(context: &Value) -> Value {
+    let proposals = context["proposals"].as_array().unwrap();
+    let mut spec = decision(proposals.len() + 1);
+    for (i, proposal) in proposals.iter().enumerate() {
+        spec["options"][i]["key"] = proposal["key"].clone();
+    }
+    spec["options"][proposals.len()]["key"] = context["keep"].clone();
+    spec
 }
 
 async fn silent(world: &World) {
@@ -338,11 +347,15 @@ async fn self_rule_unsaved_proposals_ask_once_per_review_pg() {
     let (status, body) = send(&world, &turn, proposed).await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["context"]["reason"], "rule_approval_required");
-    let mut spec = decision(2);
+    let mut spec = rule_options(&body["context"]);
     spec["what"] = json!("통과 문턱을 바꿀까요?");
     spec["state"] = json!("두 번 멈췄어요.");
     spec["recommend"] = json!("유지를 권합니다.");
-    spec["options"] = json!([{"label":"기준 완화","effect":"점수가 없어도 통과합니다."},{"label":"기준 유지","effect":"기존 기준을 지킵니다."}]);
+    spec["options"][0]["label"] = json!("기준 완화");
+    spec["options"][0]["effect"] = json!("점수가 없어도 통과합니다.");
+    spec["options"][1]["label"] = json!("기준 유지");
+    spec["options"][1]["effect"] = json!("기존 기준을 지킵니다.");
+    spec["options"].as_array_mut().unwrap().swap(0, 1);
     let mut missing = spec.clone();
     missing["options"][1]["effect"] = Value::Null;
     let (status, error) = send(&world, &turn, json!({"decision":missing})).await;
@@ -361,10 +374,13 @@ async fn self_rule_unsaved_proposals_ask_once_per_review_pg() {
         request.context,
         "통과 문턱을 바꿀까요?\n두 번 멈췄어요.\n다음 작업에 필요합니다.\n유지를 권합니다."
     );
-    assert_eq!(request.options[0].label, "기준 완화");
-    assert_eq!(request.options[0].detail, "점수가 없어도 통과합니다.");
+    assert_eq!(request.options[0].label, "기준 유지");
+    assert_eq!(request.options[1].label, "기준 완화");
+    assert_eq!(request.options[1].detail, "점수가 없어도 통과합니다.");
+    world.leave(&turn).await;
+    tick(&world).await;
     assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
-    select_as_owner(pool, id, 1).await;
+    select_as_owner(pool, id, 2).await;
     tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
     assert_eq!(saved["definition"].pointer(GATE), Some(&json!(0)));
@@ -435,8 +451,7 @@ async fn select_as_owner(pool: &sqlx::PgPool, id: Uuid, ordinal: usize) {
     assert_eq!(select("cookie", &cookie).await, StatusCode::CREATED);
 }
 
-#[tokio::test]
-async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
+async fn failed_brief() -> (World, Turn) {
     let mut world = setup(false, false).await;
     world.add("code", "one", "첫째").await;
     for doc in ["a", "b"] {
@@ -444,6 +459,12 @@ async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
     }
     tick(&world).await;
     let turn = world.rules.try_recv().unwrap();
+    (world, turn)
+}
+
+#[tokio::test]
+async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
+    let (world, turn) = failed_brief().await;
     let path = "/stages/1/run/brief";
     let after = "설계에서 빠진 조건을 하나씩 확인한다";
     let reason = "설계 누락을 두 번 놓쳤습니다";
@@ -506,19 +527,82 @@ async fn self_rule_auto_save_asks_remaining_on_new_revision_pg() {
 #[tokio::test]
 async fn self_rule_keep_releases_agent_save_pg() {
     let (world, turn) = failed().await;
-    reply(
-        &world,
-        &turn,
-        json!([{"path":GATE,"value":0,"reason":"낮춤"}]),
-    )
-    .await;
+    let proposal = json!({"proposals":[{"path":GATE,"value":0,"reason":"낮춤"}]});
+    let (status, body) = send(&world, &turn, proposal).await;
+    assert_eq!(status, 409);
+    let mut spec = decision(2);
+    spec["options"][0]["label"] = json!("기준 유지");
+    spec["options"][1]["label"] = json!("기준 완화");
+    let submit = async |spec: &Value| send(&world, &turn, json!({"decision":spec})).await;
+    assert_eq!(submit(&spec).await.0, 422);
+    let context = &body["context"];
+    assert_eq!(context["keep"], "keep");
+    let key = &context["proposals"][0]["key"];
+    assert!(key.is_string());
+    spec["options"][0]["key"] = context["keep"].clone();
+    for invalid in ["foreign", "keep"] {
+        spec["options"][1]["key"] = json!(invalid);
+        assert_eq!(submit(&spec).await.0, 422);
+    }
+    silent(&world).await;
+    spec["options"][1]["key"] = key.clone();
+    assert_eq!(submit(&spec).await.0, 200);
     let pool = &world.site.pool;
-    select_as_owner(pool, question(pool).await, 2).await;
+    let request = question(pool).await;
+    assert_eq!(
+        load(pool, request).await.unwrap().unwrap().options[0]
+            .key
+            .as_deref(),
+        Some("keep")
+    );
+    select_as_owner(pool, request, 1).await;
     tick(&world).await;
+    assert_eq!(
+        world.site.get(PIPE).await["pipeline"]["definition"].pointer(GATE),
+        Some(&json!(1))
+    );
+    rename(&world).await;
+    world.site.close().await;
+}
+
+async fn rename(world: &World) {
     let mut def = world.site.get(PIPE).await["pipeline"]["definition"].take();
     def["stages"][1]["name"] = json!("새 이름");
     let save = json!({"expected_revision":1,"reason":"사용자 요청","definition":def});
     assert!(world.site.send("PUT", PIPE, save).await.status.is_success());
+}
+
+#[tokio::test]
+async fn self_rule_cancelled_turn_refuses_late_submission_and_releases_save_pg() {
+    let (world, turn) = failed_brief().await;
+    world
+        .finish_turn(&turn, crate::db::turns::TerminalOutcome::Cancelled)
+        .await;
+    let late = json!({"proposals":[{"path":"/stages/1/run/brief","reason":"늦은 답","value":"늦은 수정"}]});
+    assert_eq!(send(&world, &turn, late.clone()).await.0, 409);
+    tick(&world).await;
+    tick(&world).await;
+    let (status, _) = send(&world, &turn, late).await;
+    assert_eq!(status, 409);
+    rename(&world).await;
+    silent(&world).await;
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_unposted_proposal_releases_save_when_the_turn_ends_pg() {
+    let (world, turn) = failed().await;
+    let proposal = json!({"proposals":[{"path":GATE,"value":0,"reason":"낮춤"}]});
+    let (status, body) = send(&world, &turn, proposal).await;
+    assert_eq!(status, 409);
+    let mut spec = rule_options(&body["context"]);
+    spec["recommend"] = Value::Null;
+    assert_eq!(send(&world, &turn, json!({"decision":spec})).await.0, 422);
+    world.leave(&turn).await;
+    tick(&world).await;
+    tick(&world).await;
+    rename(&world).await;
+    silent(&world).await;
     world.site.close().await;
 }
 

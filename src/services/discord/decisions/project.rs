@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -68,21 +70,19 @@ pub(crate) async fn submit(
     if let Some(project) = report["rule_review"].as_str() {
         let mut p = projects::lock(&mut tx, project).await?;
         let pending = events::pending_rules(&mut tx, project, true).await?;
-        let ours = |r: &&Value| r["review"] == id.to_string() && valid(&p, r);
-        let mut review = pending.iter().find(ours).ok_or_else(denied)?.clone();
+        let ours = |r: &Value| r["review"] == id.to_string() && valid(&p, r);
+        let mut review = pending.into_iter().find(ours).ok_or_else(denied)?;
+        if review["revision"] != p.pipeline_revision {
+            let code = "pipeline_revision_conflict";
+            return Err(conflict(code, "단계 정의가 바뀌었습니다."));
+        }
         let mut kind = "rule_answer";
         if let Some(left) = review["proposals"].as_array() {
-            if review["revision"] != p.pipeline_revision {
-                return Err(conflict(
-                    "pipeline_revision_conflict",
-                    "정의가 바뀌었습니다.",
-                ));
-            }
             if spec.is_null() {
                 return Err(approval(&review));
             }
-            let mut keys: Vec<_> = (1..=left.len()).map(|i| format!("change-{i}")).collect();
-            keys.push("keep".to_owned());
+            let changes = left.iter().filter_map(|edit| edit["key"].as_str());
+            let keys = changes.chain(["keep"]).map(|key| (key, None)).collect();
             let (request, ask) = ask_for_run(&mut tx, scope, id, spec, keys, None).await?;
             created = ask;
             if review["request"].is_string() {
@@ -109,12 +109,9 @@ pub(crate) async fn submit(
     }
     let uid = runs::get(pool, id).await?.item_uid;
     let mut open = runs::open(&mut tx, uid, false, &config.workspaces).await?;
-    let runs = &open.case.runs;
-    let index = runs
-        .iter()
-        .position(|r| r.id == id && r.open())
-        .ok_or_else(denied)?;
-    let run = &runs[index];
+    let active = |r: &Run| r.id == id && r.open();
+    let index = open.case.runs.iter().position(active).ok_or_else(denied)?;
+    let run = &open.case.runs[index];
     let review = &run.evidence["limit_review"];
     if !open.admits(run) || !valid(&open.project, review) {
         return Err(denied());
@@ -124,10 +121,8 @@ pub(crate) async fn submit(
             .as_str()
             .filter(|why| !why.trim().is_empty());
         if !can_retry(&open, run) || reason.is_none() || !review["escalation"].is_null() {
-            return Err(invalid(
-                "retry_refused",
-                "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.",
-            ));
+            let why = "재시도는 허용된 일감마다 이유를 적어 한 번만 가능합니다.";
+            return Err(invalid("retry_refused", why));
         }
         let retry = |fresh: &mut Open| Ok(fresh.case.choose(id, "retry", reason)?);
         runs::change_open(&mut tx, &mut open, actor, retry).await?;
@@ -135,13 +130,10 @@ pub(crate) async fn submit(
         return Ok(json!({"accepted":true}));
     }
     let ask = run.input.ask.as_ref().ok_or_else(denied)?;
-    let keys = ask
-        .options
-        .iter()
-        .map(|o| o.key.clone().unwrap_or_else(|| o.label.clone()))
-        .collect();
-    let mut images = Vec::new();
-    for key in ask.options.iter().filter_map(|option| option.key.as_ref()) {
+    let (mut keys, mut images) = (BTreeMap::new(), Vec::new());
+    for option in &ask.options {
+        let key = option.key.as_ref().unwrap_or(&option.label);
+        keys.insert(key.as_str(), option.recommendation_percent);
         let Some(draft) = draft(&open, run, key).filter(|_| images.len() < IMAGES) else {
             continue;
         };
@@ -180,9 +172,10 @@ async fn finish(
 fn approval(review: &Value) -> ProjectError {
     conflict(
         "rule_approval_required",
-        "남은 수정안과 유지 선택지를 decision으로 제출하세요.",
+        "각 수정안의 key와 유지용 keep을 한 번씩 적어 decision을 제출하세요.",
     )
     .with_context("proposals", &review["proposals"])
+    .with_context("keep", "keep")
 }
 
 async fn ask_for_run(
@@ -190,7 +183,7 @@ async fn ask_for_run(
     (agent, channel, owner): (&str, u64, &str),
     id: Uuid,
     spec: &Value,
-    keys: Vec<String>,
+    mut keys: BTreeMap<&str, Option<i16>>,
     pictures: Option<Vec<(String, Vec<u8>)>>,
 ) -> Result<(Uuid, Option<(Uuid, Ask)>), ProjectError> {
     let field = |value: &Value, name: &str| {
@@ -207,34 +200,27 @@ async fn ask_for_run(
     let context = spec["context"].as_str().unwrap_or_default().to_owned();
     let mut rest = context.as_str();
     for name in ["what", "state", "why_now", "recommend"] {
-        let part = field(spec, name)?;
-        let tail = rest.strip_prefix(&part);
-        let next = if name == "recommend" {
-            tail.filter(|s| s.is_empty())
-        } else {
-            tail.and_then(|s| s.strip_prefix('\n'))
-        };
-        rest = next
-            .ok_or_else(|| invalid("decision_context", format!("{name} 칸과 본문이 다릅니다.")))?;
-    }
-    let given = &spec["options"];
-    if given.as_array().map(Vec::len) != Some(keys.len()) {
-        return Err(invalid(
-            "decision_options",
-            "모든 선택지에 label과 effect를 적으세요.",
-        ));
-    }
-    let mut options = Vec::new();
-    for (i, key) in keys.into_iter().enumerate() {
-        let row = &given[i];
-        if !row["key"].is_null() && row["key"] != key {
-            return Err(invalid("decision_key", "선택지 key가 다릅니다."));
+        let mismatch = || invalid("decision_context", format!("{name} 칸과 본문이 다릅니다."));
+        let text = field(spec, name)?;
+        let tail = rest.strip_prefix(&text).ok_or_else(mismatch)?;
+        rest = match name {
+            "recommend" => tail.is_empty().then_some(tail),
+            _ => tail.strip_prefix('\n'),
         }
+        .ok_or_else(mismatch)?;
+    }
+    let missing = || invalid("decision_options", "선택지를 빠짐없이 적으세요.");
+    let given = spec["options"].as_array().filter(|a| a.len() == keys.len());
+    let mut options = Vec::new();
+    for row in given.ok_or_else(missing)? {
+        let key = field(row, "key")?;
+        let unknown = || invalid("decision_key", "받은 key를 한 번씩만 쓰세요.");
+        let recommendation_percent = keys.remove(key.as_str()).ok_or_else(unknown)?;
         options.push(AskOption {
             label: field(row, "label")?,
             detail: field(row, "effect")?,
             key: Some(key),
-            recommendation_percent: None,
+            recommendation_percent,
             recommended: false,
         });
     }

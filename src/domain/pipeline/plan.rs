@@ -352,8 +352,8 @@ impl Case {
             plan.wait(place, "judging", None);
             return None;
         }
-        if let Some((class, count)) = self.over_limit(stage, key, &history) {
-            let ask = self.limit_ask(stage, class, count, &history);
+        if let Some((class, missed)) = self.over_limit(stage, key, &history) {
+            let ask = self.limit_ask(stage, class, missed.len(), &history);
             return self.pace(place, &history, Kind::Limit, Some(ask), plan);
         }
         let ask = match &stage.run {
@@ -572,7 +572,7 @@ impl Case {
         stage: &Stage,
         key: &str,
         history: &[&'a Run],
-    ) -> Option<(&'a str, usize)> {
+    ) -> Option<(&'a str, BTreeSet<i32>)> {
         let reset = self.reset(&stage.id, key);
         let mut missed: BTreeMap<&str, BTreeSet<i32>> = BTreeMap::new();
         for run in history.iter().filter(|run| run.attempt > reset) {
@@ -585,8 +585,24 @@ impl Case {
                 }
             }
         }
-        let mut missed = missed.into_iter().map(|(class, by)| (class, by.len()));
-        missed.find(|(class, count)| *count >= stage.limit(class))
+        missed
+            .into_iter()
+            .find(|(class, by)| by.len() >= stage.limit(class))
+    }
+
+    pub fn failed_rounds(&self, run: &Run) -> Option<Vec<Value>> {
+        let stage = self.definition.stage(&run.stage_id)?;
+        let same = |old: &&Run| old.beside(run) && old.fits(&run.input_digest) && old.worked();
+        let history: Vec<_> = self.runs.iter().filter(same).collect();
+        let (class, missed) = self.over_limit(stage, &run.instance_key, &history)?;
+        let counted = |old: &&Run| missed.contains(&old.attempt);
+        let relevant = |f: &&Failure| f.from.is_some() && f.class == class;
+        let describe = |old: &Run| {
+            let judged = old.failures.iter().flatten().filter(relevant);
+            let reasons: Vec<_> = judged.flat_map(|f| &f.reasons).collect();
+            json!({"round": self.round(old), "reasons": reasons})
+        };
+        Some(history.into_iter().filter(counted).map(describe).collect())
     }
 
     fn limit_ask(&self, stage: &Stage, class: &str, count: usize, history: &[&Run]) -> Ask {
@@ -613,7 +629,7 @@ impl Case {
                             continue;
                         };
                         let key = format!("accept-{}-{name}", run.attempt);
-                        let label = format!("{}회차 {name}", self.round(run));
+                        let label = format!("{} 받아들이기", self.place(run));
                         let detail = "이 결과를 그대로 받아들이고 다음 단계로 넘어가요.";
                         ask.options.push(option(&key, label, detail));
                         ask.accepts.insert(key, (run.id, name.to_owned()));

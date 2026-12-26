@@ -280,7 +280,7 @@ impl Run {
     }
 
     pub fn taken_as_best(&self) -> bool {
-        self.ended(Outcome::Rejected) && self.accepted() && self.accepted_by == Some(self.id)
+        self.accepted() && self.accepted_by == Some(self.id)
     }
 
     pub fn ended(&self, outcome: Outcome) -> bool {

@@ -72,16 +72,26 @@ pub async fn list(
 }
 
 pub async fn pending_rules(db: &mut PgConnection, id: &str, guard: bool) -> Result<Vec<Value>> {
-    Ok(sqlx::query_scalar(
+    let rows: Vec<(Value, String, String, Vec<String>)> = sqlx::query_as(
         "WITH latest AS (
             SELECT DISTINCT ON (payload->>'review') payload,actor,kind FROM project_events
             WHERE project_id=$1 AND kind IN ('rule_review','rule_proposed','rule_answer','rule_selected')
             ORDER BY payload->>'review',seq DESC)
-         SELECT r.payload || jsonb_build_object('actor',CASE WHEN $2 THEN r.actor ELSE coalesce(e.actor_user_id,r.actor) END,'chosen',e.option_ordinals[1]-1)
+         SELECT r.payload || jsonb_build_object('actor',CASE WHEN $2 THEN r.actor ELSE coalesce(e.actor_user_id,r.actor) END,'chosen',o.option_key),
+                'project-rule:' || (r.payload->>'review'), r.actor, array_remove(ARRAY[r.payload->>'thread'],NULL)
          FROM latest r LEFT JOIN decision_requests q ON q.request_id=(r.payload->>'request')::uuid
          LEFT JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
-         WHERE $2 AND r.kind IN ('rule_review','rule_proposed')
+         LEFT JOIN decision_options o ON o.request_id=q.request_id AND o.ordinal=e.option_ordinals[1]
+         WHERE r.kind IN ('rule_review','rule_proposed')
            OR r.kind='rule_answer' AND q.request_id IS NOT NULL
-              AND CASE WHEN $2 THEN e.request_id IS NOT NULL OR q.closed_at IS NULL AND q.forum_deleted_at IS NULL
-                       ELSE e.request_id IS NOT NULL END").bind(id).bind(guard).fetch_all(db).await?)
+              AND (e.request_id IS NOT NULL OR $2 AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL)")
+        .bind(id).bind(guard).fetch_all(&mut *db).await?;
+    let mut pending = Vec::new();
+    for (row, origin, actor, threads) in rows {
+        let receipt = crate::db::turns::find_origin_receipt(&mut *db, &origin, &actor, &threads);
+        if row["request"].is_string() || receipt.await?.is_none() == guard {
+            pending.push(row);
+        }
+    }
+    Ok(pending)
 }
