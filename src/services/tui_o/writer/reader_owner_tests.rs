@@ -192,7 +192,9 @@ fn codex_reset_five_times(parent: Option<(u64, RuntimeHandoffKind)>) {
 
 #[tokio::test(start_paused = true)]
 async fn codex_five_hosted_relaunches_drain_late_reply_and_clear_retention() {
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _config =
+        crate::config::TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let _host = root.set_value("AGENTDESK_INSTANCE_ID", "local");
     codex_drain_and_reopen(true).await;
 }
