@@ -39,14 +39,12 @@ export interface Agent {
   discord_channel_id?: string | null;
   discord_channel_id_alt?: string | null;
   discord_channel_id_codex?: string | null;
-  /** Raw binding columns as /api/agents returns them; the server resolves providers from these. */
   discord_channel_cc?: string | null;
   discord_channel_cdx?: string | null;
   discord_channel_alt?: string | null;
   created_at: number;
 }
 
-// Task
 export type TaskStatus =
   | "inbox"
   | "planned"
@@ -130,7 +128,6 @@ export interface TaskLog {
 
 export type { AuditLogView as AuditLogEntry } from "../api/generated/dashboardResponses";
 
-// CLI Status
 export interface CliToolStatus {
   installed: boolean;
   version: string | null;
@@ -140,7 +137,6 @@ export interface CliToolStatus {
 
 export type CliStatusMap = Record<CliProvider, CliToolStatus>;
 
-// SubTask
 export type SubTaskStatus = "pending" | "in_progress" | "done" | "blocked";
 
 export interface SubTask {
@@ -158,12 +154,8 @@ export interface SubTask {
 }
 
 
-// Skill Catalog
 export type { SkillCatalogEntry } from "../api/generated/dashboardResponses";
 
-// WebSocket Events
-//
-// Keep this union aligned with events the server actually broadcasts.
 export type WSEventType =
   | "agent_status"
   | "agent_created"
@@ -198,9 +190,8 @@ export interface WSEvent {
   ts?: number;
 }
 
-// CLI Model info (rich model data from providers like Codex)
 export interface ReasoningLevelOption {
-  effort: string; // "low" | "medium" | "high" | "xhigh"
+  effort: string;
   description: string;
 }
 
@@ -214,12 +205,11 @@ export interface CliModelInfo {
 
 export type CliModelsResponse = Record<string, CliModelInfo[]>;
 
-// Settings
 export interface ProviderModelConfig {
   model: string;
-  subModel?: string; // 서브 에이전트(알바생) 모델 (claude, codex만 해당)
-  reasoningLevel?: string; // Codex: "low"|"medium"|"high"|"xhigh"
-  subModelReasoningLevel?: string; // 알바생 추론 레벨 (codex만 해당)
+  subModel?: string;
+  reasoningLevel?: string;
+  subModelReasoningLevel?: string;
 }
 
 export const MESSENGER_CHANNELS = [
@@ -269,7 +259,6 @@ export const DEFAULT_SETTINGS: CompanySettings = {
   language: "ko",
 };
 
-// Dispatched Session (파견 인력)
 export type DispatchedSessionStatus =
   | "turn_active"
   | "awaiting_bg"
@@ -301,12 +290,6 @@ export interface DispatchedSession {
   guild_id?: string | null;
   channel_web_url?: string | null;
   channel_deeplink_url?: string | null;
-  /* Issue #1241: canonical Discord deeplink fields. The dashboard renders
-     these straight into anchor `href`s; the backend already formats them as
-     https://discord.com/channels/{guild}/{channel} (web) and
-     discord://discord.com/channels/{guild}/{channel} (Discord app). For
-     thread-bound sessions `channel_id` === `thread_id` because every
-     dispatched session lives inside its agent thread. */
   channel_id?: string | null;
   thread_id?: string | null;
   deeplink_url?: string | null;
