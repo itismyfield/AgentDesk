@@ -116,7 +116,7 @@ fn next_cron_due_after(
 ) -> Result<DateTime<Utc>> {
     let timezone = Tz::from_str(default_timezone)
         .map_err(|_| anyhow!("invalid schedule timezone '{default_timezone}'"))?;
-    let zoned_now = now.with_timezone(&timezone);
+    let zoned_now = truncate_to_second(now).with_timezone(&timezone);
     cron.find_next_occurrence(&zoned_now, false)
         .map(|value| value.with_timezone(&Utc))
         .map_err(|e| anyhow!("compute next cron occurrence: {e}"))
