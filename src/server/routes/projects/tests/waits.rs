@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use uuid::Uuid;
 
-use super::world::{PASSED, SOON, World, draft, headless, pending, reasons, thread};
+use super::world::{PASSED, SOON, World, draft, finish_turn, headless, pending, reasons, thread};
 use super::*;
 use crate::config_live_reload::install;
 use crate::db::decisions::discussion::Admission;
@@ -107,9 +108,7 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
 
 async fn manual_limits() -> World {
     let world = World::open().await;
-    world
-        .auto_limit
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    world.auto_limit.store(false, Ordering::SeqCst);
     world
 }
 
@@ -176,7 +175,7 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             assert_eq!(question["id"], limit["id"]);
             let context = world.request(&question).await.context;
             assert!(turn.prompt.contains("src/check.rs"));
-            assert!(context.contains("기준 누락") && !context.contains("src/a.rs"));
+            assert!(context.contains("입력/출력 기준 누락") && !context.contains("src/a.rs"));
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 1);
         } else {
             if id == "foreign" {
@@ -200,15 +199,17 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
-    for outcome in [
-        TerminalOutcome::Failed,
-        TerminalOutcome::Cancelled,
-        TerminalOutcome::Completed,
+    for (outcome, minutes, choice) in [
+        (TerminalOutcome::Failed, 0, None),
+        (TerminalOutcome::Cancelled, 0, None),
+        (TerminalOutcome::Completed, 3, None),
+        (TerminalOutcome::Completed, 0, Some("accept")),
     ] {
         let turn = world.turn().await;
-        match outcome {
-            TerminalOutcome::Completed => world.answer_limit(&turn, "accept").await,
-            _ => world.finish_turn(&turn, outcome).await,
+        let ended_at = Utc::now() - TimeDelta::minutes(minutes);
+        let ended = finish_turn(&world.site.pool, &turn, outcome, "lab-agent", ended_at).await;
+        if let Some(choice) = choice {
+            world.record_choice(&turn, &ended.unwrap(), choice).await;
         }
         let item = world.waits("code", "fix", "retry_after").await;
         let ended = world.runs(&item).await.pop().unwrap();
@@ -223,6 +224,41 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
     let retry = world.turn().await;
     world.answer_limit(&retry, "retry").await;
     world.status("code", "fix", "done").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_owner_answer_recorded_after_its_receipt_is_followed_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.add("code", "fix", "제목").await;
+    let turn = world.turn().await;
+    let ended = world.finish_turn(&turn, TerminalOutcome::Completed).await;
+    world.add("code", "free", "초안").await;
+    world.status("code", "free", "done").await;
+    world.record_choice(&turn, &ended, "retry").await;
+    let item = world.status("code", "fix", "done").await;
+    let runs = world.runs(&item).await;
+    assert!(runs.iter().all(|run| run["outcome"] != "errored"));
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn an_owner_question_refused_once_is_sent_again_for_the_same_run_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.busy.store(true, Ordering::SeqCst);
+    world.add("code", "fix", "제목").await;
+    let turn = world.turn().await;
+    assert!(!world.busy.load(Ordering::SeqCst));
+    world.answer_limit(&turn, "retry").await;
+    let item = world.status("code", "fix", "done").await;
+    let runs = world.runs(&item).await;
+    assert!(runs.iter().all(|run| run["outcome"] != "errored"));
+    assert!(world.quiet());
     world.close(server).await;
 }
 
@@ -434,7 +470,7 @@ async fn a_person_decides_a_stage_the_coordinator_started_pg() {
 async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
     use crate::services::discord::decisions::ask_for_run;
     use crate::services::project_engine::Engine;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     let mut world = World::open().await;
     world.project("code", headless()).await;
