@@ -112,7 +112,7 @@ function Results({ item, stage, tr }: Props) {
       {row(tr("컴퓨터", "Computer"), host)}
       {row(tr("쓴 모델", "Model used"), publicText(evidence.model) || (lane &&
         tr("보내온 값이 없어요", "Nothing was reported")))}
-      {row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
+      {stage.attempt > 1 && row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
       {row(tr("판정 이유", "Reasons"), [...new Set(reasons.filter(Boolean))].join("\n"))}
       {row(tr("산출물", "Outputs"), outputs?.length ? outputs : null)}
       {row(tr("검증", "Checks"), results.join("\n"))}
@@ -124,18 +124,29 @@ function Results({ item, stage, tr }: Props) {
 
 export function ProjectRunEvidence({ item, stage, tr, children }: Props & { children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const retries = stage.retry_reasons ?? [];
   const thread = typeof stage.thread === "string" && isDiscordSnowflake(stage.thread) ? stage.thread : null;
   const row = "flex w-full min-w-0 items-center gap-2";
   const Icon = open ? ChevronDown : ChevronRight;
   return (
     <li className="min-w-0 text-[13px] leading-6">
-      {stage.run_id || thread ? (
+      {stage.run_id || thread || retries.length > 0 ? (
         <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={`${row} min-h-9 border-0 bg-transparent p-0 text-left text-inherit hover:text-[var(--accent-fg)]`}>
           {children}<Icon size={14} aria-hidden />
         </button>
       ) : <div className={row}>{children}</div>}
       {open && (
         <div className="grid min-w-0 gap-3 rounded-[var(--r-sm)] bg-[var(--bg-2)] p-3 leading-5">
+          {retries.length > 0 && (
+            <div className="min-w-0">
+              <div className="font-medium">{tr("다시 한 이유", "Why it ran again")}</div>
+              <ol className="m-0 grid list-none gap-1 p-0 text-[var(--fg-dim)]">
+                {retries.map((reason, i) => (
+                  <li key={i}>{tr(`${i + 1}회차`, `Round ${i + 1}`)} · {publicText(reason)}</li>
+                ))}
+              </ol>
+            </div>
+          )}
           {thread && <Thread id={thread} tr={tr} />}
           {stage.run_id && <Results item={item} stage={stage} tr={tr} />}
         </div>

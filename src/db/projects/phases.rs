@@ -36,6 +36,7 @@ macro_rules! listed {
                      END AS pause,
                      CASE WHEN c.reason IS NOT NULL THEN jsonb_build_object(
                          'reason', c.reason, 'stage', c.stage, 'text', CASE c.reason
+                             WHEN 'user_reply' THEN '사용자의 답변을 기다려요'
                              WHEN 'result' THEN CASE run.tool WHEN 'ci_status' THEN '시험' ELSE COALESCE((
                                  SELECT s->>'name' FROM project_pipeline_revisions v,
                                      jsonb_array_elements(v.definition->'stages') s
@@ -99,6 +100,13 @@ macro_rules! listed {
                      CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
                      CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
+                         WHEN r.verdict->'report'->>'status' = 'pending'
+                              AND r.verdict->'report'->>'reason' ~* (
+                                  '사용자(님)?(의|가|에게|로부터)? *(답변|답장|답|응답|회신|확인|승인|입력|선택|결정)'
+                                  || '(을|를|이|이 올 때까지|할 때까지)? *(대기|기다|필요)'
+                                  || '|(waiting for|awaiting) (the )?user(''s)? (answer|reply|response|input|confirmation|approval)'
+                                  || '|(waiting for|awaiting) (a )?(reply|response|input) from (the )?user')
+                             THEN 'user_reply'
                          WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
                          WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
                          WHEN stage.is_review AND r.owner = 'server'
