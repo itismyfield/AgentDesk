@@ -731,15 +731,22 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         return;
     }
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::claude_tui::hook_server::{
+        HookServerState, hook_receiver_router_with_state, relay_receipts,
+    };
     use crate::services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
     use crate::services::discord::external_adopt::binding;
     use crate::services::discord::router::{IntakeDeps, boot_probe};
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::session_host::adopted;
     use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
-    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BINDING_HEADER, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
+        execution_context,
+    };
     use crate::services::tui_prompt_dedupe::binding_events as events;
     use std::io::Write;
+    use tower::ServiceExt;
     let root = crate::config::TestRuntimeRootGuard::new();
     let _binding =
         crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
@@ -789,7 +796,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     std::fs::write(&marker, &nonce).unwrap();
     let launched = PreparedIncarnation::prepare("claude", &name, Some(child), Some(&session), true);
     let mut launched = launched.unwrap().context;
-    launched.execution_nonce = nonce;
+    launched.execution_nonce = nonce.clone();
     let _launched = PreparedIncarnation::create(launched).unwrap();
     append(&[
         json!({"type":"user","uuid":"ask","sessionId":session,
@@ -845,6 +852,33 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     assert_eq!(
         posted, 1,
         "the answer that asked for the release is posted once"
+    );
+    let envelope = HookBindingEnvelope {
+        context: CapturedContext::Captured(execution_context("claude", &nonce).unwrap().into()),
+        observed: Default::default(),
+    };
+    let now = chrono::Utc::now();
+    let typed = json!({"session_id":session,"transcript_path":path,"prompt":"still typing"});
+    let target = format!("/hooks/claude/UserPromptSubmit?session_id={session}");
+    let typed = axum::http::Request::post(target)
+        .header("content-type", "application/json")
+        .header(BINDING_HEADER, envelope.encode().unwrap())
+        .header(
+            relay_receipts::RELAY_REQUEST_ID_HEADER,
+            uuid::Uuid::new_v4().to_string(),
+        )
+        .header(relay_receipts::RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339())
+        .header(
+            relay_receipts::RELAY_DEADLINE_HEADER,
+            (now + chrono::Duration::minutes(30)).to_rfc3339(),
+        )
+        .body(axum::body::Body::from(typed.to_string()))
+        .unwrap();
+    let receiver = hook_receiver_router_with_state(HookServerState::new());
+    assert_eq!(
+        receiver.oneshot(typed).await.unwrap().status(),
+        axum::http::StatusCode::ACCEPTED,
+        "the released window's hook leaves the conversation's queue"
     );
     let http = shared.serenity_http_or_token_fallback().unwrap();
     let deps = IntakeDeps {

@@ -243,7 +243,9 @@ async fn finish(
     {
         return Err("awaiting writer".into());
     }
-    closing.0.take();
+    if let Some(fence) = closing.0.take() {
+        fence.detach();
+    }
     if let HostedRecord::Known(record) = record {
         withhold_herdr_execution(&record.owner.logical_key, Some(&record.execution_nonce));
     }
