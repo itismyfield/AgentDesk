@@ -203,7 +203,7 @@ pub fn ensure_agent_setup_config(
         ));
     }
 
-    let Some(channel) = agent_channel_for_setup(input) else {
+    let Some(provider) = ProviderKind::from_str(&input.provider) else {
         return AgentSetupConfigMutation::Conflict(format!(
             "unsupported provider '{}'",
             input.provider
@@ -211,7 +211,26 @@ pub fn ensure_agent_setup_config(
     };
 
     let mut agent = new_agent(&input.agent_id, &input.provider);
+    let channel = AgentChannelConfig {
+        id: Some(input.channel_id.clone()),
+        prompt_file: Some(input.prompt_file.clone()),
+        workspace: Some(input.workspace.clone()),
+        provider: Some(input.provider.clone()),
+        ..AgentChannelConfig::default()
+    };
     agent.channels.insert(&input.provider, channel);
+    if let Ok(id) = input.channel_id.parse::<u64>() {
+        for bot in config.discord.bots.values_mut() {
+            let owner = bot.provider.as_deref().and_then(ProviderKind::from_str);
+            if owner.as_ref() == Some(&provider)
+                && let Some(ids) = &mut bot.auth.allowed_channel_ids
+                && !ids.is_empty()
+                && !ids.contains(&id)
+            {
+                ids.push(id);
+            }
+        }
+    }
     if let Some(display) = input.display.clone() {
         agent.name = display.name;
         agent.name_ko = display.name_ko;
@@ -219,17 +238,6 @@ pub fn ensure_agent_setup_config(
     }
     config.agents.push(agent);
     AgentSetupConfigMutation::Created
-}
-
-fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannelConfig> {
-    ProviderKind::from_str(&input.provider)?;
-    Some(AgentChannelConfig {
-        id: Some(input.channel_id.clone()),
-        prompt_file: Some(input.prompt_file.clone()),
-        workspace: Some(input.workspace.clone()),
-        provider: Some(input.provider.clone()),
-        ..AgentChannelConfig::default()
-    })
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {

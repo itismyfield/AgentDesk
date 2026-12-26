@@ -611,14 +611,16 @@ async fn add_agent(route: &str, state: AppState, id: String, channel: String) ->
                 .map_or_else(|error| error.status(), |(status, _)| status)
         }
         _ => {
-            use crate::services::onboarding::{plan_completion, save_completion};
+            use crate::services::onboarding::{
+                plan_completion, save_existing_for_test as save_completion,
+            };
             let mapping = json!({"channel_id": channel, "channel_name": id, "role_id": id});
             let body = json!({"token": "fixture", "guild_id": "1", "channels": [mapping]});
             let body = serde_json::from_value(body).unwrap();
-            let plan = plan_completion(&state, &body).unwrap_or_else(|(status, reply)| {
+            let plan = plan_completion(&state.config, &body).unwrap_or_else(|(status, reply)| {
                 panic!("{id}: {status} {}", json!(reply)["error"])
             });
-            let (status, reply) = save_completion(&state, plan)
+            let (status, reply) = save_completion(state.pg_pool_ref().unwrap(), plan)
                 .await
                 .unwrap_or_else(std::convert::identity);
             let reply = json!(reply);

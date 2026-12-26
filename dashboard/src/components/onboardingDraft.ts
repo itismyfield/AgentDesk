@@ -167,13 +167,20 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
 }
 
 export function readOnboardingDraft(): OnboardingDraft | null {
-  const parsed = readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null);
+  const parsed = readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null, { warnOnInvalid: false });
   const draft = normalizeOnboardingDraft(parsed ?? undefined);
-  return isMeaningfulOnboardingDraft(draft) ? draft : null;
+  return isMeaningfulOnboardingDraft(draft) ? redactDraft(draft) : null;
+}
+
+function redactDraft(draft: OnboardingDraft): OnboardingDraft {
+  return {
+    ...draft, providerBots: draft.providerBots.map(({ provider }) => ({ provider, token: "", botInfo: null })),
+    commandToken: "", notifyToken: "", commandBotInfo: null, notifyBotInfo: null, providerStatuses: {}, confirmRerunOverwrite: false,
+  };
 }
 
 export function writeOnboardingDraft(draft: OnboardingDraft): void {
-  writeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY, draft);
+  writeLocalStorageValue(ONBOARDING_DRAFT_STORAGE_KEY, redactDraft(draft));
 }
 
 export function clearOnboardingDraft(): void {
@@ -261,9 +268,8 @@ export function pickPreferredOnboardingDraft(
     : meaningfulLocal;
 }
 
-export function restoreServerDraftTokens(
+export function restoreServerDraftLocation(
   serverDraft: OnboardingDraft,
-  localDraft: OnboardingDraft | null,
   statusData: OnboardingDraftLocation,
 ): OnboardingDraft {
   const restored: OnboardingDraft = {
@@ -276,26 +282,6 @@ export function restoreServerDraftTokens(
   }
   if (statusData.guild_id && !restored.selectedGuild) {
     restored.selectedGuild = statusData.guild_id;
-  }
-
-  // Local raw tokens are the authoritative source for a redacted server draft.
-  if (localDraft) {
-    restored.providerBots = restored.providerBots.map((bot, idx) => {
-      const localBot = localDraft.providerBots[idx];
-      return !bot.token && localBot?.token ? { ...bot, token: localBot.token } : bot;
-    });
-    for (let idx = restored.providerBots.length; idx < localDraft.providerBots.length; idx += 1) {
-      const localBot = localDraft.providerBots[idx];
-      if (localBot?.token) {
-        restored.providerBots = [...restored.providerBots, { ...localBot }];
-      }
-    }
-    if (!restored.commandToken && localDraft.commandToken) {
-      restored.commandToken = localDraft.commandToken;
-    }
-    if (!restored.notifyToken && localDraft.notifyToken) {
-      restored.notifyToken = localDraft.notifyToken;
-    }
   }
 
   return restored;

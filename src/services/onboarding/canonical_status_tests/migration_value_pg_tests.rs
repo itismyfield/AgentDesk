@@ -283,7 +283,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         "provider_bots": [{"provider": "codex", "token": "", "bot_info": null}],
         "command_token": "", "notify_token": "",
         "command_bot_info": null, "notify_bot_info": null,
-        "provider_statuses": {"codex": {"installed": true, "logged_in": false, "version": null}},
+        "provider_statuses": {},
         "engine": "hc", "selected_template": null,
         "agents": [{"id": "coder", "name": "", "name_en": null, "description": "",
                     "description_en": null, "prompt": "", "custom": false}],
@@ -307,7 +307,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         .unwrap_or_else(|_| panic!("draft put"));
     assert_eq!(
         json!(body.0),
-        json!({"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
+        json!({"required":["command_token","agents","selected_guild","channel_assignments"],"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
     );
     let (_, body) = draft_get(&state)
         .await
