@@ -6,7 +6,7 @@
 `now` needs every required now row implemented and PASS, and every required mutant naming one of
 them KILLED. `full` needs that for every required row and mutant, so any pending or blocked row,
 any missing result and a TIMEOUT in place of a kill all fail it. The committed required rosters
-are pinned in tests/test_herdr_s3_d4b_manifest.py.
+are pinned in tests/test_hosted_s3_d4b_manifest.py.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = ROOT / "scripts/herdr_s3_d4b_manifest.json"
+MANIFEST = ROOT / "scripts/hosted_s3_d4b_manifest.json"
 PROFILES = ("now", "slow", "after")
 CASE_FIELDS = ("id", "profile", "piece", "status", "tests")
 LEVELS = ("now", "full")

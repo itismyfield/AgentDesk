@@ -1,0 +1,23 @@
+# Session hosts
+
+## Choose an engine
+
+On Linux and macOS, onboarding checks hc and rex. With one usable engine, onboarding selects it. With two, it asks which to use, showing the saved choice or hc first. With neither installed, review the installation command before approving it. hc uses its installer on both systems. rex uses a per-user server installer on Linux and its desktop app on macOS.
+
+Use `agentdesk doctor` to check availability on the execution node. Configure hc under `session_hosts.herdr_core` and rex under `session_hosts.rex`. Each endpoint needs an execution node and an absolute socket path. See the [example configuration](../../agentdesk.example.yaml).
+
+Only one engine can have a `default_endpoint`. Explicit channel assignments take priority. A new thread inherits its parent’s choice. Use `/terminal` on an idle channel to change engines. Restart the server after changing the host assignments.
+
+## Check a stalled session
+
+1. Verify that the recorded node owns the channel and can reach its configured socket. A lost connection leaves the process state unknown.
+2. Check the session identity and execution nonce before stopping a process. AgentDesk checks the owner, endpoint and process evidence before reattaching or terminating a session. Externally owned sessions retain their own termination authority.
+3. Check writer readiness and pending input before resending a message. Claude and Codex publish from their recorded sources. agy uses ACP. A delivery with an uncertain outcome needs reconciliation before another attempt.
+
+An old terminal record can remain in storage. A new message uses the current host assignment. Leave the original evidence in place.
+
+## Control admission and termination
+
+The server reads `ADK_HOSTED_ADMISSION` at startup. Setting it to `off` stops admission. When the server sees `hosted/admission-off` under the runtime root, admission stays stopped until the file is removed and the server restarts. A failed check of that file blocks the current operation.
+
+To disable cancellation or termination explicitly, set `runtime.session_cancel_enabled` or `runtime.session_terminate_enabled` to `false`. Missing settings leave the operation available subject to its normal authorization checks. A termination veto also blocks automatic expiry.

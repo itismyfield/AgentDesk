@@ -16,16 +16,16 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts.check_herdr_s3_d4b_manifest import structure_errors
+from scripts.check_hosted_s3_d4b_manifest import structure_errors
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/check_herdr_s3_d4b_manifest.py"
-MANIFEST = ROOT / "scripts/herdr_s3_d4b_manifest.json"
+SCRIPT = ROOT / "scripts/check_hosted_s3_d4b_manifest.py"
+MANIFEST = ROOT / "scripts/hosted_s3_d4b_manifest.json"
 TEST = "a::b::t_pg"
 # The committed required rosters; a deliberate roster change edits these in the same review.
 REQUIRED_CASES = {"H6-6b"}
 REQUIRED_MUTANTS = {"ordinary_writer_joins_registry"}
-_SPEC = importlib.util.spec_from_file_location("check_herdr_s3_d4b_manifest", SCRIPT)
+_SPEC = importlib.util.spec_from_file_location("check_hosted_s3_d4b_manifest", SCRIPT)
 GATE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(GATE)
 

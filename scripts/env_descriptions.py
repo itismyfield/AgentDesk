@@ -1,7 +1,7 @@
 DESCRIPTIONS = {
     'ADK_BUSY_INJECT_DISCORD_CHANNELS': '`ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr…',
     'ADK_FORCE_LOCAL_MEMORY': '`ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).',
-    'ADK_HERDR_ADMISSION': 'Herdr admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
+    'ADK_HOSTED_ADMISSION': 'Hosted admission kill switch: `ADK_HOSTED_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
     'ADK_OBSERVABILITY_EVENTS_PATH': 'Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests.',
     'AGENTDESK_AGY_ACP_RELAY_SPEC': 'The spec handoff the pane command gives this binary; `run_from_args` serves it before parsing arguments, so the relay needs no CLI surface and no server initia…',
     'AGENTDESK_BINDING_CONTEXT': 'Hook capture reads this value without consulting mutable markers.',
@@ -25,8 +25,7 @@ DESCRIPTIONS = {
     'CODEX_HOME': 'The Codex home this host reads rollouts under, honouring the `CODEX_HOME` override.',
     'GEMINI_API_KEY': '# Safety Call only before the binary starts threads or children.',
     'GEMINI_API_KEY_FALLBACK': '# Safety Call only before the binary starts threads or children.',
-    'HERDR_CONFIG_PATH': 'The ping connection names the server; its version, env, config and start are checked; a last connection that carries no request must still reach that same serv…',
-    'HOME': 'Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock',
+    'HOME': 'Home directory of the current user.',
     'OPENAI_API_KEY': '--- Codex: ~/.codex/auth.json (CLI subscription), else OPENAI_API_KEY ---',
     'PATH': 'Build a `Command` for `program` that runs with the merged runtime PATH.',
     'RUST_LOG': 'The directive every shipped dcserver process adds on top of `RUST_LOG`.',
