@@ -80,6 +80,7 @@ describe("home to-dos", () => {
       { project, item: projectItemFixture({ id: "e", waiting: { reason: "approval", text: "시험 결정", decision_request_id: "d-3" } }) },
       { project, item: projectItemFixture({ id: "b", waiting: { reason: "approval", text: "다른 결정", decision_request_id: "d-2" } }) },
       { project, item: projectItemFixture({ id: "c", title: "#812 권한 확인", agent: { id: "ada", working: false }, waiting: { reason: "blocked", text: "권한이 필요해요", decision_request_id: null } }) },
+      { project, item: projectItemFixture({ id: "d", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null } }) },
     ];
     waiting[3].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
     const items = buildTodoItems({ decisions, waiting, tr, isKo: true });

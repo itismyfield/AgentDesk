@@ -49,13 +49,19 @@ export const itemNumber = (item: Pick<ProjectItem, "issue">) => (item.issue ? `#
 export const taskName = ({ number, title }: Pick<TaskState, "number" | "title">) => (number ? `#${number}` : plainLine(title));
 export const cardName = (item: ProjectItem | undefined, id: string) => (item ? itemNumber(item) ?? plainLine(item.title) : plainLine(id));
 export const isFinished = (item: Pick<ProjectItem, "board_stage">) => item.board_stage === DONE_STAGE;
-export const needsAttention = (item: Pick<ProjectItem, "waiting">) => Boolean(item.waiting);
-export const waitingLine = ({ waiting, pending }: Pick<ProjectItem, "waiting" | "pending">) => (waiting ? plainLine(waiting.text) : pending?.text);
+export const personWait = ({ waiting }: Pick<ProjectItem, "waiting">) => (waiting?.reason === "agent_question" ? null : waiting);
+export const needsAttention = (item: Pick<ProjectItem, "waiting">) => Boolean(personWait(item));
+export function waitingLine(item: Pick<ProjectItem, "waiting" | "pending">) {
+  const waiting = personWait(item);
+  return waiting ? plainLine(waiting.text) : item.pending?.text;
+}
 
 export const waitingPath = (project: string, item: ProjectItem) =>
   item.waiting?.decision_request_id ? decisionPath(item.waiting.decision_request_id) : projectPath(project, item.id);
 
-export function itemState({ status, waiting, pending }: Pick<ProjectItem, "status" | "waiting" | "pending">, tr: Tr): StateLabel {
+export function itemState(item: Pick<ProjectItem, "status" | "waiting" | "pending">, tr: Tr): StateLabel {
+  const { status, pending } = item;
+  const waiting = personWait(item);
   if (status === "done") return { tone: "ok", text: tr("끝남", "Done") };
   if (status === "cancelled") return { tone: "neutral", text: tr("취소됨", "Cancelled") };
   if (status === "failed") return { tone: "err", text: tr("실패", "Failed") };
@@ -86,7 +92,8 @@ function stepsOf(detail: ProjectItemDetail) {
 export function itemSteps({ project, item, detail, unread, isKo, tr }: {
   project: Project; item: ProjectItem; detail?: ProjectItemDetail; unread: string; isKo: boolean; tr: Tr;
 }): { now: string; next: string } {
-  const { status, waiting, pending, board_stage: column } = item;
+  const { status, pending, board_stage: column } = item;
+  const waiting = personWait(item);
   const state = itemState(item, tr).text;
   const name = (id?: string | null) => project.board?.find((stage) => stage.id === id)?.name ?? id;
   const now = (...parts: Array<string | false | null | undefined>) => [state, ...parts].filter(Boolean).join(" · ");

@@ -7534,7 +7534,7 @@
   },
   {
     "category": "queue",
-    "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts` never overlap: `todo`, `active`, `pending`, `waiting` and `done` add up to `total`. `waiting` needs a person, a failed item included; `pending` resolves by itself. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
+    "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts` never overlap: `todo`, `active`, `pending`, `waiting` and `done` add up to `total`. `waiting` needs a person, so a failed item counts and an `agent_question` does not; `pending` resolves by itself. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
     "method": "GET",
     "path": "/api/projects",
     "subcategory": "projects",
@@ -7747,7 +7747,7 @@
   },
   {
     "category": "queue",
-    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pending`, `pull_request`, `agent` and labels. `waiting` is what a person has to answer or look at. `pending` is `{reason, stage, text}` for an unfinished item that is not running now and will go on by itself; `text` is the sentence the dashboard shows. At most one of the two is set. A failed item keeps the stage where it stopped and carries `waiting` with reason `failed`. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
+    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pending`, `pull_request`, `agent` and labels. `waiting` is what a person has to answer or look at, except reason `agent_question`, whose `text` says which agent was asked what and when. `pending` is `{reason, stage, text}` for an unfinished item that is not running now and will go on by itself; `text` is the sentence the dashboard shows. Only an `agent_question` can come with `pending`. A failed item keeps the stage where it stopped and carries `waiting` with reason `failed`. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {

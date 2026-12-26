@@ -12,7 +12,7 @@ import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
 import { ProjectRunEvidence } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, itemSteps, leadLine, projectPath, readableBody, stageState, type Tr } from "./projectView";
+import { itemNumber, itemState, itemSteps, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
 
 const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
 const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
@@ -45,7 +45,8 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   const number = itemNumber(item);
   const unread = query.isError ? tr("불러오지 못했어요", "Could not load") : tr("불러오는 중이에요", "Loading");
   const { now, next } = itemSteps({ project, item, detail, unread, isKo: language === "ko", tr });
-  const decision = item.waiting?.decision_request_id;
+  const waiting = personWait(item);
+  const decision = waiting?.decision_request_id;
   const lead = detail && leadLine(detail.body, detail.title);
   const over = item.status === "done" || item.status === "cancelled";
   const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
@@ -65,8 +66,8 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
         <Fact label={tr("다음", "Next")} testId="item-next">
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
-        {item.waiting ? (
-          <Fact label={decision ? tr("물음", "Question") : tr("까닭", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(item.waiting.text)}</Fact>
+        {waiting ? (
+          <Fact label={decision ? tr("물음", "Question") : tr("까닭", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting.text)}</Fact>
         ) : null}
       </dl>
       <dl className={FACTS}>

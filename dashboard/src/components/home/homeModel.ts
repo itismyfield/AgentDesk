@@ -17,7 +17,7 @@ import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } 
 import { formatClock, parseTime } from "../dashboard/routineModel";
 import { decisionPath, isTestDecision } from "../decisions/decisionModel";
 import type { WaitingItem } from "../projects/projectQueries";
-import { PROJECTS_PATH, countsLine, isOpenProject, itemState, progressOf, projectPath, projectState, waitingLine, waitingPath } from "../projects/projectView";
+import { PROJECTS_PATH, countsLine, isOpenProject, itemState, needsAttention, progressOf, projectPath, projectState, waitingLine, waitingPath } from "../projects/projectView";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
@@ -481,7 +481,7 @@ export function buildTodoItems({ decisions, waiting, tr, isKo }: {
   }
   const listed = new Set((decisions ?? []).map((decision) => decision.request_id));
   for (const { project, item } of waiting ?? []) {
-    if (item.waiting?.decision_request_id && listed.has(item.waiting.decision_request_id)) continue;
+    if (!needsAttention(item) || item.waiting?.decision_request_id && listed.has(item.waiting.decision_request_id)) continue;
     const state = itemState(item, tr);
     items.push({
       key: `item:${project.id}:${item.id}`,
