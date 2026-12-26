@@ -111,6 +111,7 @@ pub(crate) async fn start_owner_front(
             super::notify_blocked_intake(deps, &submission, &reason, notice).await;
         }
         _ => {
+            #[cfg(unix)]
             owner.hold_before_submit("owner_front_not_admitted").await;
             release.arm("queued_route_released");
             return Err(held(Cause::FrontChanged, "owner_front_not_admitted"));

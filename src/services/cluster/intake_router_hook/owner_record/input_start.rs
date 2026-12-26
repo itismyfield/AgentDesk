@@ -39,6 +39,9 @@ pub async fn admit_source(
              replay_preserved=r.replay_preserved || jsonb_build_object('projection',jsonb_build_object(
                'nonce',r.replay_episode_nonce,'binding',e.binding))
            FROM eligible e WHERE NOT $10 AND r.id=e.receipt AND r.replay_disposition='registered_not_started' RETURNING r.id
+         ), completed AS (
+           UPDATE intake_outbox d SET status='done', completed_at=NOW()
+           FROM started s WHERE $6 IS NOT NULL AND d.routing_receipt_id=s.id AND d.status='spawned'
          )
          SELECT id,routing_state,target_instance_id,matches_input,status='done' AS done,
            (target_instance_id=$7 AND (routing_state='held' OR (owned AND status IN ('pending','claimed','accepted')))) AS waiting,
