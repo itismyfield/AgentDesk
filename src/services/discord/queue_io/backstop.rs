@@ -232,7 +232,7 @@ pub(in crate::services::discord) fn schedule_recovered_queue_kick(
     );
 }
 
-async fn reconcile_all_ready_idle_queues(
+pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     reason: &'static str,
