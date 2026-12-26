@@ -9,7 +9,7 @@ use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -118,23 +118,21 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
                 !held_watch::armed(channel),
                 "a repeated hold leaves no probe behind"
             );
-            let first = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let first = reads.try_recv().ok();
             assert_eq!(first, Some(0), "the same hold keeps its first watch");
-            let spare = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let spare = reads.try_recv().ok();
             assert_eq!(
                 spare,
                 Some(4),
                 "the ended watch hands on to the newest probe"
             );
-            let ended = async {
-                while held_watch::has_watch(channel) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            };
-            await_within(ended, WAIT_CAP).await;
+            assert!(!held_watch::has_watch(channel));
         }
         if index == 5 {
-            let next = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let next = reads.try_recv().ok();
             assert_eq!(
                 next,
                 Some(5),
@@ -265,11 +263,11 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_272_798;
-    let now = || chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let channel = 7_272_831;
+    test_clock::pin(channel, NOTICE_START);
     {
         let registry = ChannelMailboxRegistry::default();
         let mailbox = owner(&registry, channel, 1).await;
@@ -279,7 +277,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
             assert!(owner.grant_front(&front)?);
             let grant = owner.grant_number_of(&front).ok_or("no grant")?;
             let cause = RetryWaitCause::PendingUnstarted { nonce: "n".into() };
-            owner.enter_retry_wait_granted((&front, grant), cause, now() - 25_000)
+            owner.enter_retry_wait_granted((&front, grant), cause, NOTICE_START - 25_000)
         });
         assert!(entered.await.unwrap().is_some());
     }
@@ -288,7 +286,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let at = ("claude", channel, now());
+    let at = ("claude", channel, wall_ms(channel));
     let queue = (path, "input-owner".to_string());
     crate::services::discord::queue_io::input_owner::recovery::recover_owner(
         &mailbox, queue, None, at,
@@ -320,12 +318,9 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         0,
         "re-adopted, still waiting"
     );
-    for _ in 0..750 {
-        if handed.load(Ordering::SeqCst) > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    await_within(passes.recv(), Duration::from_secs(15))
+        .await
+        .unwrap();
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
 }
 
