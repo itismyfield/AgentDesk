@@ -328,12 +328,13 @@ async fn transcript_page(
     } else {
         "st.events_json AS events,"
     });
-    query.push(r#" p.has_more, p.created_at AS cursor_at, st.duration_ms::BIGINT AS duration_ms,
+    query.push(r#" p.has_more, p.created_at AS cursor_at, COALESCE(ta.duration_ms, t.duration_ms, st.duration_ms)::BIGINT AS duration_ms,
                   COALESCE(to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS'), '') AS created_at
              FROM page p JOIN session_transcripts st ON st.id = p.id
              LEFT JOIN parents ON parents.id = p.id
              LEFT JOIN children ON children.id = p.id
-             LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)"#);
+             LEFT JOIN turns t ON t.turn_id = st.turn_id AND (t.agent_id IS NULL OR t.agent_id = $1)
+             LEFT JOIN turns_archive ta ON ta.turn_id = st.turn_id AND (ta.agent_id IS NULL OR ta.agent_id = $1)"#);
     if summary {
         query.push(SUMMARY_JOIN);
     }

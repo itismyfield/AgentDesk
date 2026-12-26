@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use crate::db::postgres::shared_config;
 use crate::services::provider::ProviderKind;
 use crate::utils::wip_detect::{WipWarning, check_wip_uncommitted_files};
 
@@ -16,19 +17,9 @@ pub async fn store(
     warning: &str,
 ) -> Result<(), String> {
     let pool = pool.ok_or("WIP warning stash requires PostgreSQL")?;
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value, expires_at)
-         VALUES ($1, $2, NULL)
-         ON CONFLICT (key) DO UPDATE
-         SET value = EXCLUDED.value,
-             expires_at = EXCLUDED.expires_at",
-    )
-    .bind(stash_key(provider, channel))
-    .bind(warning.trim())
-    .execute(pool)
-    .await
-    .map(drop)
-    .map_err(|error| error.to_string())
+    shared_config::put_permanent_kv_meta(pool, &stash_key(provider, channel), warning.trim())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 pub async fn consume(
@@ -38,12 +29,8 @@ pub async fn consume(
     warning: &str,
 ) -> Result<(), String> {
     let pool = pool.ok_or("WIP warning settlement requires PostgreSQL")?;
-    sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2")
-        .bind(stash_key(provider, channel))
-        .bind(warning)
-        .execute(pool)
+    shared_config::delete_kv_meta_value(pool, &stash_key(provider, channel), warning)
         .await
-        .map(drop)
         .map_err(|error| error.to_string())
 }
 

@@ -8,7 +8,7 @@ use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::{Deserialize, Serialize};
 
 use super::health::HealthRegistry;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 const ENABLE_ENV: &str = "AGENTDESK_E2E_CONTROL";
 const CHANNELS_ENV: &str = "AGENTDESK_E2E_CHANNEL_IDS";

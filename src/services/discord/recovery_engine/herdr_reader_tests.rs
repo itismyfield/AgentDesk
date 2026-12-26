@@ -87,7 +87,7 @@ fn boot_row(
     row.source_ref.channel = row.owner.channel_id.clone();
     row.source_ref.logical_key = row.owner.logical_key.clone();
     row.source_ref.execution_nonce = row.execution_nonce.clone();
-    let log = events::log_path(channel).unwrap().unwrap();
+    let log = events::log_path(channel).unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     let native = log.with_file_name(format!("native-{id}.jsonl"));
     std::fs::write(&native, "{}\n").unwrap();

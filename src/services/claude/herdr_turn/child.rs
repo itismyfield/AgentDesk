@@ -118,9 +118,7 @@ impl ChildExecution for ChildReservation {
                     })
                     .map_err(|error| error.to_string())?;
                 }
-                let log = events::log_path(self.channel)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("no child binding log")?;
+                let log = events::log_path(self.channel).map_err(|e| e.to_string())?;
                 let records = events::records_strict_at(&log)
                     .map_err(|e| e.to_string())?
                     .map_err(|_| "corrupt child binding log")?;

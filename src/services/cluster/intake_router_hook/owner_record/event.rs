@@ -53,10 +53,8 @@ mod reservation {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use reservation::{DeliveryState, Description, Reservation};
-#[cfg(any(test, feature = "test-support"))]
-pub use reservation::{DeliveryState, Description, Reservation};
+pub(crate) use reservation::DeliveryState;
+pub use reservation::{Description, Reservation};
 
 impl DeliveryState {
     fn read(state: Option<&str>) -> Result<Self, sqlx::Error> {

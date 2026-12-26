@@ -2,10 +2,10 @@ use axum::{Json, http::StatusCode};
 use serde_json::json;
 
 use crate::domain::agent_handoff::InterruptPolicy;
+use crate::domain::provider::ProviderKind;
 use crate::services::agents::delegation::{
     HandoffOrigin, RequesterWake, RequesterWaker, thread_worker::ThreadWorker,
 };
-use crate::services::provider::ProviderKind;
 
 pub(in crate::server) mod rotation;
 mod thread;

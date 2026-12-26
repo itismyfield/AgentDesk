@@ -42,7 +42,7 @@ use crate::services::tui_prompt_dedupe::{
 const LIVENESS: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn backdate_fixture_pin(channel: u64, source: &SourceId) {
-    let path = log_path(channel).unwrap().unwrap();
+    let path = log_path(channel).unwrap();
     let text = fs::read_to_string(&path).unwrap();
     let mut records: Vec<Value> = text
         .lines()

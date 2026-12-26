@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use super::BootSessionHosts;
 use super::projection::{self, Decoded, Projection};
+use crate::domain::file_sync;
 use crate::services::discord::runtime_store;
 
 pub enum Loaded {
@@ -43,7 +44,7 @@ impl FileApprovalStore {
     fn write(&self, name: &str, hosts: &BootSessionHosts) -> Result<(), String> {
         let root = self.0.as_ref().ok_or("runtime root unavailable")?;
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
-        runtime_store::fsync_parent_dir(root).map_err(|error| error.to_string())?;
+        file_sync::fsync_parent_dir(root).map_err(|error| error.to_string())?;
         let path = root.join(name);
         let bytes = serde_json::to_string(&serde_json::json!({
             "schema": projection::SCHEMA, "projection": Projection::of(hosts)
@@ -54,8 +55,8 @@ impl FileApprovalStore {
         if name == "current.json" && FAIL_CURRENT_SYNC.with(|fault| fault.replace(false)) {
             return Err("injected current snapshot directory sync failure".into());
         }
-        runtime_store::fsync_parent_dir(&path).map_err(|error| error.to_string())?;
-        if !runtime_store::PARENT_DIR_FSYNC_FLUSHES {
+        file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())?;
+        if !file_sync::PARENT_DIR_FSYNC_FLUSHES {
             return Err("approval snapshot directory durability unavailable".into());
         }
         Ok(())
@@ -133,14 +134,14 @@ impl ApprovalStore for FileApprovalStore {
         std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
         let pending = root.join("pending");
         write_atomic_checked(&pending, &marker)?;
-        runtime_store::fsync_parent_dir(&pending).map_err(|error| error.to_string())?;
+        file_sync::fsync_parent_dir(&pending).map_err(|error| error.to_string())?;
         self.write("current.json", hosts)?;
         write_atomic_checked(&pending, "committed")?;
         if let Err(error) = cleanup_sync(&pending) {
             write_atomic_checked(&pending, &marker).map_err(|restore| {
                 format!("approval marker sync: {error}; restore pending: {restore}")
             })?;
-            runtime_store::fsync_parent_dir(&pending).map_err(|restore| {
+            file_sync::fsync_parent_dir(&pending).map_err(|restore| {
                 format!("approval marker sync: {error}; restore sync: {restore}")
             })?;
             return Err(format!("approval marker sync: {error}"));
@@ -216,5 +217,5 @@ fn cleanup_sync(path: &std::path::Path) -> std::io::Result<()> {
             "injected marker cleanup sync failure",
         ));
     }
-    runtime_store::fsync_parent_dir(path)
+    file_sync::fsync_parent_dir(path)
 }

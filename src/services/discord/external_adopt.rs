@@ -11,17 +11,18 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
+use super::adk_session::build_namespaced_session_key;
 use super::recovery_engine::herdr_reader::first_input_waits;
 use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwner,
-    HostedOwnership, HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
+    HostedOwnership, HostedRecord, HostedState, SourceRef,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::adopted::AdoptedStanding;
 use crate::services::session_host::herdr::external_probe::{
     ExternalSession, ExternalTarget, ProbeRefusal, find_external,
@@ -678,7 +679,17 @@ pub async fn unbind_offline(pool: &PgPool, thread: ChannelId) -> Result<Value, R
 }
 
 pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
-    binding::settle(shared, pool, provider).await;
+    let lock_idle = async |channel| {
+        let transition = shared.session_transition_locks.lock(channel).lock_owned();
+        let guard = tokio::time::timeout(LOCK_WAIT, transition).await.ok()?;
+        if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
+            || super::mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
+        {
+            return None;
+        }
+        Some(guard)
+    };
+    binding::settle(pool, provider, &shared.token_hash, lock_idle).await;
     for held in adopted::of_bot(provider.as_str(), &shared.token_hash) {
         let Some(channel) = channel_of(&held) else {
             continue;

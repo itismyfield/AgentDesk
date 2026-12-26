@@ -5,8 +5,8 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::{ChannelId, Http};
 
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 pub trait ChannelRuntimeLookup: Send + Sync {
     fn shared_for_provider_on_channel<'a>(

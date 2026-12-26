@@ -1,6 +1,6 @@
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 const SYSTEM_BANNER: &str = "[SYSTEM NOTIFICATION - NOT USER INPUT]";
 const PRIVATE_TASK_ANCHORS: &[&str] = &[

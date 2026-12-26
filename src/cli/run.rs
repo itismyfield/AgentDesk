@@ -515,10 +515,10 @@ fn build_restart_report_context(
     Option<crate::services::discord::restart_report::RestartReportContext>,
     String,
 > {
+    use crate::domain::provider::ProviderKind;
     use crate::services::discord::restart_report::{
         RestartReportContext, restart_report_context_from_env,
     };
-    use crate::services::provider::ProviderKind;
 
     match (report_provider, report_channel_id, report_message_id) {
         (None, None, None) => Ok(restart_report_context_from_env()),

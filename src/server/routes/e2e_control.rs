@@ -9,9 +9,9 @@ use serde_json::json;
 
 use super::AppState;
 use super::respond::{Reply, ok};
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::discord::e2e_control::{self, DiscordFailureOperation};
-use crate::services::provider::ProviderKind;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct DiscordE2eControlRequest {

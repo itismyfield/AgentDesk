@@ -3,10 +3,10 @@ use std::collections::{HashMap, HashSet};
 use poise::serenity_prelude::{ChannelId, Message};
 
 use crate::db::turns;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::ChannelMailboxSnapshot;
 use crate::services::discord::outbound::completed_turn_ledger::{self, CompletedTurnLedger};
 use crate::services::discord::recovery_known_ids::RecoveryKnownIdArm;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
 
 pub(super) async fn shared_delivered_ids(

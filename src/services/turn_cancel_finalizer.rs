@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::observability::turn_lifecycle::TurnCancellationDetails;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_lifecycle::TurnLifecycleStopResult;
 
 pub(crate) const CANCELLED_TURN_STATUS: &str = "cancelled";

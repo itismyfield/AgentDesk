@@ -587,6 +587,7 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
         let repeated = discord::OWNER_ADOPTS_FOR_TEST.scope(true, registry.start_agent_turn(
             &target,
             RoutineTurnStartRequest {
+                interrupt_policy: None,
                 admission, provider: "claude".into(), channel_id: CHANNEL, parent_channel_id: CHANNEL,
                 prompt: prompt.clone(), origin_id: origin,
             },

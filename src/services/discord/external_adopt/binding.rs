@@ -156,7 +156,12 @@ pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bo
     }
 }
 
-pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+pub(super) async fn settle(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    token_hash: &str,
+    lock_idle: impl AsyncFn(ChannelId) -> Option<tokio::sync::OwnedMutexGuard<()>>,
+) {
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT e.thread_id,e.release_requested
         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
@@ -165,7 +170,7 @@ pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &P
     )
     .bind(crate::config::session_hosts::local_node())
     .bind(provider.as_str())
-    .bind(&shared.token_hash)
+    .bind(token_hash)
     .fetch_all(pool)
     .await;
     let Ok(rows) = rows else { return };
@@ -177,17 +182,9 @@ pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &P
         if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
         }
-        let channel = ChannelId::new(id);
-        let transition = shared.session_transition_locks.lock(channel).lock_owned();
-        let Ok(_transition) = tokio::time::timeout(LOCK_WAIT, transition).await else {
+        let Some(_transition) = lock_idle(ChannelId::new(id)).await else {
             continue;
         };
-        use crate::services::discord::mailbox_probe;
-        if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
-            || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
-        {
-            continue;
-        }
         let raw = sqlx::query_scalar::<_, Option<Value>>(
             "SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND provider=$2",
         )

@@ -1,6 +1,10 @@
 from collections import defaultdict
+from pathlib import PurePosixPath
+from statistics import median
 
-from generate_inventory_docs import GIANT_FILE_THRESHOLD, line_count, split_prod_test_lines
+from ci.rust_test_sources import Inventory
+from generate_inventory_docs import GIANT_FILE_THRESHOLD, split_prod_test_lines
+from rust_sql_inventory import collect_sql, written_tables
 
 
 HUB_PATHS = (
@@ -10,6 +14,95 @@ HUB_PATHS = (
     ("services", "session_host"),
 )
 HUBS = frozenset("::".join(path) for path in HUB_PATHS)
+LOCKS = frozenset({"Mutex", "RwLock", "ReentrantMutex", "DashMap", "DashSet"})
+TOTALS = {
+    "multi-area-tables": "tables written by two or more areas",
+    "shared-data-functions": "functions taking SharedData",
+    "locked-statics": "global statics holding a lock",
+    "largest-cycle-files": "files in the largest dependency cycle",
+}
+
+
+def new_state():
+    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(), "statics": set()}
+
+
+def observe_sources(state, inventory):
+    sources = state["sources"]
+    sources.source_tokens.update(inventory.source_tokens)
+    sources.source_texts.update(inventory.source_texts)
+    for path, modules in inventory.modules.items():
+        sources.modules.setdefault(path, set()).update(modules)
+
+
+def area(path):
+    parts = PurePosixPath(path).with_suffix("").parts
+    parts = parts[1:] if parts[0] == "src" else parts
+    return "/".join(parts[:2] if parts[0] == "services" else parts[:1])
+
+
+def _parameters(values, tokens, source, index):
+    angle = 0
+    while index < len(values):
+        value, start = values[index], tokens[index].start
+        if value == "<":
+            angle += 1
+        elif value == ">" and source[start - 1:start] != "-":
+            angle -= 1
+        elif value == "(" and angle == 0:
+            break
+        index += 1
+    depth = 0
+    for end in range(index, len(values)):
+        depth += (values[end] == "(") - (values[end] == ")")
+        if depth == 0:
+            return values[index:end]
+    return values[index:]
+
+
+def observe_state(state, path, modules, tokens, source):
+    for module in modules:
+        state["modules"][module].add(path)
+    values = [token.value for token in tokens]
+    for index, token in enumerate(tokens):
+        if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
+            continue
+        if token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
+            state["functions"].add((path, token.start))
+        elif token.value == "static" and source[token.start - 1:token.start] != "'":
+            end = next((at for at in range(index, len(values)) if values[at] in ("=", ";")), len(values))
+            if LOCKS.intersection(values[index:end]):
+                state["statics"].add((path, token.start))
+
+
+def measure_state(graph, state, repo):
+    modules, sizes, tables = state["modules"], state["files"], defaultdict(set)
+    for row in collect_sql(repo, state["sources"])["rows"]:
+        for table in written_tables(row):
+            tables[table].add(area(row["path"]))
+    files = lambda nodes: set().union(*(modules.get(node, ()) for node in nodes))
+    around = defaultdict(set)
+    for edge in graph["edges"]:
+        around[edge["source"]].add(edge["target"])
+        around[edge["target"]].add(edge["source"])
+    counts, lines = [], []
+    for node in graph["nodes"]:
+        if any(area(path) == "services/discord" for path in modules.get(node, ())):
+            near = {node}.union(around[node], *(around[adjacent] for adjacent in around[node]))
+            counts.append(len(near) - 1)
+            lines.append(sum(sizes[path] for path in files(near)))
+    cycles = [component for component in graph["sccs"] if len(component) > 1]
+    return {
+        "totals": {
+            "multi-area-tables": sum(len(areas) > 1 for areas in tables.values()),
+            "shared-data-functions": len(state["functions"]),
+            "locked-statics": len(state["statics"]),
+            "largest-cycle-files": max((len(files(component)) for component in cycles), default=0),
+        },
+        "tables": {table: sorted(areas) for table, areas in sorted(tables.items()) if len(areas) > 1},
+        "largest_cycle_modules": max(map(len, cycles), default=0),
+        "discord_two_hop": {"modules": median(counts or [0]), "lines": median(lines or [0])},
+    }
 
 
 def observe_hub_routes(routes, source, crate_root, written):
@@ -48,7 +141,7 @@ def measure(graph, routes):
 
 def observe_file_size(files, path, source):
     if path not in files:
-        files[path] = split_prod_test_lines(source)[0] if line_count(source) >= GIANT_FILE_THRESHOLD else 0
+        files[path] = split_prod_test_lines(source)[0]
 
 
 def giant_files(files):
@@ -62,6 +155,11 @@ def compare(base, head):
         sample = "; ".join(f"{source} -> {target}" for source, target in new_cycles[:8])
         errors.append({"code": "new-cyclic-dependency", "section": "structure",
                        "message": f"{len(new_cycles)} directed dependencies became cyclic: {sample}"})
+    for metric, current in head.get("totals", {}).items():
+        limit = base["totals"][metric]
+        if current > limit:
+            errors.append({"code": f"{metric}-growth", "section": "structure",
+                           "message": f"{TOTALS[metric]} grew from {limit} to {current}"})
     for hub, current in head["hubs"].items():
         accepted = base["hubs"].get(hub, {})
         growth = defaultdict(list)

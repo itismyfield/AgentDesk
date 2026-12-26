@@ -469,6 +469,45 @@ async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("once.js");
+    let source = r#"agentdesk.routines.register({name:"once", tick(ctx) {
+        const action = ctx.routine.name;
+        return action === "agent" ? {action, prompt:"Review notes"} : {action};
+    }});"#;
+    std::fs::write(&script, source).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &script).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    for name in ["agent", "complete", "skip"] {
+        let body = json!({"name":name, "agent_id":"prompt-agent", "script_ref":"once.js",
+            "execution_mode":"channel", "next_due_at":"2000-01-01T00:00:00Z"});
+        let (status, created) = prompt_request(&app, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    }
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let tick = || run_due_tick(&store, &loader, Some(&port), None, 3, false);
+    let (_, first) = tick().await.unwrap();
+    let mut statuses: Vec<_> = first.iter().map(|run| run.status.as_str()).collect();
+    statuses.sort_unstable();
+    assert_eq!(statuses, ["skipped", "succeeded", "succeeded"]);
+    let (count, second) = tick().await.unwrap();
+    assert_eq!(port.starts.lock().unwrap().len(), 1);
+    assert_eq!(count, 1);
+    assert_eq!(second[0].action, "skip");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn prompt_without_a_schedule_is_delivered_once_pg() {
     use crate::services::discord::test_fixtures::discord_http::MockDiscord;
     let dir = tempfile::tempdir().unwrap();

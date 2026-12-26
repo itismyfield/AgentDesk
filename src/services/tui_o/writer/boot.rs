@@ -55,10 +55,7 @@ mod details {
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
 }
-#[cfg(not(any(test, feature = "test-support")))]
 pub(super) use details::Details;
-#[cfg(any(test, feature = "test-support"))]
-pub use details::Details;
 
 pub(super) struct ResumeReplay {
     started: Instant,

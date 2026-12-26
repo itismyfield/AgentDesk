@@ -8,7 +8,7 @@ use crate::db::agents::AgentChannelBindings;
 pub use crate::db::session_transcripts::AnswerAbsenceReason;
 use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
     if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {
@@ -319,6 +319,13 @@ fn last_declaration(events: &Value) -> Option<Value> {
         .take_while(|event| kind(event).as_deref() != Some("user"))
         .filter(|event| matches!(kind(event).as_deref(), Some("assistant" | "result")))
         .find_map(|event| declaration(event["content"].as_str()?))
+}
+
+const RECORD_GRACE: chrono::Duration = chrono::Duration::seconds(120);
+
+pub fn awaits_record(receipt: &OriginReceipt, details: &TerminalDetails) -> bool {
+    details.answer_absence == Some(AnswerAbsenceReason::RecordMissing)
+        && chrono::Utc::now() - receipt.terminal_confirmed_at < RECORD_GRACE
 }
 
 pub async fn terminal_details(

@@ -8,9 +8,9 @@ use super::cancel_effects::herdr::{HERDR_TERMINATE, HerdrForceEffects, herdr_for
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, http_force::placed_execution,
 };
+use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult};
-use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{CancelTurnSessionInfo, load_cancel_turn_hosted};
 use crate::services::session_host::operation_policy::terminate_enabled;
 use crate::services::turn_orchestrator::{Expected, HttpTerminate};

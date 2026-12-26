@@ -8,8 +8,8 @@ use sha2::Digest;
 use super::binding::{BindingEvent, BindingEvents, BindingLog, bound_source};
 use super::input_facts::InputFacts;
 use super::restart_end::{durable_for_binding, scoped_end};
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::hook_server::{EndFailedTurn, FailedStop};
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::shadow::capture::{
     FileMatch, Fingerprint, file_match, hash_prefix_into, read_at,
 };
