@@ -1,34 +1,21 @@
 //! Confirmed Codex execution ends. An End alone never proves a successor or retires a reader.
 
 use std::fs;
-use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{ChannelStore, durable};
+use super::ChannelStore;
+pub use super::end_file::Appended;
+use super::end_file::{self, Records, SCHEMA, is_hex};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
-
-fn known_fields(read: &serde_json::Value, model: &serde_json::Value) -> bool {
-    use serde_json::Value::{Array, Object};
-    match (read, model) {
-        (Object(read), Object(model)) => read.iter().all(|(key, value)| {
-            model
-                .get(key)
-                .is_some_and(|expected| known_fields(value, expected))
-        }),
-        (Array(read), Array(model)) => read.iter().zip(model).all(|(a, b)| known_fields(a, b)),
-        _ => true,
-    }
-}
 
 pub const DIR_NAME: &str = "o_codex_ends";
 const MAX_RECORDS: usize = 16;
 const MAX_BYTES: u64 = 16 << 10;
-const SCHEMA: u32 = 1;
 static WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,19 +113,6 @@ pub struct CodexEnd {
     pub successor: Option<SuccessorSeal>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Records {
-    schema: u32,
-    records: Vec<CodexEnd>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Appended {
-    Durable,
-    PublishedUnsynced(String),
-}
-
 fn path(root: &Path, channel: u64) -> PathBuf {
     root.join(DIR_NAME).join(format!("{channel}.json"))
 }
@@ -158,11 +132,7 @@ fn valid(record: &CodexEnd, channel: u64) -> bool {
         && record.channel == channel
         && record.binding_seq != 0
         && record.provider == "codex"
-        && record.execution_nonce.len() == 32
-        && record
-            .execution_nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        && is_hex(&record.execution_nonce, 32)
         && !record.source.session_id.trim().is_empty()
         && record.provider_root.is_absolute()
         && record.source.path.is_absolute()
@@ -189,11 +159,7 @@ fn valid_seal(record: &CodexEnd, seal: &SuccessorSeal) -> bool {
     let context = &seal.context;
     seal.binding_seq > record.binding_seq
         && seal.execution_nonce != record.execution_nonce
-        && seal.execution_nonce.len() == 32
-        && seal
-            .execution_nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        && is_hex(&seal.execution_nonce, 32)
         && !seal.source.session_id.trim().is_empty()
         && seal.source.path.is_absolute()
         && seal.source.path.starts_with(&record.provider_root)
@@ -242,31 +208,13 @@ pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<CodexEnd>, String> 
 }
 
 fn read_records(root: &Path, channel: u64) -> Result<(Vec<CodexEnd>, Vec<u8>), String> {
-    let file = match fs::File::open(path(root, channel)) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), Vec::new()));
-        }
-        Err(error) => return Err(error.to_string()),
+    let Some(bytes) = end_file::read_bounded(fs::File::open(path(root, channel)), MAX_BYTES)?
+    else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("Codex ends exceed their size limit".into());
-    }
-    let raw: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let records: Records =
-        serde_json::from_value(raw.clone()).map_err(|error| error.to_string())?;
-    if records.schema != SCHEMA
-        || !known_fields(
-            &raw,
-            &serde_json::to_value(&records).map_err(|error| error.to_string())?,
-        )
-    {
-        return Err("Codex ends schema or fields mismatch".into());
+    let records: Records<CodexEnd> = end_file::decode(&bytes)?;
+    if records.schema != SCHEMA {
+        return Err(format!("Codex ends schema {}", records.schema));
     }
     if records.records.len() > MAX_RECORDS
         || records.records.iter().enumerate().any(|(index, record)| {
@@ -363,17 +311,7 @@ pub(crate) fn seal(
 }
 
 fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> {
-    let dir = root.join(DIR_NAME);
-    durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
-    durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;
-    let target = path(root, channel);
-    let appended = match durable::replace(&target, bytes) {
-        Ok(()) => Appended::Durable,
-        Err(error) if fs::read(&target).is_ok_and(|now| now.as_slice() == bytes) => {
-            Appended::PublishedUnsynced(error.to_string())
-        }
-        Err(error) => return Err(error.to_string()),
-    };
+    let appended = end_file::replace(&path(root, channel), bytes)?;
     super::wake::wake(channel);
     Ok(appended)
 }

@@ -1,24 +1,22 @@
-use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use super::ChannelStore;
+pub use super::end_file::Appended;
+use super::end_file::{self, SCHEMA, is_hex};
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{self, Fingerprint, PrefixConsumer, stat};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
 
 pub(crate) const DIR_NAME: &str = "o_restart_ends";
-const SCHEMA: u32 = 1;
 const MAX_BYTES: u64 = 16 << 10;
 static WRITE: Mutex<()> = Mutex::new(());
-static VERSIONS: LazyLock<Mutex<HashMap<u64, watch::Sender<u64>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,12 +50,6 @@ struct Record {
     witness: RestartEnd,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Appended {
-    Durable,
-    PublishedUnsynced(String),
-}
-
 fn name(end_id: &str) -> String {
     format!("{}.json", hex::encode(Sha256::digest(end_id.as_bytes())))
 }
@@ -70,17 +62,8 @@ fn path(root: &Path, witness: &RestartEnd) -> PathBuf {
     dir(root, witness.channel).join(name(&witness.end_id))
 }
 
-fn version_sender(channel: u64) -> watch::Sender<u64> {
-    VERSIONS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .entry(channel)
-        .or_insert_with(|| watch::channel(0).0)
-        .clone()
-}
-
 pub fn subscribe(channel: u64) -> watch::Receiver<u64> {
-    version_sender(channel).subscribe()
+    end_file::subscribe(DIR_NAME, channel)
 }
 
 fn valid(witness: &RestartEnd, channel: u64) -> bool {
@@ -88,38 +71,17 @@ fn valid(witness: &RestartEnd, channel: u64) -> bool {
         && witness.channel == channel
         && !witness.end_id.trim().is_empty()
         && !witness.tmux_session.trim().is_empty()
-        && witness.execution_nonce.len() == 32
-        && witness
-            .execution_nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        && is_hex(&witness.execution_nonce, 32)
         && witness.binding_seq != 0
         && !witness.source.session_id.trim().is_empty()
         && witness.source.path.is_absolute()
         && witness.open_after != 0
         && witness.open_after <= witness.cutoff
-        && witness.prefix_hash.len() == 64
-        && witness
-            .prefix_hash
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        && is_hex(&witness.prefix_hash, 64)
         && witness
             .native_turn_id
             .as_ref()
             .is_none_or(|id| !id.trim().is_empty())
-}
-
-fn known_fields(raw: &serde_json::Value, encoded: &serde_json::Value) -> bool {
-    match (raw, encoded) {
-        (serde_json::Value::Object(raw), serde_json::Value::Object(encoded)) => {
-            raw.iter().all(|(key, value)| {
-                encoded
-                    .get(key)
-                    .is_some_and(|expected| known_fields(value, expected))
-            })
-        }
-        _ => true,
-    }
 }
 
 fn read_one(path: &Path, channel: u64) -> Result<RestartEnd, String> {
@@ -129,20 +91,10 @@ fn read_one(path: &Path, channel: u64) -> Result<RestartEnd, String> {
     {
         return Err("restart end is not a regular file".into());
     }
-    let file = fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("restart end exceeds its size limit".into());
-    }
-    let record: Record = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let raw: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    let encoded = serde_json::to_value(&record).map_err(|error| error.to_string())?;
+    let bytes = end_file::read_bounded(fs::File::open(path), MAX_BYTES)?
+        .ok_or("restart end disappeared")?;
+    let record: Record = end_file::decode(&bytes)?;
     if record.schema != SCHEMA
-        || !known_fields(&raw, &encoded)
         || !valid(&record.witness, channel)
         || path
             .file_name()
@@ -297,12 +249,10 @@ pub(crate) fn append_observed(
         witness: witness.clone(),
     })
     .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err("restart end exceeds its size limit".into());
-    }
+    let bytes = end_file::bounded(bytes, MAX_BYTES)?;
     let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
     let target = path(root, witness);
-    match fs::symlink_metadata(&target) {
+    let appended = match fs::symlink_metadata(&target) {
         Ok(_) => {
             if observed.is_some() {
                 verify_source_eof(witness, observed)?;
@@ -311,26 +261,20 @@ pub(crate) fn append_observed(
                 return Err("restart end id already names another record".into());
             }
             confirm_durable(&target)?;
+            Appended::Durable
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             verify_source_eof(witness, observed)?;
             super::durable::ensure_dir(&root.join(DIR_NAME)).map_err(|error| error.to_string())?;
             super::durable::ensure_dir(&dir(root, witness.channel))
                 .map_err(|error| error.to_string())?;
-            if let Err(error) = super::durable::create_once(&target, &bytes) {
-                if fs::read(&target).is_ok_and(|now| now == bytes) {
-                    version_sender(witness.channel).send_modify(|version| *version += 1);
-                    super::wake::wake(witness.channel);
-                    return Ok(Appended::PublishedUnsynced(error.to_string()));
-                }
-                return Err(error.to_string());
-            }
+            let written = super::durable::create_once(&target, &bytes);
+            end_file::published(&target, &bytes, written)?
         }
         Err(error) => return Err(error.to_string()),
-    }
-    version_sender(witness.channel).send_modify(|version| *version += 1);
-    super::wake::wake(witness.channel);
-    Ok(Appended::Durable)
+    };
+    end_file::announce(DIR_NAME, witness.channel);
+    Ok(appended)
 }
 
 impl ChannelStore {
