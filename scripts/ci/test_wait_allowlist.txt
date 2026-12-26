@@ -7,7 +7,6 @@ src/logging.rs
 src/server/dashboard_provision.rs
 src/server/routes/imessage_input_notice_tests.rs
 src/server/routes/receipt.rs
-src/services/claude/herdr_turn/provider_terminal_tests.rs
 src/services/claude/herdr_turn/start_offset_tests.rs
 src/services/claude_tui/hook_output_guard_tests.rs
 src/services/claude_tui/hook_relay.rs
@@ -23,7 +22,6 @@ src/services/discord/http.rs
 src/services/discord/inject_disposition_test_support.rs
 src/services/discord/inject_disposition_tests.rs
 src/services/discord/model_catalog/bounded_cache_file.rs
-src/services/discord/queue_io/input_owner/drive_tests.rs
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_codex_herdr_tests.rs
 src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs

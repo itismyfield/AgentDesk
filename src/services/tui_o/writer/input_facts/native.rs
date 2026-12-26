@@ -68,6 +68,11 @@ pub fn classify(value: &Value) -> Option<QueueRecord> {
     }
 }
 
+pub fn local_command_parent(row: &Value) -> Option<String> {
+    let parent = row["parentUuid"].as_str()?;
+    super::LocalCommand::output(row).then(|| parent.to_owned())
+}
+
 pub fn typed<'a>(record: &'a QueueRecord, value: &Value) -> Option<&'a str> {
     use crate::services::tui_prompt_control as control;
     let text = match record {
