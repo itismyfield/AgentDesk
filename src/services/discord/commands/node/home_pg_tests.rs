@@ -209,6 +209,7 @@ mod movement_tests {
     };
     use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
     use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
+    use crate::services::session_host::{HostKindMarker, read_host_kind_marker, session_temp_path};
     use crate::services::{
         agent_protocol::RuntimeHandoffKind,
         discord,
@@ -518,6 +519,12 @@ mod movement_tests {
             assert!(matches!(moving.await.unwrap(), WriteOutcome::Applied(_)));
             let admitted = incoming.await;
             placement(&rig.pool, &pick, channel, B).await;
+            let owners = shared.restart.native_channel_owners.get().unwrap();
+            let name = &first.owner.logical_key;
+            assert_eq!(read_host_kind_marker(name), HostKindMarker::Absent);
+            std::fs::write(session_temp_path(name, "host_kind"), kind.as_str()).unwrap();
+            owners.restore_detached(&rig.pool).await;
+            assert_eq!(read_host_kind_marker(name), HostKindMarker::Absent);
             let delivery = post(&rig.pool, B, "811").await;
             config.cluster.instance_id = Some(B.into());
             let _b = boot(&config);
@@ -543,6 +550,8 @@ mod movement_tests {
             let second = rig.record();
             assert_eq!(second.owner.owner_node, B);
             assert_ne!(second.execution_nonce, first.execution_nonce);
+            owners.restore_detached(&rig.pool).await;
+            assert_eq!(read_host_kind_marker(name), HostKindMarker::Known(kind));
             assert_eq!(other.world().sessions.len(), 1);
             assert_eq!(other.world().sessions[0].typed.len(), 1);
             let refreshed = execution::read_observation(&rig.pool, &pick.provider, channel, B)

@@ -57,7 +57,11 @@ pub struct OriginalSession {
 }
 
 pub fn hosts_sessions(persisted: &str) -> bool {
-    HostKind::from_persisted(persisted).is_some()
+    session_host_name(persisted).is_some()
+}
+
+pub fn session_host_name(persisted: &str) -> Option<&'static str> {
+    HostKind::from_persisted(persisted).map(HostKind::as_str)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

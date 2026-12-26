@@ -167,9 +167,7 @@ impl<'a> ThreadLaunchFacts<'a> {
 }
 
 pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
-    let at = record.location.as_ref().map(|at| &at.host);
-    let host = at.or(record.launch.as_ref().map(|launch| &launch.host));
-    host.map_or(Some(HostKind::Herdr), |host| HostKind::from_persisted(host))
+    HostKind::from_persisted(record.persisted_host())
 }
 
 fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {
