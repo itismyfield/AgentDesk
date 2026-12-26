@@ -1347,12 +1347,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
             channel,
         );
         let deadline = tokio::time::Instant::now() + crate::services::discord_http::REQUEST_LIMIT;
-        let mut clear = Box::pin(wait_for_execution(
-            root.to_owned(),
-            channel,
-            (Some(plan.key.nonce), Some(execution)),
-            deadline,
-        ));
+        let mut clear = Box::pin(wait_for_channel_writers(root.to_owned(), channel, deadline));
         assert!(futures::poll!(clear.as_mut()).is_pending());
         assert!(
             close_for_clear(root, &gate, epoch, channel, execution)

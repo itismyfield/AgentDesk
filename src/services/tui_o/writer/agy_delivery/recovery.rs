@@ -479,10 +479,9 @@ impl LockRetry {
     }
 }
 
-pub async fn wait_for_execution(
+pub async fn wait_for_channel_writers(
     root: PathBuf,
     channel: u64,
-    (turn, execution): (Option<Uuid>, Option<Uuid>),
     deadline: tokio::time::Instant,
 ) -> Result<(), StoreError> {
     let mut retry = LockRetry::new(deadline);
@@ -490,13 +489,12 @@ pub async fn wait_for_execution(
         let root = root.clone();
         let busy = tokio::task::spawn_blocking(move || {
             for state in survey(&root, channel)? {
-                if state.live.as_ref().is_some_and(|live| {
-                    execution.is_none_or(|nonce| live.execution_nonce == nonce)
-                        || Some(state.lease().key.nonce) == turn
-                }) && crate::services::tui_o::store::agy_delivery::writer_busy(
-                    &root,
-                    state.lease().key,
-                )? {
+                if state.live.is_some()
+                    && crate::services::tui_o::store::agy_delivery::writer_busy(
+                        &root,
+                        state.lease().key,
+                    )?
+                {
                     return Ok::<_, StoreError>(true);
                 }
             }
