@@ -1091,6 +1091,28 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"published");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_publication_reports_a_failed_sync_of_the_directory_it_wrote_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("queue");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("destination");
+        let set_mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o300);
+        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
+        set_mode(0o700);
+        let error = result.unwrap_err();
+        assert!(
+            error.starts_with("sync ordered hook relay request parent: "),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"published");
+    }
+
     const LOCK_HOLDER_PATH_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_PATH";
     const LOCK_HOLDER_READY_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_READY";
     const LOCK_HOLDER_RELEASE_ENV: &str = "AGENTDESK_RELAY_TEST_LOCK_HOLDER_RELEASE";

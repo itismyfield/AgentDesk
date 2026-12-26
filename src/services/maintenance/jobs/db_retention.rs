@@ -652,6 +652,65 @@ mod tests {
         db.drop().await;
     }
 
+    #[tokio::test]
+    async fn a_transcript_keeps_the_confirmed_duration_of_an_archived_turn_pg() {
+        use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
+        };
+        use adk_runtime::services::transcript_view::list_transcripts_pg;
+        use chrono::SubsecRound;
+
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_db_retention_duration",
+            "db_retention archived turn duration",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let confirmed_at = (chrono::Utc::now() - chrono::Duration::days(91)).trunc_subsecs(0);
+        let started_at = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
+        for (turn_id, late_duration_ms) in [("measured-late", Some(9_000)), ("unmeasured", None)] {
+            let receipt = TurnReceipt {
+                turn_id,
+                channel_id: "1",
+                agent_id: None,
+                provider: "antigravity",
+                session_key: None,
+                started_at: Some(&started_at),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at,
+            };
+            record_turn_receipt(&pool, &receipt).await.unwrap();
+            measure_turn_receipt(&mut pool.acquire().await.unwrap(), &receipt)
+                .await
+                .unwrap();
+            let entry = PersistSessionTranscript {
+                turn_id,
+                session_key: None,
+                channel_id: Some("1"),
+                agent_id: Some("reader"),
+                provider: Some("antigravity"),
+                user_message: "question",
+                assistant_message: "answer",
+                events: &[],
+                duration_ms: late_duration_ms,
+                turn_started_at_millis: None,
+            };
+            assert!(persist_turn_db(Some(&pool), entry).await.unwrap());
+        }
+        let durations = async || {
+            let listed = list_transcripts_pg(&pool, "reader", 10, None);
+            let listed = listed.await.unwrap().into_iter();
+            listed.map(|view| view.duration_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(durations().await, [Some(5_000); 2]);
+        db_retention_job(&pool).await.unwrap();
+        assert_eq!(durations().await, [Some(5_000); 2]);
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn quality_event_retention_rolls_turn_events_into_the_monthly_aggregate() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(

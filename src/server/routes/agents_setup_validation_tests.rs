@@ -587,6 +587,144 @@ async fn a_deleted_agent_stays_deleted_after_a_restart_and_its_id_can_be_used_ag
     agents.close().await;
 }
 
+async fn add_agent(route: &str, state: AppState, id: String, channel: String) -> StatusCode {
+    match route {
+        "setup" => {
+            let body = AgentSetupBody {
+                channel_id: channel,
+                dry_run: false,
+                ..body(Path::new("template.md"), &id)
+            };
+            setup_agent(State(state), Json(body)).await.0
+        }
+        "duplicate" => {
+            let body = json!({"new_agent_id": id, "channel_id": channel});
+            let body = Json(serde_json::from_value(body).unwrap());
+            let source = axum::extract::Path("source".to_owned());
+            agents_crud::duplicate_agent(State(state), source, body)
+                .await
+                .map_or_else(|error| error.status(), |(status, _)| status)
+        }
+        _ => {
+            let mapping = json!({"channel_id": channel, "channel_name": id, "role_id": id});
+            let body = json!({"token": "fixture", "guild_id": "1", "channels": [mapping]});
+            let body = Json(serde_json::from_value(body).unwrap());
+            super::super::onboarding::complete(State(state), body)
+                .await
+                .0
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
+    let agents = Definitions::open("agent delete overlap").await;
+    let source = json!({"id": "source", "name": "Source"});
+    agents.create(source).await.unwrap();
+    for prompt in ["template.md", "config/agents/source/IDENTITY.md"] {
+        let prompt = agents.root.path().join(prompt);
+        std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
+        std::fs::write(prompt, "prompt").unwrap();
+    }
+    let single = agents.db.connect_and_migrate_with_max_connections(1);
+    let single = await_within(single, WAIT_CAP).await;
+    let state = pg_route_state(single.clone(), None);
+    let mut channel = 400;
+    let mut undone = Vec::new();
+    for route in ["setup", "duplicate", "onboarding"] {
+        for turns in 0.. {
+            let [old, new] = ["old", "new"].map(|age| format!("{route}-{turns}-{age}"));
+            let create = json!({"id": old, "name": old});
+            agents.create(create).await.unwrap();
+            channel += 1;
+            let request = add_agent(route, state.clone(), new.clone(), channel.to_string());
+            let mut request = Box::pin(request);
+            let connection = await_within(single.acquire(), WAIT_CAP).await;
+            let mut connection = Some(connection.unwrap());
+            assert!(futures::poll!(&mut request).is_pending());
+            let mut finished = None;
+            for _ in 0..turns {
+                drop(connection.take());
+                tokio::select! {
+                    biased;
+                    status = &mut request => finished = Some(status),
+                    next = single.acquire() => connection = Some(next.unwrap()),
+                }
+                if finished.is_some() {
+                    break;
+                }
+            }
+            let mut deleted = Vec::new();
+            for id in [old, new.clone()] {
+                if agents.delete(&id).await.is_ok() {
+                    deleted.push(id);
+                }
+            }
+            drop(connection);
+            let overlapped = finished.is_none();
+            let status = match finished {
+                Some(status) => status,
+                None => await_within(request, WAIT_CAP).await,
+            };
+            let (config, rows) = (agents.config().agents, agents.rows().await);
+            deleted.retain(|id| {
+                config.iter().any(|agent| agent.id == *id)
+                    || rows.iter().any(|row| row[0] == id.as_str())
+            });
+            undone.extend(deleted);
+            if !status.is_success() {
+                undone.push(format!("{new}: {status}"));
+            }
+            if !overlapped {
+                break;
+            }
+        }
+    }
+    assert_eq!(undone, Vec::<String>::new());
+    await_within(single.close(), WAIT_CAP).await;
+    agents.close().await;
+}
+
+#[tokio::test]
+async fn a_refused_edit_leaves_the_prompt_file_alone_pg() {
+    let agents = Definitions::open("refused prompt edit").await;
+    let create = json!({"id": AGENT, "name": "Wizard", "discord_channel_id": CHANNEL});
+    agents.create(create).await.unwrap();
+    let row = sqlx::query("INSERT INTO agents (id, name) VALUES ('retired', 'Retired')");
+    await_within(row.execute(&agents.pool), WAIT_CAP)
+        .await
+        .unwrap();
+    let prompt =
+        |id: &str| crate::services::agent_prompt::resolve_agent_prompt_path(id, None).unwrap();
+    for id in [AGENT, "retired"] {
+        std::fs::create_dir_all(prompt(id).parent().unwrap()).unwrap();
+        std::fs::write(prompt(id), "before").unwrap();
+    }
+    let refused = async |id: &str, mut edit: Value| {
+        edit["prompt_content"] = json!("after");
+        let error = agents.patch(id, edit).await.unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(prompt(id)).unwrap(),
+            "before",
+            "{error}"
+        );
+        error.status()
+    };
+    let unknown = json!({"provider": "no-such-provider"});
+    assert_eq!(refused(AGENT, unknown).await, StatusCode::BAD_REQUEST);
+    let cleared = json!({"discord_channel_cc": ""});
+    assert_eq!(refused(AGENT, cleared).await, StatusCode::BAD_REQUEST);
+    let profile = json!({"auth_profile": 7});
+    assert_eq!(refused(AGENT, profile).await, StatusCode::BAD_REQUEST);
+    let undefined = json!({"name": "Renamed"});
+    assert_eq!(refused("retired", undefined).await, StatusCode::NOT_FOUND);
+    agents.refuse_writes();
+    let unsaved = json!({"name": "Lost"});
+    let status = refused(AGENT, unsaved).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    agents.close().await;
+}
+
 #[tokio::test]
 async fn an_agent_without_a_definition_refuses_definition_edits_pg() {
     let agents = Definitions::open("agent without definition").await;

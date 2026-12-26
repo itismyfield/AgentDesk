@@ -166,6 +166,28 @@ fn binding_log_distinguishes_missing_and_disabled_roots_and_keeps_faults_armed()
 }
 
 #[test]
+fn a_binding_is_logged_under_the_runtime_root_and_reaches_its_subscriber() {
+    let runtime = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let transcript = runtime.path().join("session.jsonl");
+    fs::write(&transcript, first_row("s-41")).unwrap();
+    let seen = subscribe_binding_events(41).unwrap();
+    let recorded = record_source(&Proposal {
+        channel_id: 41,
+        provider: "claude",
+        tmux_session: "p5-runtime-root",
+        session_id: Some("s-41"),
+        path: transcript.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Observed,
+        hook: None,
+    });
+    assert_eq!(recorded.unwrap(), Committed::Appended);
+    assert!(runtime.path().join("binding_events/41.log").is_file());
+    assert_eq!(events(41).len(), 1);
+    assert_eq!(*seen.borrow(), 1);
+}
+
+#[test]
 fn crash_leaves_log_and_memory_on_the_same_source() {
     let lane = Lane::new();
     let (channel, tmux) = (7_030, "p5-crash");
