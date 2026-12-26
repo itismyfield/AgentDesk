@@ -101,5 +101,6 @@ mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
         let _ = super::recovery_known_arms_and_ids;
+        let _ = crate::services::turn_orchestrator::queued_head::v2_types::SnapshotV2::held_sources;
     }
 }

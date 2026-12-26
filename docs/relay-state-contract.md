@@ -249,13 +249,12 @@ the set comparison.
   confirmed delivery or an earlier paste is evidence; a place in the queue, a
   dispatch reservation or having been merged into another turn is not. A skip is
   retried by the next scan, an advanced position is not.
-- Consumer — the dispatch reservation.
-  `sym:recovery_known_ids::live_pending_dispatch_message_ids` reads a reservation
-  as live while its caller still holds the lease, or for 10 seconds
-  (`PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER`). An abandoned one reads as not
-  live, so a leaked marker can never hide an unanswered message. The cost
-  decides the direction: a false "recover" costs a duplicate, a false
-  "suppress" costs a message.
+- Consumer — the queued input reserved for a turn.
+  `sym:turn_orchestrator::queued_head::v2_types::SnapshotV2::held_sources` lists a
+  reserved head as input the queue still owes for as long as the queue file holds
+  it, whatever its age. Catch-up then leaves it to the queue owner and does not
+  move the stored read position past it, so a reservation can never hide an
+  unanswered message.
 - Consumer — `POST /api/doctor/stale-mailbox/repair`. It refuses with
   `queue_not_empty` while the mailbox holds input, and refuses when the channel
   still shows an execution it cannot verify. Held input is also what a stuck
@@ -421,9 +420,9 @@ state.
 
 - Definition: `sym:recovery_known_ids::recovery_known_arms_and_ids` collects the
   message IDs a channel already knows, each with the source that answered for it.
-- Producers: the mailbox and its queue, the dispatch reservation, the native
-  owner's queue file, the completed-turn ledger, the PostgreSQL receipts and the
-  records of pasted inputs.
+- Producers: the mailbox's active turn, the queue owner's file with its reserved
+  head, the completed-turn ledger, the PostgreSQL receipts and the records of
+  pasted inputs.
 - Consumers: both catch-up phases. If the shared receipts cannot be read, the
   scan stops for that channel and is tried again later.
 - Violation surface: a restart answers a message twice, or skips one that nobody
