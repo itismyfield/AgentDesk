@@ -22,6 +22,7 @@ use adk_discord::services::discord::{
     },
 };
 use poise::serenity_prelude::ChannelId;
+use tracing::warn;
 
 pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
@@ -207,7 +208,7 @@ pub(super) async fn commit_verified_clear_host(
     if let Some(execution) = ended
         && let Err(error) = codex_end::record_clear(channel.get(), &execution)
     {
-        tracing::warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+        warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
     }
     if let Some(fence) = deferred {
         settle_episode(owner, &fence, true).await?;
