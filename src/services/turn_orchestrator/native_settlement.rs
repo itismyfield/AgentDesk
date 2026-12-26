@@ -288,6 +288,11 @@ impl ChannelSettlement {
             })
     }
 
+    pub fn user_receipt(&self, id: &AttemptId) -> Option<&(String, Receipt)> {
+        let rows = &self.attempt(id)?.attribution.as_ref()?.receipts;
+        rows.iter().find(|(_, r)| r.kind == ReceiptKind::User)
+    }
+
     pub fn attempt(&self, id: &AttemptId) -> Option<&Attempt> {
         self.committed.attempts.get(id)
     }
