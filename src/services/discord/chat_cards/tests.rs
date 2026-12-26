@@ -206,16 +206,41 @@ fn cards_post_for_mapped_channel_and_verified_thread_only() {
     });
 }
 
+#[cfg(unix)]
+pub(crate) async fn pressed(pool: &PgPool, provider: &str, channel: u64, parent: u64) -> Value {
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    sqlx::query("INSERT INTO discord_chat_cards(card_token,agent_id,channel_id,provider,card_message_id,snapshot,expires_at,parent_channel_id)
+        VALUES($1,'agent',$2,$3,8,$4,now()+interval '1 hour',$5)")
+        .bind(&token).bind(channel as i64).bind(provider).bind(sample().snapshot()).bind((parent!=channel).then_some(parent as i64)).execute(pool).await.unwrap();
+    let mut button = click(&token, 0, 0);
+    button.channel_id = ChannelId::new(channel);
+    button.user.id = 200.into();
+    assert!(
+        accept(pool, &button, provider, |_, _| true)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    sqlx::query_scalar("SELECT pending_payload FROM discord_chat_cards WHERE card_token=$1")
+        .bind(token)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+fn click(token: &str, revision: i64, index: usize) -> ComponentInteraction {
+    serde_json::from_value(json!({
+        "id":"9001","application_id":"99","type":3,
+        "data":{"custom_id":format!("a2c:{token}:{revision}:{index}"),"component_type":2},
+        "channel_id":"42","user":{"id":"9","username":"owner","discriminator":null},
+        "token":"t","version":1,"locale":"ko","entitlements":[],
+        "authorizing_integration_owners":{},"attachment_size_limit":1,"message":message()
+    }))
+    .unwrap()
+}
 impl Fixture {
     fn click(&self, revision: i64, index: usize) -> ComponentInteraction {
-        serde_json::from_value(json!({
-            "id":"9001","application_id":"99","type":3,
-            "data":{"custom_id":format!("a2c:{}:{revision}:{index}",self.token),"component_type":2},
-            "channel_id":"42","user":{"id":"9","username":"owner","discriminator":null},
-            "token":"t","version":1,"locale":"ko","entitlements":[],
-            "authorizing_integration_owners":{},"attachment_size_limit":1,"message":message()
-        }))
-        .unwrap()
+        click(&self.token, revision, index)
     }
     async fn press(&self, rev: i64, index: usize) -> bool {
         accept(

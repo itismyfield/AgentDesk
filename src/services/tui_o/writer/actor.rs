@@ -147,9 +147,6 @@ mod state {
         pub(super) clock: (tokio::time::Instant, chrono::DateTime<chrono::Utc>),
     }
 }
-#[cfg(not(any(test, feature = "test-support")))]
-use state::Actor;
-#[cfg(any(test, feature = "test-support"))]
 pub use state::Actor;
 
 #[derive(Default)]
@@ -237,9 +234,6 @@ pub(super) mod fresh_resume;
 mod idle;
 mod notice_settlement;
 // Test builds open it to the notice tests mounted in the discord-layer test host.
-#[cfg(not(any(test, feature = "test-support")))]
-mod notice_work;
-#[cfg(any(test, feature = "test-support"))]
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;

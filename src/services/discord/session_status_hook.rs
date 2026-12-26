@@ -5,7 +5,7 @@ use tracing::Instrument;
 
 use super::session_canonical_identity::HookCanonicalIdentity;
 use super::{RoleBinding, SharedData};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[derive(Default)]
 pub(super) struct StatusHookTarget<'a> {

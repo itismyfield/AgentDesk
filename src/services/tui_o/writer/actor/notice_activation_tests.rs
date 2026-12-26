@@ -539,7 +539,7 @@ fn closed_as(o: &OStore, id: &str) -> Option<String> {
 type Launch = (&'static str, TimeDelta, p5::BindingTarget);
 
 fn launched(source: &SourceId, executions: Vec<Launch>) {
-    let log = p5::log_path(CHANNEL).unwrap().unwrap();
+    let log = p5::log_path(CHANNEL).unwrap();
     let mut event: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&log).unwrap()).unwrap();
     let now = chrono::Utc::now();

@@ -17,9 +17,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HERDR_HOST, HostedLocation,
 };
 use crate::db::dispatched_sessions::normalized_provider_session;
+use crate::domain::provider::ProviderKind;
 use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmux_name;
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_marker};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_gate::{pane_processes, residue::snapshot_on};
 use crate::services::session_host::herdr_registry::HerdrRegistry;
 use crate::services::session_host::registry::{core_host, external_execution, names_session};

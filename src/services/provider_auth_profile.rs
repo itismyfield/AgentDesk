@@ -3,7 +3,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::config::test_instance::environment as instance_env;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 #[cfg(all(test, unix))]

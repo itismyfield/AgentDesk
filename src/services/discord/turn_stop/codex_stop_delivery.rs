@@ -143,7 +143,7 @@ pub(super) async fn stop_restarted(
         Err(_) => return Refused("read_task"),
     };
     let (logical, nonce) = (event.tmux_session, event.execution_nonce);
-    let lookup = crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_lookup;
+    let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup;
     let tokens = std::slice::from_ref(&shared.token_hash);
     let HostedLookup::Found(found) = lookup(pool, tokens, provider, id, &logical).await else {
         return Refused("execution_lookup");

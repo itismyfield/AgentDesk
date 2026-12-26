@@ -9,9 +9,9 @@ use crate::db::{
     provider_session_prompts::SessionPrompt,
 };
 use crate::domain::memory::{ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::prompt_builder::{audit::CanonPrompt, system_prompt_audit::redact};
 use crate::services::discord::response_sanitizer::{PromptSection, RUNTIME_GUIDE_HEADER};
-use crate::services::provider::ProviderKind;
 
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "PromptAuditOrigin"))]
 #[derive(Serialize)]

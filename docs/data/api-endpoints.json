@@ -793,7 +793,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents -H 'Content-Type: application/json' -d '{\"id\":\"pm-planner\",\"name\":\"PM Planner\"}'",
-    "description": "Create an agent record. An existing ID returns 409 already_exists without updating the record. Use PATCH /api/agents/{id} for changes.",
+    "description": "Create an agent definition in agentdesk.yaml and its agents row together. If the config cannot be written, the request fails and neither changes. An existing ID returns 409 already_exists without updating it. Use PATCH /api/agents/{id} for changes.",
     "error_example": {
       "request": {
         "body": {
@@ -901,7 +901,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X PATCH http://localhost:8791/api/agents/project-agentdesk -H 'Content-Type: application/json' -d '{\"name\":\"AgentDesk\"}'",
-    "description": "Explicitly update supplied agent metadata and prompt content. Does not create a missing agent.",
+    "description": "Explicitly update supplied agent metadata and prompt content. Name, name_ko, provider, avatar and channels are saved to agentdesk.yaml, so they survive a restart; if the config cannot be written, the metadata change fails and the agents row stays as it was. Changing the provider moves the agent's only channel to that provider and clears the channel's model and reasoning effort; an agent with several channels keeps them. An unknown provider returns 400. Changing any of these on an agent missing from agentdesk.yaml returns 404. Does not create a missing agent.",
     "error_example": {
       "request": {
         "body": {
@@ -971,7 +971,7 @@
   },
   {
     "category": "agents",
-    "description": "Delete agent",
+    "description": "Delete an agent's definition in agentdesk.yaml and its agents row together, so it does not come back after a restart. If the config cannot be written, the request fails and neither changes.",
     "example": {
       "request": {
         "path": {
@@ -1941,6 +1941,13 @@
   },
   {
     "category": "ops",
+    "description": "Notify the channel owner of a card press or completed handoff. Send kind (a2ui_card or handoff) and id (origin ID). The owner reads the approved input from the shared database. HTTP 204 does not confirm delivery.",
+    "method": "POST",
+    "path": "/api/internal/approved-input",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
     "description": "Identity and session-forwarding protocol probe. Accepts loopback or configured Bearer proof, and direct Tailscale-range peers when no server token is configured. The sender checks the advertised node identity; this route does not expose runner administration.",
     "method": "GET",
     "path": "/api/internal/node-probe",
@@ -2718,7 +2725,7 @@
     "description": "Patch live overrides for editable whitelisted config keys. YAML-backed keys are re-seeded on restart.",
     "example": {
       "request": {
-        "requested_timeout_min": 5
+        "context_compact_percent_codex": 90
       },
       "response": {
         "ok": true,

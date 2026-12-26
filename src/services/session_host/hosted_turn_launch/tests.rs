@@ -992,7 +992,7 @@ async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_i
     for (kind, channel) in CORES.into_iter().zip(7_583_141..) {
         let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
         let left = rig.stop_before_the_prompt(kind);
-        let log = events::log_path(channel).unwrap().unwrap();
+        let log = events::log_path(channel).unwrap();
         let logged = std::fs::read(&log).unwrap();
         std::fs::remove_file(&log).unwrap();
         events::forget_channel_for_tests(channel);
@@ -1138,6 +1138,7 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
         world().pid = Some(shell.id());
         world().beside = case == "beside";
         world().refuse_destroy = case == "refused";
+        world().sessions[0].block_label = json!("shell");
         if case == "closed" {
             let core = CoreExecution::of(&rig.record()).unwrap();
             block_in_place(|| core.end()).unwrap();

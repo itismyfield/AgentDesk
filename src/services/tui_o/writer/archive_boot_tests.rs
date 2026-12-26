@@ -788,7 +788,7 @@ mod retired_native {
             change.execution_nonce = "replacement".into();
             bindings.commit(change);
             p5::set_test_root(Some(h._runtime.path()));
-            let log = p5::log_path(CHANNEL).unwrap().unwrap();
+            let log = p5::log_path(CHANNEL).unwrap();
             std::fs::create_dir_all(log.parent().unwrap()).unwrap();
             let event = |seq, source| {
                 json!({

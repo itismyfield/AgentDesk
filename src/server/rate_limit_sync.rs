@@ -1549,7 +1549,7 @@ mod tests {
                 event["cause"] = json!("resume");
                 log.push_str(&format!("{event}\n"));
             }
-            let log_path = p5::log_path(channel).unwrap().unwrap();
+            let log_path = p5::log_path(channel).unwrap();
             fs::create_dir_all(log_path.parent().unwrap()).unwrap();
             fs::write(log_path, log).unwrap();
             let harness = Harness::build_channel(channel, |_| {

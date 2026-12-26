@@ -7,6 +7,7 @@ use axum::http::StatusCode;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::db::postgres::shared_config;
 use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCode};
 
 mod catalog;
@@ -145,7 +146,7 @@ impl SettingsService {
         let normalized = prune_retired_settings_keys(body);
         let value_str = serde_json::to_string(&normalized).unwrap_or_else(|_| "{}".to_string());
 
-        upsert_kv(pool, "settings", &value_str)
+        shared_config::put_kv_meta(pool, "settings", &value_str)
             .await
             .map_err(|error| {
                 ServiceError::database(error.to_string()).with_operation("put_settings.upsert_pg")
@@ -185,11 +186,13 @@ impl SettingsService {
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            upsert_kv(pool, key, &v).await.map_err(|error| {
-                ServiceError::database(error.to_string())
-                    .with_operation("patch_config_entries.upsert_pg")
-                    .with_context("key", key)
-            })?;
+            shared_config::put_kv_meta(pool, key, &v)
+                .await
+                .map_err(|error| {
+                    ServiceError::database(error.to_string())
+                        .with_operation("patch_config_entries.upsert_pg")
+                        .with_context("key", key)
+                })?;
             updated += 1;
         }
 
@@ -271,19 +274,6 @@ impl SettingsService {
         commit_runtime_config(tx, &raw).await?;
         Ok(catalog::runtime_config(self.config.as_ref(), Some(&raw)))
     }
-}
-
-async fn upsert_kv(pool: &sqlx::PgPool, key: &str, value: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pool)
-    .await
-    .map(|_| ())
 }
 
 fn pg_unavailable_error(operation: &'static str) -> ServiceError {
@@ -377,20 +367,10 @@ async fn commit_runtime_config(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     value_str: &str,
 ) -> ServiceResult<()> {
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value, expires_at)
-         VALUES ('runtime-config', $1, NULL)
-         ON CONFLICT (key) DO UPDATE
-             SET value = EXCLUDED.value,
-                 expires_at = EXCLUDED.expires_at",
-    )
-    .bind(value_str)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| runtime_db_error("put_runtime_config.upsert_runtime_config_pg"))?;
-    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
-        .bind(runtime_config_keys().collect::<Vec<_>>())
-        .execute(&mut *tx)
+    shared_config::put_permanent_kv_meta(&mut *tx, "runtime-config", value_str)
+        .await
+        .map_err(|_| runtime_db_error("put_runtime_config.upsert_runtime_config_pg"))?;
+    shared_config::delete_kv_meta(&mut *tx, &runtime_config_keys().collect::<Vec<_>>())
         .await
         .map_err(|_| runtime_db_error("put_runtime_config.delete_scalar_pg"))?;
     tx.commit()

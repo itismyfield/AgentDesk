@@ -1,10 +1,10 @@
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::{
     DEFAULT_PICKER_VALUE, ModelCatalogEntry, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
     is_valid_discord_select_option_value, known_models,
 };
-use crate::services::provider::ProviderKind;
 
 const DISCORD_SELECT_MENU_OPTION_LIMIT: usize = 25;
 const EXPLICIT_MODEL_OPTION_LIMIT: usize = DISCORD_SELECT_MENU_OPTION_LIMIT - 1;
