@@ -13,6 +13,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
     list_local_rows_pg, list_local_unplaced_pending_pg, load_hosted_execution_pg,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate, missing_marker,
 };
@@ -21,7 +22,6 @@ use crate::services::discord::{
     session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
 use crate::services::herdr_launch::retire::Scope;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrPaneReading, HerdrUnknown,
     NoHerdrEndpoint, ServerWitness, SocketHerdrReader, herdr_endpoints, registry,

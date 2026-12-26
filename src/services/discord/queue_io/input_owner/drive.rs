@@ -333,7 +333,6 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             recheck.step = 0;
             recheck.at = None;
         }
-        next_pass = next_pass.max(requested);
 
         let notices = staged(&drive) && drive.notice.is_some();
         let mut state = super::recovery::drive_state(&drive.mailbox, notices).await;
@@ -372,24 +371,23 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 rest_front_hold(&drive).await;
             }
         }
-        let custody_retry = held.as_ref().is_some_and(|(front, reason)| {
-            Some(*front) == source && reason.waits_for_custody_retry()
-        });
+        let refused = held
+            .as_ref()
+            .filter(|(front, _)| Some(*front) == source)
+            .map(|(_, reason)| reason);
+        let custody_retry = refused.is_some_and(hold_once::Reason::waits_for_custody_retry);
+        next_pass = [next_pass, requested]
+            .into_iter()
+            .flatten()
+            .filter(|kind| *kind != Pass::Follower || refused.is_none())
+            .max();
         if !shutdown
             && pass.is_none()
             && let Some(kind) = next_pass.take()
         {
-            let covered = source.is_some_and(|source| super::held_watch::covers(&drive, source));
-            let allowed = match kind {
-                Pass::Follower => !covered,
-                Pass::Recheck => !covered && !custody_retry,
-                Pass::Due | Pass::Wake => true,
-            };
-            if allowed {
-                recheck.at = None;
-                lane.passing.store(true, Ordering::Relaxed);
-                pass = Some(Box::pin(run_pass(drive.clone(), kind)));
-            }
+            recheck.at = None;
+            lane.passing.store(true, Ordering::Relaxed);
+            pass = Some(Box::pin(run_pass(drive.clone(), kind)));
         }
         if pass.is_none() {
             if state.is_none() {

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, arm_deadline, wake, wall_ms};
+use super::drive::{Drive, wake};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -157,20 +157,6 @@ fn verdict(read: Option<Screen>, leads: Result<bool, String>) -> Verdict {
 fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-pub(super) fn covers(drive: &Drive, (message, queued_generation): (u64, u64)) -> bool {
-    watches().get(&drive.channel).is_some_and(|watch| {
-        watch.runner.is_some()
-            && watch
-                .actor
-                .as_ref()
-                .is_some_and(|actor| actor.same_actor(&drive.mailbox))
-            && watch.message == message
-            && watch
-                .queued_generation
-                .is_none_or(|generation| generation == queued_generation)
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -336,7 +322,6 @@ fn start_watch(
 
 async fn run_watch(drive: Arc<Drive>, runner: u64) {
     let channel = drive.channel;
-    let mut last = None;
     let drive_owned = loop {
         tokio::select! {
             _ = tokio::time::sleep(LOOK) => {}
@@ -368,11 +353,7 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
         let (read, probe, elapsed) = read.map_or((None, None, None), |(read, probe, elapsed)| {
             (Some(read), Some(probe), Some(elapsed))
         });
-        let unproven = matches!(read, Some(Screen::Unknown | Screen::Gone))
-            && last == Some((generation, Some(Screen::Unknown)));
-        last = Some((generation, read));
-        let observed = observe_front(&drive, generation, message, read, unproven).await;
-        let look = verdict(read, observed);
+        let look = verdict(read, front_leads(&drive, generation, message).await);
         let mut all = watches();
         let Some(watch) = all.get_mut(&channel).filter(|watch| {
             watch
@@ -444,49 +425,21 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
     }
 }
 
-async fn observe_front(
-    drive: &Arc<Drive>,
-    generation: u64,
-    message: u64,
-    read: Option<Screen>,
-    unproven: bool,
-) -> Result<bool, String> {
+async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {
     let channel = drive.channel;
-    let observed = drive.mailbox.v2_request(move |slot| {
-        let Some(owner) = slot.as_mut() else {
-            return Ok((false, false));
-        };
-        let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false));
-        };
-        if !watches().get(&channel).is_some_and(|watch| {
-            watch.generation == generation
-                && watch
-                    .queued_generation
-                    .is_none_or(|queued| queued == front.1.queued_generation)
-        }) {
-            return Ok((false, false));
-        }
-        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
-            match read {
-                Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
-                Some(Screen::Unknown | Screen::Gone)
-                    if unproven
-                        && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
-                {
-                    owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true));
-                }
-                _ => {}
-            }
-        }
-        Ok((true, false))
+    let leads = drive.mailbox.v2_request(move |slot| {
+        let front = slot.as_ref().and_then(|owner| owner.front());
+        Ok(front.is_some_and(|(_, front)| {
+            front.message_id == message
+                && watches().get(&channel).is_some_and(|watch| {
+                    watch.generation == generation
+                        && watch
+                            .queued_generation
+                            .is_none_or(|queued| queued == front.queued_generation)
+                })
+        }))
     });
-    let (leads, arm) = observed.await?;
-    if arm {
-        arm_deadline(Arc::clone(drive));
-    }
-    Ok(leads)
+    leads.await
 }
 
 #[cfg(test)]

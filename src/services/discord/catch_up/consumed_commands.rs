@@ -9,7 +9,7 @@ use serenity::{ChannelId, MessageId};
 
 use super::super::{MailboxEnqueueOutcome, runtime_store};
 use super::handled_command::{TextCommandEvidence, is_text_command, text_command_evidence};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::EnqueueRefusalReason;
 
 pub(super) const MAX_CONSUMED_PER_CHANNEL: usize = 1024;

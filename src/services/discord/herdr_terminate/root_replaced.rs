@@ -82,11 +82,6 @@ struct Cached {
 }
 type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn cache_store() -> &'static Cache {
-    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
-    &CACHE
-}
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
@@ -98,13 +93,12 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-use root_replaced_hook_tests::cache_store;
-#[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
+    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
     use_it(
-        &mut cache_store()
+        &mut CACHE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )

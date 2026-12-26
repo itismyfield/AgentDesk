@@ -37,20 +37,31 @@ fn claude_reasons() -> Vec<String> {
 fn shared_boot_hold_is_visible_and_released_across_threads() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
 
-    let shared = Arc::new(boot_hold::BootHolds::default());
-    let writer = Arc::clone(&shared);
-    let write = std::thread::spawn(move || writer.hold("claude", "native_boot_restore_held", BUSY));
-    join_within(write, WAIT_CAP);
-    assert!(boot_hold::health_reasons().is_empty());
-    let read = std::thread::spawn(move || {
-        assert_eq!(
-            shared.health_reasons(),
-            ["provider:claude:native_boot_restore_held:native_control_history_busy"]
-        );
-        shared.release("claude");
-        assert!(shared.health_reasons().is_empty());
-    });
-    join_within(read, WAIT_CAP);
+    let reason = "provider:probe:native_boot_restore_held:native_control_history_busy".to_owned();
+    let hold = || boot_hold::hold("probe", "native_boot_restore_held", BUSY);
+    join_within(std::thread::spawn(hold), WAIT_CAP);
+    assert!(boot_hold::health_reasons().contains(&reason));
+    join_within(std::thread::spawn(|| boot_hold::release("probe")), WAIT_CAP);
+    assert!(!boot_hold::health_reasons().contains(&reason));
+}
+
+struct ClaudeHold {
+    _turn: tokio::sync::MutexGuard<'static, ()>,
+}
+
+impl ClaudeHold {
+    async fn exclusive() -> Self {
+        static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        Self {
+            _turn: TURN.lock().await,
+        }
+    }
+}
+
+impl Drop for ClaudeHold {
+    fn drop(&mut self) {
+        boot_hold::release("claude");
+    }
 }
 
 async fn run_busy_then_ready(
@@ -76,6 +87,7 @@ async fn run_busy_then_ready(
 
 #[tokio::test]
 async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
+    let _hold = ClaudeHold::exclusive().await;
     let claude = barrier(3);
     let (_latch, sigterm) = watch::channel(false);
     let (ready, seen) = run_busy_then_ready(3, &claude, sigterm).await;
@@ -109,6 +121,7 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
         }
     }
 
+    let _hold = ClaudeHold::exclusive().await;
     for shutdown in [false, true] {
         let claude = barrier(3);
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -133,11 +146,11 @@ async fn refused_native_boot_releases_doctor_but_shutdown_does_not() {
             if shutdown { 0 } else { 1 }
         );
     }
-    boot_hold::release("claude");
 }
 
 #[tokio::test]
 async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
+    let _hold = ClaudeHold::exclusive().await;
     let claude = barrier(3);
     let (_mark, sigterm) = watch::channel(false);
     let mut refusal = Some(NativeBoot::Refused("reaper preparation incomplete".into()));
@@ -166,11 +179,11 @@ async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     assert!(claude.restart.shutdown_counted.load(Ordering::Acquire));
     assert!(!claude.restart.shutting_down.load(Ordering::Acquire));
     assert_eq!(remaining(&claude), 2);
-    boot_hold::release("claude");
 }
 
 #[tokio::test(start_paused = true)]
 async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot() {
+    let _hold = ClaudeHold::exclusive().await;
     let claude = barrier(3);
     let (latch, sigterm) = watch::channel(false);
     let log = tempfile::NamedTempFile::new().unwrap();
@@ -200,7 +213,6 @@ async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot
         claude_reasons(),
         ["provider:claude:native_boot_restore_capped:native_control_history_busy"]
     );
-    boot_hold::release("claude");
     drop(capture);
     let evidence = std::fs::read_to_string(log.path()).unwrap();
     assert_eq!(evidence.matches("RetryCapReached").count(), 1, "{evidence}");
@@ -208,6 +220,7 @@ async fn persistent_restore_hold_exhausts_budget_and_releases_only_its_boot_slot
 
 #[tokio::test]
 async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
+    let _hold = ClaudeHold::exclusive().await;
     let claude = barrier(3);
     let (latch, sigterm) = watch::channel(false);
     let mut latch = Some(latch);
@@ -236,11 +249,11 @@ async fn sigterm_during_the_retry_wait_stops_and_gives_up_the_slot_once() {
     let (ready, _) = run_busy_then_ready(0, &claude, sigterm).await;
     assert!(!ready, "a ready attempt after the request starts nothing");
     assert_eq!(remaining(&claude), 2, "decremented once");
-    boot_hold::release("claude");
 }
 
 #[tokio::test]
 async fn a_ready_attempt_after_sigterm_starts_nothing() {
+    let _hold = ClaudeHold::exclusive().await;
     let claude = barrier(3);
     let (latch, sigterm) = watch::channel(false);
     let ready = await_native_boot(&ProviderKind::Claude, &claude, sigterm, TICK, || {
@@ -756,6 +769,7 @@ async fn preferred_wait_sigterm_child(dir: &std::path::Path) {
 async fn held_restore_then_ready_reaches_preferred_waiter_pg() {
     use crate::services::discord::runtime_bootstrap::gateway_handback_breaker::GatewayHandbackBreaker;
     use crate::services::discord::runtime_bootstrap::gateway_lease::acquire_as_preferred_gateway;
+    let _hold = ClaudeHold::exclusive().await;
     let root = tempfile::tempdir().unwrap();
     let (_guards, fixture, pool, instance, held) = preferred_fixture(root.path()).await;
     let token = TOKEN;

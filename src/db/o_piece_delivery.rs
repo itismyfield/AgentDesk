@@ -4,8 +4,8 @@ use std::fmt;
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::{AssertSqlSafe, PgExecutor, PgPool, Postgres, Row};
 
+use super::super::shadow::{ShadowProvider, UnitKey, UnitKind};
 use super::o_piece_attempts::{self, AttemptResult};
-use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, PgArguments>;
 
@@ -199,7 +199,7 @@ impl NewDelivery {
         origin_serial: u64,
         origin_node: String,
     ) -> Self {
-        use crate::services::tui_o::repost::identity::{SPLIT_VERSION, payload_sha256};
+        use super::identity::{SPLIT_VERSION, payload_sha256};
 
         Self {
             key,

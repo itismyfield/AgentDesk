@@ -130,18 +130,13 @@ impl Owner {
         }
     }
 
-    pub fn tick(&mut self, now: u64) -> Result<(), String> {
-        self.tick_at(now, false)
-    }
-
-    /// The boot recovery's tick leaves uncapped holds for the drive's first pane read.
     pub fn boot_tick(&mut self, now: u64) -> Result<(), String> {
         self.remember_boot_holds(now);
-        self.tick_at(now, true)
+        self.tick(now)
     }
 
-    fn tick_at(&mut self, now: u64, boot: bool) -> Result<(), String> {
-        self.refuse_expired_front(now, boot)?;
+    pub fn tick(&mut self, now: u64) -> Result<(), String> {
+        self.refuse_expired_front(now)?;
         let mut next = self.snapshot.clone();
         next.consume_retry_due(now);
         if self.head_due().is_some_and(|due| now >= due) {

@@ -453,7 +453,7 @@ fn a_late_herdr_start_is_waited_for_and_retired_only_once_it_is_dead() {
 
 fn log_start(logical: &str) -> std::path::PathBuf {
     events::set_test_root(crate::config::runtime_root().as_deref());
-    let path = events::log_path(CHANNEL).unwrap().unwrap();
+    let path = events::log_path(CHANNEL).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (at, session) = (chrono::Utc::now(), SESSION.to_string());
     let event = events::BindingEvent {

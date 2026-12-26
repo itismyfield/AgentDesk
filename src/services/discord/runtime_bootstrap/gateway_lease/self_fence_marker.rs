@@ -1,5 +1,5 @@
 use super::super::gateway_lease_recovery::{restart_file_nonce, try_create_restart_marker};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use adk_failure_policy::{Failure, resolve};
 
 #[derive(Clone, Copy, Debug)]

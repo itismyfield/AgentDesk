@@ -4,7 +4,7 @@ use poise::serenity_prelude as serenity;
 use super::super::outbound::confirmation::send_command_confirmation_message;
 use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake};
 use super::super::{Context, Error, auto_restore_session, channel_runs_turn, check_auth};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 fn slash_input(skill: &str, args: &str) -> String {
     if args.is_empty() {
