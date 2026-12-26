@@ -526,7 +526,7 @@ async fn idle_agy_selector(
          WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
-           AND session_idle_status(sessions, NULL) = 'disconnected'
+           AND active_turn_nonce IS NULL AND session_idle_status(sessions, NULL) = 'disconnected'
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
          FOR UPDATE NOWAIT",
     )

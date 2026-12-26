@@ -1,8 +1,7 @@
-CREATE OR REPLACE FUNCTION session_idle_status(s sessions, execution JSONB, ending_turn TEXT DEFAULT NULL)
+CREATE OR REPLACE FUNCTION session_idle_status(s sessions, execution JSONB)
 RETURNS TEXT LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN (execution IS NULL OR execution->>'state' = 'retired')
-        AND ((s).active_turn_nonce IS NULL OR (s).active_turn_nonce = ending_turn)
-        AND (s).active_dispatch_id IS NULL AND (s).active_children = 0
+        AND (s).active_dispatch_id IS NULL
         AND NOT replay_session_held((s).current_replay_receipt_id, (s).active_dispatch_id)
         AND NOT EXISTS (
             SELECT 1 FROM intake_outbox i
