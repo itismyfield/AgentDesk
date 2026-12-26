@@ -44,10 +44,9 @@ fn draft<'a>(open: &'a Open, run: &Run, key: &str) -> Option<&'a Draft> {
 }
 
 fn owner_first(run: &Run) -> bool {
-    let ask = run.input.ask.as_ref();
     run.kind == Kind::Limit
         && run.executor == Executor::Decision
-        && ask.is_some_and(|by| by.targets.is_none() && by.caps.is_empty())
+        && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
 }
 
 impl Engine {
@@ -59,7 +58,10 @@ impl Engine {
         let recipient = json!([who, provider, channel]);
         let known = &run.evidence["limit_review"];
         let new = format!("project-limit:{}:{}", run.id, Uuid::new_v4());
-        let origin = known["origin"].as_str().unwrap_or(&new);
+        let from = known["origin"]
+            .as_str()
+            .filter(|_| known["recipient"] == recipient);
+        let origin = from.unwrap_or(&new);
         let scope = [channel.to_string()];
         let found = find_agent_input_receipt(&self.pool, origin, who, &scope).await?;
         let reply = match found {
@@ -130,10 +132,8 @@ impl Engine {
             act,
         )
         .await?;
-        match pin {
-            None => return Ok(false),
-            Some(true) => return Ok(runs::get(&self.pool, run.id).await?.open()),
-            Some(false) => {}
+        if pin != Some(false) {
+            return Ok(pin == Some(true) && runs::get(&self.pool, run.id).await?.open());
         }
         let Some(bots) = &self.bots else {
             return Ok(false);
