@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `99a3200187` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
+기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `4daf038a68` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
 
 **결론: 전환은 아직 끝나지 않았다.** hc와 rex는 다섯 효과가 모두 `InteractiveSessionHost`를 지난다. Herdr는 다섯 효과 모두에 trait을 거치지 않는 길이 남아 있고, 운영 채널이 아직 그 길을 쓴다.
 
@@ -669,7 +669,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | C2 Codex 새 실행·이어받기 | `src/services/discord/router/message_handler/provider_dispatch.rs:310` → `src/services/session_host/hosted_turn_launch.rs:116` | C1과 같은 `Place::create` | `src/services/codex/herdr_turn.rs:193` → `launch_as`(C1과 같음) | Codex 업무 채널과 그 스레드가 모두 옮긴 뒤 / `src/services/codex/herdr_turn.rs:220`, `src/services/codex/herdr_turn/replacement.rs:56` |
 | C3 자리를 못 찾은 생성 회수 | 다음 턴(C1·C2), 재시작 복구 `src/services/discord/recovery_engine/herdr_reader.rs:207` | `src/services/session_host/hosted_turn_launch.rs:365` → `src/services/session_host/hosted_turn_launch.rs:385` | `src/services/claude/herdr_turn/pending.rs:106`, `src/services/codex/herdr_turn.rs:543`, `src/services/discord/recovery_engine/herdr_reader.rs:448` → `src/services/herdr_launch/unplaced.rs:268` | C1·C2와 함께 / 생성 키로 다시 찾는 `find_by_idempotency_key`, `src/services/herdr_launch/unplaced.rs:34` |
 | C4 agy 중계 프로세스 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:237` → `src/services/tui_o/writer/agy_delivery/producer.rs:392` | 해당 없음. agy 채널은 `/terminal`을 거절한다 `src/services/session_host/terminal_switch.rs:121` | `src/services/tui_o/writer/agy_delivery/producer.rs:664` → `launch_as`(C1과 같음) | agy 중계를 Herdr 없이 띄우기로 정한 뒤. 지금 그 결정이 없다 / ACP 중계 자체(`src/services/agy_acp/relay/`)는 호스트 효과가 아니므로 남는다 |
-| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs:394`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:165` → 증거 읽기 `src/services/session_host/registry.rs:385`, 연결과 부팅 `src/services/session_host/registry.rs:682`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:192` | 찾기 `src/services/session_host/herdr/external_probe.rs:138`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs:448` → 연결과 부팅 `src/services/session_host/registry.rs:684` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs:68` |
+| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs:394`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:164` → 증거 읽기 `src/services/session_host/registry.rs:385`, 연결과 부팅 `src/services/session_host/registry.rs:682`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:191` | 찾기 `src/services/session_host/herdr/external_probe.rs:137`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs:450` → 연결과 부팅 `src/services/session_host/registry.rs:684` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs:68` |
 | C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/discord/recovery_engine/herdr_server_replaced.rs:447`, 회수 `src/services/discord/recovery_engine/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/herdr_core/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/discord/recovery_engine/herdr_server_replaced.rs:232`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
 
 #### 입력
@@ -709,7 +709,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 | 경로 | 운영 진입점 | hc·rex | Herdr에서 다른 점 | 지울 때 / 남길 것 |
 |---|---|---|---|---|
-| T1 `/clear` | `src/services/discord/commands/control/clear_teardown.rs:271`, `src/services/discord/commands/control/native/settlement.rs:604`, 남은 실행 `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:7` | 위 길 | 자식 판 확인 `src/services/discord/herdr_terminate/authority.rs:78` | Herdr 실행 행이 없어진 뒤 / 턴 정산과 행 은퇴 `src/services/discord/herdr_terminate.rs:362` |
+| T1 `/clear` | `src/services/discord/commands/control/clear_teardown.rs:271`, `src/services/discord/commands/control/native/settlement.rs:619`, 남은 실행 `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:7` | 위 길 | 자식 판 확인 `src/services/discord/herdr_terminate/authority.rs:78` | Herdr 실행 행이 없어진 뒤 / 턴 정산과 행 은퇴 `src/services/discord/herdr_terminate.rs:362` |
 | T2 `/restart`·`/effort` 재시작·`/terminal`·전체 정지 | `src/services/discord/commands/restart/herdr.rs:334`, `src/services/discord/commands/effort_restart/herdr.rs:221`, `src/services/discord/commands/restart.rs:410`, `src/services/discord/global_stop.rs:55` | 위 길. 이미 끝난 실행은 `src/services/discord/herdr_terminate/restart_recovery.rs:46` | 〃 | 〃 / `src/services/discord/herdr_terminate/restart_recovery.rs:310` |
 | T3 HTTP·CLI 종료 요청 | `src/server/routes/herdr_terminate.rs:42` | 위 길 | 판만 확인하는 `verified_by_pane` | 〃 / `src/services/discord/herdr_terminate.rs:1364` |
 | T4 강제 취소(`http_force`) | `src/services/queue/http_force.rs:61`, `src/services/dispatched_sessions/herdr_kill.rs:36` → `src/services/discord/herdr_terminate/http_force.rs:13` | 위 길 | 없음 | 〃 / `terminate_for_http` |
@@ -767,7 +767,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/codex/herdr_turn.rs:563,571` | `pending_launch` | 대상 2 | C3 |
 | `src/services/codex_tui/signal.rs:19` | `asks_approval` | 관찰 1 | I3·S1 |
 | `src/services/codex_tui/signal.rs:43` | `started` | 관찰 1 | C2 |
-| `src/services/discord/external_adopt.rs:446,448` | `commit` | 준비 1 대상 1 | C5 |
+| `src/services/discord/external_adopt.rs:448,450` | `commit` | 준비 1 대상 1 | C5 |
 | `src/services/discord/herdr_owner_port.rs:89` | `agy_boot_host` | 대상 1 | C4 |
 | `src/services/discord/herdr_terminate/authority.rs:103` | `check_child_clear` | 준비 1 | T1 |
 | `src/services/discord/herdr_terminate/never_started.rs:152` | `end_placed` | 종료 1 | T6 |
@@ -932,7 +932,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 
 | 지금 자리 | 쓰는 곳 |
 |---|---|
-| `src/services/session_host/herdr/external_probe.rs:133`과 `src/services/session_host/herdr/external_probe.rs:165` | 세 호스트의 외부 세션 찾기(C5) |
+| `src/services/session_host/herdr/external_probe.rs:131`과 `src/services/session_host/herdr/external_probe.rs:164` | 세 호스트의 외부 세션 찾기(C5) |
 | `src/services/session_host/herdr_gate.rs:214`, `src/services/session_host/herdr_gate.rs:207` | hc·rex의 입력 허가와 종료 잠금 |
 | `src/services/session_host/herdr_gate.rs:756`, `src/services/session_host/herdr_gate.rs:767` | hc·rex에 묶은 세션의 확인 |
 | `src/services/session_host/herdr/pane_probe.rs`의 프로세스 읽기(`HostOs`, `process_ended`, `start_text`)와 `src/services/session_host/herdr/contract.rs`의 `Witnessed` | 등록부 `src/services/session_host/registry.rs:385`와 `src/services/session_host/registry.rs:373` |
