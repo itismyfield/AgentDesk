@@ -89,7 +89,7 @@ fn operation(topic: &str) -> Option<String> {
             "If the API documentation is missing or misleading, add an `API_FRICTION:` JSON line to your normal answer. Report one marker per distinct gap and redact secrets or private content."
         }
         "ops" => {
-            "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation."
+            "Use the documented orchestration workflow and API. Never change lane, campaign, or card status manually, including through direct database writes. Check canonical status before retrying an operation. After editing configuration, run `agentdesk doctor` to check the current file."
         }
         "cards" => {
             r#"Use agentdesk discord-sendcard --channel <ID> (--file <PATH> | --json <CARD> | --stdin) in an enabled channel or its thread. POST /api/discord/card takes channel_id and card. The CLI reads only the card object.

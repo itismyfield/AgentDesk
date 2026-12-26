@@ -69,7 +69,7 @@ pub struct InsertPendingPayload {
     pub provider: String,
 }
 
-pub(in crate::db) const INSERT_PENDING_SQL: &str = r#"
+const INSERT_PENDING_SQL: &str = r#"
         INSERT INTO intake_outbox (
             target_instance_id, forwarded_by_instance_id, required_labels,
             channel_id, user_msg_id, request_owner_id, request_owner_name,
@@ -202,9 +202,8 @@ pub async fn exhausted_notice_sent(
 
 #[cfg(test)]
 mod migration_pg_tests {
-    use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    use crate::db::intake_outbox_status::{IntakeOutboxStatus, OperatorRetryClass};
+    use crate::db::intake_outbox_status::IntakeOutboxStatus;
     use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
     use sqlx::{AssertSqlSafe, Row};
@@ -310,31 +309,13 @@ mod migration_pg_tests {
             orphan_status, "failed_post_accept",
             "post-accept row must not be misclassified as retryable pre-accept"
         );
-        assert_eq!(
-            IntakeOutboxStatus::FailedPostAccept.operator_retry(),
-            OperatorRetryClass::AlreadyTerminal
-        );
-
-        let err = force_fail_and_retry_as_new(&pool, orphan_post, "operator: retry")
-            .await
-            .expect_err("orphan row with no provider must be refused");
-        match err {
-            ForceFailError::UnknownProvider { id } => assert_eq!(id, orphan_post),
-            other => panic!("expected UnknownProvider, got {other:?}"), // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        }
-
         let family: i64 = sqlx::query_scalar(
             "SELECT COUNT(*)::BIGINT FROM intake_outbox WHERE channel_id = 'ch-g'",
         )
         .fetch_one(&pool)
         .await
         .expect("count family"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] module
-        assert_eq!(family, 1, "refusal must not insert a retry attempt");
-        assert_eq!(
-            row_state(&pool, orphan_post).await,
-            ("".to_string(), "failed_post_accept".to_string())
-        );
-
+        assert_eq!(family, 1, "migration must not insert a retry attempt");
         let unclaimable_sql = format!(
             "SELECT COUNT(*)::BIGINT FROM intake_outbox
              WHERE provider = '' AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"

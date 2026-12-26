@@ -37,7 +37,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer | hidden from `--help` |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Send a file to a Discord channel |  |
-| [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
+| [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Send a Discord emergency alert when the server is unavailable |  |
 | [`agentdesk discord-sendcard`](#agentdesk-discord-sendcard) | Post a card in an opted-in channel |  |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
@@ -208,9 +208,7 @@ Usage: `agentdesk discord-sendfile [OPTIONS] <PATH>`
 
 ## `agentdesk discord-sendmessage`
 
-Deprecated: send a message to a Discord channel
-
-Notes: deprecated.
+Send a Discord emergency alert when the server is unavailable
 
 Usage: `agentdesk discord-sendmessage [OPTIONS]`
 
@@ -220,7 +218,7 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 | `--message <MESSAGE>` (required) | `String` |  | Message text |
 | `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
 
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
+> Emergency alert command for when the server is unavailable. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Use this emergency command when the server is unavailable.
 
 ## `agentdesk discord-sendcard`
 

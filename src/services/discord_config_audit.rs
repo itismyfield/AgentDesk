@@ -128,6 +128,24 @@ pub async fn audit_and_reconcile_config_with_pool(
     audit
 }
 
+pub async fn audit_config_for_doctor(
+    root: &Path,
+    path: PathBuf,
+    config: Config,
+) -> ConfigAuditReport {
+    let mut audit = prepare_audit(root, config, path, true, true);
+    match crate::db::postgres::connect(&audit.config).await {
+        Ok(Some(pool)) => {
+            audit_with_pool(&mut audit, &pool).await;
+            pool.close().await;
+        }
+        Ok(None) => skip_roster(&mut audit.report),
+        Err(error) => load_failed(&mut audit.report, error),
+    }
+    audit.report.finalize();
+    audit.report
+}
+
 fn prepare_audit(
     root: &Path,
     config: Config,
@@ -332,6 +350,8 @@ mod db_agent_drift_tests {
         use crate::config::ClusterRole;
         use crate::db::test_postgres_db::TestPostgresDb;
 
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("audit-fixture");
         let db = TestPostgresDb::create().await;
         let observer = db.connect_and_migrate().await;
         let original = yaml_agent_with_provider_channel("claude", "");
@@ -349,42 +369,32 @@ mod db_agent_drift_tests {
         config.cluster.enabled = true;
         config.agents = vec![yaml_agent_with_provider_channel("codex", "")];
         let mut previous = None;
-        for (trial, (enabled, role, yaml, dry_run)) in [
+        for (enabled, role, yaml, dry_run) in [
             (false, ClusterRole::Hub, true, false),
             (true, ClusterRole::Hub, true, true),
             (true, ClusterRole::Hub, false, false),
             (true, ClusterRole::Runner, true, false),
             (true, ClusterRole::Hub, true, false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ] {
             config.database.enabled = enabled;
             config.cluster.role = role;
-            let mut report = ConfigAuditReport {
-                generated_at: trial.to_string(),
-                sources: ConfigAuditSources {
-                    yaml_present: yaml,
-                    ..Default::default()
-                },
-                dry_run,
-                ..Default::default()
-            };
-            let requests = std::cell::Cell::new(0);
-            let pool = audit_db_agents_with(&config, &mut report, None, || async {
-                requests.set(requests.get() + 1);
-                if requests.get() != 1 {
-                    return Err("second audit pool requested".to_owned());
-                }
-                sqlx::PgPool::connect(&db.database_url)
-                    .await
-                    .map(Some)
-                    .map_err(|error| error.to_string())
-            })
-            .await;
-            assert_eq!(requests.get(), usize::from(enabled), "{report:?}");
-            assert_eq!(pool.is_some(), enabled);
-            persist_report(pool.as_ref(), &report).await;
+            let report = if enabled {
+                let loaded = LoadedRuntimeConfig {
+                    config: config.clone(),
+                    path: path.clone(),
+                    existed: yaml,
+                };
+                audit_and_reconcile_config_with_pool(root.path(), loaded, dry_run, &observer).await
+            } else {
+                audit_and_reconcile_config_only(
+                    root.path(),
+                    config.clone(),
+                    path.clone(),
+                    yaml,
+                    dry_run,
+                )
+            }
+            .report;
             let stored: Option<String> = sqlx::query_scalar(
                 "SELECT value::jsonb ->> 'generated_at' FROM kv_meta WHERE key = $1",
             )
@@ -393,7 +403,7 @@ mod db_agent_drift_tests {
             .await
             .unwrap();
             if enabled && !dry_run {
-                previous = Some(trial.to_string());
+                previous = Some(report.generated_at.clone());
             }
             assert_eq!(stored, previous);
             if enabled && role == ClusterRole::Hub && yaml && !dry_run {
@@ -417,11 +427,54 @@ mod db_agent_drift_tests {
                 }
                 assert_eq!(!report.warnings.is_empty(), dry_run);
             }
-            if let Some(pool) = pool {
-                pool.close().await;
-            }
         }
         observer.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn doctor_dry_run_warns_about_missing_and_mismatched_agents_without_writing_pg() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let original = yaml_agent_with_provider_channel("claude", "");
+        crate::db::postgres::sync_agents_from_config_pg(&pool, &[original])
+            .await
+            .unwrap();
+        let read_roster = || {
+            sqlx::query_scalar::<_, String>(
+                "SELECT jsonb_agg(to_jsonb(a) ORDER BY id)::text FROM agents a",
+            )
+            .fetch_one(&pool)
+        };
+        let before = read_roster().await.unwrap();
+        let mut changed = yaml_agent_with_provider_channel("claude", "");
+        changed.channels = AgentChannels::new().with("claude", AgentChannelConfig::from("changed"));
+        let mut config = Config::default();
+        config.database.enabled = true;
+        config.agents = vec![changed, yaml_agent_with_provider_channel("codex", "")];
+        let url = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "DATABASE_URL",
+            std::ffi::OsStr::new(&db.database_url),
+        );
+        let report = audit_config_for_doctor(root.path(), root.path().join("trial"), config).await;
+        drop(url);
+        drop(lock);
+        assert_eq!(report.status, "warn");
+        assert!(report.dry_run);
+        assert_eq!(report.storage.missing_agents, ["codex"]);
+        assert_eq!(report.storage.mismatched_agents, ["claude"]);
+        assert_eq!(report.storage.synced_agents, None);
+        assert_eq!(before, read_roster().await.unwrap());
+        let stored: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kv_meta WHERE key = $1)")
+                .bind(CONFIG_AUDIT_KV_KEY)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(!stored);
+        pool.close().await;
         db.drop().await;
     }
 
@@ -611,6 +664,7 @@ mod config_secret_write_tests {
             let audited = crate::config::session_hosts::audit_tui_hosts(&loaded.config);
             if missing {
                 let error = audited.unwrap_err();
+                let error = format!("{error:#}");
                 assert!(error.contains("default_endpoint is required for unassigned Claude or Codex TUI channels: {41}"), "{error}");
             } else {
                 audited.unwrap();

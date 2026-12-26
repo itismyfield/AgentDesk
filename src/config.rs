@@ -622,11 +622,19 @@ pub fn load() -> Result<Config> {
     Ok(config)
 }
 
+fn yaml_error_detail(error: &serde_yaml::Error) -> String {
+    let detail = error.to_string();
+    let quoted =
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|`[^`]*`"#).expect("static yaml diagnostic pattern");
+    crate::utils::redact::redact_known_secrets(&quoted.replace_all(&detail, "***"))
+}
+
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
     let config = serde_yaml::from_str::<Config>(&contents)
+        .map_err(|error| anyhow::Error::msg(yaml_error_detail(&error)))
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
     let config = config
@@ -771,7 +779,7 @@ pub fn load_graceful() -> Config {
             }
             Err(e) => crate::config_live_reload::graceful_fallback_config(
                 &path_display,
-                format!("Failed to parse {path_display}: {e}"),
+                format!("Failed to parse {path_display}: {}", yaml_error_detail(&e)),
             ),
         },
         Err(_) => crate::config_live_reload::graceful_fallback_config(

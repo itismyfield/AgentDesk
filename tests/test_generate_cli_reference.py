@@ -147,6 +147,8 @@ class RepositoryTests(unittest.TestCase):
         for name in ("dev-instance", "build-info", "emit-launchd-plist", "claude-hook-relay", "codex-hook-relay"):
             self.assertIn("hidden from `--help`", by_path[name].notes)
         self.assertNotIn("deprecated", by_path["discord-sendfile"].notes)
+        self.assertNotIn("deprecated", by_path["discord-sendmessage"].notes)
+        self.assertIn("server is unavailable", by_path["discord-sendmessage"].summary)
         flavor = next(arg for arg in by_path["emit-launchd-plist"].args if arg.display.startswith("--flavor"))
         self.assertEqual(flavor.value, "`release`")  # no `dev` variant exists
         expect_reply = next(arg for arg in by_path["send-to-agent"].args if arg.display.startswith("--expect-reply"))

@@ -18,15 +18,8 @@ enum_labels!(
     pub const fn as_str(self) -> &'static str
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OperatorRetryClass {
-    ForceTerminate,
-    AlreadyTerminal,
-    Refuse,
-}
-
+#[cfg(test)]
 impl IntakeOutboxStatus {
-    #[cfg(test)]
     pub(crate) const ALL: [Self; 9] = [
         Self::Pending,
         Self::Claimed,
@@ -38,18 +31,6 @@ impl IntakeOutboxStatus {
         Self::FailedPreAccept,
         Self::FailedPostAccept,
     ];
-
-    pub(crate) const fn operator_retry(self) -> OperatorRetryClass {
-        match self {
-            Self::Accepted | Self::Spawned => OperatorRetryClass::ForceTerminate,
-            Self::Unknown | Self::FailedPostAccept => OperatorRetryClass::AlreadyTerminal,
-            Self::Pending
-            | Self::Claimed
-            | Self::Dispatched
-            | Self::Done
-            | Self::FailedPreAccept => OperatorRetryClass::Refuse,
-        }
-    }
 }
 
 impl fmt::Display for IntakeOutboxStatus {
@@ -83,7 +64,7 @@ impl FromStr for IntakeOutboxStatus {
 
 #[cfg(test)]
 mod tests {
-    use super::{IntakeOutboxStatus, OperatorRetryClass, UnknownIntakeStatus};
+    use super::{IntakeOutboxStatus, UnknownIntakeStatus};
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
@@ -161,39 +142,5 @@ mod tests {
             unknown.parse::<IntakeOutboxStatus>(),
             Err(UnknownIntakeStatus(unknown.to_owned()))
         );
-    }
-
-    #[test]
-    fn operator_retry_classifies_every_status() {
-        let expected = [
-            (IntakeOutboxStatus::Pending, OperatorRetryClass::Refuse),
-            (IntakeOutboxStatus::Claimed, OperatorRetryClass::Refuse),
-            (
-                IntakeOutboxStatus::Accepted,
-                OperatorRetryClass::ForceTerminate,
-            ),
-            (
-                IntakeOutboxStatus::Spawned,
-                OperatorRetryClass::ForceTerminate,
-            ),
-            (IntakeOutboxStatus::Dispatched, OperatorRetryClass::Refuse),
-            (
-                IntakeOutboxStatus::Unknown,
-                OperatorRetryClass::AlreadyTerminal,
-            ),
-            (IntakeOutboxStatus::Done, OperatorRetryClass::Refuse),
-            (
-                IntakeOutboxStatus::FailedPreAccept,
-                OperatorRetryClass::Refuse,
-            ),
-            (
-                IntakeOutboxStatus::FailedPostAccept,
-                OperatorRetryClass::AlreadyTerminal,
-            ),
-        ];
-        assert_eq!(expected.map(|(status, _)| status), IntakeOutboxStatus::ALL);
-        for (status, class) in expected {
-            assert_eq!(status.operator_retry(), class);
-        }
     }
 }

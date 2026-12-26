@@ -41,9 +41,9 @@ pub(crate) enum Commands {
     /// Send a file to a Discord channel
     #[command(after_help = "Routed `send` does not accept file attachments.")]
     DiscordSendfile(DiscordSendfileArgs),
-    /// Deprecated: send a message to a Discord channel
+    /// Send a Discord emergency alert when the server is unavailable
     #[command(
-        after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery."
+        after_help = "Emergency alert command for when the server is unavailable. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: command), so it does not preserve this command's token selection or sequential fallback. Use this emergency command when the server is unavailable."
     )]
     DiscordSendmessage(DiscordSendmessageArgs),
     #[command(
@@ -1333,7 +1333,8 @@ mod tests {
         );
 
         let channel = help_for("discord-sendmessage");
-        assert!(channel.contains("Deprecated"), "{channel}");
+        assert!(!channel.contains("Deprecated"), "{channel}");
+        assert!(channel.contains("server is unavailable"), "{channel}");
         let channel_contract = assert_legacy_token_contract(&channel, "discord-sendmessage");
         assert!(
             channel_contract.contains("selects one `--bot` runtime")
@@ -1347,7 +1348,7 @@ mod tests {
                 "channel migration must include {migration_token}: {channel}"
             );
         }
-        for required_caveat in ["role-map", "--bot", "--key", "compatibility"] {
+        for required_caveat in ["role-map", "--bot", "--key", "emergency"] {
             assert!(
                 channel.contains(required_caveat),
                 "channel migration must disclose {required_caveat}: {channel}"

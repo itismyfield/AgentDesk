@@ -398,8 +398,8 @@ pub(crate) fn execute(
 
 fn validate_config_file(path: &std::path::Path) -> Result<(), String> {
     crate::config::load_from_path(path)
-        .map(drop)
-        .map_err(|error| format!("{error:#}"))
+        .and_then(|cfg| crate::config::session_hosts::audit_tui_hosts(&cfg))
+        .map_err(|error| crate::utils::redact::redact_known_secrets(&format!("{error:#}")))
 }
 
 fn build_restart_report_context(
@@ -440,6 +440,19 @@ fn build_restart_report_context(
 #[cfg(test)]
 mod exit_json_tests {
     use super::*;
+
+    #[test]
+    fn config_validate_refuses_unassigned_tui_hosts() {
+        use crate::config::snapshot_reader_support::{Fixture, isolated};
+        isolated(|| {
+            let fixture = Fixture::new();
+            fixture.write("database: {enabled: false}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {id: '42', runtime: tui}\n");
+            let error = validate_config_file(&fixture.path).unwrap_err();
+            assert!(error.contains("default_endpoint"), "{error}");
+            fixture.write("database: {enabled: false}");
+            assert!(validate_config_file(&fixture.path).is_ok());
+        });
+    }
 
     #[test]
     fn routine_add_requests_missing_korean_fields_before_post() {

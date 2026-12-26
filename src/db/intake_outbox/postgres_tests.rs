@@ -1,5 +1,4 @@
 use super::*;
-use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::db::test_postgres_db::TestPostgresDb;
 use serde_json::json;
@@ -968,235 +967,7 @@ async fn sweep_stale_pre_accept_claims_resets_only_stale_rows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_terminates_stuck_row_and_inserts_attempt_2() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let mut retry_payload = payload("ch-stuck", "msg-stuck");
-    retry_payload.preserve_on_cancel = true;
-    insert_pending(&pool, &retry_payload, 1, None)
-        .await
-        .expect("seed");
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row");
-    mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("accept");
-    mark_spawned(&pool, claimed.id, "owner-1")
-        .await
-        .expect("spawn");
-
-    let new_id = force_fail_and_retry_as_new(&pool, claimed.id, "operator: tmux pane crashed")
-        .await
-        .expect("force-fail");
-
-    let stuck: (String, Option<String>) =
-        sqlx::query_as("SELECT status, last_error FROM intake_outbox WHERE id = $1")
-            .bind(claimed.id)
-            .fetch_one(&pool)
-            .await
-            .expect("read stuck row");
-    assert_eq!(stuck.0, "failed_post_accept");
-    let last_error = stuck.1.expect("last_error must be set");
-    assert!(
-        last_error.contains("operator force-fail (was: spawned)")
-            && last_error.contains("tmux pane crashed"),
-        "last_error must record original status + operator reason: {last_error}"
-    );
-
-    let new_row: (String, i32, Option<i64>, String, String, Option<bool>) = sqlx::query_as(
-        "SELECT status, attempt_no, parent_outbox_id, channel_id, user_msg_id,
-                    preserve_on_cancel
-             FROM intake_outbox WHERE id = $1",
-    )
-    .bind(new_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read new row");
-    assert_eq!(new_row.0, "pending");
-    assert_eq!(new_row.1, 2);
-    assert_eq!(new_row.2, Some(claimed.id));
-    assert_eq!(new_row.3, "ch-stuck");
-    assert_eq!(new_row.4, "msg-stuck");
-    assert_eq!(new_row.5, Some(true));
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_on_already_terminal_row_just_appends_attempt() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-terminal", "msg-terminal"), 1, None)
-        .await
-        .expect("seed"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim") // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-        .expect("row"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("accept"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    mark_failed_post_accept(&pool, claimed.id, "owner-1", "original failure")
-        .await
-        .expect("fail post-accept"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-    let new_id = force_fail_and_retry_as_new(&pool, claimed.id, "operator: retry approved")
-        .await
-        .expect("force-fail"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    let source: (IntakeOutboxStatus, Option<String>) =
-        sqlx::query_as("SELECT status, last_error FROM intake_outbox WHERE id = $1")
-            .bind(claimed.id)
-            .fetch_one(&pool)
-            .await
-            .expect("read failed-post-accept source"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    assert_eq!(
-        source,
-        (
-            IntakeOutboxStatus::FailedPostAccept,
-            Some("original failure".to_string()),
-        ),
-        "retry must preserve already-terminal source evidence"
-    );
-
-    let child: (IntakeOutboxStatus, i32, Option<i64>) = sqlx::query_as(
-        "SELECT status, attempt_no, parent_outbox_id FROM intake_outbox WHERE id = $1",
-    )
-    .bind(new_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read failed-post-accept child attempt"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    assert_eq!(
-        child,
-        (IntakeOutboxStatus::Pending, 2, Some(claimed.id)),
-        "retry must append one pending child"
-    );
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_preserves_unknown_source_and_appends_pending_attempt()
--> Result<(), ForceFailError> {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(
-        &pool,
-        &payload("ch-unknown-retry", "msg-unknown-retry"),
-        1,
-        None,
-    )
-    .await
-    .expect("seed"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    let source_id: i64 = sqlx::query_scalar(
-        "UPDATE intake_outbox
-            SET status = $1, completed_at = NOW(), last_error = 'delivery outcome unknown'
-          WHERE channel_id = 'ch-unknown-retry'
-      RETURNING id",
-    )
-    .bind(IntakeOutboxStatus::Unknown)
-    .fetch_one(&pool)
-    .await
-    .expect("settle source as official unknown"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-
-    let new_id =
-        match force_fail_and_retry_as_new(&pool, source_id, "operator: retry approved").await {
-            Ok(new_id) => new_id,
-            Err(error) => {
-                pool.close().await;
-                pg_db.drop().await;
-                return Err(error);
-            }
-        };
-
-    let source: (IntakeOutboxStatus, Option<String>) =
-        sqlx::query_as("SELECT status, last_error FROM intake_outbox WHERE id = $1")
-            .bind(source_id)
-            .fetch_one(&pool)
-            .await
-            .expect("read unknown source"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    assert_eq!(source.0, IntakeOutboxStatus::Unknown);
-    assert_eq!(
-        source.1.as_deref(),
-        Some("delivery outcome unknown"),
-        "retry must preserve unknown evidence instead of collapsing it to failure"
-    );
-
-    let child: (IntakeOutboxStatus, i32, Option<i64>) = sqlx::query_as(
-        "SELECT status, attempt_no, parent_outbox_id FROM intake_outbox WHERE id = $1",
-    )
-    .bind(new_id)
-    .fetch_one(&pool)
-    .await
-    .expect("read child attempt"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
-    assert_eq!(
-        child,
-        (IntakeOutboxStatus::Pending, 2, Some(source_id)),
-        "retry must append one pending child linked to the unchanged source"
-    );
-
-    pool.close().await;
-    pg_db.drop().await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_refuses_done_row_to_prevent_double_emit() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    insert_pending(&pool, &payload("ch-done", "msg-done"), 1, None)
-        .await
-        .expect("insert");
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row");
-    mark_accepted(&pool, claimed.id, "owner-1")
-        .await
-        .expect("accept");
-    mark_spawned(&pool, claimed.id, "owner-1")
-        .await
-        .expect("spawn");
-    mark_done(&pool, claimed.id, "owner-1").await.expect("done");
-
-    let err = force_fail_and_retry_as_new(&pool, claimed.id, "operator: bad timing")
-        .await
-        .expect_err("done row must be refused");
-    match err {
-        ForceFailError::DisallowedStatus { id, status } => {
-            assert_eq!(id, claimed.id);
-            assert_eq!(status, "done");
-        }
-        other => panic!("expected DisallowedStatus, got {other:?}"),
-    }
-
-    let family_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM intake_outbox
-         WHERE channel_id = 'ch-done' AND user_msg_id = 'msg-done'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count");
-    assert_eq!(family_count, 1, "rejection must not insert a child");
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Result<(), sqlx::Error>
-{
+async fn unknown_status_fails_row_decode_without_mutating_it_pg() -> Result<(), sqlx::Error> {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
@@ -1204,37 +975,20 @@ async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Res
     let pending_id = insert_pending(&pool, &payload("ch-p", "msg-p"), 1, None)
         .await
         .expect("insert pending");
-    let err_pending = force_fail_and_retry_as_new(&pool, pending_id, "x")
-        .await
-        .expect_err("pending row must be refused");
-    assert!(matches!(
-        err_pending,
-        ForceFailError::DisallowedStatus { .. }
-    ));
-
-    let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "owner-1")
-        .await
-        .expect("claim")
-        .expect("row");
-    let err_claimed = force_fail_and_retry_as_new(&pool, claimed.id, "x")
-        .await
-        .expect_err("claimed row must be refused");
-    assert!(matches!(
-        err_claimed,
-        ForceFailError::DisallowedStatus { .. }
-    ));
-
     let unknown_fixture = async {
         sqlx::query("ALTER TABLE intake_outbox DROP CONSTRAINT intake_outbox_status_check")
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE intake_outbox SET status = 'future_status' WHERE id = $1")
-            .bind(claimed.id)
+            .bind(pending_id)
             .execute(&pool)
             .await?;
-        let unknown = force_fail_and_retry_as_new(&pool, claimed.id, "x")
-            .await
-            .expect_err("unknown strong-enum spelling must fail at row decode");
+        let unknown =
+            sqlx::query_as::<_, IntakeOutboxRow>("SELECT * FROM intake_outbox WHERE id = $1")
+                .bind(pending_id)
+                .fetch_one(&pool)
+                .await
+                .expect_err("unknown strong-enum spelling must fail at row decode");
         let unchanged: (String, i64) = sqlx::query_as(
             "SELECT status, COUNT(*) OVER ()::BIGINT FROM intake_outbox WHERE channel_id = 'ch-p'",
         )
@@ -1250,7 +1004,7 @@ async fn force_fail_and_retry_as_new_refuses_pending_and_claimed_states() -> Res
     assert!(
         matches!(
             unknown,
-            ForceFailError::Db(sqlx::Error::ColumnDecode { ref index, .. })
+            sqlx::Error::ColumnDecode { ref index, .. }
                 if index.trim_matches('"') == "status"
         ),
         "unknown spelling must surface as status ColumnDecode: {unknown:?}"
@@ -1309,15 +1063,27 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
         "the other provider's row is not eligible"
     );
 
-    mark_accepted(&pool, claimed.id, "owner-claude")
-        .await
-        .expect("accept");
-    mark_spawned(&pool, claimed.id, "owner-claude")
-        .await
-        .expect("spawn");
-    let retry = force_fail_and_retry_as_new(&pool, claimed.id, "operator: hung")
-        .await
-        .expect("retry paired input");
+    sqlx::query(
+        "INSERT INTO worker_nodes (instance_id,status,labels,capabilities,last_heartbeat_at)
+         VALUES ('worker-1','online',$1,$2,NOW())",
+    )
+    .bind(json!(["unreal"]))
+    .bind(json!({"intake_worker":{"enabled":true,"providers":["claude"]}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        mark_failed_pre_accept(&pool, claimed.id, "owner-claude", "retryable")
+            .await
+            .unwrap()
+    );
+    let FailedPreAcceptSweepOutcome::Retried { new_id: retry, .. } =
+        sweep_failed_pre_accept_once(&pool, 4, 60, None)
+            .await
+            .unwrap()
+    else {
+        panic!("paired input should retry");
+    };
     let codex_claimed = claim_pending_for_target(&pool, "worker-1", "codex", "owner-codex")
         .await
         .expect("codex claim")
@@ -1569,25 +1335,6 @@ async fn residual_home_rows_do_not_route_new_input_and_historical_stamps_stay_he
             stored,
             (Some(900001), 0),
             "old stamp and lack of children remain intact"
-        );
-        sqlx::query("UPDATE intake_outbox SET status='failed_post_accept' WHERE id=$1")
-            .bind(id)
-            .execute(&pool)
-            .await?;
-        let error = force_fail_and_retry_as_new(&pool, id, "operator retry")
-            .await
-            .expect_err("historical manual retry must not mint an unstamped child");
-        assert!(
-            matches!(error, ForceFailError::HistoricalHomeStamp { id: refused } if refused == id)
-        );
-        let children: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE parent_outbox_id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(
-            children, 0,
-            "historical manual retry leaves no runnable child"
         );
     }
     pool.close().await;

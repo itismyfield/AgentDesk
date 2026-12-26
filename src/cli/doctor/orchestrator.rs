@@ -565,8 +565,12 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
         .collect()
 }
 
-fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
-    let mut checks = build_core_checks(cfg, snapshot);
+fn build_all_checks(
+    cfg: &config::Config,
+    snapshot: &HealthSnapshot,
+    current_audit: Option<Check>,
+) -> Vec<Check> {
+    let mut checks = build_core_checks(cfg, snapshot, current_audit);
     checks.extend(build_provider_checks(cfg, snapshot));
     checks.extend(core_engine_checks(cfg));
     checks.extend(optional_connector_checks::build_optional_connector_checks());
@@ -749,9 +753,15 @@ fn report_config() -> config::Config {
 
 pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, String> {
     config::test_instance::environment::refuse_service_management()?;
+    let current_audit =
+        (options.run_context == RunContext::ManualCli).then(herdr_policy::check_config_file);
     let cfg = report_config();
     let mut actions = Vec::new();
-    if options.fix {
+    if options.fix
+        && current_audit
+            .as_ref()
+            .is_none_or(|check| check.status != CheckStatus::Fail)
+    {
         actions = fix_apply::apply_safe_fixes(&cfg);
         let pre_fix_snapshot = fetch_health_snapshot(&options);
         actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
@@ -759,7 +769,7 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     }
 
     let snapshot = fetch_health_snapshot(&options);
-    let mut checks = build_all_checks(&cfg, &snapshot);
+    let mut checks = build_all_checks(&cfg, &snapshot, current_audit);
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
     }
@@ -768,10 +778,13 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
 
 fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool {
     match profile {
-        DoctorProfile::Quick => matches!(
-            check.subsystem,
-            "server" | "health" | "provider_runtime" | "optional_connectors"
-        ),
+        DoctorProfile::Quick => {
+            check.id == "config_audit"
+                || matches!(
+                    check.subsystem,
+                    "server" | "health" | "provider_runtime" | "optional_connectors"
+                )
+        }
         DoctorProfile::Deep => true,
         DoctorProfile::Security => {
             matches!(
