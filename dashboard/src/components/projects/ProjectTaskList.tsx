@@ -1,17 +1,17 @@
 import { ChevronRight, GitPullRequest } from "lucide-react";
 import { useId, useState } from "react";
 import type { Project, ProjectItem } from "../../api/projects";
-import { formatRelativeTime } from "../../app/shellFormatting";
+import { ItemProgress } from "./ProjectBoard";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import AgentPersona from "../AgentPersona";
-import { Cap, Chip, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
+import { Cap, KitCard, ROW_HOVER_CLASS, SELECTED_ROW_STYLE, StatusDot, cn, type DotTone } from "../common/KitPrimitives";
 import ProjectDependencies from "./ProjectDependencies";
 import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { TODO_STAGE, type Board } from "./projectQueries";
 import { plainLine } from "../../lib/plainLine";
-import { isFinished, itemNumber, itemState, needsAttention, waitingLine, type Tr } from "./projectView";
+import { isFinished, itemNumber, needsAttention, waitingLine, type Tr } from "./projectView";
 
 const PAGE = 30;
 
@@ -34,7 +34,6 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
   const filter = useTaskFilter(board.items);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [shown, setShown] = useState<Record<string, number>>({});
-  const stageName = new Map(project.board?.map((stage) => [stage.id, stage.name]));
   const sections = SECTIONS.flatMap((section) => {
     const items = filter.matching.filter((item) => sectionOf(item) === section.id).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
     const more = section.id === "done" && !filter.filtered && Boolean(board.finishedCursor);
@@ -72,7 +71,6 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
               <KitCard id={`${id}-${section.id}`}>
                 {visible.map((item) => {
                   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
-                  const state = itemState(item, tr);
                   const why = waitingLine(item);
                   return (
                     <button
@@ -90,11 +88,9 @@ export default function ProjectTaskList({ project, board, selectedId, controls, 
                         <span className={cn("truncate text-[13.5px] leading-5 max-[899px]:line-clamp-2 max-[899px]:whitespace-normal", isFinished(item) ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
                         {why ? <Cap className="truncate" title={why}>{why}</Cap> : null}
                       </span>
-                      <Chip tone={state.tone}>{state.text}</Chip>
-                      {section.id !== "todo" && section.id !== "done" ? <Cap className="shrink-0">{stageName.get(item.board_stage) ?? item.board_stage}</Cap> : null}
-                      <span className="flex w-24 shrink-0 items-center justify-end gap-2 text-[11px] text-[var(--fg-muted)] max-[899px]:ml-auto max-[899px]:w-auto">
+                      <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
+                      <span className="flex shrink-0 items-center justify-end gap-2 text-[11px] text-[var(--fg-muted)] max-[899px]:ml-auto max-[899px]:w-auto">
                         {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
-                        <span className="truncate tabular-nums">{formatRelativeTime(Date.parse(item.updated_at), language === "ko")}</span>
                         {agent ? <span title={localeName(language, agent)}><AgentPersona agent={agent} size={20} /></span> : null}
                       </span>
                     </button>

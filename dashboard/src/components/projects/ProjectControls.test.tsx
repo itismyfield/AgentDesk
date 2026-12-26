@@ -293,7 +293,7 @@ it("shows validation and server cycle paths while protecting pinned criteria and
 it("copies only the link, observation, revision, event and state, and never turns an unknown run into completion", async () => {
   project.status = "active";
   const a = task("a");
-  Object.assign(a, { run_state: "unknown", status: "running", title: "private title", pending: { reason: "unknown", stage: null, text: "private note" } });
+  Object.assign(a, { run_state: "unknown", phases: [{ stage: "make", kind: "unknown", round: 1 }], status: "running", title: "private title", pending: { reason: "unknown", stage: null, text: "private note" } });
   Object.assign(project.controls, { tasks: [a], unknown: 1, unsettled: 1 });
   Object.assign(project.counts, { done: 1, active: 0 });
   const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
