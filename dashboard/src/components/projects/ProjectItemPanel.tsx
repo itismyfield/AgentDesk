@@ -10,6 +10,7 @@ import AgentPersona from "../AgentPersona";
 import { Cap, Chip, KeyValue, StatusDot, type DotTone } from "../common/KitPrimitives";
 import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
+import { ProjectRunEvidence } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
 import { itemNumber, itemState, type Tr } from "./projectView";
 
@@ -86,11 +87,11 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
             {detail.stages.map((stage) => {
               const known = typeof stage.state === "string" ? STAGE_STATES[stage.state] : undefined;
               return (
-                <li key={`${stage.id}:${stage.key}`} className="flex min-w-0 items-center gap-2 text-[13px] leading-6">
+                <ProjectRunEvidence key={JSON.stringify([detail.uid, stage.id, stage.key, stage.run_id])} item={detail} stage={stage} tr={tr}>
                   <StatusDot tone={known?.tone ?? "neutral"} />
                   <span className="min-w-0 flex-1 truncate">{[stageName.get(stage.id) ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
                   <Cap className="shrink-0">{[known ? tr(...known.label) : typeof stage.state === "string" ? stage.state : null, stage.attempt > 1 && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
-                </li>
+                </ProjectRunEvidence>
               );
             })}
           </ol>
