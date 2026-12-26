@@ -1,7 +1,28 @@
 use std::num::NonZeroU64;
 
-use super::Config;
-use crate::services::provider_hosting::RuntimeMode;
+use super::{AgentChannelConfig, Config, default_provider_tui_hosting};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMode {
+    Tui,
+    Retired,
+}
+
+impl RuntimeMode {
+    fn tui_request(self) -> Option<bool> {
+        (self == Self::Tui).then_some(true)
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "tui" | "tui_hosting" | "tui-hosting" => Some(Self::Tui),
+            "pipe" | "legacy" | "legacy_prompt" | "legacy-prompt" | "claude-e" | "claude_e" => {
+                Some(Self::Retired)
+            }
+            _ => None,
+        }
+    }
+}
 
 pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
     let providers = config.providers.values().filter_map(|p| p.runtime.clone());
@@ -35,6 +56,81 @@ pub(super) fn validate(config: &Config) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn provider_runtime_mode_explicit(config: &Config, provider_id: &str) -> Option<bool> {
+    provider_setting(config, provider_id, |provider| {
+        provider
+            .runtime
+            .as_deref()
+            .and_then(RuntimeMode::parse)
+            .and_then(RuntimeMode::tui_request)
+    })
+}
+
+fn provider_tui_hosting(config: &Config, provider_id: &str) -> bool {
+    provider_setting(config, provider_id, |provider| provider.tui_hosting)
+        .unwrap_or_else(|| default_provider_tui_hosting(&provider_id.trim().to_ascii_lowercase()))
+}
+
+fn provider_setting<T>(
+    config: &Config,
+    provider_id: &str,
+    field: impl Fn(&super::ProviderConfig) -> Option<T>,
+) -> Option<T> {
+    let provider_id = provider_id.trim().to_ascii_lowercase();
+    let matching = config.providers.iter();
+    let matching = matching.filter(|(key, _)| key.trim().to_ascii_lowercase() == provider_id);
+    matching.filter_map(|(_, provider)| field(provider)).last()
+}
+
+pub(crate) fn channel_runtime_mode_explicit(channel: &AgentChannelConfig) -> Option<bool> {
+    channel
+        .runtime_mode_raw()
+        .as_deref()
+        .and_then(|raw| RuntimeMode::parse(raw.trim()))
+        .and_then(RuntimeMode::tui_request)
+}
+
+pub fn channel_effective_tui_request(
+    config: &Config,
+    channel: &AgentChannelConfig,
+    provider_id: &str,
+) -> bool {
+    effective_tui_request(
+        config,
+        provider_id,
+        channel_runtime_mode_explicit(channel),
+        channel.tui_hosting(),
+    )
+}
+
+pub(crate) fn effective_tui_request(
+    config: &Config,
+    provider_id: &str,
+    channel_runtime: Option<bool>,
+    channel_hosting: Option<bool>,
+) -> bool {
+    channel_runtime
+        .or_else(|| provider_runtime_mode_explicit(config, provider_id))
+        .or(channel_hosting)
+        .unwrap_or_else(|| provider_tui_hosting(config, provider_id))
+}
+
+pub(crate) fn tui_binding_ids(config: &Config) -> impl Iterator<Item = Option<u64>> + '_ {
+    let bindings = config.agents.iter().flat_map(|agent| agent.channels.iter());
+    bindings
+        .filter(|(provider, channel)| {
+            let provider = channel.provider().unwrap_or_else(|| (*provider).to_owned());
+            matches!(
+                provider.trim().to_ascii_lowercase().as_str(),
+                "claude" | "codex"
+            ) && channel_effective_tui_request(config, channel, &provider)
+        })
+        .map(|(_, channel)| {
+            let id = channel.channel_id()?.parse::<std::num::NonZeroU64>().ok()?;
+            Some(id.get())
+        })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -90,7 +186,7 @@ pub mod test_support {
 pub(crate) mod tests {
     use super::test_support::{ResetHosting, fixture, write_config};
     use crate::config::{AgentChannelConfig, Config};
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     use crate::services::provider_hosting::{self, ProviderSessionDriver};
 
     #[test]
