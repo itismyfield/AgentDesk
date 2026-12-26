@@ -1205,13 +1205,28 @@ async fn a_refused_save_leaves_the_revision_pg() {
     let tools = &site.config.workspaces["lab"].tools;
     let actions = options["actions"].as_array().unwrap();
     let values = |rows: &Value| -> Vec<String> {
-        rows.as_array().unwrap().iter().map(|row| {
-            assert!(row["description"].as_str().unwrap().chars().any(|c| ('가'..='힣').contains(&c)));
-            row["value"].as_str().unwrap().to_owned()
-        }).collect()
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert!(
+                    row["description"]
+                        .as_str()
+                        .unwrap()
+                        .chars()
+                        .any(|c| ('가'..='힣').contains(&c))
+                );
+                row["value"].as_str().unwrap().to_owned()
+            })
+            .collect()
     };
     let mut expected = vec![String::new()];
-    expected.extend(tools.iter().filter(|(_, t)| t.lane.is_empty()).map(|(id, _)| id.clone()));
+    expected.extend(
+        tools
+            .iter()
+            .filter(|(_, t)| t.lane.is_empty())
+            .map(|(id, _)| id.clone()),
+    );
     assert_eq!(values(&options["actions"]), expected);
     for action in &actions[1..] {
         let tool = &tools[action["value"].as_str().unwrap()];
@@ -1225,7 +1240,10 @@ async fn a_refused_save_leaves_the_revision_pg() {
     assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
     let mut cycle = save.clone();
     cycle["definition"]["stages"][0]["needs"] = json!(["ship"]);
-    let refused = site.send("PUT", path, cycle).await.refused(422, "pipeline_invalid");
+    let refused = site
+        .send("PUT", path, cycle)
+        .await
+        .refused(422, "pipeline_invalid");
     let problem = &refused["context"]["problems"][0];
     assert_eq!(problem["code"], "cycle");
     assert!(problem["at"].as_str().unwrap().starts_with("stages."));

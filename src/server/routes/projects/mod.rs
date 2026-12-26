@@ -429,7 +429,10 @@ pub struct PipelineRevisionsResponse {
 
 pub async fn pipeline(scope: Scope, Path(id): Path<String>) -> AppResult<Json<PipelineResponse>> {
     let (pipeline, workspace) = current(&scope, &id).await?;
-    let options = scope.config.workspaces.get(&workspace)
+    let options = scope
+        .config
+        .workspaces
+        .get(&workspace)
         .map(|ws| pipeline_options::list(&ws.tools, &pipeline.definition));
     Ok(Json(PipelineResponse { pipeline, options }))
 }
@@ -447,7 +450,10 @@ pub async fn revision(
     Path((id, n)): Path<(String, i64)>,
 ) -> AppResult<Json<PipelineResponse>> {
     let found = pipelines::get(&mut *scope.conn().await?, &id, n).await;
-    json_result(found.map(|pipeline| PipelineResponse { pipeline, options: None }))
+    json_result(found.map(|pipeline| PipelineResponse {
+        pipeline,
+        options: None,
+    }))
 }
 
 #[derive(Deserialize)]

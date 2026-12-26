@@ -489,7 +489,6 @@ impl Definition {
         }).into())
     }
 
-
     pub fn parse(source: &Value) -> Result<Self, Vec<Problem>> {
         let whole = match Self::deserialize(source) {
             Ok(mut definition) => {
