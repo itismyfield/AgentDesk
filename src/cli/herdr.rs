@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use serde_json::{Value, json};
 
-const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
+pub(super) const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
 
 #[derive(Args)]
 #[command(

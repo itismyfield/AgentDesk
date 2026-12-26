@@ -759,4 +759,94 @@ mod external_adoption {
         );
         fixture.close().await;
     }
+
+    #[tokio::test]
+    async fn unbind_during_answer_survives_restart_and_blocks_old_thread_pg() {
+        use crate::db::dispatched_sessions::hosted_execution::external;
+        use crate::services::cluster::intake_router_hook::owner_record::{
+            self, AcquireOutcome, OwnerIdentity,
+        };
+        use crate::services::discord::external_adopt::{self, binding};
+        use crate::services::discord::runtime_store::channel_prefs::{
+            TerminalMove, begin_terminal_move, terminal_moves,
+        };
+        use poise::serenity_prelude::{MessageId, UserId};
+        let f = Fixture::new().await;
+        let provider = ProviderKind::Claude;
+        let (_, key, owner) = external_adopt::destination(&f.place, &provider).unwrap();
+        let mut tx = f.pool.begin().await.unwrap();
+        external::register(
+            &mut tx,
+            &owner,
+            &key,
+            f.session.cwd.to_str().unwrap(),
+            SID,
+            async { Ok(()) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tx.commit().await.unwrap();
+        let shared = &f.place.shared;
+        let mailbox = shared.mailbox(f.place.thread.id);
+        assert!(
+            mailbox
+                .try_start_turn(
+                    Arc::new(crate::services::provider::CancelToken::new()),
+                    UserId::new(7),
+                    MessageId::new(8)
+                )
+                .await
+        );
+        let id = THREAD.to_string();
+        let moved = TerminalMove {
+            host: "rex".into(),
+            resume: None,
+        };
+        begin_terminal_move(&f.pool, THREAD, &moved).await.unwrap();
+        binding::request(&f.pool, &id).await.unwrap().unwrap();
+        external_adopt::settle_ended(shared, &f.pool, &provider).await;
+        let pending = external_adopt::list(&f.pool).await.unwrap();
+        assert_eq!(pending["bindings"][0]["bind_state"], "registered");
+        assert_eq!(pending["bindings"][0]["release_requested"], true);
+        assert!(
+            terminal_moves(&f.pool)
+                .await
+                .unwrap()
+                .contains(&(THREAD, moved))
+        );
+        mailbox
+            .finish_turn(shared.queue_persistence_context(&provider))
+            .await;
+        let restarted = crate::services::discord::make_shared_data_for_tests();
+        let pool = f.pool.clone();
+        let restarted_provider = provider.clone();
+        tokio::spawn(async move {
+            external_adopt::settle_ended(&restarted, &pool, &restarted_provider).await;
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            external_adopt::list(&f.pool).await.unwrap()["bindings"][0]["bind_state"],
+            "released"
+        );
+        assert!(
+            terminal_moves(&f.pool)
+                .await
+                .unwrap()
+                .iter()
+                .all(|(id, _)| *id != THREAD)
+        );
+        assert!(!binding::waiting(&f.pool, THREAD, &provider).await);
+        let mut tx = f.pool.begin().await.unwrap();
+        let thread = OwnerIdentity::new(provider.as_str(), &id);
+        assert!(matches!(
+            owner_record::acquire_owner_in_tx(&mut tx, &thread, NODE)
+                .await
+                .unwrap(),
+            AcquireOutcome::Blocked { .. }
+        ));
+        tx.rollback().await.unwrap();
+        f.close().await;
+    }
 }

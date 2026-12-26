@@ -58,6 +58,9 @@ async fn external_home(
     pool: &PgPool,
     id: &OwnerIdentity,
 ) -> Result<Option<Option<(String, String)>>, sqlx::Error> {
+    if external::detached(pool, id.raw_channel_id()).await? {
+        return Ok(Some(None));
+    }
     let row = external::load_external_by_thread_pg(pool, id.raw_channel_id()).await?;
     Ok(row.map(|row| match row.record {
         HostedRecord::Known(record) if record.state == HostedState::Bound => {

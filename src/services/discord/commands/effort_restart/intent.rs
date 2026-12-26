@@ -51,6 +51,7 @@ pub(in crate::services::discord) async fn herdr_resume(
     Ok(read(&mailbox).await?.and_then(|intent| {
         let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
         (!intent.cancelled).then(|| EffortResume {
+            original: None,
             required: intent.pending().is_some(),
             operation: intent.operation,
             native_session: intent.native_session,
