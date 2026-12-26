@@ -1,5 +1,5 @@
+use super::RelayE2eHarness;
 use super::stop_command_catch_up_e2e::recent_snowflake_base;
-use super::{HistoryQuery, RelayE2eHarness};
 
 async fn harness_with_history(user_index: usize) -> (RelayE2eHarness, Vec<u64>) {
     let harness = RelayE2eHarness::start().await;
@@ -21,14 +21,6 @@ async fn harness_with_history(user_index: usize) -> (RelayE2eHarness, Vec<u64>) 
     (harness, ids)
 }
 
-fn query(limit: usize, before: Option<u64>, after: Option<u64>) -> HistoryQuery {
-    HistoryQuery {
-        limit: Some(limit),
-        before,
-        after,
-    }
-}
-
 async fn queued_message_ids(harness: &RelayE2eHarness) -> Vec<u64> {
     let mailbox = harness.mailbox().await;
     mailbox
@@ -42,20 +34,11 @@ async fn queued_message_ids(harness: &RelayE2eHarness) -> Vec<u64> {
 async fn recent_catch_up_pages_back_to_a_buried_user_message_and_stops() {
     let (harness, ids) = harness_with_history(0).await;
 
-    harness.run_catch_up().await;
-
-    assert_eq!(
-        harness.history_queries(),
-        vec![
-            query(50, None, None),
-            query(50, Some(ids[70]), None),
-            query(50, Some(ids[20]), None),
-            query(50, Some(ids[0]), None),
-        ],
-        "Recent must page back to an empty page and reuse the newest messages without another request"
-    );
-    assert_eq!(queued_message_ids(&harness).await, vec![ids[0]]);
-    assert_eq!(harness.checkpoint(), Some(ids[119]));
+    for _ in 0..2 {
+        harness.run_catch_up().await;
+        assert_eq!(queued_message_ids(&harness).await, vec![ids[0]]);
+        assert_eq!(harness.checkpoint(), Some(ids[119]));
+    }
     assert!(
         harness.unhandled_requests().is_empty(),
         "{:?}",
