@@ -90,7 +90,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     let acquire_output = || output::acquire(Some(&scope), &f.channel, "body", None);
     gateway.install_execution_observation(
         channel,
-        execution::read_observation(&f.pool, "claude", channel, "mac-a", || Ok(false)).await,
+        execution::read_observation(&f.pool, "claude", channel, "mac-a").await,
     );
     assert!(intake_route::remote_writer("claude", channel).is_some());
     assert!(intake_route::unread_writer("claude", channel).is_none());
@@ -104,7 +104,7 @@ async fn configured_o_home_admission_waits_for_matching_execution_writer_pg() {
     assert_eq!(row.id, outbox_id);
     assert!(!o_home_ready(&row, "claude", channel, "mac-b").await);
     assert!(acquire_output().await.is_err());
-    let permit = execution::read_observation(&f.pool, "claude", channel, "mac-b", || Ok(false))
+    let permit = execution::read_observation(&f.pool, "claude", channel, "mac-b")
         .await
         .map_err(|error| error.reason)
         .unwrap()
