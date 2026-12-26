@@ -408,7 +408,11 @@ for command in "/usr/bin/python3 unrelated.py" "/bin/bash -c $REL_BINARY dcserve
     assert_event "bystander case reaches the real main stop branch" '^launchctl bootout gui/501/com.agentdesk.test at=0$'
     assert_eq "main stops after the job is removed" 0 "$MAIN_RC"
     assert_no_event "bystander argv receives zero kill calls: $command" '^kill '
-    if [[ "$OUT" == *"⚠"* ]]; then pass "bystander warning emitted"; else fail "bystander warning missing: $OUT"; fi
+    if [[ "$OUT" == *"⚠ Refusing signal "*" to lock PID $OLD_PID:"* ]]; then
+        pass "bystander warning identifies the protected PID"
+    else
+        fail "signal refusal for PID $OLD_PID missing: $OUT"
+    fi
 done
 for pid in 0 -1 52616x '5261 6'; do
     setup_case
