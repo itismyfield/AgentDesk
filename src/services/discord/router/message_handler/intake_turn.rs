@@ -382,7 +382,7 @@ pub(super) async fn handle_text_message(
         ).await;
         let intake_runtime_transition = match transition {
             Ok(transition) => transition,
-            Err(error) => {
+            Err(_) => {
                 race_loss::restore_uploads(shared, channel_id, &mut pending_uploads, taken, owner.is_some()).await?;
                 #[cfg(unix)]
                 if let Some(owner) = owner {
@@ -392,7 +392,7 @@ pub(super) async fn handle_text_message(
                     );
                     return Ok(IntakeExecution::Deferred);
                 }
-                return Err(error.into());
+                return Err("intake_session_transition_busy".into());
             }
         };
         let reason = if intake_runtime_transition.state.0.is_some() {

@@ -966,7 +966,7 @@ async fn durable_original(
             .is_ok_and(|queue| {
                 queue.is_some_and(|queue| {
                     queue.items.iter().any(|item| {
-                        let stored = |id: MessageId| {
+                        let stored = |id: poise::serenity_prelude::MessageId| {
                             item.message_id == id.get()
                                 || item.source_message_ids.contains(&id.get())
                         };
