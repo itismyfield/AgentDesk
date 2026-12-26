@@ -108,6 +108,15 @@ async fn resume_after_clear_and_idle_exit_uses_only_the_new_conversation_pg() {
             assert_eq!(exit().await.unwrap(), Written);
         }
         assert_eq!(get().await, new, "{provider} {channel}");
+        if provider == "codex" && !restart {
+            let captured = fence::load_for_owner_pg(&pool, &owner)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(fence::release_pg(&pool, &captured, &old).await.unwrap());
+            assert_eq!(get().await, old);
+            assert!(save(&old, chrono::Utc::now()).await.unwrap());
+        }
     }
     pool.close().await;
     db.drop().await;
