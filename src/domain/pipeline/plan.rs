@@ -53,6 +53,7 @@ pub struct StageView {
     pub state: Value,
     pub started: bool,
     pub attempt: usize,
+    pub duration_ms: Option<i64>,
     pub run_id: Option<Uuid>,
     pub thread: Option<Value>,
 }
@@ -314,7 +315,7 @@ impl Case {
     }
 
     fn sum_up(&self, board: &Board, failed: bool, plan: &mut Plan) {
-        let left = self.board_stage(board).filter(|_| !failed);
+        let left = self.unfinished(board).filter(|_| !failed);
         let release = self.definition.release_after.as_ref();
         let release = release.and_then(|id| self.definition.stage(id));
         plan.released = release.map_or(left.is_none() && !failed, |stage| {
@@ -710,6 +711,40 @@ impl Case {
     }
 
     pub fn board_stage(&self, board: &Board) -> Option<&Stage> {
+        let stages = &self.definition.stages;
+        let mut reserved = None;
+        for stage in stages {
+            let open = self
+                .runs
+                .iter()
+                .filter(|run| run.stage_id == stage.id && run.open() && run.revoked_at.is_none());
+            for run in open {
+                let awaiting_seat = run.state == State::Reserved
+                    || run.state == State::Consumed && run.started_at.is_none();
+                if awaiting_seat
+                    && run.owner == Owner::Server
+                    && matches!(stage.id.as_str(), "review" | "design_review")
+                {
+                    reserved.get_or_insert(stage);
+                } else {
+                    return Some(stage);
+                }
+            }
+        }
+        reserved
+            .or_else(|| {
+                stages.iter().find(|stage| {
+                    board.slots(&stage.id).is_some_and(|slots| {
+                        slots
+                            .iter()
+                            .any(|(key, slot)| self.vacant(board, stage, key, slot))
+                    })
+                })
+            })
+            .or_else(|| self.unfinished(board))
+    }
+
+    fn unfinished(&self, board: &Board) -> Option<&Stage> {
         let mut stages = self.definition.stages.iter();
         stages.find(|stage| !self.complete(board, stage))
     }
@@ -743,6 +778,14 @@ impl Case {
                         .iter()
                         .any(|run| run.at(&stage.id, key) && run.begun()),
                     attempt: latest.map_or(0, |run| self.round(run)),
+                    duration_ms: latest.and_then(|run| {
+                        let end = run.settled_at?;
+                        let start = run
+                            .started_at
+                            .filter(|at| *at < end)
+                            .unwrap_or(run.reserved_at);
+                        Some((end - start).num_milliseconds().max(0))
+                    }),
                     run_id: latest.map(|run| run.id),
                     thread: latest.and_then(|run| run.evidence.get("thread_id").cloned()),
                 });
