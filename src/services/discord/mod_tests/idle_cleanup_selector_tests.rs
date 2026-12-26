@@ -73,11 +73,11 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
 
     sqlx::query(
         r#"INSERT INTO sessions(session_key, status, hosted_execution, last_heartbeat, active_turn_nonce, channel_id) VALUES
-           ('old', 'idle', '{"state":"retired"}', NOW() - INTERVAL '25 hours', NULL, NULL),
+           ('old', 'idle', '{"state":"retired"}', NOW() - INTERVAL '25 hours', 'finished', NULL),
            ('recent', 'idle', '{"state":"retired"}', NOW(), NULL, NULL),
            ('bound', 'idle', '{"state":"bound"}', NULL, NULL, NULL),
            ('unknown', 'idle', '{"schema":999}', NULL, NULL, NULL),
-           ('busy', 'idle', NULL, NULL, 'running', NULL),
+           ('busy', 'turn_active', NULL, NULL, 'running', NULL),
            ('queued', 'idle', NULL, NULL, NULL, '42'),
            ('active', 'turn_active', NULL, NULL, NULL, NULL)"#,
     ).execute(&pool).await.unwrap();
@@ -109,9 +109,9 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
         let rows = sqlx::query_scalar::<_, String>(query).bind(status);
         rows.fetch_all(&pool).await.unwrap()
     };
-    let idle = ["bound", "busy", "queued", "recent", "unknown"];
+    let idle = ["bound", "queued", "recent", "unknown"];
     assert_eq!(keys("idle").await, idle);
-    assert_eq!(keys("turn_active").await, ["active"]);
+    assert_eq!(keys("turn_active").await, ["active", "busy"]);
     assert_eq!(keys("disconnected").await, [session_key, "old"]);
 
     pool.close().await;
