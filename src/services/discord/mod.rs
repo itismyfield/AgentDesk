@@ -76,6 +76,8 @@ pub use adk_runtime::services::discord::runtime_store;
 #[cfg(all(test, unix))]
 pub(crate) use runtime_bootstrap::routine_gateway_for_test;
 pub(crate) use runtime_bootstrap::{GatewayReleaseError, request_gateway_release};
+#[cfg(unix)]
+mod session_choice;
 pub(crate) mod session_identity;
 use adk_discord::services::discord::session_idle_cleanup;
 use adk_discord::services::discord::session_runtime;

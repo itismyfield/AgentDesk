@@ -35,7 +35,7 @@ use adk_runtime::services::session_host::TerminationFence;
 use adk_runtime::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
-    CoreExecution, Execution, NotEnded, execution_host,
+    CoreExecution, Execution, NotEnded, end_reader, execution_host,
 };
 use adk_runtime::services::session_host::{HerdrTarget, herdr_endpoints};
 use futures::FutureExt;
@@ -344,9 +344,13 @@ pub async fn execution_end(record: HostedExecution) -> ExecutionEnd {
     }
 }
 
-async fn end_core(core: CoreExecution, unsent: UnsentClose) -> Result<(), TerminationResult> {
+async fn end_core(
+    core: CoreExecution,
+    unsent: UnsentClose,
+    end: fn(&CoreExecution) -> Result<(), NotEnded>,
+) -> Result<(), TerminationResult> {
     use TerminationResult::{Indeterminate, ProviderSurvivedClose, Refused};
-    let ended = match tokio::task::spawn_blocking(move || core.end()).await {
+    let ended = match tokio::task::spawn_blocking(move || end(&core)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(NotEnded::Refused(why))) => return Err(Refused(why)),
         Ok(Err(NotEnded::StillRuns)) => Err(ProviderSurvivedClose),
@@ -805,16 +809,6 @@ async fn terminate_with_scope(
                 retire_confirmed(pool, &row, record).await?;
             }
             CloseTarget::Retired => {}
-            CloseTarget::Core(core) => {
-                if idle_only {
-                    let nonce = &record.execution_nonce;
-                    require_resume_idle(&shared, channel, nonce).await?;
-                }
-                end_core(*core, unsent).await?;
-                #[cfg(any(test, feature = "test-support"))]
-                run_probe(&AFTER_CLOSE).await;
-                retire_confirmed(pool, &row, record).await?;
-            }
             CloseTarget::Recorded(target) => {
                 end_recorded(
                     target,
@@ -895,8 +889,7 @@ async fn terminate_with_scope(
 #[cfg(unix)]
 enum CloseTarget {
     Retired,
-    Core(Box<CoreExecution>),
-    Recorded(HerdrTarget),
+    Recorded(Execution),
     Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
 }
 
@@ -938,27 +931,8 @@ impl CloseTarget {
             return Err(Refused("unknown execution".into()));
         };
         let retired = record.state == HostedState::Retired;
-        let (target, fence) = if let Some(core) = CoreExecution::of(record) {
-            if matches!(proof, ExplicitProof::Idle(_)) {
-                return Err(Refused("idle cleanup is unavailable on this host".into()));
-            }
-            let fence = match never_started {
-                Some(asked) => {
-                    asked
-                        .fence(shared, channel, record, || core.fence())
-                        .await?
-                }
-                None => core
-                    .fence()
-                    .map_err(|error| Refused(format!("{error:?}")))?,
-            };
-            let target = if retired {
-                CloseTarget::Retired
-            } else {
-                CloseTarget::Core(Box::new(core))
-            };
-            (target, Arc::new(fence))
-        } else if placed_pending && !retired {
+        let execution = execution_host(record);
+        let (target, fence) = if placed_pending && !retired {
             if let Some(asked) = never_started {
                 asked.qualify(shared, channel, true).await?;
             }
@@ -970,7 +944,7 @@ impl CloseTarget {
                 CloseTarget::Placed(Box::new(target), created),
                 Arc::new(fence),
             )
-        } else if retired {
+        } else if retired && execution.is_none() {
             let probe = herdr_endpoints()
                 .retired_probe(record)
                 .ok_or_else(|| Refused("missing retired endpoint".into()))?;
@@ -989,24 +963,24 @@ impl CloseTarget {
             }
             (CloseTarget::Retired, Arc::new(fence))
         } else {
-            let target = herdr_endpoints()
-                .target(record)
-                .ok_or_else(|| Refused("missing launch evidence".into()))?;
-            let target = if *proof == ExplicitProof::ByPane {
-                target.verified_by_pane()
-            } else {
-                target
-            };
-            let shut = match never_started {
-                Some(asked) => {
-                    let shut = || target.termination_fence();
-                    asked.fence(shared, channel, record, shut).await
+            let target = execution.ok_or_else(|| Refused("missing launch evidence".into()))?;
+            let target = match target {
+                Execution::Herdr(pane) if *proof == ExplicitProof::ByPane => {
+                    Execution::Herdr(pane.verified_by_pane())
                 }
-                None => target
-                    .termination_fence()
-                    .map_err(|error| Refused(format!("{error:?}"))),
+                other => other,
             };
-            (CloseTarget::Recorded(target), Arc::new(shut?))
+            let shut = || target.fence();
+            let fence = match never_started {
+                Some(asked) => asked.fence(shared, channel, record, shut).await?,
+                None => shut().map_err(|error| Refused(format!("{error:?}")))?,
+            };
+            let target = if retired {
+                Self::Retired
+            } else {
+                Self::Recorded(target)
+            };
+            (target, Arc::new(fence))
         };
         let unsent = UnsentClose((!retired).then(|| fence.clone()));
         #[cfg(any(test, feature = "test-support"))]
@@ -1135,7 +1109,7 @@ async fn settle_owned_termination(
 }
 
 async fn end_recorded<C, F>(
-    target: HerdrTarget,
+    target: Execution,
     (pool, row, record): (&PgPool, &HostedObservation, &HostedExecution),
     (fence, unsent): (&Arc<TerminationFence>, UnsentClose),
     idle: Option<(&str, &HostedIdleGuard)>,
@@ -1147,26 +1121,53 @@ where
     F: std::future::Future<Output = bool>,
 {
     use TerminationResult::{Indeterminate, Refused};
-    let read_target = target.clone();
-    match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads()).await {
-        Ok(Ok(_)) => {}
-        other => return Err(Refused(format!("termination provenance: {other:?}"))),
-    }
-    let view = herdr_endpoints()
-        .view(record)
-        .ok_or_else(|| Refused("no local endpoint".into()))?;
-    let read = record.clone();
-    let ended = tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
-        .await
-        .map_err(|error| Indeterminate(error.to_string()))?;
+    let (pane, ended) = match &target {
+        Execution::Core(_) => {
+            let read = end_reader(record).filter(|_| idle.is_some());
+            let ended = tokio::task::spawn_blocking(move || read.is_some_and(|read| read().ended));
+            (None, ended.await.map_err(|why| Refused(why.to_string()))?)
+        }
+        Execution::Herdr(target) => {
+            let read_target = target.clone();
+            match tokio::task::spawn_blocking(move || read_target.revalidate_termination_reads())
+                .await
+            {
+                Ok(Ok(_)) => {}
+                other => return Err(Refused(format!("termination provenance: {other:?}"))),
+            }
+            let view = herdr_endpoints()
+                .view(record)
+                .ok_or_else(|| Refused("no local endpoint".into()))?;
+            let read = record.clone();
+            let ended =
+                tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
+                    .await
+                    .map_err(|error| Indeterminate(error.to_string()))?;
+            (Some(target), ended)
+        }
+    };
     if let Some((shared, channel)) = resume {
         require_resume_idle(shared, channel, &record.execution_nonce).await?;
     }
     if let Some(idle) = idle {
-        idle_cleanup::before_close(pool, record, idle, &target, ended, &unoccupied)
+        idle_cleanup::before_close(pool, record, idle, pane, ended, &unoccupied)
             .await
             .map_err(Refused)?;
     }
+    let target = match target {
+        Execution::Core(core) => {
+            let end: fn(&CoreExecution) -> Result<(), NotEnded> = match idle {
+                Some(_) if ended => CoreExecution::end_left,
+                Some(_) => |core: &CoreExecution| core.end_scoped(true),
+                None => CoreExecution::end,
+            };
+            end_core(*core, unsent, end).await?;
+            #[cfg(any(test, feature = "test-support"))]
+            run_probe(&AFTER_CLOSE).await;
+            return retire_confirmed(pool, row, record).await;
+        }
+        Execution::Herdr(target) => target,
+    };
     let unsent = if !ended || idle.is_none() {
         unsent.disarm();
         None
@@ -1337,7 +1338,11 @@ async fn close_target_execution(
         return Err(Refused("row changed under fence".into()));
     }
     let target = match target {
-        Execution::Core(core) => return end_core(*core, unsent).await.map(|()| fence),
+        Execution::Core(core) => {
+            return end_core(*core, unsent, CoreExecution::end)
+                .await
+                .map(|()| fence);
+        }
         Execution::Herdr(target) => target,
     };
     let read_target = target.clone();
@@ -1496,12 +1501,10 @@ async fn terminate_unowned_idle(
     }
     let transitions = scope.transitions().map_err(|why| Refused(why.into()))?;
     guard_child_close(pool, &row).await.map_err(Refused)?;
-    let target = herdr_endpoints()
-        .target(record)
-        .ok_or_else(|| Refused("missing launch evidence".into()))?;
+    let target = execution_host(record).ok_or_else(|| Refused("missing launch evidence".into()))?;
     let fence = Arc::new(
         target
-            .termination_fence()
+            .fence()
             .map_err(|error| Refused(format!("{error:?}")))?,
     );
     let unsent = UnsentClose(Some(fence.clone()));
