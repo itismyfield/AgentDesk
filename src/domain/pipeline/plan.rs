@@ -712,13 +712,26 @@ impl Case {
 
     pub fn board_stage(&self, board: &Board) -> Option<&Stage> {
         let stages = &self.definition.stages;
-        stages
-            .iter()
-            .find(|stage| {
-                self.runs
-                    .iter()
-                    .any(|run| run.stage_id == stage.id && run.open() && run.revoked_at.is_none())
-            })
+        let mut reserved = None;
+        for stage in stages {
+            let open = self
+                .runs
+                .iter()
+                .filter(|run| run.stage_id == stage.id && run.open() && run.revoked_at.is_none());
+            for run in open {
+                let awaiting_seat = run.state == State::Reserved
+                    || run.state == State::Consumed && run.started_at.is_none();
+                if awaiting_seat
+                    && run.owner == Owner::Server
+                    && matches!(stage.id.as_str(), "review" | "design_review")
+                {
+                    reserved.get_or_insert(stage);
+                } else {
+                    return Some(stage);
+                }
+            }
+        }
+        reserved
             .or_else(|| {
                 stages.iter().find(|stage| {
                     board.slots(&stage.id).is_some_and(|slots| {

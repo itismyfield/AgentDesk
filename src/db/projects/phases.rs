@@ -76,13 +76,14 @@ macro_rules! listed {
                      ORDER BY r.settled_at DESC LIMIT 1) f ON true
                  LEFT JOIN LATERAL (
                      SELECT r.stage_id, r.executor->>'tool' AS tool, y.why,
-                         max(COALESCE(r.started_at, r.reserved_at)) OVER () AS since,
+                         max(COALESCE(r.started_at, r.reserved_at))
+                             FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER () AS since,
                          jsonb_agg(jsonb_build_object(
                              'stage', r.stage_id, 'round', n.round,
                              'kind', COALESCE(y.why, CASE
                                  WHEN r.stage_id IN ('implement','make') THEN
                                      CASE WHEN n.round > 1 THEN 'fixing' ELSE 'making' END
-                                 WHEN r.stage_id IN ('review','design_review') THEN 'reviewing'
+                                 WHEN stage.is_review THEN 'reviewing'
                                  WHEN r.stage_id IN ('ci','check','precheck','pre_devverify','devverify')
                                       OR r.executor->>'tool' = 'ci_status' THEN 'checking'
                                  WHEN r.stage_id = 'merge' THEN 'merging'
@@ -91,15 +92,20 @@ macro_rules! listed {
                                  WHEN r.stage_id = 'land' THEN 'landing'
                                  WHEN r.stage_id = 'design' THEN 'designing'
                                  WHEN r.stage_id = 'close' THEN 'closing'
-                                 ELSE 'running' END))) OVER (
-                             ORDER BY r.stage_id = 'review' DESC, r.reserved_at, r.stage_id, r.instance_key
+                                 ELSE 'running' END))) FILTER (WHERE y.why IS DISTINCT FROM 'seat') OVER (
+                             ORDER BY stage.is_review DESC, r.reserved_at, r.stage_id, r.instance_key
                              ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS phases
-                     FROM stage_runs r CROSS JOIN LATERAL (SELECT CASE
+                     FROM stage_runs r
+                     CROSS JOIN LATERAL (SELECT r.stage_id IN ('review','design_review') AS is_review) stage
+                     CROSS JOIN LATERAL (SELECT CASE
                          WHEN r.state = 'unknown' THEN 'unknown'
+                         WHEN r.state = 'reserved' AND r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
+                         WHEN r.state = 'reserved' AND r.evidence->'idle' = 'true' THEN 'no_node'
+                         WHEN stage.is_review AND r.owner = 'server'
+                              AND (r.state = 'reserved' OR r.state = 'consumed' AND r.started_at IS NULL)
+                             THEN 'seat'
                          WHEN r.state = 'reserved' THEN CASE
-                             WHEN r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
-                             WHEN r.evidence->'idle' = 'true' THEN 'no_node'
-                             WHEN r.stage_id IN ('review','design_review') THEN NULL
+                             WHEN stage.is_review THEN NULL
                              WHEN r.owner = 'coord' OR p.stage_owners->>r.stage_id = 'coord' THEN 'coord'
                              WHEN r.stage_id = 'deploy' THEN 'deploy'
                              ELSE 'seat' END
@@ -118,7 +124,8 @@ macro_rules! listed {
                      WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.revoked_at IS NULL
                        AND r.executor->>'type' IS DISTINCT FROM 'decision'
                      ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, y.why IS NULL DESC,
-                         r.stage_id = 'review' DESC, r.reserved_at, r.stage_id LIMIT 1) run ON true
+                         y.why IS DISTINCT FROM 'seat' DESC,
+                         stage.is_review DESC, r.reserved_at, r.stage_id LIMIT 1) run ON true
                  LEFT JOIN LATERAL (
                      SELECT string_agg('#' || d.issue_number, ', ' ORDER BY d.issue_number) AS names
                      FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
