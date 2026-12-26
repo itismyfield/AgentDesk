@@ -591,7 +591,11 @@ fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
     } else if let Some(detail) = detail
         && (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
     {
-        let detail = if detail.is_empty() { &error } else { detail };
+        let detail = if detail.is_empty() {
+            error.as_str()
+        } else {
+            detail
+        };
         return AgentHandoffError::discord_send_failed(detail.to_string());
     }
 

@@ -137,7 +137,7 @@ impl CatchUpDiscordApi for StrictApi {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, super::api::FetchError>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             let before = {
                 let mut pending = self.before_fetch.lock().unwrap();
@@ -679,7 +679,7 @@ pub(super) mod exhausted_recovery_tests {
             &self,
             channel_id: ChannelId,
             request: CatchUpFetchRequest,
-        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, super::api::FetchError>> {
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
             Box::pin(async move {
                 if self
                     .fail_after_cursor

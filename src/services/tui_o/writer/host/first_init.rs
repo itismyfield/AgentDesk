@@ -91,9 +91,7 @@ pub(super) async fn start<I: HostIo>(
         .and_then(Result::ok)
         .and_then(|permit| permit.external().cloned());
     if let Some(record) = adopted {
-        if let Err(detail) =
-            activate_external(io, (channel, provider), &fresh, candidate, gate, &record)
-        {
+        if let Err(detail) = activate_external(channel, &fresh, candidate, gate, &record) {
             stop(
                 candidate,
                 &alarms,
@@ -269,9 +267,8 @@ fn metadata_only(source: &SourceId, budget: &mut u64) -> Result<Scanned, String>
     Ok(scanned)
 }
 
-fn activate_external<I: HostIo>(
-    io: &Arc<I>,
-    (channel, provider): (u64, ShadowProvider),
+fn activate_external(
+    channel: u64,
     store: &OStore,
     candidate: &Candidate,
     gate: &OwnershipGate,

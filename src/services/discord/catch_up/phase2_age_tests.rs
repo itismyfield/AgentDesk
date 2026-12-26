@@ -138,7 +138,7 @@ impl CatchUpDiscordApi for AgeApi {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, super::api::FetchError>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             let before = self.pending();
             let advance = if request == CatchUpFetchRequest::new(20) {

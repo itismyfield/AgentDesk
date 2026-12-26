@@ -50,7 +50,7 @@ pub fn record_preserved(counts: &mut PreservedCounts, path: &Path, reason: Prese
 }
 
 pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
-    let result = (|| {
+    let result = (|| -> Result<_, RemovalRefusal> {
         let mut metadata = ("n/a".to_owned(), "n/a".to_owned());
         if matches!(removal, Removal::Prune) {
             return GitCommand::new()
