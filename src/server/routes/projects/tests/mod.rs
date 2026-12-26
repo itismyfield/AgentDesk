@@ -1248,16 +1248,24 @@ async fn a_refused_save_leaves_the_revision_pg() {
     assert_eq!(options["roles"][0]["models"][0]["provider"], "Codex");
     assert_eq!(values(&options["stages"]), ["make", "check", "ship"]);
     assert_eq!(values(&options["operators"]), ["==", "<=", ">="]);
-    let mut cycle = save.clone();
-    cycle["definition"]["stages"][0]["needs"] = json!(["ship"]);
-    let refused = site
-        .send("PUT", path, cycle)
-        .await
-        .refused(422, "pipeline_invalid");
-    let problem = &refused["context"]["problems"][0];
-    assert_eq!(problem["code"], "cycle");
-    assert!(problem["at"].as_str().unwrap().starts_with("stages."));
-    assert!(problem["detail"].as_str().unwrap().contains("ship"));
+    for (first, need, at, detail) in [
+        (0, "ship", "stages.make", "만들기 → 내보내기 → 만들기"),
+        (2, "ship", "stages.ship", "내보내기 → 만들기 → 내보내기"),
+        (0, "check", "stages.make", "만들기 → 검사 → 만들기"),
+    ] {
+        let mut cycle = save.clone();
+        let stages = cycle["definition"]["stages"].as_array_mut().unwrap();
+        stages[0]["needs"] = json!([need]);
+        stages.swap(0, first);
+        let refused = site
+            .send("PUT", path, cycle)
+            .await
+            .refused(422, "pipeline_invalid");
+        let problem = &refused["context"]["problems"][0];
+        assert_eq!(problem["code"], "cycle");
+        assert_eq!(problem["at"], at);
+        assert_eq!(problem["detail"], detail);
+    }
     for (field, value) in [
         ("/stages/0/run/tool", json!("absent")),
         ("/stages/1/pass/0/measure", json!("absent")),

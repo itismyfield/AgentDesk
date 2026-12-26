@@ -271,7 +271,7 @@ it("adds a registered tool and saves a connection chosen from the stage list", a
 it("shows a refused cycle at the stage from the server, with its draft intact", async () => {
   await openGraph();
   server.put = [422, { error: "validation", context: { reason: "pipeline_invalid", problems: [
-    { at: "stages.implement", code: "cycle", detail: "implement -> review -> implement" },
+    { at: "stages.implement", code: "cycle", detail: "구현 → 리뷰 → 구현" },
   ] } }];
   await click(card("implement"));
   await pick("앞 단계 추가", "리뷰");
@@ -279,7 +279,7 @@ it("shows a refused cycle at the stage from the server, with its draft intact", 
   await click(button("저장"));
   await settle();
   expect(savedDefinition().stages[0].needs).toEqual(["review"]);
-  expect(card("implement").querySelector('[role="alert"]')?.textContent).toContain("implement -> review -> implement");
+  expect(card("implement").querySelector('[role="alert"]')?.textContent).toBe("앞 단계가 서로 물려 시작할 수 없어요. 구현 → 리뷰 → 구현");
   expect(card("review").querySelector('[role="alert"]')).toBeNull();
   expect(combo("먼저 끝나야 하는 단계").textContent).toContain("리뷰");
   expect(button("저장").disabled).toBe(false);
