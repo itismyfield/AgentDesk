@@ -483,6 +483,9 @@ async fn read_now(
     let (bound, admitted) = match _quiet {
         Some((quiet, now)) => {
             let run = quiet.admitted_herdr(shared, provider, channel, now).await;
+            if run.is_none() {
+                choice_window::forget(shared, provider, channel);
+            }
             (
                 run.as_ref().map(|r| r.record.owner.logical_key.clone()),
                 run,
@@ -580,17 +583,20 @@ impl HostReading {
         run: Option<unbound::herdr_bound::Admitted>,
         mut answer: Answer,
     ) -> Answer {
-        let (Some(run), Some(stamp)) = (run, &mut answer.1) else {
+        let Some(run) = run else {
             return answer;
         };
         let status = CoreExecution::of(&run.record).and_then(|core| {
-            let HostStatusObservation::Reported(status) =
-                core.host().observe_status(core.session())
-            else {
+            let seen = core.host().observe_status(core.session());
+            choice_window::note(&run.record, &seen);
+            let HostStatusObservation::Reported(status) = seen else {
                 return None;
             };
             (core.liveness() == HostLiveness::Live).then_some(status)
         });
+        let Some(stamp) = &mut answer.1 else {
+            return answer;
+        };
         let nonce = run.record.execution_nonce;
         let mut guard = lock(watch);
         let last = guard
@@ -1144,6 +1150,8 @@ pub mod tests;
 #[path = "activity_notice_tests.rs"]
 mod notice_tests;
 
+#[cfg(unix)]
+pub mod choice_window;
 pub mod effect_reads;
 pub mod tail;
 #[cfg(unix)]

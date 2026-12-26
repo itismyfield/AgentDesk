@@ -1,0 +1,11 @@
+stateDiagram-v2
+    [*] --> Open: OSC 7501 shows a permission or question window
+    Open --> Open: late hook details edit the same message
+    Open --> Clicked: one click on the shown revision wins CAS
+    Clicked --> Sending: executing node rechecks window, request and owner
+    Clicked --> Closed: window, execution or server changed / 0 keys
+    Sending --> Open: host refused before sending / 0 keys, new revision
+    Sending --> Closed: one key, then confirmed, answered elsewhere or unseen for 5 s
+    Open --> Closed: terminal or plain text answered first / 0 keys
+    Closed --> [*]: buttons disabled, row deleted
+    note right of Closed: the next window is posted only from here

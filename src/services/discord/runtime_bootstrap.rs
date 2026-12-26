@@ -298,6 +298,8 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     if tui_o.turn.selects_any() {
         super::turn_presence::supervisor::spawn(shared.clone(), provider.clone());
     }
+    #[cfg(unix)]
+    super::session_choice::spawn(&shared, &provider);
 
     if !modules.gateway {
         health_registry

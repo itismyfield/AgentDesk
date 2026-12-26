@@ -13,6 +13,10 @@ use tokio::sync::broadcast;
 mod hook_event;
 pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
+pub use hook_event::{
+    CHOICE_REQUESTS, ChoiceRequest, choice_answer, choice_request, note_choice_hook,
+    settle_choice_request,
+};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -225,6 +229,7 @@ pub(super) fn note_claude_activity(
     else {
         return;
     };
+    note_choice_hook(&ctx.execution_nonce, kind, payload);
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
         payload["transcript_path"]
