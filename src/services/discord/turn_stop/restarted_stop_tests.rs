@@ -26,30 +26,64 @@ enum Reply {
     Direct,
     Ended,
     Blocked,
+    Retired,
+    Submitted,
+    ToolRunning,
+    ToolDone,
+    Compacted,
 }
 
 #[test]
 fn slash_stop_reaches_the_restarted_reply_on_the_first_request_pg() {
     use Reply::*;
-    check_stops(&[
-        (Rex, Claude, First),
-        (Rex, Claude, Several),
-        (Rex, Claude, Fresh),
-        (HerdrCore, Claude, Several),
-        (Rex, Claude, Thread),
-        (Rex, Codex, Several),
-        (HerdrCore, Codex, Several),
-        (Rex, Claude, Ended),
-        (HerdrCore, Claude, Blocked),
-    ]);
+    check_stops(
+        109680,
+        &[
+            (Rex, Claude, First),
+            (Rex, Claude, Several),
+            (Rex, Claude, Fresh),
+            (HerdrCore, Claude, Several),
+            (Rex, Claude, Thread),
+            (Rex, Codex, Several),
+            (HerdrCore, Codex, Several),
+            (Rex, Claude, Ended),
+            (HerdrCore, Claude, Blocked),
+        ],
+    );
 }
 
 #[test]
 fn slash_stop_leaves_a_direct_claude_turn_after_restart_and_reports_why_pg() {
-    check_stops(&[(Rex, Claude, Reply::Direct)]);
+    check_stops(109690, &[(Rex, Claude, Reply::Direct)]);
 }
 
-fn check_stops(cases: &[(HostKind, ProviderKind, Reply)]) {
+#[test]
+fn slash_stop_on_a_settled_claude_turn_answers_no_active_turn_pg() {
+    check_stops(
+        109700,
+        &[
+            (Rex, Claude, Reply::Retired),
+            (HerdrCore, Claude, Reply::Retired),
+        ],
+    );
+}
+
+#[test]
+fn slash_stop_reaches_a_restarted_claude_turn_without_open_text_pg() {
+    use Reply::*;
+    check_stops(
+        109710,
+        &[
+            (Rex, Claude, Submitted),
+            (Rex, Claude, ToolRunning),
+            (HerdrCore, Claude, ToolRunning),
+            (Rex, Claude, ToolDone),
+            (Rex, Claude, Compacted),
+        ],
+    );
+}
+
+fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
@@ -62,10 +96,11 @@ fn check_stops(cases: &[(HostKind, ProviderKind, Reply)]) {
     let pool = runtime.block_on(db.connect_and_migrate());
     let session_root = crate::config::runtime_root().unwrap();
     let _log = TestBindingRoot::enter(Some(&session_root));
+    let mut failures = Vec::new();
     for (index, &(kind, ref provider, reply)) in cases.iter().enumerate() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path();
-        let n = 109680 + index as u64 + u64::from(matches!(reply, Reply::Direct)) * 10;
+        let n = first + index as u64;
         let case = runtime.block_on(Case::new(make, &pool, &session_root, provider.clone(), n));
         let channel = case.channel.get();
         let _turns = TestConfirmation::new(channel);
@@ -100,11 +135,44 @@ fn check_stops(cases: &[(HostKind, ProviderKind, Reply)]) {
             .unwrap()
             .restart
             .current_generation = 1;
-        let count = if matches!(reply, Reply::First) { 1 } else { 4 };
+        let count = match reply {
+            Reply::Submitted => 0,
+            Reply::First => 1,
+            _ => 4,
+        };
         runtime.block_on(record_reply(&before, &case, dir, &record, count));
         let shared = stored.restart(before);
-        if matches!(reply, Reply::Direct | Reply::Ended) {
+        activity::forget_for_tests(&case.owner.logical_key);
+        if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
             case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+        }
+        if matches!(reply, Reply::Retired) {
+            runtime
+                .block_on(
+                    sqlx::query("UPDATE sessions SET active_turn_nonce=NULL WHERE channel_id=$1")
+                        .bind(channel.to_string())
+                        .execute(&pool),
+                )
+                .unwrap();
+        }
+        if matches!(reply, Reply::ToolRunning | Reply::ToolDone) {
+            case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"assistant","content":[
+                {"type":"tool_use","id":"fg","name":"Bash","input":{}}]}}));
+        }
+        if matches!(reply, Reply::ToolDone) {
+            case.append_claude_row(json!({"type":"user","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"fg","content":"ok"}]}}));
+        }
+        if matches!(reply, Reply::Compacted) {
+            case.append_claude_row(json!({"type":"system","subtype":"compact_boundary",
+                "compactMetadata":{"trigger":"auto"},"sessionId":"parent",
+                "timestamp":chrono::Utc::now()}));
+            case.append_claude_row(json!({"type":"user","uuid":"summary","isCompactSummary":true,
+                "isVisibleInTranscriptOnly":true,"sessionId":"parent","timestamp":chrono::Utc::now(),
+                "message":{"role":"user","content":"This session is being continued"}}));
+            case.append_claude_row(part(9));
         }
         if matches!(reply, Reply::Direct) {
             case.append_claude_row(json!({"type":"user","uuid":"other","sessionId":"parent",
@@ -140,15 +208,19 @@ fn check_stops(cases: &[(HostKind, ProviderKind, Reply)]) {
                         == 1
                     && events.iter().all(|s| !s.contains("private direct input"))
             }
-            Reply::Ended => matches!(stop, CommandStop::NoActiveTurn) && keys.is_empty(),
+            Reply::Ended | Reply::Retired => {
+                matches!(stop, CommandStop::NoActiveTurn) && keys.is_empty()
+            }
             _ => sent && matches!(keys.as_slice(), [key] if key == "esc" || key == "escape"),
         };
-        assert!(
-            ok,
-            "{kind:?} {provider:?} {reply:?} sent={sent} keys={keys:?} {events:?}"
-        );
+        if !ok {
+            failures.push(format!(
+                "{kind:?} {provider:?} {reply:?} sent={sent} keys={keys:?} {events:?}"
+            ));
+        }
         assert_eq!(case.escapes(), 0);
     }
+    assert!(failures.is_empty(), "{failures:#?}");
     runtime.block_on(pool.close());
     runtime.block_on(db.drop());
     assert!(host.take_calls().is_empty());
