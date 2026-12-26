@@ -50,12 +50,13 @@ fn owner_first(run: &Run) -> bool {
         && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
 }
 
-fn names_file(word: &str) -> bool {
+fn names_place(word: &str) -> bool {
+    let word = word.trim_start_matches(['(', '[', '`', '"', '\'']);
     let (folder, name) = word.rsplit_once(['/', '\\']).unwrap_or_default();
-    let folder = folder.trim_start_matches(['(', '[', '`', '"', '\'']);
+    let drive = matches!(word.get(1..3), Some(":/" | ":\\"));
     let mut endings = name.split('.').skip(1);
     let typed = endings.any(|by| by.starts_with(|c: char| c.is_ascii_alphabetic()));
-    !word.contains("://") && (typed || folder.starts_with(['/', '~', '.', '\\']))
+    word.contains("://") || drive || typed || folder.starts_with(['/', '~', '.', '\\'])
 }
 
 impl Engine {
@@ -83,7 +84,7 @@ impl Engine {
         config: &Config,
         open: &Open,
         run: &Run,
-        (provider, channel): &(String, u64),
+        &(ref provider, channel): &(String, u64),
     ) -> Result<bool> {
         let (pool, id) = (&self.pool, run.id);
         let who = asker(config, &open.project);
@@ -93,7 +94,6 @@ impl Engine {
             .as_str()
             .filter(|_| known["recipient"] == recipient);
         let post = previous.is_some() && known["escalation"].is_string();
-        let channel = *channel;
         let scope = [channel.to_string()];
         let receipt = match previous {
             Some(from) if !post => find_agent_input_receipt(pool, from, who, &scope).await?,
@@ -272,7 +272,7 @@ impl Engine {
         if owner_first(run) {
             for reason in &mut reasons {
                 let clean = work::safe_reason(reason);
-                let words = clean.split_whitespace().filter(|word| !names_file(word));
+                let words = clean.split_whitespace().filter(|word| !names_place(word));
                 *reason = words.collect::<Vec<_>>().join(" ");
             }
             reasons.retain(|reason| !reason.is_empty());
