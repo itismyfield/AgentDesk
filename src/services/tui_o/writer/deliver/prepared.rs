@@ -302,7 +302,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 if let Err(step) = self.record(LedgerEntry::Rejected { serial, status }) {
                     return step;
                 }
-                return self.stop(WriterAlarm::Blocked { status });
+                return self.stop(WriterAlarm::Blocked { serial, status });
             }
             PostOutcome::Created(_) | PostOutcome::Uncertain(_) => {
                 return self

@@ -289,7 +289,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 status,
                 "[tui_o] output blocked; fix the refusal and use /clear for a fresh session"
             );
-            writer.stop(WriterAlarm::Blocked { status });
+            writer.stop(WriterAlarm::Blocked { serial, status });
         }
         writer
     }

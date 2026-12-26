@@ -94,7 +94,7 @@ impl AlarmRouter {
 
     pub(crate) fn provider_conflict(&self, channel: u64, runtime_root: &Path) {
         let reason = format!("tui_o:provider_conflict:{channel}");
-        self.health.activate(&reason);
+        self.health.activate(&reason, None);
         if self.health.latch(&reason) {
             tracing::warn!(
                 channel,
@@ -124,7 +124,7 @@ impl AlarmSink for AlarmRouter {
     ) {
         let reason = format!("tui_o:reader_retention_stalled:{channel}");
         let now = tokio::time::Instant::now();
-        let was_stalled = locked(&self.health.active).contains(&reason);
+        let was_stalled = locked(&self.health.active).contains_key(&reason);
         let pressured = reading >= MAX_READERS || was_stalled;
         let mut since = locked(&self.health.retained_readers);
         let stalled = if pressured && !retained.is_empty() {
@@ -168,7 +168,7 @@ impl AlarmSink for AlarmRouter {
         if count == 0 {
             active.remove(&reason);
         } else {
-            active.insert(reason);
+            active.insert(reason, None);
         }
     }
 
