@@ -151,7 +151,7 @@ impl Scope {
     async fn card(&self, id: &str) -> AppResult<ProjectCard> {
         let mut tx = self.snapshot().await?;
         let card = board::project(&mut tx, id, self.sync_minutes()).await;
-        let card = card.map_err(database_unavailable)?;
+        let card = card.map_err(error)?;
         card.ok_or_else(|| error(missing("project", id)))
     }
 
@@ -516,10 +516,10 @@ fn explained(reason: &str) -> AppResult<&str> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Stop {
     mode: StopMode,
-    reason: String,
+    #[serde(flatten)]
+    command: control::Command,
 }
 
 pub async fn stop(
@@ -529,9 +529,17 @@ pub async fn stop(
     body: Body<Stop>,
 ) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
-    let reason = explained(&body.reason)?;
+    explained(&body.command.reason)?;
     let workspaces = &scope.config.workspaces;
-    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
+    let stopped = control::stop(
+        &scope.pool,
+        workspaces,
+        &id,
+        body.mode,
+        &actor,
+        body.command,
+    )
+    .await;
     let (_, cancel) = stopped.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectStopResponse { project, cancel }))
@@ -547,11 +555,11 @@ pub async fn resume(
     scope: Scope,
     Author(actor): Author,
     Path(id): Path<String>,
-    body: Body<Reason>,
+    body: Body<control::Command>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
-    let reason = explained(&body.reason)?;
-    let resumed = control::resume(&scope.pool, &id, &actor, reason).await;
+    explained(&body.reason)?;
+    let resumed = control::resume(&scope.pool, &id, &actor, body).await;
     resumed.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectResponse { project }))
