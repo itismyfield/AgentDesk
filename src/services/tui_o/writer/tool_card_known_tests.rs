@@ -28,6 +28,7 @@ fn hidden_summaries_group_by_label_and_status() {
                 repl_parent: None,
                 minimal: false,
                 repl_eval: None,
+                repl_error: None,
                 repl_calls: Vec::new(),
             },
             status,
@@ -111,6 +112,7 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
                         repl_parent: None,
                         minimal: false,
                         repl_eval: None,
+                        repl_error: None,
                         repl_calls: Vec::new(),
                     },
                     status: '✓',
@@ -287,6 +289,7 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
         repl_parent: parent.map(str::to_owned),
         minimal: false,
         repl_eval: None,
+        repl_error: None,
         repl_calls: Vec::new(),
     };
     let harness = Harness::new();

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use tokio::time::Instant;
 
-use super::{CardEntry, CardState, ReplChange, Row, UnitKey, WINDOW, payload};
+use super::{CardEntry, CardState, ReplChange, ReplError, Row, UnitKey, WINDOW, payload};
 
 #[derive(Default)]
 pub(in crate::services::tui_o::writer) struct Edits {
@@ -104,7 +104,7 @@ impl Edits {
             return false;
         }
         let minimal = row.meta.minimal;
-        if !matches!(change, ReplChange::Dispatch(_)) {
+        if matches!(change, ReplChange::Inner(..) | ReplChange::Settled(_)) {
             if row.status != '?' && !row.accepts_inner() {
                 self.calls.remove(id);
             }
@@ -135,18 +135,28 @@ impl Edits {
         self.reset_deadline();
     }
 
-    pub(super) fn finish_repls(&mut self, entries: &mut Vec<CardEntry>) {
+    pub(super) fn finish_repls(&mut self, entries: &mut Vec<CardEntry>, turn_boundary: bool) {
         for (key, edit) in self.cards.iter_mut().chain(&mut self.settled) {
             for (at, row) in edit.rows.iter_mut().enumerate() {
-                if row.status != '?' && row.accepts_inner() {
-                    row.meta.repl_eval = None;
-                    self.calls.remove(&row.meta.id);
-                    entries.push(CardEntry::Repl {
-                        key: key.clone(),
-                        at,
-                        change: ReplChange::Dispatch(None),
-                    });
+                if row.status == '?' || !row.accepts_inner() {
+                    continue;
                 }
+                let change = match (&row.meta.repl_error, turn_boundary) {
+                    (None, true) if row.status == '✗' => {
+                        ReplChange::Error(ReplError::AwaitingLate)
+                    }
+                    (Some(ReplError::AwaitingLate), _) | (_, true) => {
+                        self.calls.remove(&row.meta.id);
+                        ReplChange::Dispatch(None)
+                    }
+                    _ => continue,
+                };
+                row.change_repl(&change);
+                entries.push(CardEntry::Repl {
+                    key: key.clone(),
+                    at,
+                    change,
+                });
             }
         }
         self.settled.retain(|_, edit| edit.accepts_late_results());

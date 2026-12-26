@@ -15,7 +15,7 @@ pub(super) use crate::services::tui_o::store::ledger::tool_cards::ToolMeta;
 use crate::services::tui_o::store::ledger::{
     LedgerState,
     exclusion_reason::TOOL_CALL_REPL,
-    tool_cards::{CardEntry, CardState, ReplChange, Row, card_key},
+    tool_cards::{CardEntry, CardState, ReplChange, ReplError, Row, card_key},
 };
 use crate::services::tui_o::store::tool_card_level::Level;
 
@@ -44,7 +44,6 @@ pub(super) struct ToolCardRun {
     recorded: HashMap<UnitKey, bool>,
     unpublished: HashMap<UnitKey, (String, Vec<String>)>,
     repl_calls: ReplCalls,
-    early_errors: HashMap<String, String>,
     scripts: Scripts,
     pub(super) entries: Vec<CardEntry>,
     pub(super) edits: Edits,
@@ -63,7 +62,6 @@ impl ToolCardRun {
             recorded: HashMap::new(),
             unpublished: HashMap::new(),
             repl_calls: ReplCalls::default(),
-            early_errors: HashMap::new(),
             scripts: Scripts::default(),
             entries: Vec::new(),
             edits: Edits::default(),
@@ -195,6 +193,7 @@ impl ToolCardRun {
                     repl_parent: self.repl_calls.parent(id),
                     minimal: false,
                     repl_eval: None,
+                    repl_error: None,
                     repl_calls: Vec::new(),
                 }
             })
@@ -211,9 +210,10 @@ impl ToolCardRun {
 
     fn change_repl(&mut self, id: &str, change: ReplChange) -> bool {
         if let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == id) {
-            return row.change_repl(&change) && row.meta.minimal;
+            row.change_repl(&change) && row.meta.minimal
+        } else {
+            self.edits.change_repl(id, change, &mut self.entries)
         }
-        self.edits.change_repl(id, change, &mut self.entries)
     }
 
     fn settle_repls(&mut self, value: &Value) {
@@ -224,6 +224,7 @@ impl ToolCardRun {
                 .and_then(Value::as_str)
             && let Some(eval) = result["evalId"].as_u64()
         {
+            self.edits.finish_repls(&mut self.entries, false);
             if let Some(other) = self.pending_repl(eval)
                 && other != id
             {
@@ -232,13 +233,8 @@ impl ToolCardRun {
             self.change_repl(id, ReplChange::Dispatch(Some(eval)));
         }
         for (eval, failed) in settled_evals(value) {
-            if let Some(id) = self.pending_repl(eval)
-                && self.change_repl(&id, ReplChange::Settled(failed))
-                && failed
-                && let Some(error) = self.early_errors.remove(&id)
-                && let Some(row) = self.rows.iter_mut().find(|row| row.meta.id == error)
-            {
-                row.meta.repl_parent = Some(id);
+            if let Some(id) = self.pending_repl(eval) {
+                self.change_repl(&id, ReplChange::Settled(failed));
             }
         }
     }
@@ -247,22 +243,19 @@ impl ToolCardRun {
         let Some(eval) = self.repl_calls.errors.get(id) else {
             return false;
         };
-        let mut candidates = self.rows.iter().chain(self.edits.rows()).filter(|row| {
-            row.accepts_inner()
-                && matches!(row.status, '?' | '✗')
-                && (eval.is_none() || row.meta.repl_eval == *eval)
-        });
-        let Some(parent) = candidates.next() else {
-            return false;
+        let parent = {
+            let mut candidates = self.rows.iter().chain(self.edits.rows()).filter(|row| {
+                row.accepts_inner()
+                    && matches!(row.status, '?' | '✗')
+                    && !matches!(row.meta.repl_error, Some(ReplError::Folded(_)))
+                    && (eval.is_none() || row.meta.repl_eval == *eval)
+            });
+            let (Some(row), None) = (candidates.next(), candidates.next()) else {
+                return false;
+            };
+            row.meta.id.clone()
         };
-        if candidates.next().is_some() {
-            return false;
-        }
-        if parent.status == '✗' {
-            return true;
-        }
-        self.early_errors.insert(parent.meta.id.clone(), id.into());
-        false
+        self.change_repl(&parent, ReplChange::Error(ReplError::Folded(id.into())))
     }
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
@@ -372,7 +365,7 @@ impl ToolCardRun {
 
     pub(super) fn close_turn(&mut self) -> Vec<Derived> {
         let pieces = self.close();
-        self.edits.finish_repls(&mut self.entries);
+        self.edits.finish_repls(&mut self.entries, true);
         pieces
     }
 
@@ -382,7 +375,6 @@ impl ToolCardRun {
         };
         let key = card_key(&last.key);
         let rows = std::mem::take(&mut self.rows);
-        self.early_errors.clear();
         self.recorded
             .extend(rows.iter().map(|row| (row.key.clone(), false)));
         let members = rows.iter().map(|row| row.key.native_key.clone()).collect();
@@ -607,6 +599,7 @@ impl ActivityTools {
             repl_parent: None,
             minimal: false,
             repl_eval: None,
+            repl_error: None,
             repl_calls: Vec::new(),
         };
         self.0.push((meta, status));

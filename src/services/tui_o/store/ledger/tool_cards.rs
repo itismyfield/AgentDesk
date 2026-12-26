@@ -22,6 +22,8 @@ pub struct ToolMeta {
     pub(crate) minimal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) repl_eval: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) repl_error: Option<ReplError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) repl_calls: Vec<(u64, String)>,
 }
@@ -34,7 +36,14 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplError {
+    AwaitingLate,
+    Folded(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplChange {
+    Error(ReplError),
     Dispatch(Option<u64>),
     Settled(bool),
     Inner(u64, String),
@@ -47,9 +56,10 @@ impl Row {
 
     pub(crate) fn change_repl(&mut self, change: &ReplChange) -> bool {
         match change {
+            ReplChange::Error(error) => self.meta.repl_error = Some(error.clone()),
             ReplChange::Dispatch(eval)
                 if self.meta.label == "REPL"
-                    && self.status == '?'
+                    && (eval.is_none() || self.status == '?')
                     && self.meta.repl_eval != *eval =>
             {
                 self.meta.repl_eval = *eval;
@@ -216,7 +226,9 @@ pub(super) fn apply(state: &mut LedgerState, entry: CardEntry) {
             let Some(row) = card.original.get_mut(at) else {
                 return state.violate("REPL update missing parent".into());
             };
-            if let ReplChange::Dispatch(eval) = change {
+            if let ReplChange::Error(error) = change {
+                row.meta.repl_error = Some(error);
+            } else if let ReplChange::Dispatch(eval) = change {
                 row.meta.repl_eval = eval;
                 if posted {
                     card.release_finished();
