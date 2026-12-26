@@ -8,9 +8,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::ChannelStore;
 pub use super::end_file::Appended;
 use super::end_file::{self, Records, SCHEMA};
+use super::{ChannelStore, durable};
 use crate::services::tui_o::shadow::SourceId;
 
 pub(crate) const DIR_NAME: &str = "o_clear_ends";
@@ -72,7 +72,9 @@ pub fn append(runtime_root: &Path, record: ClearEnd) -> Result<Appended, String>
     let schema = SCHEMA;
     let bytes = serde_json::to_vec(&Records { schema, records }).map_err(|e| e.to_string())?;
     let bytes = end_file::bounded(bytes, MAX_BYTES)?;
-    let appended = end_file::replace(&path(runtime_root, channel), &bytes)?;
+    let target = path(runtime_root, channel);
+    let written = durable::replace_in_dir(&target, &bytes);
+    let appended = end_file::published(&target, &bytes, written)?;
     end_file::announce(DIR_NAME, channel);
     Ok(appended)
 }

@@ -7,9 +7,9 @@ use std::sync::{Mutex, PoisonError};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::ChannelStore;
 pub use super::end_file::Appended;
 use super::end_file::{self, Records, SCHEMA, is_hex};
+use super::{ChannelStore, durable};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
@@ -311,7 +311,9 @@ pub(crate) fn seal(
 }
 
 fn publish(root: &Path, channel: u64, bytes: &[u8]) -> Result<Appended, String> {
-    let appended = end_file::replace(&path(root, channel), bytes)?;
+    let target = path(root, channel);
+    let written = durable::replace_in_dir(&target, bytes);
+    let appended = end_file::published(&target, bytes, written)?;
     super::wake::wake(channel);
     Ok(appended)
 }

@@ -109,6 +109,15 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(path, bytes, |tmp| File::create_new(tmp))
 }
 
+pub(super) fn replace_in_dir(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("no directory"))?;
+    ensure_dir(dir)?;
+    sweep_tmp(dir)?;
+    replace(path, bytes)
+}
+
 pub(crate) fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     replace_with(path, bytes, |tmp| create_private(tmp, false))
 }

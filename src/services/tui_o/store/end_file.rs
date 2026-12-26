@@ -9,8 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
-use super::durable;
-
 pub(super) const SCHEMA: u32 = 1;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -90,13 +88,6 @@ fn known_fields(read: &Value, model: &Value) -> bool {
         }
         _ => true,
     }
-}
-
-pub(super) fn replace(target: &Path, bytes: &[u8]) -> Result<Appended, String> {
-    let dir = target.parent().ok_or("end record has no directory")?;
-    durable::ensure_dir(dir).map_err(|error| error.to_string())?;
-    durable::sweep_tmp(dir).map_err(|error| error.to_string())?;
-    published(target, bytes, durable::replace(target, bytes))
 }
 
 pub(super) fn published(
