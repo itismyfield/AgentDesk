@@ -804,20 +804,30 @@ mod postgres_held_gc_tests {
     use super::*;
 
     async fn held_row(pool: &PgPool, episode: &str, dedupe_ttl_secs: i64) -> i64 {
-        sqlx::query_scalar(
-            "INSERT INTO message_outbox
-             (target, content, bot, source, status, reason_code, session_key,
-              dedupe_key, dedupe_expires_at)
-             VALUES ('channel:4465', $1, 'notify', 'long_turn_watchdog', 'held',
-                     'relay_recovery.circuit_open', $1, $1,
-                     NOW() + ($2::BIGINT * INTERVAL '1 second'))
-             RETURNING id",
+        let id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+            pool,
+            OutboxMessage {
+                target: "channel:4465",
+                content: episode,
+                bot: "notify",
+                source: "system",
+                reason_code: Some("relay_recovery.circuit_open"),
+                session_key: Some(episode),
+            },
         )
-        .bind(episode)
-        .bind(dedupe_ttl_secs)
-        .fetch_one(pool)
         .await
-        .expect("seed held row")
+        .expect("enqueue row");
+        sqlx::query(
+            "UPDATE message_outbox
+                SET status = 'held', dedupe_expires_at = NOW() + ($2::BIGINT * INTERVAL '1 second')
+              WHERE id = $1",
+        )
+        .bind(id)
+        .bind(dedupe_ttl_secs)
+        .execute(pool)
+        .await
+        .expect("hold row");
+        id
     }
 
     #[tokio::test]
