@@ -145,7 +145,7 @@ pub(super) async fn handle_text_message(
             return Err("input owner unavailable".into());
         }
         let context = (shared.pg_pool.as_ref(), &settings_provider);
-        let project = Selection::project(context, channel_id, early_thread_parent.as_ref(), None).await?;
+        let project = Selection::project(context, channel_id, early_thread_parent.as_ref()).await?;
         let session_info = {
             let mut data = shared.core.lock().await;
             load_session_runtime_state(&mut data.sessions, channel_id)
@@ -684,7 +684,6 @@ impl Selection {
         (pool, provider): (Option<&sqlx::PgPool>, &ProviderKind),
         channel: ChannelId,
         parent: Option<&(ChannelId, Option<String>)>,
-        origin: Option<&str>,
     ) -> anyhow::Result<Option<ThreadSession>> {
         let (Some(pool), Some((id, _))) = (pool, parent) else {
             return Ok(None);
@@ -692,7 +691,7 @@ impl Selection {
         let binding = resolve_thread_role_binding(channel, None, parent).role_binding;
         let agent = binding.as_ref().map_or("", |b| b.role_id.as_str());
         let who = (agent, provider.as_str());
-        thread_session(pool, (channel.get(), id.get()), who, origin).await
+        thread_session(pool, (channel.get(), id.get()), who).await
     }
 
     pub(super) async fn settle(

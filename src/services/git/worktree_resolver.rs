@@ -162,9 +162,8 @@ pub fn project_tree(
             }
         }
     } else {
-        let changes = git(path, &["status", "--porcelain"])?;
-        ensure!(changes.is_empty(), "dirty review tree");
-        git(path, &["checkout", "--detach", &revision])?;
+        git(path, &["checkout", "--force", "--detach", &revision])?;
+        git(path, &["clean", "-fd"])?;
     }
     Ok(path.to_owned())
 }

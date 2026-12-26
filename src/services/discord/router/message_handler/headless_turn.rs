@@ -153,10 +153,8 @@ async fn start_reserved_headless_turn_admitted(
             remote.owner
         )));
     }
-    let origin = crate::services::agents::input_result::metadata_origin_id(metadata.as_ref());
-    let parent = early_thread_parent.as_ref();
     let context = (shared.pg_pool.as_ref(), &provider);
-    let project = Selection::project(context, channel_id, parent, origin.as_deref())
+    let project = Selection::project(context, channel_id, early_thread_parent.as_ref())
         .await
         .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?;
     let replay_request = replay_start::Request {

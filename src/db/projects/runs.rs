@@ -846,14 +846,12 @@ pub async fn thread_session(
     pool: &PgPool,
     (thread, parent): (u64, u64),
     (agent, provider): (&str, &str),
-    origin: Option<&str>,
 ) -> anyhow::Result<Option<ThreadSession>> {
     let mut rows = sqlx::query_as::<_, ThreadSession>(
         "SELECT evidence->>'cwd' AS cwd, executor->>'model' AS model, executor->>'effort' AS effort,
-            evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4
-            AND ($5::text IS NULL OR $5 = concat_ws(':', 'project-run', id, evidence->>'turn')) AS scoped
+            evidence->>'parent' = $2 AND executor->>'provider' = $3 AND executor->>'agent' = $4 AS scoped
          FROM stage_runs WHERE state <> 'settled' AND evidence->>'thread_id' = $1 AND evidence ? 'cwd' LIMIT 2",
-    ).bind(thread.to_string()).bind(parent.to_string()).bind(provider).bind(agent).bind(origin).fetch_all(pool).await?;
+    ).bind(thread.to_string()).bind(parent.to_string()).bind(provider).bind(agent).fetch_all(pool).await?;
     let valid = |r: &ThreadSession| r.scoped && std::path::Path::new(&r.cwd).is_dir();
     let scoped = rows.len() <= 1 && rows.iter().all(valid);
     anyhow::ensure!(scoped, "invalid stage thread");

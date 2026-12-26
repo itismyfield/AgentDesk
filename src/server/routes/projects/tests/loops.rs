@@ -349,7 +349,6 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         &world.site.pool,
         (first.channel, first.parent),
         ("lab-agent", &first.provider),
-        Some("decision:00000000-0000-4000-8000-000000000000"),
     )
     .await;
     assert!(matches!(answer, Ok(Some(session)) if &session.cwd == tree));

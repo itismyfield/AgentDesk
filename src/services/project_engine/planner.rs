@@ -164,9 +164,8 @@ impl Room {
         }
         let now = Utc::now().timestamp();
         let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
-        let spent = snapshots::is_deferring(name, self.danger, now)
-            || makes && snapshots::is_at_work_line(name, pct, free_sec, now);
-        if !routed && spent {
+        let spent = !routed && snapshots::is_deferring(name, self.danger, now);
+        if spent || makes && snapshots::is_at_work_line(name, pct, free_sec, now) {
             return Err("provider_limited");
         }
         Ok(())
@@ -192,8 +191,9 @@ impl Room {
         let limits = &config.projects;
         let makes = stage.role() == Some(role) && stage.judges().is_none();
         let code = stage.role() == Some(role) && open.case.definition.code_stage(stage);
-        let routed = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
-        self.provider(&by.provider, routed || code && by.agent.is_some(), makes)?;
+        let claude_lane = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
+        let routed = claude_lane || code && by.agent.is_some();
+        self.provider(&by.provider, routed, makes && !claude_lane)?;
         let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         let judged = stage.gate(role, by);
         let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));

@@ -157,7 +157,6 @@ impl RoutineBotHttpPort for Bots {
                 &self.pool,
                 (request.channel_id, request.parent_channel_id),
                 ("lab-agent", &request.provider),
-                Some(&request.origin_id),
             )
             .await?;
             let turn = Turn {
