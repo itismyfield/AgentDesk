@@ -34,6 +34,7 @@ async function settle() {
 describe("dashboard bootstrap", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let bootstrapClient: QueryClient | undefined;
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal(
@@ -44,6 +45,8 @@ describe("dashboard bootstrap", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    bootstrapClient?.clear();
+    bootstrapClient = undefined;
     fetchDashboardBootstrap.mockReset();
     fetchBootstrapSessions.mockReset();
     fetchBootstrapStats.mockReset();
@@ -53,24 +56,29 @@ describe("dashboard bootstrap", () => {
     history.replaceState(null, "", "/");
   });
 
-  it("shows a retry when the first load fails instead of spinning forever", async () => {
-    fetchDashboardBootstrap.mockRejectedValue(new Error("offline"));
+  it("mounts the shell and home when the initial agent list is unavailable", async () => {
+    fetchDashboardBootstrap.mockResolvedValue({ agents: null, settings: DEFAULT_SETTINGS });
     fetchBootstrapSessions.mockResolvedValue([]);
     fetchBootstrapStats.mockResolvedValue(null);
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = bootstrapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => {
-      root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>);
+      root.render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={["/"]}>
+            <OverlayProvider>
+              <App />
+            </OverlayProvider>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
     });
     await settle();
     expect(container.querySelector("[data-testid='bootstrap-loading']")).toBeNull();
-    expect(container.querySelector("[data-testid='bootstrap-error']")?.textContent).toMatch(/Could not load|불러오지 못/);
-    await act(async () => { container.querySelector<HTMLButtonElement>("[data-testid='bootstrap-retry']")!.click(); });
-    await settle();
-    expect(fetchDashboardBootstrap).toHaveBeenCalledTimes(2);
-    expect(container.querySelector("[data-testid='bootstrap-error']")).toBeTruthy();
+    expect(container.querySelector("[data-testid='app-shell-frame']")).toBeTruthy();
+    expect(container.querySelector("[data-testid='home-page']")).toBeTruthy();
   });
 
   it("mounts the shell as soon as core bootstrap resolves while stats and sessions are still in flight", async () => {
@@ -83,7 +91,7 @@ describe("dashboard bootstrap", () => {
     fetchBootstrapStats.mockReturnValue(new Promise(() => {}));
     vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
 
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = bootstrapClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
