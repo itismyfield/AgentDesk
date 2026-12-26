@@ -2702,7 +2702,7 @@
             "baseline_source": "config",
             "category": "system",
             "default": "8791",
-            "description_ko": "서버가 요청을 받는 포트입니다.",
+            "description_ko": "서버가 요청을 받는 포트예요.",
             "editable": false,
             "key": "server_port",
             "label_en": "Server Port",
