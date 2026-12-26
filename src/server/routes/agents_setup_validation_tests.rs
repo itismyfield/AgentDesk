@@ -614,9 +614,15 @@ async fn add_agent(route: &str, state: AppState, id: String, channel: String) ->
             let mapping = json!({"channel_id": channel, "channel_name": id, "role_id": id});
             let body = json!({"token": "fixture", "guild_id": "1", "channels": [mapping]});
             let body = Json(serde_json::from_value(body).unwrap());
-            super::super::onboarding::complete(State(state), body)
-                .await
-                .0
+            let (status, Json(reply)) =
+                super::super::onboarding::complete(State(state), body).await;
+            let reply = json!(reply);
+            assert_eq!(
+                reply["agents_created"], 1,
+                "{id}: {status} {}",
+                reply["error"]
+            );
+            status
         }
     }
 }
@@ -624,6 +630,13 @@ async fn add_agent(route: &str, state: AppState, id: String, channel: String) ->
 #[tokio::test]
 async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
     let agents = Definitions::open("agent delete overlap").await;
+    let cli = agents.root.path().join(if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    });
+    let provider =
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
     let source = json!({"id": "source", "name": "Source"});
     agents.create(source).await.unwrap();
     for prompt in ["template.md", "config/agents/source/IDENTITY.md"] {
@@ -687,6 +700,7 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
     }
     assert_eq!(undone, Vec::<String>::new());
     await_within(single.close(), WAIT_CAP).await;
+    drop(provider);
     agents.close().await;
 }
 
