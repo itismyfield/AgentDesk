@@ -325,16 +325,14 @@ struct Card {
     refused: Option<String>,
 }
 
-async fn resume(pool: &PgPool, http: &Http, token: &str, clicked: bool) -> Result<bool, Error> {
-    let card = sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
+async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> {
+    let row = sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
         delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
         pending_payload->>'refused' AS refused
         FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
         .bind(token).fetch_optional(pool).await?;
-    let Some(mut card) = card else {
-        return Ok(true);
-    };
+    let Some(mut card) = row else { return Ok(true) };
     let edit = async |card: &Card| {
         if let Err(error) = project(pool, http, token, card).await {
             tracing::warn!(%error,"card edit deferred");
@@ -344,8 +342,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str, clicked: bool) -> Resul
         let agent = encode_path_segment(&card.agent_id);
         let path = format!("/api/agents/{agent}/turn/deliver");
         let post = super::internal_api::post_card_input(&path, &body);
-        let sending = futures::future::OptionFuture::from(clicked.then(|| edit(&card)));
-        let (response, _) = tokio::join!(post, sending);
+        let (response, ()) = tokio::join!(post, edit(&card));
         let response = response?;
         let rejected = matches!(response.status().as_u16(), 400 | 403 | 404 | 422);
         let result: Value = response.json().await?;
@@ -357,7 +354,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str, clicked: bool) -> Resul
             _ => return Err("card delivery pending".into()),
         };
         card.closed = state == "confirmed" && body["oneShot"] == true;
-        let settled = sqlx::query_scalar(
+        let row = sqlx::query_scalar(
             "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
                 SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
                 AND admission!='refused') THEN 'unknown' ELSE $3 END,
@@ -372,9 +369,7 @@ async fn resume(pool: &PgPool, http: &Http, token: &str, clicked: bool) -> Resul
         .bind(refused.map(|reason| json!({"refused":reason})))
         .fetch_optional(pool)
         .await?;
-        let Some(state) = settled else {
-            return Ok(true);
-        };
+        let Some(state) = row else { return Ok(true) };
         (card.delivery_state, card.refused) = (state, refused.map(str::to_owned));
     }
     edit(&card).await;
@@ -443,7 +438,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealt
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, &ctx.http, &token, false).await
+                    && let Err(error) = resume(pool, &ctx.http, &token).await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -605,7 +600,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     else {
         return Ok(false);
     };
-    resume(pool, http, token, true).await
+    resume(pool, http, token).await
 }
 
 pub(super) async fn modal_submit(
@@ -642,7 +637,7 @@ async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bo
     let Some(token) = accept(pool, i, data.provider.as_str(), enabled).await? else {
         return Ok(false);
     };
-    resume(pool, http, token, true).await
+    resume(pool, http, token).await
 }
 
 pub(super) async fn component(

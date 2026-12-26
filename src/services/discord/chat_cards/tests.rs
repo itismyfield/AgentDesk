@@ -176,19 +176,13 @@ impl Fixture {
         .is_some()
     }
     async fn recover(&self) -> Result<(), Error> {
-        super::super::internal_api::with_scoped_for_tests(
-            self.port,
-            Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token, false),
-        )
-        .await
-        .map(drop)
+        self.deliver().await.map(drop)
     }
     async fn deliver(&self) -> Result<bool, Error> {
         super::super::internal_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token, true),
+            resume(&self.pool, &self.http, &self.token),
         )
         .await
     }
@@ -201,8 +195,8 @@ impl Fixture {
         assert!(accepted.unwrap().is_some());
         self.recover().await.unwrap();
     }
-    fn parts(&self, edit: usize) -> Vec<Value> {
-        let card = &self.mock.lock().unwrap().edits[edit]["components"][0];
+    fn parts(&self) -> Vec<Value> {
+        let card = &self.mock.lock().unwrap().edits.last().unwrap()["components"][0];
         card["components"].as_array().unwrap().clone()
     }
     async fn check(&self, state: &str, displayed: i64, status: &str) {
@@ -302,39 +296,21 @@ async fn reusable_card_second_action_uses_new_revision() {
         assert!(f.press(rev, idx).await);
         f.recover().await.unwrap();
         assert!(!f.press(0, 1).await);
+        let shown = json!(f.parts()).to_string();
+        assert!(shown.contains(&format!("a2c:{}:{}:2", f.token, rev + 1)));
         let m = f.mock.lock().unwrap();
         assert_eq!(
             m.inputs[idx - 1]["origin_id"],
             format!("a2ui:{}:r{}:{idx}", f.token, rev + 1)
         );
-        assert!(
-            m.edits[idx - 1]
-                .to_string()
-                .contains(&format!("a2c:{}:{}:2", f.token, rev + 1))
-        );
     }
     f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"queued"})));
-    let mut select = f.click(2, 3);
-    select.data.kind = Kind::StringSelect {
-        values: vec!["Y".into()],
-    };
-    assert!(
-        accept(&f.pool, &select, "claude", |_, _| true)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    f.recover().await.unwrap();
-    {
-        let m = f.mock.lock().unwrap();
-        assert!(m.inputs[2]["text"].as_str().unwrap().contains("select"));
-        assert!(
-            m.edits[2]
-                .to_string()
-                .contains(&format!("a2c:{}:3:3", f.token))
-        );
-        assert!(m.edits[2].to_string().contains("\"default\":true"));
-    }
+    f.pick(2, 3, &["Y"]).await;
+    let shown = json!(f.parts()).to_string();
+    assert!(shown.contains(&format!("a2c:{}:3:3", f.token)));
+    assert!(shown.contains("\"default\":true"));
+    let sent = f.mock.lock().unwrap().inputs[2]["text"].to_string();
+    assert!(sent.contains("select"));
     f.finish().await;
 }
 
@@ -359,7 +335,7 @@ async fn card_restart_after_cas_before_http_pg() {
         let m = f.mock.lock().unwrap();
         assert!(m.inputs.iter().all(|input| input == &m.inputs[0]));
         assert_eq!(m.inputs[0]["channel_id"], "42");
-        let parts = &m.edits[0]["components"][0]["components"];
+        let parts = &m.edits.last().unwrap()["components"][0]["components"];
         assert_eq!(parts[7]["accessory"]["disabled"], true);
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         assert_eq!(parts[11]["components"][0]["disabled"], true);
@@ -382,8 +358,9 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         f.recover().await.unwrap();
         assert!(!f.press(1, 2).await);
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-        let parts = f.parts(0);
-        assert_eq!(parts.last().unwrap()["content"], "전달을 확인하지 못함 · A");
+        let parts = f.parts();
+        let line = &parts.last().unwrap()["content"];
+        assert_eq!(line, "전달을 확인하지 못함 · A");
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         f.finish().await;
     }
@@ -412,7 +389,7 @@ async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
         while f.mock.lock().unwrap().edits.len() < 2 {
             tokio::task::yield_now().await;
         }
-        let parts = f.parts(1);
+        let parts = f.parts();
         assert_eq!(parts[1]["components"][0]["label"], "보내는 중");
         assert_eq!(parts[1]["components"][0]["disabled"], true);
         assert!(!f.press(1, 1).await && !f.press(2, 1).await);
@@ -423,14 +400,12 @@ async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
     f.check("confirmed", 2, "closed").await;
     assert!(!f.press(2, 1).await);
     assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-    let parts = f.parts(2);
+    let parts = f.parts();
     assert_eq!(parts[0]["components"][0]["disabled"], true);
     assert_eq!(parts[1]["components"][0]["label"], "보냄");
     assert_eq!(parts[1]["components"][0]["disabled"], true);
-    assert_eq!(
-        parts[2]["content"],
-        "보냄 · 고를 것이 있을 때, 숫자 비교와 추이"
-    );
+    let line = "보냄 · 고를 것이 있을 때, 숫자 비교와 추이";
+    assert_eq!(parts[2]["content"], line);
     assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
     f.finish().await;
 }
@@ -475,8 +450,8 @@ async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
             json!({"ok":false,"error":"author_not_allowed"}),
         ));
         let outcome = f.deliver().await;
-        let button = f.parts(1)[1]["components"][0].clone();
-        let line = f.parts(1)[2]["content"].clone();
+        let button = f.parts()[1]["components"][0].clone();
+        let line = f.parts()[2]["content"].clone();
         f.mock.lock().unwrap().delivery = None;
         if admitted {
             assert!(outcome.is_err());
@@ -523,6 +498,7 @@ async fn recovery_during_inflight_delivery_keeps_click_confirmed_pg() {
         let (click, ()) =
             await_within(async { tokio::join!(f.recover(), overlap) }, WAIT_CAP).await;
         assert!(click.is_ok(), "delivered click reported failure: {click:?}");
+        f.recover().await.unwrap();
         f.check("confirmed", 1, "active").await;
         f.finish().await;
     }
@@ -538,6 +514,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.check("confirmed", 0, "active").await;
         f.mock.lock().unwrap().patch = Some(code);
         f.recover().await.unwrap();
+        let edits = f.mock.lock().unwrap().edits.len();
         f.recover().await.unwrap();
         if code == Code::OK {
             f.check("confirmed", 1, "active").await;
@@ -545,7 +522,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
             f.check("confirmed", 0, "closed").await;
         }
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-        assert_eq!(f.mock.lock().unwrap().edits.len(), 2);
+        assert_eq!(f.mock.lock().unwrap().edits.len(), edits);
         f.finish().await;
     }
 }

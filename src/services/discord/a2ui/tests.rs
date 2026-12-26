@@ -430,3 +430,29 @@ fn button_preserves_explicit_context() {
 fn button_without_picker_defaults_to_empty_context() {
     assert_eq!(click_card_button(None, json!({"name":"go"})), json!({}));
 }
+
+#[test]
+fn sent_line_names_only_the_choices_the_control_sends() {
+    let button = |context: Value| {
+        json!({"id":"go","component":"Button","child":"label",
+            "action":{"event":{"name":"go","context":context}}})
+    };
+    let form = json!({"id":"go","component":"Modal","title":"의견","label":"보내기",
+        "fields":[{"id":"note","label":"내용"}]});
+    for (control, line) in [
+        (button(json!({"picked":{"@path":"/a"}})), "보냄 · 하나"),
+        (button(json!({"all":{"@path":"/"}})), "보냄 · 하나, 둘"),
+        (button(json!({"kind":"fixed"})), "보냄 · 보내기"),
+        (form, "보냄 · 보내기"),
+    ] {
+        let card = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"survey","catalogId":super::OPENUI,"dataModel":{"a":["v"],"ab":["v"]},
+            "components":[{"id":"root","component":"Column","children":["a","ab","go"]},
+                {"id":"a","component":"Select","value":{"@path":"/a"},"options":[{"label":"하나","value":"v"}]},
+                {"id":"ab","component":"Select","value":{"@path":"/ab"},"options":[{"label":"둘","value":"v"}]},
+                {"id":"label","component":"Text","text":"보내기"},control]}}));
+        let sent = card.and_then(|c| c.card("t", 1, Phase::Pressed("보냄", 2)));
+        let card = &sent.unwrap().message.components[0]["components"];
+        assert_eq!(card.as_array().unwrap().last().unwrap()["content"], line);
+    }
+}

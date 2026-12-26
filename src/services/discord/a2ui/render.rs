@@ -108,8 +108,7 @@ pub(super) fn message<'a>(
     };
     let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
-    let mut names = [const { Vec::new() }; 3];
-    let owned = |label: &Value| label.as_str().unwrap_or_default().to_owned();
+    let mut mounted = Vec::new();
     let mut mount =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
@@ -141,13 +140,11 @@ pub(super) fn message<'a>(
             if matches!(phase, Phase::Disabled | Phase::Pressed(..)) {
                 payload["disabled"] = json!(true);
             }
-            let pressed = matches!(phase, Phase::Pressed(_, index) if index == controls.len());
-            if let Some(options) = payload["options"].as_array() {
-                let chosen = options.iter().filter(|option| option["default"] == true);
-                names[usize::from(!pressed)].extend(chosen.map(|option| owned(&option["label"])));
-            } else if pressed && let Phase::Pressed(word, _) = phase {
-                names[2].push(owned(&payload["label"]));
-                payload["label"] = json!(word);
+            mounted.push((node, payload.clone()));
+            if let (Phase::Pressed(word, index), Some(label)) = (phase, payload.get_mut("label"))
+                && index == controls.len()
+            {
+                *label = json!(word);
             }
             controls.insert(id, control);
             Ok(payload)
@@ -308,10 +305,17 @@ pub(super) fn message<'a>(
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
     }
-    let sent = names.iter().find(|labels| !labels.is_empty());
-    let sent = sent.map_or(String::new(), |labels| labels.join(", "));
     let line = match phase {
-        Phase::Pressed(word, _) => format!("{word} · {}", sent.replace('\n', " ")),
+        Phase::Pressed(word, index) if index < mounted.len() => {
+            let (node, button) = &mounted[index];
+            let sent = mounted.iter().filter(|m| sends(node, &m.0["value"]));
+            let options = sent.filter_map(|(_, menu)| menu["options"].as_array());
+            let chosen = options.flatten().filter(|option| option["default"] == true);
+            let mut names: Vec<_> = chosen.filter_map(|o| o["label"].as_str()).collect();
+            let name = button["label"].as_str().filter(|_| names.is_empty());
+            names.extend(name);
+            format!("{word} · {}", names.join(", ").replace('\n', " "))
+        }
         Phase::Refused(reason) => reason.to_owned(),
         _ => String::new(),
     };
@@ -331,6 +335,20 @@ pub(super) fn message<'a>(
         controls,
         charts,
     })
+}
+
+fn sends(node: &Value, menu: &Value) -> bool {
+    let context = &node["action"]["event"]["context"];
+    let bound = context.as_object().into_iter().flat_map(Map::values);
+    let own = node["selections"].as_array().into_iter().flatten();
+    let bound = bound.chain(own.map(|own| &own["value"]));
+    let mut sources = bound.chain([&node["value"]]);
+    let menu = menu["@path"].as_str().unwrap_or_default().to_owned() + "/";
+    let referenced = sources.any(|source| {
+        let path = source["@path"].as_str().map(|p| p.trim_end_matches('/'));
+        path.is_some_and(|path| menu.starts_with(&format!("{path}/")))
+    });
+    referenced || (node["component"] == "Button" && context.is_null())
 }
 
 type Take<'r, 'a> = &'r mut (dyn FnMut(&str) -> Result<&'a Value, SurfaceError> + 'r);
