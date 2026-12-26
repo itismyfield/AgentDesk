@@ -96,3 +96,80 @@ pub fn cleanup_managed_worktree(repo_dir: &str, worktree_path: &str) -> ManagedW
     }
     cleanup
 }
+
+pub fn project_tree(
+    id: &str,
+    name: &str,
+    branch: Option<&str>,
+    base: Option<&str>,
+) -> anyhow::Result<String> {
+    use anyhow::{Context, ensure};
+    let repo = super::project_repo(id).context("project repository")?;
+    let root = managed_worktrees_root(&repo).context("worktree root")?;
+    let mut dirs = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+    dirs.recursive(true).create(&root)?;
+    let tree = root.join(name);
+    let trusted = root.canonicalize()? == root && !tree.is_symlink();
+    ensure!(trusted, "worktree alias");
+    ensure!(tree.parent() == Some(root.as_path()), "worktree name");
+    let lock = std::fs::File::open(&root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = lock.metadata()?;
+        // SAFETY: geteuid has no preconditions.
+        let owner = unsafe { libc::geteuid() };
+        let trusted = meta.uid() == owner && meta.mode() & 0o022 == 0;
+        ensure!(trusted, "worktree root permissions");
+    }
+    lock.try_lock().map_err(std::io::Error::from)?;
+    let path = tree.to_str().context("worktree path")?;
+    let git = |dir: &str, args: &[&str]| {
+        git_stdout_trimmed(dir, args).with_context(|| format!("git {} failed", args[0]))
+    };
+    let base = base.map_or_else(|| upstream_base_ref(&repo), str::to_owned);
+    let spec = format!("{base}^{{commit}}");
+    let revision = git(&repo, &["rev-parse", "--verify", "--end-of-options", &spec])?;
+    if !tree.exists() {
+        let add = ["worktree", "add"];
+        let args = match branch {
+            None => vec!["--detach", path, &revision],
+            Some(b) if super::git_ref_exists(&repo, &format!("refs/heads/{b}")) => vec![path, b],
+            Some(b) => vec!["-b", b, path, &revision],
+        };
+        git(&repo, &[&add[..], &args].concat())?;
+    }
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    ensure!(
+        tree.canonicalize()? == tree
+            && git(path, &["rev-parse", "--show-toplevel"])? == path
+            && git(path, &common)? == git(&repo, &common)?,
+        "foreign worktree"
+    );
+    let actual = git(path, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    ensure!(actual == branch.unwrap_or("HEAD"), "worktree branch");
+    if branch.is_some() {
+        if git(path, &["merge-base", "HEAD", &revision])? != revision {
+            if !git(path, &["status", "--porcelain"])?.is_empty() {
+                git(path, &["add", "--all"])?;
+                git(path, &["commit", "-m", "WIP"])?;
+            }
+            if let Err(error) = git(path, &["merge", "--no-edit", &revision]) {
+                let _ = git(path, &["merge", "--abort"]);
+                return Err(error);
+            }
+        }
+    } else {
+        git(path, &["checkout", "--force", "--detach", &revision])?;
+        git(path, &["clean", "-fd"])?;
+    }
+    Ok(path.to_owned())
+}
+
+pub fn clean_review(path: &str, commit: &str) -> bool {
+    let status = ["status", "--porcelain", "--untracked-files=all"];
+    git_stdout_trimmed(path, &["rev-parse", "HEAD"]).as_deref() == Some(commit)
+        && git_stdout_trimmed(path, &status).as_deref() == Some("")
+}

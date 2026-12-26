@@ -387,6 +387,7 @@ async fn a_paused_make_frees_project_and_lane_seats_in_the_same_tick_pg() {
         token,
         &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
         "fixture",
+        crate::services::git::worktree_resolver::clean_review,
     )
     .await
     .unwrap();
@@ -474,9 +475,18 @@ async fn overbooked_after_pause(role: Value) -> (world::World, Config) {
     let token = design.evidence["token"].as_str();
     let made = json!({"status": "ok", "outputs": {"doc": {"text": "초안"}}});
     let (pool, workspaces) = (&world.site.pool, &config.workspaces);
-    runs::submit(pool, workspaces, design.id, token, &made, "fixture")
-        .await
-        .unwrap();
+    use crate::services::git::worktree_resolver::clean_review;
+    runs::submit(
+        pool,
+        workspaces,
+        design.id,
+        token,
+        &made,
+        "fixture",
+        clean_review,
+    )
+    .await
+    .unwrap();
     world.add("code", "second", "초안").await;
     engine.tick(&config).await.unwrap();
 

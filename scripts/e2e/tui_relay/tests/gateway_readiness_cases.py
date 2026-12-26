@@ -74,7 +74,7 @@ class GatewayReadyTest(unittest.TestCase):
 
     def wait(self, deadline_s):
         with redirect_stdout(io.StringIO()):
-            return turn_smoke.wait_gateway_ready(base_url=self.base_url, cell="claude-herdr", channel_id="222",
+            return turn_smoke.wait_gateway_ready(base_url=self.base_url, cell="claude-hc", channel_id="222",
                                                  deadline_s=deadline_s, interval_s=1,
                                                  clock=lambda: self.now, sleep=self.advance)
 
@@ -161,7 +161,7 @@ class GatewayReadyTest(unittest.TestCase):
              patch.object(turn_smoke.cell_driver.discord, "DiscordClient", SlowClient), \
              redirect_stdout(io.StringIO()):
             ready, detail = turn_smoke.wait_gateway_ready(
-                base_url=self.base_url, cell="claude-herdr", channel_id="222", deadline_s=1.0,
+                base_url=self.base_url, cell="claude-hc", channel_id="222", deadline_s=1.0,
                 clock=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
         self.assertFalse(ready, detail)
         self.assertIn("not ready after 1.6s", detail)
@@ -177,7 +177,7 @@ class GatewayReadyTest(unittest.TestCase):
         with patch.object(driver, "_read_api_json", side_effect=late_detail), \
              patch.object(driver.discord, "DiscordClient") as client, redirect_stdout(io.StringIO()):
             ready, detail = turn_smoke.wait_gateway_ready(
-                base_url=self.base_url, cell="claude-herdr", channel_id="222", deadline_s=1.0,
+                base_url=self.base_url, cell="claude-hc", channel_id="222", deadline_s=1.0,
                 clock=lambda: clock[0])
         self.assertFalse(ready)
         self.assertIn("health detail answered after the deadline", detail)
@@ -189,7 +189,7 @@ class GatewayReadyTest(unittest.TestCase):
         wait = turn_smoke.wait_gateway_ready
         with redirect_stdout(output), patch.object(turn_smoke, "wait_gateway_ready",
                 side_effect=lambda **kwargs: wait(**kwargs, clock=lambda: self.now, sleep=self.advance)):
-            rc = turn_smoke.main(["gateway-ready", "--base-url", self.base_url, "--cell", "claude-herdr",
+            rc = turn_smoke.main(["gateway-ready", "--base-url", self.base_url, "--cell", "claude-hc",
                                   "--channel-id", "222", "--deadline-s", "3"])
         self.assertEqual(rc, 1)
         lines = output.getvalue().splitlines()

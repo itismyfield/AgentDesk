@@ -524,6 +524,11 @@ impl Definition {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
     }
 
+    pub fn code_stage(&self, stage: &Stage) -> bool {
+        self.made_by(stage)
+            .is_some_and(|made| made.role().is_some() && made.commits())
+    }
+
     pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {
         let target = stage.judges().and_then(|id| self.stage(id));
         role != "triage" && target.is_some_and(Stage::commits)
@@ -634,7 +639,7 @@ impl Definition {
         for (role, listed) in &self.roles {
             for (index, by) in listed.iter().enumerate() {
                 check.at = format!("roles.{role}[{index}]");
-                check.candidate(by);
+                check.candidate(role, by);
             }
         }
         if check.problems.is_empty() {
@@ -672,12 +677,19 @@ impl Check<'_> {
         self.flag(!funded, "budget_usd", "budget_missing", "above 0");
     }
 
-    fn candidate(&mut self, by: &Candidate) {
+    fn candidate(&mut self, role: &str, by: &Candidate) {
         let provider = &by.provider;
         match (&by.agent, &by.lane) {
             (Some(agent), None) => {
+                let def = self.definition;
+                let code = |s: &Stage| s.role() == Some(role) && def.code_stage(s);
                 let sized = by.model.is_some() || by.effort.is_some();
-                self.flag(sized, "", "model_needs_lane", agent);
+                let unsupported = sized && !def.stages.iter().any(code);
+                self.flag(unsupported, "", "model_needs_lane", agent);
+                for s in by.model.iter().chain(&by.effort) {
+                    let bad = s.is_empty() || s.starts_with('-') || s.contains(char::is_whitespace);
+                    self.flag(bad, "", "malformed", agent);
+                }
                 let thread = (agent.clone(), provider.clone());
                 let missing = !self.catalog.threads.contains(&thread);
                 self.flag(missing, "", UNKNOWN, &format!("{agent}/{provider}"));

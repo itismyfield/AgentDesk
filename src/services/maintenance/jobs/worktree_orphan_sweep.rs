@@ -116,7 +116,7 @@ async fn run_inner(worktrees_root: &Path, pool: &PgPool) -> Result<SweepReport> 
     sweep_with_owners(worktrees_root, report, &active_cwds, live_paths).await
 }
 
-async fn sweep_with_owners(
+pub async fn sweep_with_owners(
     worktrees_root: &Path,
     mut report: SweepReport,
     active_cwds: &HashSet<String>,
@@ -225,16 +225,18 @@ fn cleanup_managed_candidate(path: &Path) -> RemovalResult {
     Err(reason)
 }
 
-async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
+pub async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
     let cwds: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT ON (COALESCE(channel_id, thread_channel_id, session_key)) cwd
+        "(SELECT DISTINCT ON (COALESCE(channel_id, thread_channel_id, session_key)) cwd
          FROM sessions
          WHERE cwd IS NOT NULL
            AND cwd <> ''
            AND (claude_session_id IS NOT NULL OR raw_provider_session_id IS NOT NULL)
            AND COALESCE(last_heartbeat, created_at) >= NOW() - INTERVAL '30 days'
          ORDER BY COALESCE(channel_id, thread_channel_id, session_key),
-                  COALESCE(last_heartbeat, created_at) DESC",
+                  COALESCE(last_heartbeat, created_at) DESC)
+         UNION SELECT r.evidence->>'cwd' FROM stage_runs r JOIN project_items i ON i.uid = r.item_uid
+         WHERE r.evidence->>'cwd' IS NOT NULL AND (r.state <> 'settled' OR i.status NOT IN ('done','cancelled'))",
     )
     .fetch_all(pool)
     .await?;
