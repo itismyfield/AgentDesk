@@ -129,7 +129,7 @@ pub async fn deliver_turn_input(
     headers: axum::http::HeaderMap,
     raw: Bytes,
 ) -> RouteResponse {
-    deliver(caller, &state, &id, headers, raw, None).await
+    deliver(caller, &state, &id, headers, &raw, None).await
 }
 
 async fn deliver(
@@ -137,10 +137,10 @@ async fn deliver(
     state: &AppState,
     id: &str,
     headers: axum::http::HeaderMap,
-    raw: Bytes,
-    approval: Option<card::Approval<'_, '_>>,
+    raw: &[u8],
+    approval: Option<&mut card::Approval<'_>>,
 ) -> RouteResponse {
-    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
+    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(raw) else {
         return bad_request("invalid_body");
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
@@ -208,10 +208,10 @@ async fn deliver(
         Some(approved.parent)
     } else if source == "a2ui_card" || handoff {
         let context = forwarding::ForwardCallerContext::from(state);
-        let Ok(payload) = serde_json::from_slice(&raw) else {
+        let Ok(payload) = serde_json::from_slice(raw) else {
             return bad_request("invalid_body");
         };
-        match card::route(&context, pool, &headers, id, &payload).await {
+        match card::route(&context, pool, Some(&headers), id, &payload).await {
             Ok(parent) => Some(parent),
             Err(response) => return response,
         }

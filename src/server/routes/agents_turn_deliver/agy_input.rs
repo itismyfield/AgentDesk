@@ -54,7 +54,7 @@ pub(super) async fn deliver(
     request: HumanInputRequest,
     (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
     obligations_enabled: bool,
-    approval: Option<super::card::Approval<'_, '_>>,
+    approval: Option<&mut super::card::Approval<'_>>,
 ) -> RouteResponse {
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
     let destination = target.channel_id;

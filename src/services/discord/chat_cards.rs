@@ -319,8 +319,6 @@ struct Card {
     revision: i64,
     snapshot: Value,
     closed: bool,
-    needs_edit: bool,
-    pending_origin: Option<String>,
     pending: Option<Value>,
     delivery_state: String,
     pressed: i32,
@@ -331,21 +329,16 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
     let read = || {
         sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
         status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
-        delivery_state,pending_origin,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused,displayed_revision<revision AND expires_at>now() AS needs_edit
-        FROM discord_chat_cards WHERE card_token=$1")
+        delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
+        pending_payload->>'refused' AS refused
+        FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
         .bind(token).fetch_optional(pool)
     };
     let Some(mut card) = read().await? else {
-        return Ok(false);
+        return Ok(true);
     };
-    if !card.needs_edit {
-        return Ok(card.pending_origin.is_none() || card.delivery_state == "confirmed");
-    }
     let edit = async |card: &Card| {
-        if card.needs_edit
-            && let Err(error) = project(pool, http, token, card).await
-        {
+        if let Err(error) = project(pool, http, token, card).await {
             tracing::warn!(%error,"card edit deferred");
         }
     };
@@ -357,18 +350,11 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
         let response = response?;
         let status = response.status().as_u16();
         let result: Value = response.json().await?;
-        let confirmed = if result["remote"] == true {
-            result["ok"] == true
-        } else {
-            settle(pool, &body, status, &result, "pending").await?
-        };
-        let Some(current) = read()
-            .await?
-            .filter(|c| c.pending_origin == card.pending_origin)
-        else {
-            return confirmed
-                .then_some(true)
-                .ok_or_else(|| "card delivery unconfirmed".into());
+        if result["remote"] != true {
+            settle(pool, &body, status, &result, "pending").await?;
+        }
+        let Some(current) = read().await?.filter(|c| c.revision == card.revision) else {
+            return Ok(true);
         };
         if current.pending.is_some() {
             return Err("card delivery pending".into());
@@ -382,13 +368,23 @@ async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> 
     Ok(card.refused.is_none())
 }
 
+pub(crate) async fn claim_pending(pool: &PgPool, local: &str, body: &Value) -> bool {
+    let claim = sqlx::query("UPDATE discord_chat_cards SET delivery_state='unknown'
+          WHERE card_token=split_part($1,':',2) AND pending_origin=$1 AND pending_payload=$3 AND delivery_state='pending' AND status='active'
+          AND expires_at>clock_timestamp() AND EXISTS (SELECT FROM intake_session_owners o WHERE o.provider=discord_chat_cards.provider
+          AND o.raw_channel_id=discord_chat_cards.channel_id::text AND o.status='active' AND o.owner_instance_id=$2)")
+        .bind(body["origin_id"].as_str()).bind(local).bind(body);
+    let updated = claim.execute(pool).await;
+    updated.is_ok_and(|r| r.rows_affected() == 1)
+}
+
 pub(crate) async fn settle(
     pool: &PgPool,
     body: &Value,
     status: u16,
     result: &Value,
     previous: &str,
-) -> Result<bool, Error> {
+) -> Result<(), Error> {
     let rejected = matches!(status, 400 | 403 | 404 | 422);
 
     let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
@@ -414,7 +410,7 @@ pub(crate) async fn settle(
     .bind(refused.map(|reason| json!({"refused":reason})))
     .execute(pool)
     .await?;
-    Ok(state == "confirmed")
+    Ok(())
 }
 
 async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result<(), Error> {
