@@ -157,11 +157,13 @@ fn read_run(
     } else {
         fold.terminal_at
     };
+    let codex_started = fold.tools.native_codex_started_at();
     fold.tools.attach_native_claude_tools(&source.transcript);
     Ok(CompletionPayload {
         body: fold.body,
         source_digest: Some(fold.digest.finalize().to_hex().to_string()),
         closed_at,
+        codex_started,
         record_ids: fold.record_ids,
         events: fold.tools.transcript_events,
         usage: TurnTokenUsage {
@@ -454,31 +456,6 @@ async fn record_selector(
     true
 }
 
-fn transcript_entry<'a>(
-    turn: &'a ExecutionContext,
-    body: &'a str,
-    events: &'a [SessionTranscriptEvent],
-    turn_id: &'a str,
-    channel_text: &'a str,
-    agent_id: Option<&'a str>,
-    duration_ms: Option<i64>,
-) -> PersistSessionTranscript<'a> {
-    PersistSessionTranscript {
-        turn_id,
-        session_key: turn.session_key.as_deref(),
-        channel_id: Some(channel_text),
-        agent_id,
-        provider: Some(turn.provider.as_str()),
-        user_message: &turn.user_text,
-        assistant_message: body,
-        events,
-        duration_ms: duration_ms.map(|ms| ms.min(i32::MAX.into())),
-        turn_started_at_millis: crate::db::session_transcripts::discord_message_started_at_millis(
-            Some(MessageId::new(turn.user_msg_id)),
-        ),
-    }
-}
-
 pub(in crate::services::discord::turn_finalizer) struct NativeEnd<'a> {
     pub session: &'a str,
     pub outcome: TerminalOutcome,
@@ -489,6 +466,8 @@ pub(in crate::services::discord::turn_finalizer) struct NativeEnd<'a> {
 pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
     body: String,
     events: Vec<SessionTranscriptEvent>,
+    #[serde(skip)]
+    codex_started: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
     closed_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(skip)]
@@ -562,6 +541,7 @@ impl CompletionPayload {
             }
             if source_digest.is_some() && transcript.source_digest != source_digest {
                 transcript.source_digest = None;
+                transcript.codex_started = None;
                 transcript.closed_at = None;
                 transcript.usage = TurnTokenUsage::default();
             }
@@ -596,6 +576,9 @@ impl CompletionPayload {
             .instrument(crate::logging::pg_census::path("native_completion.scope"))
             .await;
         let channel_text = turn.channel_id.to_string();
+        let started = self
+            .codex_started
+            .unwrap_or_else(|| *MessageId::new(turn.user_msg_id).created_at());
         let friction = extract_api_friction_reports(&self.body);
         let body = if friction.reports.is_empty() {
             &self.body
@@ -620,16 +603,21 @@ impl CompletionPayload {
                     .agent_id
                 }
             };
-            let entry = transcript_entry(
-                turn,
-                body,
-                &self.events,
-                &turn_id,
-                &channel_text,
-                agent.as_deref(),
-                self.closed_at
-                    .and_then(|at| completed_duration_ms(&turn.started_at, at)),
-            );
+            let entry = PersistSessionTranscript {
+                turn_id: &turn_id,
+                session_key: turn.session_key.as_deref(),
+                channel_id: Some(&channel_text),
+                agent_id: agent.as_deref(),
+                provider: Some(turn.provider.as_str()),
+                user_message: &turn.user_text,
+                assistant_message: body,
+                events: &self.events,
+                duration_ms: self
+                    .closed_at
+                    .and_then(|at| completed_duration_ms(&turn.started_at, at))
+                    .map(|ms| ms.min(i32::MAX.into())),
+                turn_started_at_millis: Some(started.timestamp_millis()),
+            };
             if persist_native_completion_cas_db(
                 shared.pg_pool.as_ref(),
                 entry,
@@ -666,7 +654,6 @@ impl CompletionPayload {
             }
             None => None,
         };
-        let started = *MessageId::new(turn.user_msg_id).created_at();
         let current =
             end.retired_host || record_selector(shared, turn, end.session, None, started).await;
         drop(store);
