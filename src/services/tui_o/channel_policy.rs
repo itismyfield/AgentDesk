@@ -42,6 +42,7 @@ pub struct BootChannels {
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
     fallback_site: Site,
     sites: BTreeMap<u64, Site>,
+    preferences: Arc<dashmap::DashMap<u64, crate::db::channel_home_preferences::Preference>>,
     configured_id: Option<String>,
     candidates: BTreeMap<u64, Candidate>,
     foreign_stores: BTreeMap<u64, Arc<Once>>,
@@ -338,6 +339,7 @@ impl BootChannels {
             candidates: BTreeMap::new(),
             foreign_stores: BTreeMap::new(),
             store_root: None,
+            preferences: Arc::default(),
             execution: Arc::default(),
             execution_install: Arc::default(),
             execution_read_pool: Arc::default(),
@@ -528,7 +530,22 @@ impl BootChannels {
             .unwrap_or(&self.fallback_site)
     }
 
-    pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
+    pub fn observe_home(&self, policy: u64, home: crate::db::channel_home_preferences::Preference) {
+        self.preferences
+            .entry(policy)
+            .and_modify(|h| {
+                if home.revision > h.revision {
+                    *h = home.clone();
+                }
+            })
+            .or_insert(home);
+    }
+
+    pub(crate) fn selected_home(&self, policy: u64) -> Option<String> {
+        self.preferences.get(&policy)?.home_instance_id.clone()
+    }
+
+    pub fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
         if let Some(permit) = self.execution(channel).and_then(|view| view.verified())
             && permit.external().is_some()

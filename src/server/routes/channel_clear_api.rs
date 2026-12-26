@@ -18,12 +18,16 @@ use poise::serenity_prelude::ChannelId;
 pub struct ChannelClearBody {
     pub reason: String,
     pub provider: Option<String>,
+    #[cfg(unix)]
+    pub idle_family: Option<Vec<u64>>,
 }
 
 pub async fn clear_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     principal: Option<Extension<RequestPrincipal>>,
+    #[cfg(unix)] headers: axum::http::HeaderMap,
+    #[cfg(unix)] peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     body: Result<Json<ChannelClearBody>, JsonRejection>,
 ) -> Reply {
     let (channel_id, body) = match channel_request(&channel_id, body) {
@@ -41,6 +45,37 @@ pub async fn clear_channel(
         .and_then(|Extension(principal)| principal.claimed_agent_id)
         .unwrap_or_else(|| "anonymous".into());
     let actor = format!("api:{caller}");
+    #[cfg(unix)]
+    if let Some(ids) = body.idle_family {
+        use crate::services::{discord::commands, session_forwarding};
+        let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
+            return unavailable();
+        };
+        let local = state.cluster_instance_id.as_deref();
+        if !super::herdr_terminate::from_registered_node(&state, peer, &headers).await
+            || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
+            || commands::node::movement::family(channel_id.get())
+                .ok()
+                .as_ref()
+                != Some(&ids)
+        {
+            return refusal(StatusCode::CONFLICT, "unverified idle clear");
+        }
+        let Ok((http, shared)) = registry
+            .channel_runtime(channel_id, body.provider.as_deref())
+            .await
+        else {
+            return unavailable();
+        };
+        let Ok(_gate) =
+            crate::services::discord::router::admission_gate(channel_id.get()).try_write_owned()
+        else {
+            return unavailable();
+        };
+        let result =
+            commands::control::native::settlement::clear_idle(&http, &shared, &ids, &actor).await;
+        return (StatusCode::OK, Json(json!(result)));
+    }
     let outcome = registry
         .clear_channel(channel_id, body.provider.as_deref(), &actor, reason)
         .await;

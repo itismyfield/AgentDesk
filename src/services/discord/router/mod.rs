@@ -1,4 +1,4 @@
-pub(super) fn admission_gate(channel: u64) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+pub(crate) fn admission_gate(channel: u64) -> std::sync::Arc<tokio::sync::RwLock<()>> {
     use std::sync::{Arc, LazyLock};
     static GATES: LazyLock<dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>> =
         LazyLock::new(Default::default);

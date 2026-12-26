@@ -304,6 +304,21 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
+    let policy = crate::services::tui_o::cutover::writer_policy_channel(channel);
+    let preference = crate::db::channel_home_preferences::read(
+        &mut *tx,
+        &OwnerIdentity::new(provider, &policy.to_string()),
+    )
+    .await
+    .map_err(ReadError::postgres)?;
+    let selected = preference
+        .as_ref()
+        .is_some_and(|h| h.home_instance_id.is_some());
+    if let Some(home) = preference {
+        crate::services::tui_o::cutover::with_boot_channels(|boot| {
+            boot.map(|b| b.observe_home(policy, home))
+        });
+    }
     let adopted: Option<Value> = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL")
         .bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
@@ -311,6 +326,7 @@ pub async fn read_observation_on(
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     if adopted.is_none()
+        && !selected
         && managed.is_none()
         && owner.as_ref().is_none_or(|(executor, _)| executor == local)
     {

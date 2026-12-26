@@ -123,6 +123,16 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             Relation::Child { parent } => (boot(parent), Some(parent)),
         },
     };
+    let selected = crate::services::tui_o::cutover::with_boot_channels(|boot| {
+        boot?.selected_home(via_parent.unwrap_or(channel))
+    });
+    let configured = match (&configured, selected) {
+        (Some(base), Some(node)) => match crate::config::session_hosts::endpoint_on(base, &node) {
+            Some(endpoint) => Some(endpoint),
+            None => return PolicyHost::Unknown("selected node has no matching endpoint"),
+        },
+        _ => configured,
+    };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
     let chosen = chosen_host(channel, via_parent).filter(|_| runs_here);

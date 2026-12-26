@@ -7,7 +7,7 @@ use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 use anyhow::{Result, ensure};
 
-fn family(parent: u64) -> Result<Vec<u64>> {
+pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {
     use crate::services::session_host::surface_policy::{Relation, relation};
     ensure!(relation(parent) == Relation::NotChild);
     let mut channels = vec![parent];
@@ -86,7 +86,7 @@ pub(super) async fn apply(
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {
         return Ok(WriteOutcome::Conflict(home));
     }
-    let default = cutover::intake_route::configured_home(provider, parent)
+    let default = cutover::with_boot_channels(|boot| boot?.configured_home(parent))
         .map(|(_, h, _)| h)
         .or_else(crate::config::session_hosts::local_node)
         .ok_or_else(|| anyhow::anyhow!("home unknown"))?;
@@ -139,5 +139,10 @@ pub(super) async fn apply(
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
     ensure!(matches!(outcome, WriteOutcome::Applied(_)));
     tx.commit().await?;
+    if let WriteOutcome::Applied(saved) = &outcome
+        && let Some(boot) = cutover::boot_snapshot()
+    {
+        boot.observe_home(parent, saved.clone());
+    }
     Ok(outcome)
 }

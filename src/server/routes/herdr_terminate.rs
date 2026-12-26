@@ -124,7 +124,11 @@ fn authenticated(
         .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
 }
 
-async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
+pub(super) async fn from_registered_node(
+    state: &AppState,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> bool {
     let Some(pool) = state.pg_pool.as_ref() else {
         return false;
     };

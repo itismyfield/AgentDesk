@@ -229,6 +229,27 @@ fn resolve_endpoint(herdr: &HerdrSection, key: &str, at: &str) -> Result<Channel
     })
 }
 
+pub fn endpoint_on(base: &ChannelEndpoint, node: &str) -> Option<ChannelEndpoint> {
+    if node == base.execution_node {
+        return Some(base.clone());
+    }
+    with_boot(|boot| {
+        let hosts = boot?.config();
+        let herdr = &hosts.herdr;
+        let mut options = hosts
+            .core_endpoints()
+            .chain(
+                herdr
+                    .endpoints
+                    .keys()
+                    .filter_map(|k| resolve_endpoint(herdr, k, "/node").ok()),
+            )
+            .filter(|e| e.host == base.host && e.execution_node == node);
+        let only = options.next()?;
+        options.next().is_none().then_some(only)
+    })
+}
+
 fn configured_assignments(hosts: &SessionHostsConfig) -> Result<HostAssignments> {
     let herdr = &hosts.herdr;
     for (key, endpoint) in &herdr.endpoints {

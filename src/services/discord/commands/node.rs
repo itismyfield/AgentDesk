@@ -47,16 +47,7 @@ static NODE_PICKER_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, NodeP
     LazyLock::new(dashmap::DashMap::new);
 
 fn prune_node_picker_pending() {
-    let now = Instant::now();
-    let expired: Vec<_> = NODE_PICKER_PENDING
-        .iter()
-        .filter_map(|entry| {
-            (now.duration_since(entry.updated_at) > NODE_PICKER_TTL).then_some(*entry.key())
-        })
-        .collect();
-    for message_id in expired {
-        NODE_PICKER_PENDING.remove(&message_id);
-    }
+    NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
 fn intake_routing_unavailable_message(effective: &EffectiveIntakeRoutingConfig) -> String {
@@ -92,7 +83,7 @@ async fn inherited_node_override(
 }
 
 #[cfg(unix)]
-mod movement;
+pub(crate) mod movement;
 
 fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
@@ -189,15 +180,22 @@ fn node_selection_rejection(
     if node.status != "online" || !node.session_api_routable {
         return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
     }
-    if configured_home(provider.as_str(), channel)
-        .is_some_and(|(_, home, _)| home != node.instance_id)
-        || match parent_policy(channel) {
-            PolicyHost::Hosted { endpoint, .. } => endpoint.execution_node != node.instance_id,
-            PolicyHost::Unknown(_) => true,
-            PolicyHost::Unconfigured => false,
+    let home = configured_home(provider.as_str(), channel);
+    if match parent_policy(channel) {
+        PolicyHost::Hosted {
+            endpoint,
+            via_parent,
+        } => {
+            via_parent.is_some()
+                || endpoint.execution_node != node.instance_id
+                    && (home.is_none()
+                        || crate::config::session_hosts::endpoint_on(&endpoint, &node.instance_id)
+                            .is_none())
         }
-    {
-        return Some("이 채널은 현재 지정된 실행 노드에서만 새 세션을 열 수 있습니다.");
+        PolicyHost::Unknown(_) => true,
+        PolicyHost::Unconfigured => home.is_some_and(|(_, h, _)| h != node.instance_id),
+    } {
+        return Some("선택한 컴퓨터에서 이 채널의 세션을 열 수 없습니다.");
     }
     None
 }
@@ -268,7 +266,7 @@ fn node_summary(
     };
     let count = nodes.len();
     format!(
-        "{current}\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택한 노드는 다음 일반 메시지부터 적용됩니다."
+        "{current}\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."
     )
 }
 
@@ -294,6 +292,14 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     }
 
     let channel_id = ctx.channel_id();
+    if inherited_settings_parent(channel_id).is_some() {
+        text_reply::say(
+            ctx,
+            "스레드는 부모 채널의 노드를 따릅니다. 부모 채널에서 /node를 실행해 주세요.",
+        )
+        .await?;
+        return Ok(());
+    }
     let nodes = match list_online_node_choices(&ctx.data().shared, &ctx.data().provider).await {
         Ok(nodes) => nodes,
         Err(error) => {
