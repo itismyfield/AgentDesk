@@ -54,7 +54,7 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     assert_eq!(fake.typed_secs(channel), [0]);
     assert_eq!(typing_counts(channel), (0, 0));
 
-    let (mut presence, now) = (Presence::new(), Instant::now());
+    let (mut presence, now) = (Presence::default(), Instant::now());
     let read = |observed| Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"));
     let mut first = None;
     for observed in [BUSY, IDLE, BUSY] {
@@ -616,7 +616,7 @@ async fn recorded_acp_presence_follows_only_the_current_destination() {
         launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded, serve},
         output::RecordedPrompt,
     };
-    use crate::services::discord::turn_presence::supervisor::turn_busy;
+    use crate::services::discord::turn_presence::supervisor::{snapshot, turn_busy};
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::CancelToken;
     use crate::services::session_host::ServerWitness;
@@ -755,6 +755,7 @@ for line in sys.stdin:
                 running_b.notified().await;
                 assert_eq!(busy(child), Some(true));
                 assert_eq!(status(child).unwrap()["reason"], "working");
+                assert_eq!(snapshot()[child.to_string()][0], "working");
                 stop_b.publish_cancel("explicit_stop");
             });
             assert_eq!(busy(child), Some(false));
@@ -783,6 +784,7 @@ for line in sys.stdin:
                         .map(|s| s["reason"].as_str().unwrap()),
                     expected
                 );
+                assert_eq!(snapshot()[child.to_string()][0].as_str(), expected);
                 task.abort();
             }
         },

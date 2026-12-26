@@ -15,14 +15,13 @@ use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::herdr_gate::HERDR_MUTATION_WAIT;
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
-    HostKind, SubmitPayload,
+    SubmitPayload,
 };
 use crate::services::tui_input::plan::execute;
 use std::process::Output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRefusal {
-    Unsupported(HostKind),
     Unknown,
     Unproven(super::readiness::Unproven),
     Waits(super::readiness::WaitCause),
@@ -344,19 +343,19 @@ fn ensure_named_success(output: Output, name: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputTarget {
     Herdr(HerdrTarget),
     Refused(InputRefusal),
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl InputTarget {
-    #[cfg(any(test, feature = "test-support"))]
     pub fn from_record_for_test(stored: &HostedExecution) -> Self {
-        herdr_endpoints().target(stored).map_or(
-            Self::Refused(InputRefusal::Unsupported(HostKind::Herdr)),
-            Self::Herdr,
-        )
+        herdr_endpoints()
+            .target(stored)
+            .map_or(Self::Refused(InputRefusal::Unknown), Self::Herdr)
     }
 }
 
@@ -471,19 +470,16 @@ impl LegacyInput {
 }
 
 pub fn run_plan(
-    target: &InputTarget,
+    target: &HerdrTarget,
     gate: &dyn MutationGate,
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> InputRun {
-    let (session, authority) = match target {
-        InputTarget::Herdr(herdr) => (herdr.pane_id(), AuthorizedHostTarget::herdr(herdr)),
-        InputTarget::Refused(refusal) => return InputRun::Refused(*refusal),
-    };
+    let authority = AuthorizedHostTarget::herdr(target);
     let protocol = Protocol::Claude {
         post_paste_settle: POST_PASTE_BUFFER_SETTLE,
     };
-    writer(session, gate, authority, cancel_token, protocol)
+    writer(target.pane_id(), gate, authority, cancel_token, protocol)
         .run(actions, |action, next, confirmed| {
             if literal_action_needs_post_settle(action, next) {
                 check_cancel(cancel_token, confirmed)?;
@@ -515,8 +511,7 @@ pub fn run_herdr(
     actions: &[TuiInputAction],
     cancel_token: Option<&CancelToken>,
 ) -> InputRun {
-    let plan_target = InputTarget::Herdr(target.clone());
-    run_plan(&plan_target, target, actions, cancel_token)
+    run_plan(target, target, actions, cancel_token)
 }
 
 pub(crate) fn past_completion(text: &str) -> std::borrow::Cow<'_, str> {
@@ -585,10 +580,7 @@ mod spy {
             .push((target.clone(), std::sync::Arc::new(hook)));
         ActionWatch(target)
     }
-    pub(super) fn after_action(target: &InputTarget, action: &TuiInputAction) {
-        let InputTarget::Herdr(target) = target else {
-            return;
-        };
+    pub(super) fn after_action(target: &HerdrTarget, action: &TuiInputAction) {
         let hook = ACTION_HOOKS
             .lock()
             .unwrap()

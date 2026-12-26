@@ -251,6 +251,20 @@ pub struct SettingApplied {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingError {
+    #[error("{0}")]
+    NotSent(String),
+    #[error("{0}")]
+    Unconfirmed(String),
+}
+
+impl From<String> for SettingError {
+    fn from(why: String) -> Self {
+        Self::NotSent(why)
+    }
+}
+
 pub struct CreateSpec<'a> {
     pub host_name: &'a str,
     pub cwd: &'a Path,
