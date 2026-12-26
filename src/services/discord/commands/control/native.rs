@@ -32,6 +32,11 @@ pub(super) async fn clear_session_memory(
     Ok(())
 }
 
+#[cfg(all(test, unix))]
+tokio::task_local! {
+    pub(crate) static AFTER_CLEAR_CAPTURE: std::cell::Cell<Option<futures::future::BoxFuture<'static, ()>>>;
+}
+
 #[cfg(unix)]
 pub(super) mod settlement;
 
