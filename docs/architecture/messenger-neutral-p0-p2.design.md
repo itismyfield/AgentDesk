@@ -484,7 +484,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 
 - `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/claude_terminal_tests/o_stream_regression_tests.rs`
 - `src/services/discord/live_bridge/guard_tests.rs`
-- `src/services/discord/placeholder_controller.rs`
+- [placeholder_controller.rs](https://github.com/itismyfield/AgentDesk/blob/a979f177ca8af1d7b64758bc7f3839b6be7dec03/src/services/discord/placeholder_controller.rs) (removed in #9307)
 - `src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs`
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/bridge_tests.rs`
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)

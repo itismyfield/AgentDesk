@@ -23,6 +23,18 @@ fn read_legacy_bot_settings_json() -> anyhow::Result<Option<LegacyBotSettingsJso
     }
 }
 
+fn channel_map<T>(
+    field: &serde_json::Value,
+    parse: impl Fn(&serde_json::Value) -> Option<T>,
+) -> std::collections::HashMap<String, T> {
+    field
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(id, value)| Some((id.clone(), parse(value)?)))
+        .collect()
+}
+
 fn legacy_bot_settings_entry(
     json: Option<&LegacyBotSettingsJson>,
     token: &str,
@@ -31,69 +43,22 @@ fn legacy_bot_settings_entry(
         return LegacyBotSettingsEntry::default();
     };
 
-    let channel_model_overrides = entry
-        .get("channel_model_overrides")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(channel_id, model)| {
-                    model
-                        .as_str()
-                        .map(|model| (channel_id.clone(), model.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_fast_modes = entry
-        .get("channel_fast_modes")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(channel_id, enabled)| {
-                    enabled
-                        .as_bool()
-                        .map(|enabled| (channel_id.clone(), enabled))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_fast_mode_reset_pending = entry
-        .get("channel_fast_mode_reset_pending")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|channel_id| channel_id.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_relaunch_pending = entry
-        .get("channel_relaunch_pending")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|id| id.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let channel_effort_levels = entry
-        .get("channel_effort_levels")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            let levels = obj
-                .iter()
-                .filter_map(|(id, level)| Some((id, level.as_str()?)));
-            levels
-                .map(|(id, level)| (id.clone(), level.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let string = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let pending = |field: &str| {
+        entry[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(string)
+            .collect()
+    };
 
     LegacyBotSettingsEntry {
-        channel_model_overrides,
-        channel_fast_modes,
-        channel_fast_mode_reset_pending,
-        channel_relaunch_pending,
-        channel_effort_levels,
+        channel_model_overrides: channel_map(&entry["channel_model_overrides"], string),
+        channel_fast_modes: channel_map(&entry["channel_fast_modes"], serde_json::Value::as_bool),
+        channel_fast_mode_reset_pending: pending("channel_fast_mode_reset_pending"),
+        channel_relaunch_pending: pending("channel_relaunch_pending"),
+        channel_effort_levels: channel_map(&entry["channel_effort_levels"], string),
     }
 }
 
