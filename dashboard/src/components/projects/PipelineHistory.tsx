@@ -24,6 +24,16 @@ function stageFacts(stage: Stage, stages: Stage[], tr: Tr): string {
   ].filter(Boolean).join(" · ");
 }
 
+function pairsById<T extends { id: string }>(earlier: T[], latest: T[]) {
+  const before = new Map(earlier.map(item => [item.id, item]));
+  const after = new Map(latest.map(item => [item.id, item]));
+  return Array.from(new Set([...after.keys(), ...before.keys()]), id => ({
+    id, old: before.get(id), current: after.get(id),
+  }));
+}
+
+const criteriaOf = (stage?: Stage) => Array.isArray(stage?.criteria) ? stage.criteria : [];
+
 function RevisionChanges({ projectId, previous, stages, tr }: { projectId: string; previous: number; stages: Stage[]; tr: Tr }) {
   const query = usePipelineRevision(projectId, previous);
   if (query.isError) {
@@ -33,15 +43,14 @@ function RevisionChanges({ projectId, previous, stages, tr }: { projectId: strin
   const earlier = stagesOf(query.data);
   if (!earlier) return null;
 
-  const before = new Map(earlier.map(stage => [stage.id, stage]));
-  const after = new Map(stages.map(stage => [stage.id, stage]));
-  const changes = Array.from(new Set([...after.keys(), ...before.keys()])).map(id => {
-    const old = before.get(id);
-    const current = after.get(id);
+  const changes = pairsById(earlier, stages).map(({ id, old, current }) => {
     const fields = [
       [tr("단계 이름", "Stage name"), old?.name, current?.name],
       [tr("지시문", "Brief"), old?.run?.brief, current?.run?.brief],
       [tr("질문", "Question"), old?.run?.decision?.ask, current?.run?.decision?.ask],
+      ...pairsById(criteriaOf(old), criteriaOf(current)).map(criterion => [
+        tr(`합격 조건 · ${criterion.id}`, `Criterion · ${criterion.id}`), criterion.old?.text, criterion.current?.text,
+      ]),
     ].filter(([, left, right]) => (left ?? "") !== (right ?? ""));
     return { id, name: current?.name ?? old?.name, fields };
   }).filter(change => change.fields.length);
