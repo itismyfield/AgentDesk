@@ -18,11 +18,11 @@ An agy turn is an ACP child kept in the delivery journal. An arrival is first of
 
 | Action | Code |
 |---|---|
-| `Arrive` | `queue_io/input_owner/ingress.rs:471` `adopt_on` requires the V2 owner, `ingress.rs:551` `admit_raw` and `start.rs:51` `admit_synthetic` store it |
+| `Arrive` | `queue_io/input_owner/ingress.rs:478` `adopt_on` requires the V2 owner, `ingress.rs:558` `admit_raw` and `start.rs:51` `admit_synthetic` store it |
 | `ArriveJoin` | `intake_gate/busy_inject.rs:182` `offered`, `headless_turn/replay_start.rs:48` `steer`, `turn_deliver/prepared.rs:154` `offer_recorded_human_steering`, each before V2 admission |
 | `JoinedReenters` | a resend, catch-up or restored V2 file admits a joined message again; `intake_turn/agy_recorded.rs:237` `Candidate::prepare` reads `steering::owns_message` and ends it as already settled |
 | `Send` | `intake_turn/agy_recorded.rs:500` `Handoff::run`, prompt accepted by the relay; `input_owner/drive.rs:691` `grant` and `owner_input/acp_input.rs:39` `wait_for_turn` hold the front while a turn runs |
-| `Settle` | `queued_head/v2/control.rs:307` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate |
+| `Settle` | `queued_head/v2/control.rs:306` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate |
 | `PrepareFails` | `intake_turn/replay_start.rs:162` `settle_owner_setup`, `queued_head/v2/retry_wait.rs:126` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |
 | waiting for the previous turn | `OwnedEnd::NextTurn`, held without a retry record |
 | `EndTurn` | mailbox finish, then the owner wake |
