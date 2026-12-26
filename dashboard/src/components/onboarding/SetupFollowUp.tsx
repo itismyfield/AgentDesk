@@ -91,7 +91,7 @@ export function SetupFollowUp({ channel, inputStyle, button, tr }: { channel?: s
               <input aria-label={tr("접속 키", "Access key")} type="password" autoComplete="off" placeholder={tr("접속 키", "Access key")} value={key} onChange={(event) => setKey(event.target.value)} className={inputStyle} />
               <div className="flex flex-wrap gap-2">
                 <button type="button" disabled={busy || !url.trim() || !key.trim()} onClick={() => void choose("connect")} className={button}>{tr("이 서버에 연결", "Connect")}</button>
-                <button type="button" disabled={busy} onClick={() => void choose("agent")} className={button}>{tr("에이전트에게 설치 맡기기", "Let the agent install it")}</button>
+                <button type="button" disabled={busy} onClick={() => void choose("agent")} className={button}>{tr("에이전트에게 보낼 설치 요청 준비", "Prepare an install request for the agent")}</button>
                 <button type="button" disabled={busy} onClick={() => void choose("skip")} className={button}>{tr("건너뛰기", "Skip")}</button>
               </div>
               {memory.error ? <SettingsNotice tone="warn">{tr("연결하지 못했어요. ", "Could not connect. ")}{memory.error}</SettingsNotice> : null}

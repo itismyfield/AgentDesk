@@ -69,10 +69,24 @@ pub struct OnboardingEngine {
     pub install: EngineInstall,
 }
 
+macro_rules! install_script {
+    ($url:literal, $args:literal) => {
+        EngineInstall::Run(concat!(
+            "script=$(curl -fsSL ",
+            $url,
+            r#") && printf '%s\n' "$script" | sh"#,
+            $args
+        ))
+    };
+}
+
 const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
     EngineInstall::Open("https://www.superlogical.com/rex/download")
 } else {
-    EngineInstall::Run("curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sh -s -- --user")
+    install_script!(
+        "https://pkgs.superlogical.com/rex/install.sh",
+        " -s -- --user"
+    )
 };
 
 const HOSTS: [Registered; 3] = [
@@ -96,7 +110,7 @@ const HOSTS: [Registered; 3] = [
         list: Some(list_hc),
         onboarding: Some((
             "Herdr의 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
-            EngineInstall::Run("curl -fsSL https://releases.herdr.dev/core/install.sh | sh"),
+            install_script!("https://releases.herdr.dev/core/install.sh", ""),
         )),
     },
     Registered {
@@ -131,19 +145,33 @@ pub enum CoreEngineUsability {
     Unanswered(String),
 }
 
-pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreEngineUsability)> {
+#[cfg(unix)]
+fn check_engine(host: &Registered, socket: Option<&Path>) -> Option<CoreEngineUsability> {
+    let list = host.list?;
+    let label = host.kind.label();
+    let root = crate::config::runtime_root().unwrap_or_default();
+    let binary = core_binary(label, &root.join(label));
+    Some(probe_engine(
+        binary,
+        |command| list(command, socket),
+        Duration::from_secs(5),
+    ))
+}
+
+pub fn onboarding_engines(_cores: &[ChannelEndpoint]) -> Vec<OnboardingEngine> {
     #[cfg(unix)]
     return HOSTS
         .iter()
         .filter_map(|host| {
-            let list = host.list?;
+            let (note, install) = host.onboarding?;
             let core = _cores.iter().find(|core| core.host == host.kind);
-            let socket = core.map(|core| core.socket_path.as_path());
-            let root = crate::config::runtime_root().unwrap_or_default();
-            let binary = core_binary(host.kind.label(), &root.join(host.kind.label()));
-            let list = |command: &mut Command| list(command, socket);
-            let status = probe_engine(binary, list, Duration::from_secs(5));
-            Some((host.kind, status))
+            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()))?;
+            Some(OnboardingEngine {
+                engine: host.kind.label(),
+                note,
+                usability,
+                install,
+            })
         })
         .collect();
     #[cfg(not(unix))]
@@ -239,21 +267,6 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
     Err(detail)
 }
 
-pub fn onboarding_engines() -> Vec<OnboardingEngine> {
-    core_engine_usability(&[])
-        .into_iter()
-        .filter_map(|(kind, usability)| {
-            let (note, install) = registered(kind)?.onboarding?;
-            Some(OnboardingEngine {
-                engine: kind.label(),
-                note,
-                usability,
-                install,
-            })
-        })
-        .collect()
-}
-
 pub fn install_engine(label: &str) -> Result<(), String> {
     let host = HostKind::from_label(label).and_then(registered);
     match host.and_then(|host| host.onboarding) {
@@ -336,21 +349,21 @@ fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-pub fn onboarding_core(choice: Option<HostKind>) -> Option<(HostKind, PathBuf)> {
-    if !cfg!(unix) {
-        return None;
+pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let host = registered(_kind)?;
+        let socket = _cores
+            .iter()
+            .find(|core| core.host == _kind)
+            .map(|core| core.socket_path.clone())
+            .or_else(host.default_socket?)?;
+        if socket.is_absolute() && check_engine(host, Some(&socket))? == CoreEngineUsability::Usable
+        {
+            return Some(socket);
+        }
     }
-    let chosen = HOSTS
-        .iter()
-        .filter(|host| choice.is_none_or(|kind| kind == host.kind));
-    let mut installed = chosen.filter_map(|host| {
-        let socket = (host.default_socket?)().filter(|path| path.is_absolute());
-        let path = socket.as_deref().unwrap_or(Path::new(""));
-        core_binary(host.kind.label(), path)?;
-        Some((host.kind, socket))
-    });
-    let (kind, socket) = installed.next()?;
-    installed.next().is_none().then_some((kind, socket?))
+    None
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {

@@ -182,47 +182,37 @@ impl MementoBackend {
             .await
             .map_err(|err| format!("memento initialize response read failed: {err}"))?;
 
-        let safe = redact_memento_secret(&text, &config.access_key);
         if !status.is_success() {
-            return Err(format!("memento initialize failed with {status}: {safe}"));
+            return Err(format!("memento initialize failed with {status}"));
         }
-
-        let payload: Value = serde_json::from_str(&text).map_err(|err| {
-            format!("memento initialize response decode failed: {err}; body={safe}")
-        })?;
-        if let Some(error) = payload.get("error") {
-            return Err(format!(
-                "memento initialize rpc failed: {}",
-                render_rpc_error(error)
-            ));
+        let payload: Value =
+            serde_json::from_str(&text).map_err(|_| "memento initialize response decode failed")?;
+        if payload.get("error").is_some() {
+            return Err("memento initialize rpc failed".into());
         }
-
-        session_id.ok_or_else(|| {
-            format!("memento initialize succeeded without MCP-Session-Id header; body={safe}")
-        })
+        session_id
+            .ok_or_else(|| "memento initialize succeeded without MCP-Session-Id header".into())
     }
 
     pub async fn verify_connection(endpoint: &str, access_key: &str) -> Result<String, String> {
-        let config = MementoRuntimeConfig {
-            endpoint: super::runtime_state::normalize_memento_endpoint(endpoint),
-            access_key: access_key.trim().to_owned(),
-            workspace_override: None,
-        };
-        let backend = Self::new(ResolvedMemorySettings::default());
-        let session = backend.initialize_session(&config).await?;
-        let request = (backend.mcp_request(&config)).header("MCP-Session-Id", session);
-        let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
-        let sent = request.json(&body).send().await;
-        let response = sent.map_err(|err| format!("memento tools/list request failed: {err}"))?;
-        let status = response.status();
-        let text = response.text().await.unwrap_or_default();
-        let listed = serde_json::from_str::<Value>(&text)
-            .is_ok_and(|body| body.pointer("/result/tools/0").is_some());
-        if status.is_success() && listed {
-            return Ok(mcp_url(&config.endpoint));
+        use crate::services::mcp_config::catalog;
+        let url = mcp_url(endpoint);
+        let key = access_key.trim();
+        if key.is_empty()
+            || !reqwest::Url::parse(&url).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.username().is_empty()
+                    && u.password().is_none()
+            })
+        {
+            return Err("Enter an HTTP server address and access key".into());
         }
-        let safe = redact_memento_secret(&text, &config.access_key);
-        Err(format!("memento tools/list failed with {status}: {safe}"))
+        let entry = json!({"serverUrl":url, "headers":{"Authorization":format!("Bearer {key}")}});
+        let tools = catalog::tools(&catalog::client()?, &entry).await?;
+        if !tools.contains("remember") || !tools.contains("recall") {
+            return Err("MCP tools/list must include remember and recall".into());
+        }
+        Ok(url)
     }
 
     pub async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
@@ -340,12 +330,11 @@ impl MementoBackend {
                     session_id = self.initialize_session(config).await?;
                     continue;
                 }
-                let safe = redact_memento_secret(&text, &config.access_key);
                 if session_rejected {
                     self.clear_session_id(&config.endpoint);
                 }
                 return Err(ToolCallFailure {
-                    message: format!("memento {tool_name} failed with {status}: {safe}"),
+                    message: format!("memento {tool_name} failed with {status}"),
                     definitely_not_written: matches!(
                         status,
                         reqwest::StatusCode::UNAUTHORIZED
@@ -355,14 +344,12 @@ impl MementoBackend {
                 });
             }
 
-            let payload: Value = serde_json::from_str(&text).map_err(|err| {
-                let safe = redact_memento_secret(&text, &config.access_key);
-                format!("memento {tool_name} response decode failed: {err}; body={safe}")
-            })?;
+            let payload: Value = serde_json::from_str(&text)
+                .map_err(|err| format!("memento {tool_name} response decode failed: {err}"))?;
 
             if let Some(error) = payload.get("error") {
-                let detail = render_rpc_error(error);
-                if is_session_error(&detail) {
+                let detail = error["message"].as_str().unwrap_or_default();
+                if is_session_error(detail) {
                     self.clear_session_id(&config.endpoint);
                     if retry_session && attempt == 0 {
                         session_id = self.initialize_session(config).await?;
@@ -370,7 +357,7 @@ impl MementoBackend {
                     }
                 }
                 return Err(ToolCallFailure {
-                    message: format!("memento {tool_name} rpc failed: {detail}"),
+                    message: format!("memento {tool_name} rpc failed"),
                     definitely_not_written: matches!(
                         error.get("code").and_then(Value::as_i64),
                         Some(-32600 | -32601 | -32602 | -32003)
@@ -485,27 +472,6 @@ impl MementoBackend {
 }
 
 impl MemoryBackend for MementoBackend {}
-
-fn render_rpc_error(error: &Value) -> String {
-    let message = error
-        .get("message")
-        .and_then(Value::as_str)
-        .map(normalize_whitespace)
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "unknown rpc error".to_string());
-    match error.get("code").and_then(Value::as_i64) {
-        Some(code) => format!("{message} (code={code})"),
-        None => message,
-    }
-}
-
-fn redact_memento_secret(body: &str, access_key: &str) -> String {
-    let key = access_key.trim();
-    if key.len() < 12 {
-        return body.to_string();
-    }
-    body.replace(key, "***redacted-memento-secret***")
-}
 
 fn is_session_error(message: &str) -> bool {
     let message = message.to_ascii_lowercase();

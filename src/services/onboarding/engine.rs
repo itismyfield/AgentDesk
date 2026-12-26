@@ -34,7 +34,10 @@ pub struct OnboardingEngineInstallResponse {
 pub fn status() -> OnboardingEnginesResponse {
     let saved = super::saved_config().unwrap_or_default();
     let current = crate::config::session_hosts::onboarding_default(&saved);
-    select(registry::onboarding_engines(), current)
+    let cores = crate::config::session_hosts::BootSessionHosts::from_config(&saved)
+        .map(|hosts| hosts.local_cores())
+        .unwrap_or_default();
+    select(registry::onboarding_engines(&cores), current)
 }
 
 fn select(
@@ -125,7 +128,7 @@ mod tests {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
                 registry::use_core_binary_for_test(path.clone(), path);
             }
-            let found = select(registry::onboarding_engines(), current);
+            let found = select(registry::onboarding_engines(&[]), current);
             assert_eq!((found.step, found.selected), (step, selected));
             let shown = serde_json::to_value(&found.engines).unwrap();
             if hc == BAD {

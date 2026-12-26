@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from "react";
 
 import type { CoreEngineUsability, OnboardingEnginesResponse } from "../../api/generated/dashboardResponses";
 import { request } from "../../api/httpClient";
@@ -17,9 +17,8 @@ const STATE: Record<CoreEngineUsability["state"], [DotTone, string, string]> = {
 
 export type EngineSetup = NonNullable<ReturnType<typeof useEngineSetup>>;
 
-export function useEngineSetup(enabled: boolean) {
+export function useEngineSetup(enabled: boolean, engine: string | null, setEngine: Dispatch<SetStateAction<string | null>>) {
   const [found, setFound] = useState<OnboardingEnginesResponse | null>(null);
-  const [engine, setEngine] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -40,7 +39,7 @@ export function useEngineSetup(enabled: boolean) {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [setEngine]);
 
   useEffect(() => {
     if (enabled) void load();

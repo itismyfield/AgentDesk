@@ -123,6 +123,7 @@ pub struct OnboardingDraft {
     version: u8,
     updated_at_ms: i64,
     step: u8,
+    engine: Option<String>,
     #[serde(alias = "command_bots")]
     provider_bots: Vec<OnboardingDraftProviderBot>,
     #[serde(alias = "announce_token")]
@@ -1518,7 +1519,12 @@ fn write_agentdesk_config(
     }
     let config_path = onboarding_config_path(runtime_root);
     let mut config = load_onboarding_config(&config_path)?;
-    let existing = crate::config::session_hosts::tui_channels(&config);
+    crate::config::session_hosts::configure_onboarding_core(
+        &mut config,
+        provider,
+        body.engine.as_deref(),
+        crate::services::session_host::registry::onboarding_core,
+    )?;
     for mapping in resolved_channels {
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
         let (id, name) = (&mapping.channel_id, &mapping.channel_name);
@@ -1539,12 +1545,6 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
-    let _ = crate::config::session_hosts::configure_onboarding_core(
-        &mut config,
-        provider,
-        (body.engine.as_deref(), &existing),
-        crate::services::session_host::registry::onboarding_core,
-    );
     crate::config::save_to_path(&config_path, &config)
         .map_err(|e| format!("Failed to write config {}: {e}", config_path.display()))
 }

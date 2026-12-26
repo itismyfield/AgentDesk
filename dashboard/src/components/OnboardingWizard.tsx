@@ -43,6 +43,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   // Step control
+  const [engine, setEngine] = useState(initialDraft?.engine ?? null);
   const [step, setStep] = useState(initialDraft?.step ?? 1);
   const TOTAL_STEPS = 5;
 
@@ -90,7 +91,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   const primaryProvider = providerBots[0]?.provider ?? "claude";
   const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
-  const engineSetup = useEngineSetup(step >= 2 && uniqueProviders.some((provider) => provider === "claude" || provider === "codex"));
+  const engineSetup = useEngineSetup(draftSyncReady && step >= 2 && uniqueProviders.some((provider) => provider === "claude" || provider === "codex"), engine, setEngine);
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
     providerBots.length > 0 &&
@@ -120,6 +121,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = !hasExistingSetup || confirmRerunOverwrite;
   const completionReady =
+    draftSyncReady && !engineSetup?.busy &&
     providerBotsReady &&
     commandReady &&
     providersReady &&
@@ -196,6 +198,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   });
 
   const { resetDraft } = useOnboardingDraftLifecycle({
+    engine,
+    setEngine,
     agents,
     commandBotInfo,
     commandToken,

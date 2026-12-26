@@ -15,6 +15,7 @@ function makeDraft(overrides: Partial<OnboardingDraft> = {}): OnboardingDraft {
     version: 1,
     updatedAtMs: 1,
     step: 1,
+    engine: null,
     providerBots: [{ provider: "claude", token: "", botInfo: null }],
     commandToken: "",
     notifyToken: "",

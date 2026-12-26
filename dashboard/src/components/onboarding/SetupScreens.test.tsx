@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, type ReactNode } from "react";
+import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -48,7 +48,7 @@ const type = (label: string, value: string) => act(async () => {
 });
 
 function Engines() {
-  const setup = useEngineSetup(true)!;
+  const setup = useEngineSetup(true, ...useState<string | null>(null))!;
   return <><output>{setup.engine}</output><EngineSection setup={setup} button="" tr={ko} /></>;
 }
 const showEngines = (found: OnboardingEnginesResponse) => {

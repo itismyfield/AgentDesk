@@ -63,32 +63,41 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 pub fn configure_onboarding_core(
     config: &mut Config,
     provider: &str,
-    (choice, existing): (Option<&str>, &BTreeSet<u64>),
-    installed_core: impl FnOnce(Option<HostKind>) -> Option<(HostKind, PathBuf)>,
-) -> Option<()> {
-    if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
+    choice: Option<&str>,
+    probe: impl FnOnce(HostKind, &[ChannelEndpoint]) -> Option<PathBuf>,
+) -> Result<(), String> {
+    let Some(choice) = choice.filter(|_| matches!(provider, "claude" | "codex")) else {
+        return Ok(());
+    };
+    let kind = HostKind::from_label(choice).ok_or("unknown terminal engine")?;
+    let effective = normalized(config).map_err(|e| e.to_string())?;
+    let assigned = configured_assignments(&effective.session_hosts).map_err(|e| e.to_string())?;
+    let cores = BootSessionHosts::from_config(config)
+        .map_err(|e| e.to_string())?
+        .local_cores();
+    let socket_path = probe(kind, &cores).ok_or_else(|| {
+        format!(
+            "{} is unavailable. Run agentdesk doctor and select a working engine.",
+            kind.label()
+        )
+    })?;
+    if assigned
+        .default
+        .as_ref()
+        .is_some_and(|default| default.host == kind && default.socket_path == socket_path)
     {
-        return Some(());
+        return Ok(());
     }
-    let choice = choice.and_then(HostKind::from_label);
-    let effective = normalized(config).ok()?;
-    let assigned = configured_assignments(&effective.session_hosts).ok()?;
-    let current = assigned.default.as_ref().map(|default| default.host);
-    if current.is_some() && choice.is_none_or(|choice| Some(choice) == current) {
-        return Some(());
-    }
-    let (kind, socket_path) = installed_core(choice)?;
     if let Some(old) = assigned.default.as_ref() {
         let kept = assigned.unassigned_tui_channels(&effective).into_iter();
-        let kept = kept
-            .filter(|id| existing.contains(id))
-            .map(|id| (id.to_string(), old.key.clone()));
+        let kept = kept.map(|id| (id.to_string(), old.key.clone()));
         let hosts = &mut config.session_hosts;
         let (channels, default) = match old.host {
             HostKind::Herdr => (&mut hosts.herdr.channels, &mut hosts.herdr.default_endpoint),
             host => hosts
                 .core_mut(host)
-                .map(|core| (&mut core.channels, &mut core.default_endpoint))?,
+                .map(|core| (&mut core.channels, &mut core.default_endpoint))
+                .ok_or("invalid previous host")?,
         };
         channels.extend(kept);
         *default = None;
@@ -101,7 +110,10 @@ pub fn configure_onboarding_core(
         .find(|id| !id.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let core = config.session_hosts.core_mut(kind)?;
+    let core = config
+        .session_hosts
+        .core_mut(kind)
+        .ok_or("invalid terminal engine")?;
     let key = core
         .endpoints
         .iter()
@@ -113,11 +125,7 @@ pub fn configure_onboarding_core(
     });
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
-    Some(())
-}
-
-pub fn tui_channels(config: &Config) -> BTreeSet<u64> {
-    tui_binding_ids(config).flatten().collect()
+    Ok(())
 }
 
 pub fn onboarding_default(config: &Config) -> Option<&'static str> {

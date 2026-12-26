@@ -155,10 +155,10 @@ impl Drop for ConfigLock {
 pub(crate) fn update_private_config(
     config: &Path,
     wait: Duration,
-    edit: impl Fn(&str) -> io::Result<Option<String>>,
+    mut edit: impl FnMut(&str) -> io::Result<Option<String>>,
 ) -> io::Result<bool> {
     let file = replacement_target(config)?;
-    let next = || match fs::read_to_string(&file) {
+    let mut next = || match fs::read_to_string(&file) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => edit(""),
         raw => edit(&raw?),
     };

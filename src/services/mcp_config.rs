@@ -1,5 +1,6 @@
 #[path = "mcp_config/antigravity.rs"]
 mod antigravity;
+pub(crate) mod catalog;
 
 pub use antigravity::sync as sync_antigravity_mcp_servers;
 
@@ -9,12 +10,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::config::{Config, McpServerAuthType, McpServerConfig};
+use crate::config::{Config, MEMORY_SERVERS, McpServerAuthType, McpServerConfig};
 use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
 use crate::utils::home_path::env_first_home_dir as current_home_dir;
 
-const MEMENTO_SERVER_NAME: &str = "memento";
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedMcpServer {
     name: String,
@@ -29,7 +29,9 @@ struct McpSyncState {
 }
 
 pub fn provider_has_memento_mcp(provider: &ProviderKind) -> bool {
-    provider_has_mcp_server(provider, MEMENTO_SERVER_NAME)
+    MEMORY_SERVERS
+        .iter()
+        .any(|name| provider_has_mcp_server(provider, name))
 }
 
 pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str) -> bool {
@@ -60,15 +62,13 @@ pub(crate) fn provider_has_mcp_server(provider: &ProviderKind, server_name: &str
 
 pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
     let path = codex_config_path().ok_or("Codex home unavailable")?;
-    let known = toml_mcp_config_contains_server;
-    sync_provider_file(config, "codex", &path, known, merge_codex_servers)
+    sync_provider_file(config, "codex", &path, merge_codex_servers)
 }
 
 pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
     let home = provider_home("CLAUDE_CONFIG_DIR", "").ok_or("Claude home unavailable")?;
     let path = home.join(".claude.json");
-    let known = json_mcp_config_contains_server;
-    sync_provider_file(config, "claude", &path, known, merge_claude_servers)
+    sync_provider_file(config, "claude", &path, merge_claude_servers)
 }
 
 type ServerAccess = BTreeMap<String, (String, Option<String>)>;
@@ -77,8 +77,12 @@ fn sync_provider_file(
     config: &Config,
     provider: &str,
     path: &Path,
-    known: fn(&Path, &str) -> bool,
-    merge: fn(&str, &BTreeSet<String>, &ServerAccess) -> Result<String, String>,
+    merge: fn(
+        &str,
+        &BTreeSet<String>,
+        &ServerAccess,
+        &mut BTreeSet<String>,
+    ) -> Result<String, String>,
 ) -> Result<(), String> {
     let root = crate::config::runtime_root().ok_or("AGENTDESK_ROOT_DIR is unavailable")?;
     let state_path =
@@ -92,57 +96,67 @@ fn sync_provider_file(
     if cli.failure_kind.is_some() {
         return Err(format!("{provider} CLI not found"));
     }
-    let (mut managed, removed): (BTreeSet<_>, BTreeSet<_>) =
-        (managed.into_iter()).partition(|name| resolved.contains_key(name));
-    managed.extend(resolved.keys().filter(|name| !known(path, name)).cloned());
-    let access: ServerAccess = (resolved.into_values())
-        .filter_map(|server| {
-            let key = match server.bearer_token_env_var {
-                Some(name) => Some(crate::config::read_secret(&name)?),
-                None => None,
-            };
-            Some((server.name, (server.url, key)))
+    let mut conflicts = BTreeSet::new();
+    let access: ServerAccess = resolved
+        .into_values()
+        .map(|server| {
+            let key = server
+                .bearer_token_env_var
+                .and_then(|name| crate::config::read_secret(&name));
+            (server.name, (server.url, key))
         })
         .collect();
     let failed = |error| format!("Failed to update {provider} MCP servers: {error}");
     std::fs::create_dir_all(path.parent().unwrap_or(path)).map_err(failed)?;
     crate::utils::secret_file::update_private_config(path, Duration::from_secs(2), |raw| {
-        let next = merge(raw, &removed, &access).map_err(std::io::Error::other)?;
+        conflicts.clear();
+        let next = merge(raw, &managed, &access, &mut conflicts).map_err(std::io::Error::other)?;
         Ok((next != raw).then_some(next))
     })
     .map_err(failed)?;
-    let state = json!({"managed_servers": managed});
-    atomic_write(&state_path, &antigravity::render(&state)?)
+    let owned: Vec<_> = access
+        .keys()
+        .filter(|name| !conflicts.contains(*name))
+        .collect();
+    let state = json!({"managed_servers": owned});
+    atomic_write(&state_path, &antigravity::render(&state)?)?;
+    if !conflicts.is_empty() {
+        return Err(format!(
+            "{provider} MCP servers already owned by user: {conflicts:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn merge_claude_servers(
     raw: &str,
-    removed: &BTreeSet<String>,
+    managed: &BTreeSet<String>,
     access: &ServerAccess,
+    conflicts: &mut BTreeSet<String>,
 ) -> Result<String, String> {
     let mut root: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })
         .map_err(|_| "Invalid Claude MCP configuration")?;
     let servers = antigravity::object_field(&mut root, "mcpServers")?;
-    servers.retain(|name, _| !removed.contains(name));
+    servers.retain(|name, _| !managed.contains(name) || access.contains_key(name));
     for (name, (url, key)) in access {
-        let entry = servers.entry(name).or_insert_with(|| json!({}));
-        if entry["url"].is_null() {
-            *entry = json!({});
+        if servers.contains_key(name) && !managed.contains(name) {
+            conflicts.insert(name.clone());
+            continue;
         }
-        entry["type"] = json!("http");
-        entry["url"] = json!(url);
+        let mut entry = json!({"type":"http", "url":url});
         if let Some(key) = key {
-            antigravity::object_field(entry, "headers")?
-                .insert("Authorization".into(), json!(format!("Bearer {key}")));
+            entry["headers"] = json!({"Authorization":format!("Bearer {key}")});
         }
+        servers.insert(name.clone(), entry);
     }
     antigravity::render(&root)
 }
 
 fn merge_codex_servers(
     raw: &str,
-    removed: &BTreeSet<String>,
+    managed: &BTreeSet<String>,
     access: &ServerAccess,
+    conflicts: &mut BTreeSet<String>,
 ) -> Result<String, String> {
     const INVALID: &str = "Invalid Codex MCP configuration";
     let mut document = raw.parse::<toml_edit::DocumentMut>().map_err(|_| INVALID)?;
@@ -151,25 +165,22 @@ fn merge_codex_servers(
         .or_insert_with(toml_edit::table)
         .as_table_like_mut()
         .ok_or(INVALID)?;
-    for name in removed {
+    for name in managed.iter().filter(|name| !access.contains_key(*name)) {
         servers.remove(name);
     }
     for (name, (url, key)) in access {
-        let entry = servers.entry(name).or_insert_with(toml_edit::table);
-        if entry.get("url").is_none() {
-            *entry = toml_edit::table();
+        if servers.contains_key(name) && !managed.contains(name) {
+            conflicts.insert(name.clone());
+            continue;
         }
-        let entry = entry.as_table_like_mut().ok_or(INVALID)?;
+        let mut entry = toml_edit::Table::new();
         entry.insert("url", toml_edit::value(url));
         if let Some(key) = key {
-            entry.remove("bearer_token_env_var");
-            entry
-                .entry("http_headers")
-                .or_insert_with(|| toml_edit::value(toml_edit::InlineTable::new()))
-                .as_table_like_mut()
-                .ok_or(INVALID)?
-                .insert("Authorization", toml_edit::value(format!("Bearer {key}")));
+            let mut headers = toml_edit::InlineTable::new();
+            headers.insert("Authorization", format!("Bearer {key}").into());
+            entry.insert("http_headers", toml_edit::value(headers));
         }
+        servers.insert(name, toml_edit::Item::Table(entry));
     }
     Ok(document.to_string())
 }
@@ -212,8 +223,8 @@ fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
         .unwrap_or_default()
 }
 
-pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
-    let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
+pub(crate) fn managed_memento_hook_identity(name: &str) -> Option<(String, String)> {
+    let server = load_runtime_mcp_servers().remove(name)?;
     memento_hook_identity(server, crate::config::read_secret)
 }
 

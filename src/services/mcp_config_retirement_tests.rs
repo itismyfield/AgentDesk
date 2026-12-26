@@ -73,7 +73,7 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         }
         let key = ["fixture", "access", "value"].join("-");
         let token =
-            crate::runtime_layout::credential_token_path(&home.join("runtime"), "FIXTURE_ACCESS");
+            crate::runtime_layout::credential_dir(&home.join("runtime")).join("FIXTURE_ACCESS");
         write(&token, &key);
         let claude = home.join(".claude.json");
         let codex = home.join(".codex/config.toml");
@@ -89,7 +89,7 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         let mut config = Config::default();
         let server: McpServerConfig = serde_json::from_value(json!({
             "url": "http://new.test/mcp",
-            "auth": {"type": "bearer", "token_env_var": "FIXTURE_ACCESS"}
+            "auth": {"type": "bearer", "token_env_var": "file:FIXTURE_ACCESS"}
         }))
         .unwrap();
         for name in ["memento", "anchormind"] {
