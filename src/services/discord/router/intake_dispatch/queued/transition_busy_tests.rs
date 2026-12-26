@@ -6,6 +6,7 @@ use crate::services::discord::router::intake_dispatch::upload_take::pause_upload
 use crate::services::discord::router::message_handler::OwnerTurn;
 use crate::services::discord::router::{IntakeExecution, message_handler::IntakeDeps};
 use crate::services::discord::{self as discord, DiscordSession, SharedData};
+use crate::services::tui_o::writer::host::test_io::{DeliveryWriterGuard, ready_delivery_writer};
 use crate::services::turn_orchestrator::{
     InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
@@ -79,6 +80,7 @@ struct Fixture {
     provider: ProviderKind,
     http: Arc<serenity::Http>,
     task: tokio::task::JoinHandle<()>,
+    writer: tokio::sync::OnceCell<DeliveryWriterGuard>,
     _db: TestPostgresDb,
     _herdr: HerdrReadyChannel,
     _env: crate::config::TestEnvVarGuard,
@@ -153,6 +155,7 @@ impl Fixture {
             provider: ProviderKind::Codex,
             http,
             task,
+            writer: tokio::sync::OnceCell::new(),
             _db: db,
             _herdr: herdr,
             _env: env,
@@ -516,6 +519,9 @@ async fn spawn_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::In
     let id = row.id;
     assert!(outbox::mark_accepted(pool, id, "worker").await.unwrap());
     assert!(outbox::mark_spawned(pool, id, "worker").await.unwrap());
+    f.writer
+        .get_or_init(|| ready_delivery_writer(pool, &row))
+        .await;
     row
 }
 
@@ -533,15 +539,12 @@ async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::
     use crate::db::intake_outbox as outbox;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let row = spawn_pending(f, local).await;
-    assert!(matches!(
-        run_worker(f, &row).await,
-        IntakeExecution::Executed
-    ));
+    assert_eq!(run_worker(f, &row).await, IntakeExecution::Executed);
     assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
-    assert!(matches!(
+    assert_eq!(
         run_worker(f, &row).await,
         IntakeExecution::ConsumedProtected
-    ));
+    );
     row
 }
 

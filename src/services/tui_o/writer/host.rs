@@ -142,6 +142,7 @@ pub struct Readiness {
 }
 
 struct HostSlot {
+    stop: (watch::Sender<bool>, watch::Receiver<bool>),
     generation: u64,
     boot: Option<managed_start::BootPriority>,
 }
@@ -234,6 +235,7 @@ impl Readiness {
         hosted.insert(
             channel,
             HostSlot {
+                stop: watch::channel(false),
                 generation,
                 boot: None,
             },
@@ -264,6 +266,16 @@ impl Readiness {
         locked(&self.hosted).contains_key(&channel)
     }
 
+    pub async fn retire(&self, channel: u64) {
+        let stop = locked(&self.hosted)
+            .get(&channel)
+            .map(|slot| slot.stop.0.clone());
+        if let Some(stop) = stop {
+            stop.send_replace(true);
+            stop.closed().await;
+        }
+    }
+
     pub fn hosted_under(&self, channel: u64, gate: &Arc<OwnershipGate>) -> bool {
         let live = locked(&self.live);
         live.get(&channel)
@@ -290,6 +302,14 @@ impl Readiness {
     }
 
     pub(crate) fn writer_state(&self, channel: u64) -> WriterState {
+        self.writer_state_for(channel, None)
+    }
+
+    pub(crate) fn writer_state_for(
+        &self,
+        channel: u64,
+        expected: Option<&Arc<OwnershipGate>>,
+    ) -> WriterState {
         let hosted = locked(&self.hosted);
         let live = locked(&self.live);
         match live.get(&channel) {
@@ -300,7 +320,8 @@ impl Readiness {
                 WriterState::Down
             }
             Some(live)
-                if live.resumed.has_changed().is_ok()
+                if expected.is_none_or(|gate| Arc::ptr_eq(gate, &live.gate))
+                    && live.resumed.has_changed().is_ok()
                     && *live.resumed.borrow()
                     && owned_now(&live.gate)
                     && self.is_ready(channel) =>
