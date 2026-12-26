@@ -103,12 +103,12 @@ describe("settings catalog", () => {
       statusRows: [],
       health: source({ status: "healthy", publicOnly: "forbidden" as const }),
       retention: source({ enabled: true, retention_days: 30, restart_required_for_config_changes: true, total_stored_bytes: 0, layer_count: 0, truncated_count: 0 } as never),
-      connectors: source({ connectors: [{ id: "obsidian_skill_root", name: "Obsidian skill root", state: "missing_path", optional: true, env_var: "AGENTDESK_OBSIDIAN_SKILL_ROOT", source: "/vault/99_Skills", reason: "missing_path", detail: "", setup_actions: ["x"], capabilities: [] }] } as never),
+      connectors: source({ connectors: [{ id: "obsidian_skill_root", name: "Obsidian skill root", state: "ready", source: "/vault/99_Skills", skill_count: 2, broken_links: ["gone"] }] } as never),
     }, ko, true);
     const byKey = Object.fromEntries(items.map((item) => [item.key, item]));
     expect(byKey["health.status"].status?.facts.map(([label]) => label)).toEqual(["자세한 지표"]);
     expect(byKey.prompt_manifest_retention).toMatchObject({ category: "system", saved: "30일", restartNeeded: true });
-    expect(byKey.obsidian_skill_root).toMatchObject({ label: "Obsidian 스킬 폴더", saved: "폴더 없음" });
-    expect(byKey.obsidian_skill_root.status?.steps?.lines[0]).toBe("지정한 폴더를 만드세요: /vault/99_Skills");
+    expect(byKey.obsidian_skill_root).toMatchObject({ label: "Obsidian 스킬 폴더", saved: "연결됨 · 스킬 2개" });
+    expect(byKey.obsidian_skill_root.status?.facts).toEqual([["연결된 폴더", "/vault/99_Skills"], ["끊어진 연결", "gone"]]);
   });
 });

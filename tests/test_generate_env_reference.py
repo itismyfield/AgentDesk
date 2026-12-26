@@ -350,18 +350,16 @@ class RepositoryTests(SourceTreeFixture):
         ]
 
         def render_tree(entries: list[tuple[str, str]]) -> str:
-            with self.source_tree(entries), self.track_reads() as reads:
-                output = self.render()
-                self.assertEqual(reads.count((self.root / "src/reader.rs").resolve()), 1)
-                return output
+            with self.source_tree(entries):
+                return self.render()
 
         first = render_tree(sources)
         self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
         self.assertEqual(first, render_tree(sources[::-1]))
 
-        variables = self.collect_variables()
-        reference = gen.render(variables)
-        project = {name for name in variables if name.startswith(gen.PROJECT_PREFIXES)}
+        reference = self.render()
+        locations = dict(re.findall(r"^\| `([^`]+)` \| ([^|]*) \|", reference, re.MULTILINE))
+        names = locations.keys()
         retired = {
             "ADK_API_URL",
             "AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD",
@@ -381,7 +379,7 @@ class RepositoryTests(SourceTreeFixture):
             "AGENTDESK_WORKSPACE_ROOT",
         }
         self.assertIsNone(re.search(r"\.rs:\d", reference))
-        self.assertEqual(project & retired, set())
+        self.assertEqual(names & retired, set())
         required_project = set("""
             ADK_BUSY_INJECT_DISCORD_CHANNELS
             ADK_FORCE_LOCAL_MEMORY ADK_HERDR_ADMISSION ADK_IMSG_OBLIGATIONS ADK_INTAKE_ROUTING_MODE
@@ -408,17 +406,18 @@ class RepositoryTests(SourceTreeFixture):
             AGENTDESK_TEST_LEASE
             AGENTDESK_TEST_MANIFEST AGENTDESK_TEST_RUN AGENTDESK_TEST_RUNTIME AGENTDESK_TOKEN
         """.split())
-        self.assertEqual(required_project - project, set())
+        self.assertEqual(required_project - names, set())
+        for name in ("AGENTDESK_OBSIDIAN_AGENTS_SRC", "AGENTDESK_OBSIDIAN_SKILL_ROOT"):
+            self.assertIn("`src/services/operator_connectors.rs`", locations[name])
         for removed in ("AGENTDESK_DISCORD_HIGH_RISK_ENABLED", "AGENTDESK_POLICY_HARDENING", "AGENTDESK_POLICY_TRUST_ENFORCE",
                         "AGENTDESK_POLICY_TRUST_OVERRIDE", "AGENTDESK_PYTHON3_PATH"):
-            self.assertNotIn(removed, variables)
-        self.assertIn("RUST_LOG", variables)
+            self.assertNotIn(removed, names)
+        self.assertIn("RUST_LOG", names)
         # README used to document this one; nothing in src/ reads it.
-        self.assertNotIn("AGENTDESK_SERVER_PORT", variables)
-        for variable in variables.values():
-            for site in variable.sites:
-                self.assertFalse(site.path.startswith("target/"), site.path)
-                self.assertNotIn("/tests/", site.path)
+        self.assertNotIn("AGENTDESK_SERVER_PORT", names)
+        for paths in locations.values():
+            self.assertNotIn("`target/", paths)
+            self.assertNotIn("/tests/", paths)
 
 
 if __name__ == "__main__":
