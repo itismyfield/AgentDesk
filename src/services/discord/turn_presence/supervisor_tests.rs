@@ -54,7 +54,7 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     assert_eq!(fake.typed_secs(channel), [0]);
     assert_eq!(typing_counts(channel), (0, 0));
 
-    let (mut presence, now) = (Presence::new(), Instant::now());
+    let (mut presence, now) = (Presence::default(), Instant::now());
     let read = |observed| Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"));
     let mut first = None;
     for observed in [BUSY, IDLE, BUSY] {

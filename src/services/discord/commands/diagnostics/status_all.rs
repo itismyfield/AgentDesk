@@ -1,7 +1,8 @@
 use super::{Context, Error};
 use crate::services::cluster::node_registry::{SELF_INSTANCE_ID, list_worker_nodes};
 use crate::services::discord::turn_presence::supervisor;
-use poise::serenity_prelude::{ChannelType, GuildId, Http, Permissions, UserId};
+use adk_runtime::services::discord_http::admitted;
+use poise::serenity_prelude::{ChannelType, Permissions};
 use serde_json::Value;
 use sqlx::Row;
 use std::collections::HashMap;
@@ -11,8 +12,7 @@ pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
     let ttl = crate::config::runtime_config().cluster.lease_ttl_secs;
     let nodes = list_worker_nodes(pool, ttl).await?;
     let rows = crate::db::agent_read::list_open_session_rows(pool).await?;
-    let gid = ctx.guild_id().ok_or("guild")?;
-    let visible = visible_channels(ctx.http(), gid, ctx.author().id).await?;
+    let visible = visible_channels(ctx).await?;
     let mut sessions = Sessions::new();
     for row in &rows {
         let channel: Option<&str> = row.try_get("runtime_channel_id")?;
@@ -26,26 +26,23 @@ pub(super) async fn report(ctx: Context<'_>) -> Result<String, Error> {
     Ok(render(sessions, &nodes, &supervisor::snapshot(), here))
 }
 
-async fn visible_channels(
-    http: &Http,
-    gid: GuildId,
-    user: UserId,
-) -> Result<HashMap<String, Permissions>, Error> {
-    let guild = http.get_guild(gid).await?;
-    let member = http.get_member(gid, user).await?;
+async fn visible_channels(ctx: Context<'_>) -> Result<HashMap<String, Permissions>, Error> {
+    let gid = ctx.guild_id().ok_or("guild")?;
+    let (http, user) = (ctx.http(), ctx.author().id);
+    let guild = admitted(http.get_guild(gid)).await?;
+    let member = admitted(http.get_member(gid, user)).await?;
     let mut visible = HashMap::new();
-    for channel in http.get_channels(gid).await? {
+    for channel in admitted(http.get_channels(gid)).await? {
         let rights = guild.user_permissions_in(&channel, &member);
         if rights.contains(Permissions::VIEW_CHANNEL) {
             visible.insert(channel.id.to_string(), rights);
         }
     }
-    for thread in http.get_guild_active_threads(gid).await?.threads {
+    for thread in admitted(http.get_guild_active_threads(gid)).await?.threads {
         if let Some(&rights) = thread.parent_id.and_then(|p| visible.get(&p.to_string()))
             && (thread.kind != ChannelType::PrivateThread
                 || rights.contains(Permissions::MANAGE_THREADS)
-                || http
-                    .get_thread_channel_member(thread.id, user, false)
+                || admitted(http.get_thread_channel_member(thread.id, user, false))
                     .await
                     .is_ok_and(|m| m.user_id == user && m.id == thread.id))
         {

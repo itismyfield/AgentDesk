@@ -200,7 +200,7 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     {
         return None;
     }
-    let mut presence = Presence::new();
+    let mut presence = Presence::default();
     (presence.observed_at, presence.known.1) = (turn.since, turn.state_since);
     (presence.activity, presence.reason) = match turn.terminal {
         None if turn.permission_pending => (Activity::Busy, "permission_pending"),
@@ -243,8 +243,8 @@ pub struct Presence {
     mismatch: Option<(String, String)>,
 }
 
-impl Presence {
-    pub fn new() -> Self {
+impl Default for Presence {
+    fn default() -> Self {
         Self {
             activity: Activity::Unknown,
             reason: "not_observed",
@@ -269,7 +269,9 @@ impl Presence {
             mismatch: None,
         }
     }
+}
 
+impl Presence {
     fn state(&self) -> &'static str {
         match self.reason {
             "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
@@ -458,9 +460,10 @@ impl<E: Effects> Supervisor<E> {
 
     pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
-            let mut state = Presence::new();
-            state.notice = Some(notices::Owner::get(self.effects.notice_scope(channel)));
-            let presence = Arc::new(Mutex::new(state));
+            let presence = Arc::new(Mutex::new(Presence {
+                notice: Some(notices::Owner::get(self.effects.notice_scope(channel))),
+                ..Presence::default()
+            }));
             lock(&PRESENCE).insert(channel, presence.clone());
             presence
         });
