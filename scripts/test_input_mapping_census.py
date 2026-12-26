@@ -192,7 +192,7 @@ class Census(unittest.TestCase):
         admitted = root.index(
             "letinbound=(channel_id,channel_id);letinput=(preloaded_uploads,agy_ready);"
             "letadmitted=host_refusal::admitted_owner_uploads(http,shared,(&settings_provider,channel_lookup.as_ref()),inbound,owner.as_ref(),input);"
-            "letpreloaded_uploads=admitted.await?;",
+            "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
         )
         resolve = root.index("letroute=queued.unwrap_or(adk_thread::Route{target:channel_id,parent:None,role:None", body)
