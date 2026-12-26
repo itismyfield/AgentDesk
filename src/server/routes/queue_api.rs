@@ -225,7 +225,7 @@ mod cancel_queue_preserve_pg_tests {
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use poise::serenity_prelude::ChannelId;
     use serde_json::Value;
     use tower::ServiceExt;
 

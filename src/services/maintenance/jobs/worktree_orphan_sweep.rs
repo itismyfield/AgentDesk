@@ -8,8 +8,7 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use crate::services::git::worktree_cleanup::{
-    Preservation, PreservedCounts, Removal, RemovalRefusal, RemovalResult, cleanup, log_preserved,
-    record_preserved,
+    Preservation, PreservedCounts, Removal, RemovalResult, cleanup, log_preserved, record_preserved,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -624,6 +623,7 @@ mod blocking_directory_walk_tests {
         BLOCKING_CALL_SITE_OBSERVER, SweepReport, cleanup_managed_candidate_off_runtime,
         collect_child_directories_off_runtime, record_removal, remove_orphan_worktree,
     };
+    use crate::services::git::worktree_cleanup::RemovalRefusal;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -883,7 +883,7 @@ mod git_pointer_fallback_tests {
         HostedLookup, HostedObservation, HostedState, test_support as hosted,
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::git::GitCommand;
+    use crate::services::git::{GitCommand, worktree_cleanup::RemovalRefusal};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::services::process::reaping::CommandReapExt;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -981,7 +981,7 @@ mod git_pointer_fallback_tests {
     );
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn capture_cleanup_events(path: &Path) -> (Result<(), &'static str>, Vec<CleanupEvent>) {
+    fn capture_cleanup_events(path: &Path) -> (super::RemovalResult, Vec<CleanupEvent>) {
         use std::collections::BTreeMap;
         use std::fmt::Debug;
         use std::sync::{Arc, Mutex};

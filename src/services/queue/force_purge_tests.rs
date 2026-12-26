@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::health::HealthRegistry;
 use crate::services::provider::ProviderKind;

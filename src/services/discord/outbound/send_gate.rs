@@ -597,7 +597,6 @@ agents:
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::outbound) mod wire_support {
     use super::*;
-    use crate::services::discord::outbound::OutboundDeduper;
     use axum::{
         Json, Router,
         body::Body,

@@ -169,10 +169,10 @@ pub(super) fn check_degraded_reasons(snapshot: &HealthSnapshot) -> Check {
     let Some(body) = snapshot.body.as_ref() else {
         return tmpl
             .fail(
-                snapshot
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "health endpoint unavailable".to_string()),
+                snapshot.error.as_ref().map_or_else(
+                    || "health endpoint unavailable".to_string(),
+                    ToString::to_string,
+                ),
                 "could not classify degraded reasons because the health endpoint is unavailable.",
             )
             .with_security_exposure(SecurityExposure::OperationalMetadata)

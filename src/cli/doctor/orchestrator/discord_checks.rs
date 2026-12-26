@@ -163,8 +163,8 @@ pub(super) fn check_discord_bot(snapshot: &HealthSnapshot) -> Check {
                 "unreachable ({})",
                 snapshot
                     .error
-                    .clone()
-                    .unwrap_or_else(|| "unknown error".to_string())
+                    .as_ref()
+                    .map_or_else(|| "unknown error".to_string(), ToString::to_string)
             ),
             "Ensure dcserver is running and /api/health is reachable.",
         )

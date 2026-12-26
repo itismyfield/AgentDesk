@@ -31,7 +31,7 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         if self.stall_and_fail_second && attempt == 2 {
             tokio::time::sleep(std::time::Duration::from_secs(6)).await;
             return Err(DispatchMessagePostError::new(
-                super::DispatchMessagePostErrorKind::Other,
+                crate::domain::outbound::port::DispatchMessagePostErrorKind::Other,
                 "second post failed".into(),
             ));
         }

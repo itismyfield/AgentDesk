@@ -38,8 +38,8 @@ impl<'a> AuthorizedHostTarget<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendFailure {
-    pub(crate) unsent: bool,
-    pub(crate) detail: String,
+    pub unsent: bool,
+    pub detail: String,
 }
 
 impl From<String> for SendFailure {

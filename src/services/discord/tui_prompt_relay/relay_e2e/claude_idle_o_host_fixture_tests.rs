@@ -8,7 +8,7 @@ use crate::services::tui_o::store::{ChannelStore, InitSource, Initialized, OStor
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
-use crate::services::tui_o::writer::host::{self, HostIo, test_io::*};
+use crate::services::tui_o::writer::host::{HostIo, test_io::*};
 use crate::services::tui_o::writer::pieces::{Derived, UnitDeriver};
 use crate::services::tui_o::writer::rotation::Sources;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*, binding_events};
