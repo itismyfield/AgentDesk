@@ -93,6 +93,11 @@ impl Drop for Fixture {
 }
 impl Fixture {
     async fn new(channel: u64) -> Self {
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        Self::with_db(channel, db, pool).await
+    }
+    async fn with_db(channel: u64, db: TestPostgresDb, pool: sqlx::PgPool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
@@ -103,8 +108,6 @@ impl Fixture {
             "disabled".as_ref(),
         );
         let config = local_admission_config_after_shared_test_env_lock(root.path());
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
         let herdr = HerdrReadyChannel::codex(channel);
         let channel = ChannelId::new(channel);
         let app = axum::Router::new().route("/gateway", axum::routing::get(
@@ -449,9 +452,7 @@ async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_p
 }
 
 async fn receive_routed(f: &Fixture, sender: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
-    use crate::db::intake_outbox as outbox;
     use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
-    use crate::services::cluster::intake_worker::test_executor::request;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let provider = f.provider.as_str();
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
@@ -478,11 +479,20 @@ async fn receive_routed(f: &Fixture, sender: &str) -> crate::db::intake_outbox::
             .await
             .unwrap()
     );
-    let row = outbox::claim_pending_for_target(pool, &local, provider, "worker")
+    let row = receive_pending(f, &local).await;
+    assert_eq!(row.id, id);
+    row
+}
+
+async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
+    use crate::db::intake_outbox as outbox;
+    use crate::services::cluster::intake_worker::test_executor::request;
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let row = outbox::claim_pending_for_target(pool, local, f.provider.as_str(), "worker")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.id, id);
+    let id = row.id;
     assert!(outbox::mark_accepted(pool, id, "worker").await.unwrap());
     assert!(outbox::mark_spawned(pool, id, "worker").await.unwrap());
     let run = || {
@@ -598,4 +608,81 @@ async fn routed_owner_cannot_start_after_its_generation_moves_pg() {
         drain_routed(&f).await;
         assert_eq!(starts.try_recv().ok(), (!moved).then_some(Some(row.id)));
     }
+}
+
+#[tokio::test]
+async fn queued_before_self_delivery_starts_once_after_a_busy_turn_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_093_000).await;
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    let mut raw = item(8_092_801);
+    raw.author_id = UserId::new(100);
+    raw.text = "original 8092801".into();
+    raw.source_text_segments.clear();
+    f.enqueue(raw.clone()).await;
+    receive_routed(&f, "sender").await;
+
+    let busy = f
+        .shared
+        .session_transition_locks
+        .lock(f.channel)
+        .lock_owned()
+        .await;
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let at = (f.provider.clone(), f.channel);
+    start_owner_front(&f.deps(), at, &raw, "operator".into(), owner)
+        .await
+        .unwrap();
+    drop(busy);
+    let _ = settled.await.unwrap();
+    assert!(starts.try_recv().is_err());
+    drain_routed(&f).await;
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((f.channel.get(), raw.message_id.get(), true))
+    );
+    assert!(starts.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::snapshot;
+    use crate::services::tui_o::{
+        channel_policy::BootChannels, cutover::test_override::force_boot,
+    };
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_INSTANCE_ID",
+        "mac-a".as_ref(),
+    );
+    let channel = 8_093_100;
+    let home = snapshot::tests::Fixture::new(&channel.to_string()).await;
+    let f = Fixture::with_db(channel, home.db, home.pool).await;
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    let raw = item(8_093_101);
+    f.enqueue(raw.clone()).await;
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster": {"enabled":true,"instance_id":"mac-a","gateway_preferred_instance_id":"mac-b"},
+        "agents":[{"id":"custody-agent","name":"fixture",
+            "channels":{"codex":{"id":channel.to_string(),"runtime":"tui","o_home":"mac-a"}}}],
+        "tui_o":{"writer":{"all_tui":true}}
+    }))
+    .unwrap();
+    let _boot = force_boot(BootChannels::validate(&config).unwrap());
+    let (owner, _settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let at = (f.provider.clone(), f.channel);
+    let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;
+    assert!(starts.try_recv().is_err());
+    receive_pending(&f, "mac-a").await;
+    drain_routed(&f).await;
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((channel, raw.message_id.get(), true))
+    );
+    assert!(starts.try_recv().is_err());
 }
