@@ -287,6 +287,26 @@ async fn skip(time: Duration) {
 }
 
 #[tokio::test]
+async fn recovered_agy_status_uses_only_recorded_end_time() {
+    within(async {
+        let stream = Stream::settled(Dialect::Agy).await;
+        let (dir, header) = stream.source();
+        let mut found = snapshot(&stream.relay, stream.relay.key);
+        let end = found.terminal.take().unwrap();
+        for (terminal, since) in [
+            (None, None),
+            (Some(end.clone()), None),
+            (Some(end), Some(chrono::DateTime::UNIX_EPOCH)),
+        ] {
+            (found.terminal, found.terminal_at) = (terminal, since);
+            found.recover_display(&dir, &header, (&stream.gate, stream.gate.acquired()));
+            assert_eq!(recorded_state(CHANNEL).unwrap().state_since, since);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
     for dialect in Dialect::ALL {
         within(async {
@@ -330,6 +350,19 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
                 active(CHANNEL).is_some_and(|seat| seat.recovered(source.1, relay.key).is_some()),
                 "{dialect:?} lost its recovered seat"
             );
+            if dialect == Dialect::Agy {
+                agent.ask("resume").await;
+                let blocked = loop {
+                    let state = recorded_state(CHANNEL).unwrap();
+                    if state.permission_pending() {
+                        break state.state_since.unwrap();
+                    }
+                    tokio::task::yield_now().await;
+                };
+                agent.allowed("resume").await;
+                until(|| !recorded_state(CHANNEL).unwrap().permission_pending()).await;
+                assert!(recorded_state(CHANNEL).unwrap().state_since.unwrap() > blocked);
+            }
             for _ in 0..2 {
                 assert!(cancel_recovered(relay.key, source.1.execution_nonce));
             }
@@ -347,16 +380,6 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
             ));
             assert_eq!(relay.accepted("session/cancel"), 1, "{dialect:?}");
             assert_eq!(relay.accepted("session/prompt"), 1, "{dialect:?}");
-            if dialect == Dialect::Agy {
-                let mut found = snapshot(relay, relay.key);
-                let end = found.terminal.take();
-                for (end, since) in [(None, None), (end, Some(chrono::DateTime::UNIX_EPOCH))] {
-                    (found.terminal, found.terminal_at) = (end, since);
-                    let next = authority.0.acquired();
-                    found.recover_display(source.0, source.1, (authority.0, next));
-                    assert_eq!(recorded_state(CHANNEL).unwrap().state_since, since);
-                }
-            }
         })
         .await;
     }
