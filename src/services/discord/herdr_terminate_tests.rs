@@ -767,6 +767,9 @@ mod external_adoption {
             self, AcquireOutcome, OwnerIdentity,
         };
         use crate::services::discord::external_adopt::{self, binding};
+        use crate::services::discord::runtime_store::channel_prefs::{
+            TerminalMove, begin_terminal_move, terminal_moves,
+        };
         use poise::serenity_prelude::{MessageId, UserId};
         let f = Fixture::new().await;
         let provider = ProviderKind::Claude;
@@ -796,11 +799,22 @@ mod external_adoption {
                 .await
         );
         let id = THREAD.to_string();
+        let moved = TerminalMove {
+            host: "rex".into(),
+            resume: None,
+        };
+        begin_terminal_move(&f.pool, THREAD, &moved).await.unwrap();
         binding::request(&f.pool, &id).await.unwrap().unwrap();
         external_adopt::settle_ended(shared, &f.pool, &provider).await;
         let pending = external_adopt::list(&f.pool).await.unwrap();
         assert_eq!(pending["bindings"][0]["bind_state"], "registered");
         assert_eq!(pending["bindings"][0]["release_requested"], true);
+        assert!(
+            terminal_moves(&f.pool)
+                .await
+                .unwrap()
+                .contains(&(THREAD, moved))
+        );
         mailbox
             .finish_turn(shared.queue_persistence_context(&provider))
             .await;
@@ -809,6 +823,13 @@ mod external_adoption {
         assert_eq!(
             external_adopt::list(&f.pool).await.unwrap()["bindings"][0]["bind_state"],
             "released"
+        );
+        assert!(
+            terminal_moves(&f.pool)
+                .await
+                .unwrap()
+                .iter()
+                .all(|(id, _)| *id != THREAD)
         );
         assert!(!binding::waiting(&f.pool, THREAD, &provider).await);
         let mut tx = f.pool.begin().await.unwrap();
