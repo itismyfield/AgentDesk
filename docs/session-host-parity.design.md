@@ -614,7 +614,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 
 ## #7583 다섯 효과의 현재 전수표
 
-기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `efe32395ec` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
+기준은 이 절을 마지막으로 고친 커밋의 소스다(2026-12-26, main `326889f244` 포함). tmux 호스트는 #10482, Process 호스트는 #11332에서 없어졌으므로 호스트는 Herdr, hc(`herdr_core`), rex 셋이다.
 
 **결론: 전환은 아직 끝나지 않았다.** hc와 rex는 다섯 효과가 모두 `InteractiveSessionHost`를 지난다. Herdr는 다섯 효과 모두에 trait을 거치지 않는 길이 남아 있고, 운영 채널이 아직 그 길을 쓴다.
 
