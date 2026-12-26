@@ -1431,6 +1431,7 @@ impl Driver<'_> {
         let _pending = self.prompt().filter(|_| for_session).map(|prompt| {
             let wait = PermissionWait(prompt.ownership(), self.authority.1);
             update_display(wait.0, wait.1, |turn| {
+                turn.since.get_or_insert_with(chrono::Utc::now);
                 (turn.permission_pending, turn.state_since) = (true, Some(chrono::Utc::now()));
             });
             wait
