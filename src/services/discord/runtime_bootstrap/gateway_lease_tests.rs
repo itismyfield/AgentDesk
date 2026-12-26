@@ -776,7 +776,7 @@ async fn gateway_self_fence_keeps_the_execution_owner_and_native_session_pg() {
     let channel = 5_100_800_001;
     execution::tests::admission(&pool, "claude", channel, "fenced-node").await;
     let owners = execution_owner_rows(&pool, channel).await;
-    let read = || execution::read(&pool, "claude", channel, "fenced-node", || Ok(false));
+    let read = || execution::read(&pool, "claude", channel, "fenced-node");
     let permit = read()
         .await
         .unwrap()

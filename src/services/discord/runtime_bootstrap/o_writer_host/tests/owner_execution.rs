@@ -237,11 +237,10 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                 let _selected = select(&provider, channel, local, peer);
                 let delivery =
                     execution::tests::admission(&pool, provider.as_str(), channel, local).await;
-                let permit =
-                    execution::read(&pool, provider.as_str(), channel, local, || Ok(false))
-                        .await
-                        .unwrap()
-                        .unwrap();
+                let permit = execution::read(&pool, provider.as_str(), channel, local)
+                    .await
+                    .unwrap()
+                    .unwrap();
                 let snapshot = cutover::boot_snapshot().unwrap();
                 snapshot.install_execution(channel, Some(Ok(permit)));
                 let (_registry, shared) = runtime(&pool, provider.clone(), channel, role).await;
@@ -291,7 +290,7 @@ async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_gen
     let _selected = select(&ProviderKind::Claude, channel, "mac-b", "mac-a");
     let delivery = execution::tests::admission(&pool, "claude", channel, "mac-b").await;
     let snapshot = cutover::boot_snapshot().unwrap();
-    let permit = execution::read(&pool, "claude", channel, "mac-b", || Ok(false))
+    let permit = execution::read(&pool, "claude", channel, "mac-b")
         .await
         .unwrap()
         .unwrap();
@@ -366,12 +365,10 @@ async fn owner_host_fresh_claude_starts_without_gateway_and_restarts_same_pg_gen
                     .await,
                 PostOutcome::Created(_)
             ));
-            let rebound = execution::read(&pool, "claude", channel, "mac-b", || {
-                panic!("the original local binding must restore")
-            })
-            .await
-            .unwrap()
-            .unwrap();
+            let rebound = execution::read(&pool, "claude", channel, "mac-b")
+                .await
+                .unwrap()
+                .unwrap();
             snapshot.install_execution(channel, Some(Ok(rebound)));
             assert!(
                 Arc::ptr_eq(
@@ -408,16 +405,10 @@ async fn owner_http_unregistered_runtime_is_not_advertised_as_ready_pg() {
     let snapshot = cutover::boot_snapshot().unwrap();
     snapshot.install_execution(
         channel,
-        Some(Ok(execution::read(
-            &pool,
-            "claude",
-            channel,
-            "mac-a",
-            || Ok(false),
-        )
-        .await
-        .unwrap()
-        .unwrap())),
+        Some(Ok(execution::read(&pool, "claude", channel, "mac-a")
+            .await
+            .unwrap()
+            .unwrap())),
     );
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -473,16 +464,10 @@ async fn owner_host_fence_serializes_current_generation_with_one_connection_pg()
     let snapshot = cutover::boot_snapshot().unwrap();
     snapshot.install_execution(
         channel,
-        Some(Ok(execution::read(
-            &pool,
-            "claude",
-            channel,
-            "mac-b",
-            || Ok(false),
-        )
-        .await
-        .unwrap()
-        .unwrap())),
+        Some(Ok(execution::read(&pool, "claude", channel, "mac-b")
+            .await
+            .unwrap()
+            .unwrap())),
     );
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "standby").await;
     let io = parts_with_rest(&shared, &ProviderKind::Claude, None, None).io;
