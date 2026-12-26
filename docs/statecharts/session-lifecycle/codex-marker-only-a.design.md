@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/control/managed_reset.rs -->
 # Codex Herdr marker-only A 설계 r4
 <!-- doc-path-refs: removed src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/recovery_engine/manual_rebind_override.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/rebind_runtime.rs -->
@@ -249,7 +250,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
 | `tmux_common/session_markers.rs:109`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs`의 `normal_end`(삭제됨), `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
 | `session_backend.rs:368,383,507` | process registry present는 정리 불가. 기존 process launch/termination 권한을 A에서 호출하지 않음 | AObserve의 probe/owner evidence; 실제 insert 경합 시험 |
 | `provider_dispatch/owner_input.rs:699,704,852,859,875` | A prelude, 나머지 rest/target/claim 관문 유지. global Unknown→Idle 변경 없음 | AAdmission/AGrant |
@@ -283,7 +284,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `codex_tui/warm_followup.rs,1220,1252` | verified_warm / verified_warm_inner / warm_followup_on | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/admin_host_guard.rs` | row_is_legacy_tmux | AObserve registry guard; 기존 process 효과 별도 |
 | `discord/commands/control/clear_teardown/clear_end_record.rs` | vacant | AObserve registry guard; 기존 process 효과 별도 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:161,296,363` | inflight_ready / normal_end / run_with | AObserve registry guard; 기존 process 효과 별도 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs` | inflight_ready / normal_end / run_with(모두 삭제됨) | AObserve registry guard; 기존 process 효과 별도 |
 | `discord/commands/control/managed_reset.rs,93` | end_process | AObserve registry guard; 기존 process 효과 별도 |
 | [T3 이전 relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/relaunch.rs#L102) | pane_state_of | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/health/recovery/live_agent_recovery.rs:187` | fence_runtime | AObserve registry guard; 기존 process 효과 별도 |
@@ -333,7 +334,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [`claude/tui_session_launch.rs`의 direct cleanup](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34) | prepare_and_create_claude_tui_session | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `codex.rs` | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L293) | execute_observed | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:226` | normal_end | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs` | normal_end(삭제됨) | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/managed_reset.rs,119` | end_process | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/recovery_known_ids.rs:166` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/router/message_handler/provider_isolation.rs` | reconcile_managed_tmux_runtime_kind_for_config | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |

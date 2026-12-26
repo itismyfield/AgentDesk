@@ -149,7 +149,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E45 | /clear | `control.rs:654` → `control/clear_teardown.rs:72-73`(`end_herdr` `:148`) | `end_session` | `is_herdr` → `end_herdr`, 아니면 tmux | Pending·Retired·Hold에서 건너뜀 | **P2-1** | 〃 |
 | E46 | /clear | `discord/commands/control/clear_teardown.rs:146–157` | canary 분기 | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 코어 대상도 없는 canary의 이전 실행 정리만 허용 | — |
 | E47 | /clear | `discord/commands/control/clear_report.rs:169–233` | `settle_consents` | `herdr_consent::endpoint` | 자식 mailbox·디스크·marker·진행 중 입력 재확인 | C 판정 사용: E34. 실패 없이 지운 정확한 provider·자식·source·generation만 정산 | 모델 밖 |
-| E48 | /clear 경로 | `control/clear_teardown/execution_cleanup.rs:272` | `normal_end` | `host_decision_of` | E11 | B | S1 |
+| E48 | /clear 경로 | `control/clear_teardown/execution_cleanup.rs` | `normal_end`(삭제됨) | `host_decision_of` | E11 | B | S1 |
 | E49 | relaunch | `control.rs:245-246` → `discord/commands/config/provider_settings.rs:211` | `pending_relaunch` | `host_decision_of` | E11 | B | S1 `CmdRelaunch` |
 | E50 | relaunch | `control.rs:396` | `relaunch_on_fast_drift` | `host_decision_of == Tmux` | E11 | B | S1 `CmdRelaunch` |
 | E51 | /restart | `discord/commands/restart.rs:291`(tmux `:228`) | `restart_channel` | `host_decision`: Hold 거절, Herdr → `restart/herdr.rs` run, Tmux → reset | 실행 없음 → Tmux | A: 실행 없는 스레드의 /restart(E11 연결) | S1 `CmdRestart` |

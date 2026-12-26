@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/control/managed_reset.rs -->
 # Herdr handoff nonce judgment after a tmux switch
 
 <!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending.rs -->
