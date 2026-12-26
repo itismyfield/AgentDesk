@@ -273,3 +273,5 @@ fixture는 synthetic app/user IDs 및 mock/격리 node만 사용. 실제 provide
 
 코디 착지 단계에서 /clear 목록 화면 갈무리, 두 노드의 interaction/실행 receipt 1회 및 ACK/자동완성 timestamp, 동일 정상 운영 command 입력 대조, 시험 인스턴스 분리 레인의 증거를 확인한다.
 이 문서 작성 중 Rust build/test/check/clippy/nextest/TLC, 실제 Discord API, 운영 설정·키·DB 접근, 운영 서버 조작 0.
+
+<!-- doc-path-refs: removed C/autocomplete.rs C/config.rs C/control.rs C/control/clear_audit.rs C/diagnostics/mod.rs C/model_picker.rs C/node.rs C/session.rs C/session/autocomplete.rs C/session_owner.rs C/skill.rs C/text_commands.rs C/tui_passthrough.rs D/bot_runtime.rs D/catch_up/classification.rs D/discord_io.rs D/formatting/text_reply.rs D/health.rs D/health/runtime_resolve.rs D/model_picker_interaction.rs D/queue_io/transport.rs D/router/intake_gate.rs D/router/intake_gate/gate.rs D/runtime_bootstrap.rs D/runtime_bootstrap/framework_setup.rs D/runtime_bootstrap/gateway_lease.rs D/runtime_bootstrap/gateway_lease/admission.rs D/runtime_bootstrap/gateway_runtime.rs D/runtime_bootstrap/gateway_runtime/command_guard.rs D/session_runtime.rs D/settings/validation.rs D/turn_admission.rs -->
