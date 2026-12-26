@@ -101,7 +101,8 @@ pub(super) async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let mentions = discord::CreateAllowedMentions::new().users([recipient]);
+    let quiet = config.quiet_categories.contains(&category.to_string());
+    let mentions = discord::CreateAllowedMentions::new().users((!quiet).then_some(recipient));
     let sections = sections(request, recipient, "게시 준비 중");
     let message = layout(request, &sections, (&handles, true), mentions)?;
     let body = json!({"name": title, "message": message});

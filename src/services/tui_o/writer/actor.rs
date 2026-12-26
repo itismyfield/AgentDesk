@@ -237,7 +237,6 @@ mod notice_settlement;
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-pub mod codex_retention;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;

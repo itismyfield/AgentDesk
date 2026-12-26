@@ -2085,9 +2085,58 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg() {
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+        const PROBE: &str = "ADK_TEST_DECISION_QUIET_CATEGORY";
+        let Ok(case) = std::env::var(PROBE) else {
+            let name = format!(
+                "{}::decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg",
+                module_path!()
+            );
+            let (_, name) = name.split_once("::").unwrap();
+            for case in ["default", "quiet", "thread", "other"] {
+                let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .env(PROBE, case)
+                    .args([name, "--exact", "--nocapture"])
+                    .kill_on_drop(true);
+                let output = await_within(child.output(), WAIT_CAP * 3).await.unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{case}: {stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let (target, configured, quiet) = match case.as_str() {
+            "default" => (CHANNEL, json!({}), false),
+            "other" => (
+                CHANNEL,
+                json!({"quiet_categories": [(CATEGORY + 1).to_string(), CHANNEL.to_string()]}),
+                false,
+            ),
+            "quiet" => (
+                CHANNEL,
+                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                true,
+            ),
+            "thread" => (
+                CHILD,
+                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                true,
+            ),
+            _ => unreachable!(),
+        };
         let rig = Rig::new().await;
+        let mut config = crate::config::Config::default();
+        config.data.dir = rig._root.path().join("data");
+        config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
+        let serialized = json!(config.discord.decisions);
+        crate::config_live_reload::install(config);
         rig.allow(&[RECIPIENT, LISTED]).await;
-        let named = json!({"recipient": RECIPIENT.to_string()});
+        let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});
         let (status, asked) = rig.post_ask(named).await;
         assert_eq!(status, StatusCode::CREATED, "{asked}");
         let id: Uuid = asked["request_id"].as_str().unwrap().parse().unwrap();
@@ -2097,7 +2146,16 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             "{text}"
         );
         let pinged = rig.mock.lock().unwrap().initial["allowed_mentions"]["users"].clone();
-        assert_eq!(pinged, json!([RECIPIENT.to_string()]));
+        let expected = if quiet {
+            json!([])
+        } else {
+            json!([RECIPIENT.to_string()])
+        };
+        assert_eq!(pinged, expected, "{case}");
+        assert_eq!(serialized, configured);
+        let stored = rig.read(id).await;
+        assert_eq!(stored.logical_channel_id, CHANNEL.to_string());
+        assert_eq!(stored.target_channel_id, target.to_string());
 
         for stranger in [STRANGER, LISTED, discord_mock::BOT_ID] {
             rig.says(stranger, "1번");
@@ -2148,6 +2206,23 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(rig.drain().await.len(), 1);
         let sent = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
         assert!(sent.starts_with("<@102> 추가 정보"), "{sent}");
+
+        let courier = Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        for _ in 0..2 {
+            worker::sweep(&rig.pool, &courier, &rig.shared)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *courier.delivered.lock().unwrap(),
+            pending
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        );
         rig.close().await;
     }
 
