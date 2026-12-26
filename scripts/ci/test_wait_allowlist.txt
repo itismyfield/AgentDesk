@@ -49,7 +49,6 @@ src/services/platform/session_host_label/tests.rs
 src/services/process/stream_child/stream_queue/tests.rs
 src/services/provider.rs
 src/services/provider/cancel_token_cleanup/authority.rs
-src/services/session_backend.rs
 src/services/session_forwarding/trusted_target/loopback_seam_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs
 src/services/session_host/herdr/transport_tests.rs
