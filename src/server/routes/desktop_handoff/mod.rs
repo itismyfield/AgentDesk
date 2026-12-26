@@ -180,7 +180,7 @@ async fn create(
             };
             let payload = json!({
                 "channel_id":target.channel_id.to_string(),"handoff_parent":target.logical_channel(),
-                "provider":target.provider.as_str(),"source":"handoff","origin_id":format!("handoff:{hash}"),
+                "provider":target.provider.as_str(),"source":"handoff","origin_id":format!("handoff:{}",hex::encode(rand::random::<[u8;32]>())),
                 "author_discord_user_id":author.to_string(),
                 "text":format!("[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\n{prompt}")
             });
@@ -466,8 +466,7 @@ async fn done(
                 let caller = HumanInputCaller::CompletedHandoff;
                 let raw = payload.to_string().into();
                 let headers = HeaderMap::new();
-                let send =
-                    deliver_turn_input(caller, State(state), Path(agent), None, headers, raw);
+                let send = deliver_turn_input(caller, State(state), Path(agent), headers, raw);
                 resume_status(send.await, &payload["channel_id"])
             }
         };
@@ -478,7 +477,15 @@ async fn done(
     .map_err(|_| HandoffError::Unavailable)?
 }
 
-fn resume_status((status, Json(reply)): Reply, channel: &Value) -> (&'static str, Option<String>) {
+pub(super) fn resume_status(
+    (status, Json(reply)): Reply,
+    channel: &Value,
+) -> (&'static str, Option<String>) {
+    match reply["resume_status"].as_str() {
+        Some("delivered") => return ("delivered", None),
+        Some("failed") => return ("failed", None),
+        _ => {}
+    }
     let error = reply["code"].as_str().or(reply["error"].as_str());
     let destination = reply["ok"] == true && reply.get("channel_id") == Some(channel);
     let delivery = reply["delivery"].as_str();

@@ -1,7 +1,7 @@
 use axum::{
-    Extension, Json,
+    Json,
     body::Bytes,
-    extract::{ConnectInfo, Path, State},
+    extract::{Path, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -22,7 +22,7 @@ use crate::services::session_forwarding::{self as forwarding, AuditCaller};
 
 pub(super) mod agy_input;
 mod audit;
-mod card;
+pub(super) mod card;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -130,9 +130,19 @@ pub async fn deliver_turn_input(
     caller: HumanInputCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
-    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
     headers: axum::http::HeaderMap,
     raw: Bytes,
+) -> RouteResponse {
+    deliver(caller, &state, id, headers, raw, None).await
+}
+
+async fn deliver(
+    caller: HumanInputCaller,
+    state: &AppState,
+    id: String,
+    headers: axum::http::HeaderMap,
+    raw: Bytes,
+    claimed_parent: Option<u64>,
 ) -> RouteResponse {
     let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
         return bad_request("invalid_body");
@@ -204,30 +214,20 @@ pub async fn deliver_turn_input(
         );
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
-    let context = forwarding::ForwardCallerContext::from(&state);
-    if handoff {
-        let trusted = match (caller, peer) {
-            (HumanInputCaller::CompletedHandoff, _) => true,
-            (HumanInputCaller::ServerToken, Some(Extension(ConnectInfo(peer)))) => {
-                forwarding::forwarder_is_at(&context, &headers, peer.ip(), pool).await
-            }
-            _ => false,
-        };
-        let hash = origin_id
-            .as_deref()
-            .and_then(|id| id.strip_prefix("handoff:"));
-        if !trusted
-            || state.config.discord.owner_id != Some(author_id)
-            || hash.is_none_or(|h| hex::decode_to_slice(h, &mut [0; 32]).is_err())
-        {
-            return failure(StatusCode::FORBIDDEN, "invalid_handoff");
-        }
+    if handoff
+        && (caller != HumanInputCaller::CompletedHandoff
+            || state.config.discord.owner_id != Some(author_id))
+    {
+        return failure(StatusCode::FORBIDDEN, "invalid_handoff");
     }
-    let card_parent = if source == "a2ui_card" || handoff {
+    let card_parent = if claimed_parent.is_some() {
+        claimed_parent
+    } else if source == "a2ui_card" || handoff {
+        let context = forwarding::ForwardCallerContext::from(state);
         let Ok(payload) = serde_json::from_slice(&raw) else {
             return bad_request("invalid_body");
         };
-        match card::route(&context, pool, &headers, &id, &payload).await {
+        match card::route(&context, pool, Some(&headers), &id, &payload).await {
             Ok(parent) => Some(parent),
             Err(response) => return response,
         }
