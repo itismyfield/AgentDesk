@@ -188,9 +188,20 @@ async fn record_choice(
     choice: &str,
     agent: &str,
 ) -> anyhow::Result<()> {
-    let id = turn.origin.split(':').nth(1).unwrap();
     let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///srv/demo/note \
         https://example.test/blob?sig=demo-only C:\\drafts\\demo 결과 경로=/Users/example/private_build";
+    record_answer(pool, turn, turn_id, choice, agent, reason).await
+}
+
+pub(super) async fn record_answer(
+    pool: &PgPool,
+    turn: &Turn,
+    turn_id: &str,
+    choice: &str,
+    agent: &str,
+    reason: &str,
+) -> anyhow::Result<()> {
+    let id = turn.origin.split(':').nth(1).unwrap();
     let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)

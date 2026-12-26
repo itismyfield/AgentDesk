@@ -184,6 +184,14 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             let question = world.question("code", id).await;
             assert_ne!(question["id"], limit["id"]);
             assert_eq!(rejected(&world.runs(&item).await), 6);
+            let context = world.request(&question).await.context;
+            for round in 1..=6 {
+                assert_eq!(
+                    context.contains(&format!("시도 {round}회차")),
+                    round > 3,
+                    "{context}"
+                );
+            }
             let calls = world.called("lane-retry", 6).await;
             let mut feedback = calls.iter().flat_map(|call| reasons(&call["runs"][0]));
             assert!(feedback.any(|reason| reason.contains("src/a.rs")));
@@ -237,6 +245,7 @@ async fn item_list_shows_the_pending_agent_question_and_clears_it_on_escalation_
         "lane-open",
         &json!({"status":"ok", "outputs":{"doc":{"text":"초안"}},"handle":{"session":"open"}}),
     );
+    let before = Utc::now();
     world.add("code", "open", "제목").await;
     let turn = world.turn().await;
     let listed = "/projects/code/items?waiting=true";
@@ -270,13 +279,172 @@ async fn item_list_shows_the_pending_agent_question_and_clears_it_on_escalation_
     let item = world.status("code", "open", "needs_decision").await;
     let runs = world.runs(&item).await;
     let run = runs.iter().find(|run| run["kind"] == "limit").unwrap();
-    assert_eq!(asked_at, at(&run["evidence"]["limit_review"]["sent_at"]));
+    assert!((before..=Utc::now()).contains(&asked_at));
+    drop(server);
+    world.sql("UPDATE stage_runs SET evidence = evidence #- '{limit_review,topic}' #- '{limit_review,sent_at}' WHERE id=$1", run).await;
+    let server = world.serve(SOON);
+    let rows = world.site.get(listed).await;
+    assert!(has(&rows["items"], "agent_question"), "{rows}");
+    let pending = rows["items"][0]["waiting"]["text"].as_str().unwrap();
+    assert!(
+        pending.contains("구현 단계") && pending.contains("물은 시각: 미기록"),
+        "{pending}"
+    );
     world.answer_limit(&turn, "escalate").await;
     world.question("code", "open").await;
     let rows = world
         .until(listed, "items", |rows| has(rows, "approval"))
         .await;
     assert!(!has(&rows, "agent_question"));
+    assert!(
+        !rows[0]["waiting"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("물은 시각")
+    );
+    assert!(world.quiet());
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn parallel_owner_questions_remain_visible_beside_a_long_escalation_pg() {
+    let mut world = World::with(|source| source["projects"]["max_agent_runs"] = json!(2)).await;
+    world.auto_limit.store(false, Ordering::SeqCst);
+    world.channels(json!({"antigravity":"4242"})).await;
+    sqlx::query("UPDATE agents SET provider='antigravity' WHERE id='lab-agent'")
+        .execute(&world.site.pool)
+        .await
+        .unwrap();
+    world
+        .shaped("code", headless(), |body| {
+            strict(body);
+            let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
+            stages.truncate(2);
+            let (mut make, mut check) = (stages[0].clone(), stages[1].clone());
+            make["id"] = json!("build");
+            make["name"] = json!("CI/CD");
+            check["id"] = json!("test");
+            check["judges"] = json!("build");
+            stages.extend([make, check]);
+        })
+        .await;
+    let cause = format!("빌드 실패 {}", "reason ".repeat(90));
+    world.answers(
+        "check-both",
+        &json!({"status":"ok","measures":{"score":0},
+        "failures":[{"class":"default","reasons":[cause]}]}),
+    );
+    let server = world.serve(SOON);
+    world.add("code", "both", "제목").await;
+    let (mut ci, mut other) = (world.turn().await, world.turn().await);
+    if !ci.prompt.contains("CI/CD") {
+        std::mem::swap(&mut ci, &mut other);
+    }
+    assert_eq!(ci.provider, "antigravity");
+    assert!(
+        ci.prompt.contains("CI/CD 단계") && ci.prompt.contains("빌드 실패"),
+        "{}",
+        ci.prompt
+    );
+    let listed = "/projects/code/items?waiting=true";
+    let rows = world
+        .until(listed, "items", |items| {
+            items[0]["waiting"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("구현 단계") && s.contains("CI/CD 단계"))
+        })
+        .await;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    let ended = world.finish_turn(&ci, TerminalOutcome::Completed).await;
+    let opinion = format!("검토 의견 {}", "review ".repeat(160));
+    world::record_answer(
+        &world.site.pool,
+        &ci,
+        &ended,
+        "escalate",
+        "lab-agent",
+        &opinion,
+    )
+    .await
+    .unwrap();
+    let rows = world
+        .until(listed, "items", |items| {
+            items[0]["waiting"]["reason"] == "approval"
+        })
+        .await;
+    let waiting = &rows[0]["waiting"];
+    assert!(waiting["decision_request_id"].is_string());
+    assert!(
+        waiting["text"]
+            .as_str()
+            .unwrap()
+            .contains("질문: 구현 단계"),
+        "{rows}"
+    );
+    let item = world.status("code", "both", "needs_decision").await;
+    let runs = world.runs(&item).await;
+    let run = runs
+        .iter()
+        .find(|r| r["stage_id"] == "build" && r["kind"] == "limit")
+        .unwrap();
+    let context = world.request(run).await.context;
+    for text in [
+        "CI/CD 단계",
+        "권고:",
+        "시도 1회차",
+        "빌드 실패",
+        "검토 의견",
+    ] {
+        assert!(context.contains(text), "{context}");
+    }
+    assert!(!context.contains(&opinion));
+    world.answer_limit(&other, "escalate").await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn cancelled_prerequisite_goes_to_the_owner_before_work_resumes_pg() {
+    let mut world = manual_limits().await;
+    world.project("code", headless()).await;
+    world.add("code", "before", "선행 작업").await;
+    world.add("code", "next", "초안").await;
+    let before = world.site.get("/projects/code/items/before").await;
+    let next = world.site.get("/projects/code/items/next").await;
+    world
+        .site
+        .done(
+            "PUT",
+            "/projects/code/items/next/waiting",
+            json!({
+                "waiting":{"reason":"blocked","text":"검토 대기 src/private.rs","condition":{
+                    "kind":"item_released","uid":before["item"]["uid"]}},
+                "expected_item_revision":next["item"]["revision"]
+            }),
+        )
+        .await;
+    world
+        .site
+        .done(
+            "POST",
+            "/projects/code/items/before/actions",
+            json!({"action":"cancel","reason":"취소"}),
+        )
+        .await;
+    let server = world.serve(SOON);
+    let turn = world.turn().await;
+    for text in ["선행 작업", "취소", "검토 대기", "go", "escalate", "권고"] {
+        assert!(turn.prompt.contains(text), "{}", turn.prompt);
+    }
+    assert!(!turn.prompt.contains("src/private.rs"));
+    let rows = world
+        .until("/projects/code/items?waiting=true", "items", |rows| {
+            rows[0]["waiting"]["reason"] == "agent_question"
+        })
+        .await;
+    assert_eq!(rows[0]["id"], "next");
+    world.answer_limit(&turn, "go").await;
+    world.status("code", "next", "done").await;
+    assert!(world.quiet());
     world.close(server).await;
 }
 
@@ -371,6 +539,8 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
     world.add("code", "free", "초안").await;
     world.status("code", "free", "done").await;
     assert!(world.quiet());
+    let listed = "/projects/code/items?waiting=true";
+    assert_eq!(world.site.get(listed).await["items"], json!([]));
     let mut config = (*world.site.config).clone();
     config.projects.paused_providers.clear();
     install(config);
@@ -379,6 +549,14 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
         (switched.channel, switched.provider.as_str()),
         (4343, "codex")
     );
+    assert!(switched.prompt.contains("제목이 빠졌습니다"));
+    world
+        .until(listed, "items", |items| {
+            items[0]["waiting"]["text"]
+                .as_str()
+                .is_some_and(|s| s.contains("loose"))
+        })
+        .await;
     world.answer_limit(&first, "escalate").await;
     let patch = json!({"expected_revision":2, "decision_agent":"lab-agent"});
     world.site.done("PATCH", "/projects/code", patch).await;
