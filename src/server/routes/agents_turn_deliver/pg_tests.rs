@@ -100,7 +100,6 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
         input_result::metadata_receipt_origins,
     };
     use crate::services::discord::{
-        OWNER_ADOPTS_FOR_TEST,
         admin_host_guard::tests::api_child,
         health::{
             claim_kinded, end_turn,
@@ -325,7 +324,7 @@ async fn delegation_parent_uses_verified_requester_thread_pg() {
             Path(AGENT.to_owned()),
             Json(serde_json::from_value(body).unwrap()),
         ));
-        let (status, Json(response)) = OWNER_ADOPTS_FOR_TEST.scope(true, handoff).await;
+        let (status, Json(response)) = handoff.await;
         assert_eq!(status, StatusCode::OK, "{response}");
         assert_eq!(response["channel_id"], worker.to_string());
         let owner = input_mailbox_for_test(&host.shared, worker.get())
@@ -441,9 +440,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         queue_texts,
         test_support::{HeadlessHost, admit_child_thread},
     };
-    use crate::services::discord::{
-        OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test, input_owner_installed_for_test,
-    };
+    use crate::services::discord::{input_mailbox_for_test, input_owner_installed_for_test};
     use crate::services::tui_o::cutover::intake_route;
     use poise::serenity_prelude::ChannelId;
 
@@ -566,7 +563,7 @@ async fn turn_start_refusals_and_new_session_contract_pg() {
         "metadata":{"routine_id":"fixture-routine"}
     })
     .to_string();
-    let start = || OWNER_ADOPTS_FOR_TEST.scope(true, post(&app, &uri, &fresh));
+    let start = || post(&app, &uri, &fresh);
     let (first, second) = tokio::join!(start(), start());
     let replay = start().await;
     for answer in [&first, &second, &replay] {
@@ -643,11 +640,7 @@ async fn owner_channel_deliver_is_admitted_pg() {
         "source":"imessage", "origin_id":"owner-deliver-origin"});
     let body = input.to_string();
     let admitted = || {
-        crate::services::discord::OWNER_ADOPTS_FOR_TEST.scope(
-            true,
-            super::ADMISSION_ENABLED_FOR_TEST
-                .scope(true, deliver(&app, "owner-deliver-agent", &body)),
-        )
+        super::ADMISSION_ENABLED_FOR_TEST.scope(true, deliver(&app, "owner-deliver-agent", &body))
     };
     let first = admitted().await;
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
@@ -805,6 +798,7 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 7_896_401;
+    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(channel);
     crate::db::agents::insert_agent_channels_for_tests(
         &pool,
         "equal-origin-agent",
@@ -830,7 +824,10 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
         poise::serenity_prelude::ChannelId::new(channel),
     )
     .unwrap();
-    let queue = handle.snapshot().await.intervention_queue;
+    let queue = handle
+        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
+        .await
+        .unwrap();
     assert_eq!(queue.len(), 2);
     let origins: Vec<_> = queue
         .iter()
@@ -846,8 +843,20 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     );
     let without_origin = json!({"text":"한 번 더 확인해 줘", "author_discord_user_id":"200"});
     let (status, body) = deliver(&app, "equal-origin-agent", &without_origin.to_string()).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert_eq!(body["detail"], "LastItemDedup", "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["delivery"], "queued", "{body}");
+    assert_ne!(body["turn_id"], turns[0]);
+    assert_ne!(body["turn_id"], turns[1]);
+    let queue = handle
+        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 3);
+    assert!(
+        queue[2].source_message_queued_generations[0]
+            .origin_id
+            .is_none()
+    );
     drop(app);
     pool.close().await;
     db.drop().await;
@@ -861,6 +870,7 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;
     let cc = 6_813_001_u64;
+    let _herdr = crate::services::discord::health::HerdrReadyChannel::claude(cc);
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "head-agent", Some(&cc.to_string()), None).await;
     let registry = Arc::new(HealthRegistry::new());
@@ -879,7 +889,10 @@ async fn a_reply_queued_behind_a_busy_turn_is_a_claimable_singleton_pg() {
 
     let channel = poise::serenity_prelude::ChannelId::new(cc);
     let handle = ChannelMailboxRegistry::global_handle(channel).expect("intake mailbox");
-    let queue = handle.snapshot().await.intervention_queue;
+    let queue = handle
+        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
+        .await
+        .unwrap();
     assert_eq!(queue.len(), 2);
     for (item, result) in queue.iter().zip([first, second]) {
         assert_eq!(item.source_message_ids, [item.message_id]);
@@ -896,7 +909,6 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     use crate::services::discord::health::{
         end_turn, hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
     };
-    use crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -918,12 +930,23 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
         ProviderKind::Antigravity,
     )
     .await;
+    let mailbox = shared.mailbox(poise::serenity_prelude::ChannelId::new(channel));
+    mailbox
+        .v2_ensure_channel(
+            &shared.queue_persistence_context(&ProviderKind::Antigravity),
+            poise::serenity_prelude::ChannelId::new(channel),
+        )
+        .await
+        .unwrap();
+    let wake =
+        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    let destination = poise::serenity_prelude::ChannelId::new(channel);
+    let previous = wake(destination, Some(Arc::new(|| {})));
     let _busy = hold_busy_channel(&shared, channel).await;
     let app = router(Some(pool.clone()), Some(registry));
     let send = async |text: &str| {
         let input = json!({"text": text, "author_discord_user_id": "200"}).to_string();
-        let sent = deliver(&app, "agy-order-agent", &input);
-        with_post_enqueue_idle_queue_kick_suppressed(sent).await
+        deliver(&app, "agy-order-agent", &input).await
     };
     let (status, first) = send("first").await;
     assert_eq!(status, StatusCode::OK, "{first}");
@@ -934,6 +957,7 @@ async fn an_http_input_waits_behind_the_queued_agy_input_pg() {
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(second["delivery"], "queued", "{second}");
     assert_eq!(queue_texts(&shared, channel).await, ["first", "second"]);
+    wake(destination, previous);
     end_turn(&shared, channel).await;
     drop(app);
     pool.close().await;
@@ -1465,10 +1489,20 @@ mod s1a {
 
         let _busy = f.busy().await;
         let uncertain = input(Some("uncertain-refusal"), "queue write failed", 200);
-        crate::services::turn_orchestrator::test_support::fail_queue_saves(
-            poise::serenity_prelude::ChannelId::new(f.channel),
-            1,
-        );
+        let channel = poise::serenity_prelude::ChannelId::new(f.channel);
+        let persistence = f.shared.queue_persistence_context(&ProviderKind::Claude);
+        let handle = f.shared.queue_fixture_parts().0.handle(channel);
+        let (path, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+        handle.v2_ensure(path.clone(), namespace).await.unwrap();
+        handle
+            .v2_request(|slot| {
+                slot.as_mut().unwrap().fault =
+                    crate::services::turn_orchestrator::queued_head::v2::Fault::Sync;
+                Ok(())
+            })
+            .await
+            .unwrap();
         let response = f.call(true, uncertain.clone()).await;
         assert_eq!(
             response.0,
@@ -1567,9 +1601,22 @@ mod s1a {
             let channel = ChannelId::new(f.channel);
             mailboxes
                 .handle(channel)
-                .snapshot()
+                .v2_request(|slot| {
+                    let items = &slot.as_ref().ok_or("owner absent")?.snapshot.items;
+                    Ok(items
+                        .iter()
+                        .cloned()
+                        .map(|item| {
+                            crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                                item,
+                                std::time::SystemTime::now(),
+                                std::time::Instant::now(),
+                            )
+                        })
+                        .collect())
+                })
                 .await
-                .intervention_queue
+                .unwrap()
         }
 
         async fn episode_ended(f: &Fixture, episode: &str) -> u64 {
@@ -1592,16 +1639,21 @@ mod s1a {
             let answer = f.call(true, input(Some(guid), "after restart", 200)).await;
             assert_eq!(answer.1["delivery"], "queued", "{}", answer.1);
             let token_hash = f.shared.queue_fixture_parts().1.to_string();
-            let load = crate::services::turn_orchestrator::load_pending_queues;
-            let restored = load(&ProviderKind::Claude, &token_hash);
-            let restored = &restored[&ChannelId::new(f.channel)];
+            let restored = crate::services::turn_orchestrator::read_channel_queue(
+                &ProviderKind::Claude,
+                &token_hash,
+                ChannelId::new(f.channel),
+            )
+            .unwrap()
+            .unwrap()
+            .into_items();
             let seen: Vec<_> = restored
                 .iter()
                 .map(|item| (item.text.as_str(), item.reply_context.clone()))
                 .collect();
             assert_eq!(seen, [("after restart", Some(contract(&f, guid)))]);
             let queued_id = f.row(guid).await.queued_message_id;
-            assert_eq!(queued_id, Some(restored[0].message_id.get().to_string()));
+            assert_eq!(queued_id, Some(restored[0].message_id.to_string()));
             f.close().await;
         }
 
@@ -1766,7 +1818,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
         claim_kinded, end_turn, queue_texts,
         test_support::{HeadlessHost, admit_child_thread},
     };
-    use crate::services::discord::{OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test};
+    use crate::services::discord::input_mailbox_for_test;
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use poise::serenity_prelude::ChannelId;
 
@@ -1816,7 +1868,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
         .unwrap()
     };
     let running = claim_kinded(&host.shared, channel.get(), ActiveTurnKind::UserOrAgent).await;
-    let ask = || OWNER_ADOPTS_FOR_TEST.scope(true, post(&app, &uri, &handoff));
+    let ask = || post(&app, &uri, &handoff);
     let first = ask().await;
     let replay = ask().await;
     for answer in [&first, &replay] {
@@ -1833,10 +1885,7 @@ async fn new_session_waits_for_the_running_turn_then_starts_the_handoff_pg() {
     let mut unknown = std::collections::HashMap::new();
     let mut advance = async || {
         let step = rotation::advance::advance_all(&host.registry, &host.pool, node, &mut unknown);
-        OWNER_ADOPTS_FOR_TEST
-            .scope(true, Box::pin(step))
-            .await
-            .unwrap()
+        Box::pin(step).await.unwrap()
     };
     let kept = async || -> Vec<String> {
         sqlx::query_scalar(
@@ -1917,7 +1966,7 @@ mod rotation {
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
     use crate::services::discord::health::{claim_kinded, end_turn};
-    use crate::services::discord::{OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test};
+    use crate::services::discord::input_mailbox_for_test;
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use crate::services::turn_orchestrator::ActiveTurnKind;
@@ -1964,19 +2013,14 @@ mod rotation {
             })
             .to_string();
             let uri = format!("/agents/{AGENT}/turn/start");
-            let (status, answer) = OWNER_ADOPTS_FOR_TEST
-                .scope(true, post(&self.app, &uri, &body))
-                .await;
+            let (status, answer) = post(&self.app, &uri, &body).await;
             assert_eq!(status, StatusCode::OK, "{answer}");
             answer
         }
 
         async fn advance(&mut self) -> bool {
             let step = advance_all(&self.host.registry, &self.host.pool, "", &mut self.unknown);
-            OWNER_ADOPTS_FOR_TEST
-                .scope(true, Box::pin(step))
-                .await
-                .unwrap()
+            Box::pin(step).await.unwrap()
         }
 
         async fn count(&self, sql: &'static str) -> i64 {

@@ -429,15 +429,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
                 break;
             }
             Phase2EnqueueCommit::Deferred => false,
-            Phase2EnqueueCommit::LastItemDedup => catch_up_last_item_dedup_is_checkpoint_safe(
-                mailbox_snapshot(shared, channel_id)
-                    .await
-                    .intervention_queue
-                    .last(),
-                msg.id,
-            ),
             Phase2EnqueueCommit::Accepted
-            | Phase2EnqueueCommit::DuplicateActiveTurn
             | Phase2EnqueueCommit::DuplicateQueued
             | Phase2EnqueueCommit::NotYetEvidenced => true,
         };
@@ -454,11 +446,7 @@ pub(super) async fn recover_messages<'m, A: CatchUpDiscordApi + ?Sized>(
         } else {
             pass.stats.record(CatchUpClassification::Duplicate);
         }
-        if commit == Phase2EnqueueCommit::LastItemDedup {
-            pass.frontier.settle(mid);
-        } else {
-            pass.frontier.record_duplicate_commit(mid, commit);
-        }
+        pass.frontier.record_duplicate_commit(mid, commit);
     }
     retry
 }

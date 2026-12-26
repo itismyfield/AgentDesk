@@ -29,8 +29,6 @@ use gate::{
     should_start_attachment_only_turn, strip_leading_bot_mention,
 };
 use queue_effects::IntakeGateQueueEffects;
-pub(in crate::services::discord::router) use queue_effects::original_still_queued;
-pub(in crate::services::discord::router) use queue_effects::should_schedule_post_enqueue_idle_drain;
 use reply_context::build_reply_context;
 pub(in crate::services::discord::router) use reply_context::thread_starter_context;
 
@@ -181,7 +179,6 @@ pub(in crate::services::discord) async fn handle_event(
             Ok(())
         }).await,
         serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
-            let mut backlog = None;
             let route = async {
             if new_message.guild_id.is_none() {
                 return Ok(());
@@ -456,7 +453,6 @@ pub(in crate::services::discord) async fn handle_event(
                         channel_id,
                         user_msg_id: new_message.id,
                         source_message_ids: Vec::new(),
-                        busy_followup_retry_user_msg_id: new_message.id,
                         request_owner: user_id,
                         request_owner_name: user_name.to_string(),
                         user_text: text.to_string(),
@@ -622,67 +618,12 @@ pub(in crate::services::discord) async fn handle_event(
                 Ok(false) => "not_owned",
                 Err(_) => "unreadable",
             });
-            let owner_custody = adoption != Ok(false);
             if busy_inject::offered(ctx, data, &live).await {
                 return Ok(());
             }
 
             let direct = adoption == Ok(true)
                 && crate::services::tui_o::cutover::owns_output(channel_id.get());
-            if !direct && mailbox_has_active_turn(&data.shared,channel_id).await {
-                let is_shutting_down = data
-                    .shared
-                    .restart
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                let commit = {
-                    let mut queue_effects = IntakeGateQueueEffects { ctx, data };
-                    commit_soft_intervention_transaction(
-                        &mut queue_effects,
-                        SoftInterventionCommitRequest {
-                            source: IntakeQueueCommitSource::BusyActiveTurn,
-                            intervention: busy_queue::spec(&live),
-                            options: Default::default(),
-                        },
-                    )
-                    .await
-                };
-                if report_queue_save_failure(ctx, data, &commit).await.is_err() {
-                    return Ok(());
-                }
-                let enqueued = commit.accepted();
-
-                if !commit.accepted() {
-                    super::enqueue_loss::notify_if_lost(
-                        &ctx.http,
-                        &data.shared,
-                        (channel_id, new_message.id),
-                        &commit.mailbox_outcome,
-                        "busy_active_turn",
-                    )
-                    .await;
-                    return Ok(());
-                }
-
-                if is_shutting_down && commit.checkpoint_advanced() {
-                    bot_runtime::persist_last_message_checkpoints(&data.shared, &data.provider);
-                }
-                let has_blocking = crate::services::discord::mailbox_has_blocking_active_turn(
-                    &data.shared,
-                    channel_id,
-                )
-                .await;
-                if should_schedule_post_enqueue_idle_drain(enqueued, has_blocking) {
-                    crate::services::discord::schedule_deferred_idle_queue_kickoff(
-                        data.shared.clone(),
-                        data.provider.clone(),
-                        channel_id,
-                        "busy-active enqueue idle drain",
-                    );
-                }
-                return Ok(());
-            }
-
             if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
@@ -752,17 +693,6 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            let active = mailbox_has_active_turn(&data.shared, channel_id).await;
-            let pending = mailbox_has_pending_soft_queue(&data.shared, &data.provider, channel_id).await;
-            if !direct && !active && pending.has_pending {
-                backlog = Some(SoftInterventionCommitRequest {
-                    source: IntakeQueueCommitSource::IdleBacklog,
-                    intervention: busy_queue::spec(&live),
-                    options: IntakeQueueCommitOptions::idle_backlog(),
-                });
-                return Ok(());
-            }
-
             let ts = chrono::Local::now().format("%H:%M:%S");
             let preview = truncate_str(text, 60);
             tracing::info!("  [{ts}] ◀ [{user_name}] {preview}");
@@ -779,15 +709,6 @@ pub(in crate::services::discord) async fn handle_event(
                     new_message.id,
                 );
             };
-            let settle_checkpoint = attachment_local_permit.is_none()
-                && (data.shared.pg_pool.is_some()
-                    || super::live_checkpoint_waits(&data.provider, channel_id));
-            let o_selected = gate::o_destination(channel_id);
-            let settle_checkpoint = settle_checkpoint || owner_custody;
-            if !settle_checkpoint && (!o_selected || attachment_local_permit.is_some()) {
-                checkpoint();
-            }
-
             let turn_kind = crate::services::cluster::intake_turn::TurnKind::Foreground;
 
             let preloaded_uploads = if upload_records_appended_to_session {
@@ -813,7 +734,6 @@ pub(in crate::services::discord) async fn handle_event(
                         channel_id,
                         user_msg_id: new_message.id,
                         source_message_ids: Vec::new(),
-                        busy_followup_retry_user_msg_id: new_message.id,
                         request_owner: user_id,
                         request_owner_name: user_name.to_string(),
                         user_text: text.to_string(),
@@ -840,47 +760,15 @@ pub(in crate::services::discord) async fn handle_event(
                 super::finish_admitted_text_intake(&deps, permit, submission)
                     .instrument(trace)
                     .await?;
-                if owner_custody {
-                    checkpoint();
-                }
-            } else if settle_checkpoint {
-                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
-                    .instrument(trace)
-                    .await?;
-            } else if o_selected {
-                super::intake_dispatch::dispatch_o_hold_intake(&deps, submission, Box::new(checkpoint))
-                    .instrument(trace)
-                    .await?;
+                checkpoint();
             } else {
-                super::dispatch_text_intake(&deps, submission)
+                super::dispatch_live_text_intake(&deps, submission, Box::new(checkpoint))
                     .instrument(trace)
                     .await?;
             }
             Ok::<_, Error>(())
             };
             Box::pin(route).await?;
-            if let Some(request) = backlog {
-                let mut effects = IntakeGateQueueEffects { ctx, data };
-                let commit = commit_soft_intervention_transaction(&mut effects, request).await;
-                let channel_id = new_message.channel_id;
-                let user_name = &new_message.author.name;
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                if commit.accepted() {
-                    tracing::info!(
-                        "  [{ts}] 📬 IDLE-QUEUE: queued message from [{user_name}] in channel {} behind pending backlog",
-                        channel_id
-                    );
-                } else {
-                    super::enqueue_loss::notify_if_lost(
-                        &ctx.http,
-                        &data.shared,
-                        (channel_id, new_message.id),
-                        &commit.mailbox_outcome,
-                        "idle_backlog",
-                    )
-                    .await;
-                }
-            }
             Ok(())
         })).await,
         _ => Ok(()),

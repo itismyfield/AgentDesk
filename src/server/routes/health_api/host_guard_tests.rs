@@ -82,7 +82,7 @@ async fn stale_mailbox_repair_refuses_live_actor_without_execution_end_proof_pg(
 #[tokio::test(flavor = "current_thread")]
 async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode, PendingQueueItem};
+    use crate::services::turn_orchestrator::PendingQueueItem;
     use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
@@ -90,8 +90,15 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
     let (shared, registry) = runtime(&pool).await;
     let (mailboxes, token) = shared.queue_fixture_parts();
     let context = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
-    let cases = [(1, 0, false), (0, 1, false), (0, 0, false), (1, 0, true)];
-    for (n, (v2_items, v1_items, attempted)) in cases.into_iter().enumerate() {
+    let cases = [
+        (1, None, false),
+        (0, Some(b"[]".as_slice()), false),
+        (0, Some(b"{".as_slice()), false),
+        (0, None, false),
+        (1, None, true),
+        (0, Some(br#"{"version":2,"items":[{"author_id":7,"message_id":9761,"text":"unowned","queued_generation":1}],"retained_inputs":[],"head_injection":null}"#.as_slice()), false),
+    ];
+    for (n, (v2_items, raw, attempted)) in cases.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_299_835_000_000 + n as u64);
         let handle = mailboxes.handle(channel);
         let mut owner_file = None;
@@ -120,40 +127,55 @@ async fn stale_mailbox_repair_refuses_while_the_owner_queue_holds_input_pg() {
             assert_eq!(enqueued.await, Ok(true));
             owner_file = Some((std::fs::read(&path).unwrap(), path));
         }
-        if v1_items > 0 {
-            let id = poise::serenity_prelude::MessageId::new(9_762);
-            let item = Intervention {
-                author_id: poise::serenity_prelude::UserId::new(7),
-                author_is_bot: false,
-                message_id: id,
-                queued_generation: crate::services::discord::runtime_store::process_generation(),
-                source_message_ids: vec![id],
-                source_message_queued_generations: Vec::new(),
-                source_text_segments: Vec::new(),
-                text: "v1 input".to_string(),
-                mode: InterventionMode::Soft,
-                created_at: std::time::Instant::now(),
-                reply_context: None,
-                has_reply_boundary: false,
-                merge_consecutive: false,
-                pending_uploads: Vec::new(),
-            };
-            handle.replace_queue(vec![item], context.clone()).await;
-        }
+        let stored_key = if let Some(raw) = raw {
+            let (path, _) = v2_queue(&context, channel).unwrap();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, raw).unwrap();
+            let disk = crate::services::turn_orchestrator::read_channel_queue(
+                &ProviderKind::Claude,
+                token,
+                channel,
+            );
+            if raw.starts_with(br#"{"version":2"#) {
+                assert!(disk.unwrap().unwrap().holds_input());
+            } else {
+                assert!(disk.is_err());
+            }
+            owner_file = Some((raw.to_vec(), path));
+            let name = format!("AgentDesk-claude-raw-{n}");
+            let key = channel_key(&shared, &name);
+            seed(&pool, &key, &name, channel.get(), Stored::ALL[0]).await;
+            sqlx::query("UPDATE sessions SET thread_channel_id = $2, status = 'turn_active' WHERE session_key = $1")
+                .bind(&key).bind(channel.get().to_string()).execute(&pool).await.unwrap();
+            Some(key)
+        } else {
+            None
+        };
         let depth = handle.snapshot().await.queue_depth();
-        let waiting = if attempted { 0 } else { v2_items + v1_items };
+        let waiting = if attempted { 0 } else { v2_items };
         assert_eq!(
             depth, waiting,
             "a front an attempt carries is no longer waiting"
         );
         let (status, json) = post_repair(registry.clone(), &pool, channel).await;
-        let case = format!("v2={v2_items} v1={v1_items} attempted={attempted} {json}");
-        if v2_items + v1_items == 0 {
+        let case = format!(
+            "v2={v2_items} raw={} attempted={attempted} {json}",
+            raw.is_some()
+        );
+        if v2_items == 0 && raw.is_none() {
             assert_eq!(status, StatusCode::OK, "{case}");
             continue;
         }
         assert_eq!(status, StatusCode::CONFLICT, "{case}");
         assert_eq!(json["safety_gate"], "queue_not_empty", "{case}");
+        assert_eq!(json["applied"], false, "{case}");
+        if let Some(key) = stored_key {
+            assert_eq!(
+                session_status(&pool, &key).await.as_deref(),
+                Some("turn_active"),
+                "{case}"
+            );
+        }
         assert_eq!(
             json["post_repair_mailbox"]["queue_depth"], waiting,
             "{case}"

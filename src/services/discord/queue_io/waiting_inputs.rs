@@ -40,28 +40,25 @@ impl WaitingInput {
 pub async fn list_waiting_inputs(
     mailbox: &ChannelMailboxHandle,
 ) -> Result<Vec<WaitingInput>, String> {
-    let request = mailbox.v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.cancelable())));
-    if let Some(mut items) = request.await? {
-        let queued = items.partition_point(|item| !item.1);
-        items[..queued].reverse();
-        return Ok(items
-            .into_iter()
-            .map(|(item, retained)| {
-                let author = item.author_id;
-                let at = item.created_at_wall_time_ms;
-                WaitingInput::new(author, item.message_id, at, item.text, retained)
-            })
-            .collect());
-    }
-    let snapshot = (mailbox.try_snapshot().await).map_err(|error| format!("{error:?}"))?;
-    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    Ok((snapshot.intervention_queue.into_iter())
-        .filter(|item| item.mode == InterventionMode::Soft)
-        .map(|item| {
-            let age = item.created_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            let author = item.author_id.get();
-            let at = Some(now.saturating_sub(age));
-            WaitingInput::new(author, item.message_id.get(), at, item.text, false)
+    let mut items = mailbox
+        .v2_request(|slot| {
+            slot.as_ref()
+                .map(|owner| owner.cancelable())
+                .ok_or_else(|| "input owner unavailable".into())
+        })
+        .await?;
+    let queued = items.partition_point(|item| !item.1);
+    items[..queued].reverse();
+    Ok(items
+        .into_iter()
+        .map(|(item, retained)| {
+            WaitingInput::new(
+                item.author_id,
+                item.message_id,
+                item.created_at_wall_time_ms,
+                item.text,
+                retained,
+            )
         })
         .collect())
 }
@@ -73,15 +70,9 @@ pub async fn load_waiting_queue(
 ) -> Result<ChannelMailboxHandle, String> {
     let (mailbox, adopted) = adopt_waiting_queue(shared, provider, channel_id).await?;
     if adopted {
-        return Ok(mailbox);
-    }
-    let persistence = queue_persistence_context(shared, provider, channel_id);
-    match shared
-        .hydrate_pending_queue_from_disk(channel_id, persistence)
-        .await
-    {
-        Ok(result) => result.persistence_error.map_or(Ok(mailbox), Err),
-        Err(refusal) => Err(format!("mailbox: {refusal:?}")),
+        Ok(mailbox)
+    } else {
+        Err("input owner unavailable".into())
     }
 }
 

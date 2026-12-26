@@ -162,11 +162,13 @@ pub(in crate::services::discord::router) async fn steer_bot(
         token: String::new(),
         provider: ProviderKind::Antigravity,
     };
+    let mailbox = shared.mailbox(channel);
+    let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
+    let before = queue().await.unwrap();
     for _ in 0..2 {
         assert!(offered(&ctx, &data, &input).await);
     }
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    assert!(snapshot.intervention_queue.is_empty());
+    assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
     settle(&ctx, &data, &input, BusyOffer::Held).await;
     assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));

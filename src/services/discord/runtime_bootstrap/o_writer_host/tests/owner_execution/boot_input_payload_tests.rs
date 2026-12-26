@@ -6,11 +6,8 @@ fn stored_payload(f: &Fixture) -> PendingQueueItem {
     let path = crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
     let value: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let item = if value.is_array() {
-        &value[0]
-    } else {
-        &value["items"][0]
-    };
+    assert_eq!(value["version"], 2);
+    let item = &value["items"][0];
     serde_json::from_value(item.clone()).unwrap()
 }
 
@@ -81,9 +78,9 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
                 assert_eq!(serde_json::to_value(&saved).unwrap()[field],
                     serde_json::to_value(&restored).unwrap()[field], "restored standard field {field}");
             }
-            let actual = mailbox_snapshot(&f.shared, channel(f)).await.intervention_queue;
+            let actual = f.shared.mailbox(channel(f)).v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone())).await.unwrap();
             assert_eq!(actual.len(), 1);
-            assert_eq!(actual[0].source_message_ids.iter().map(|id| id.get()).collect::<Vec<_>>(), expected_sources);
+            assert_eq!(actual[0].source_message_ids, expected_sources);
             assert_eq!(actual[0].text.as_bytes(), saved.text.as_bytes());
             assert_eq!(actual[0].reply_context, saved.reply_context);
             assert!(actual[0].has_reply_boundary);

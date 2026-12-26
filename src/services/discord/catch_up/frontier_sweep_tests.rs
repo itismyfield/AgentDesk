@@ -306,10 +306,19 @@ impl Fixture {
     }
 
     async fn sweep(&self, api: &StrictApi) {
+        #[cfg(unix)]
+        let _ready = super::ready_many_for_recovery_tests(
+            &api.channels
+                .keys()
+                .map(|channel| channel.get())
+                .collect::<Vec<_>>(),
+        );
         run_catch_up_sweep(CatchUpDeps::new(api, &self.shared, &self.provider)).await;
     }
 
     async fn retry_sweep(&self, api: &StrictApi, channel_id: ChannelId) {
+        #[cfg(unix)]
+        let _ready = super::ready_for_recovery_tests(channel_id);
         let pending = HashSet::from([channel_id]);
         let deps = CatchUpDeps::new(api, &self.shared, &self.provider);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
@@ -327,9 +336,7 @@ async fn queue(
     message_id: MessageId,
 ) {
     let intervention = queued_intervention(message_id, 0);
-    let outcome =
-        discord::mailbox_enqueue_intervention(shared, provider, channel_id, intervention).await;
-    assert!(super::super::catch_up_enqueue_accepted(&outcome));
+    super::seed_queue_for_tests(shared, provider, channel_id, intervention).await;
 }
 
 fn id(sequence: u64, age_secs: u64) -> MessageId {
@@ -489,22 +496,18 @@ async fn t9c_clear_that_fails_to_persist_drops_the_retry_and_advances_the_checkp
     let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
     let cleared = discard(&fx.shared, &fx.provider, channel_id).await;
 
-    assert_eq!(
-        super::super::scan_progress::read(&fx.provider, channel_id),
-        Some(m.get().max(active.get()))
-    );
-    assert_eq!(
-        cleared.persistence.failed,
-        ["queue_unlink", "queue_publish"]
-    );
-    let newest = m.get().max(active.get());
-    let lifted = (Some(newest), Some(newest));
+    assert_eq!(cleared.persistence.failed, ["queue_publish"]);
+    assert!(cleared.discarded_message_ids.is_empty());
+    assert!(queue_file.is_dir());
     assert_eq!(
         fx.surfaces(channel_id),
-        lifted,
-        "the checkpoint passes M and the turn"
+        (Some(checkpoint.get()), Some(checkpoint.get()))
     );
-    assert_eq!(fx.pending(channel_id), None, "the retry is dropped");
+    assert_eq!(
+        fx.pending(channel_id).unwrap().checkpoint,
+        checkpoint.get(),
+        "failed custody remains retryable"
+    );
 }
 
 struct LogWriter(Arc<Mutex<Vec<u8>>>);
@@ -760,6 +763,14 @@ pub(super) mod exhausted_recovery_tests {
         provider: &ProviderKind,
         clock: &RecoveryClock,
     ) {
+        #[cfg(unix)]
+        let _ready = crate::services::discord::catch_up::ready_many_for_recovery_tests(
+            &api.strict
+                .channels
+                .keys()
+                .map(|channel| channel.get())
+                .collect::<Vec<_>>(),
+        );
         let pending = super::super::super::collect_catch_up_retry_pending_channels(shared);
         let deps = CatchUpDeps::new(api, shared, provider).with_clock(clock);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
@@ -810,11 +821,14 @@ pub(super) mod exhausted_recovery_tests {
             );
             assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
             assert!(
-                discord::mailbox_snapshot(&fx.shared, channel_id)
-                    .await
-                    .intervention_queue
-                    .is_empty()
+                crate::services::turn_orchestrator::read_channel_queue(
+                    &fx.provider,
+                    &fx.shared.token_hash,
+                    channel_id
+                )
+                .is_err()
             );
+            assert!(path.is_dir());
             assert_eq!(fx.pending(channel_id).unwrap().deferred_rearms, attempt);
         }
         path
@@ -988,9 +1002,8 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
         assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
+            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
                 .await
-                .intervention_queue
                 .is_empty()
         );
         assert_eq!(first.accepted(b) + second.accepted(b), 0);
@@ -1054,9 +1067,8 @@ pub(super) mod exhausted_recovery_tests {
             assert_eq!(dead_letter_count(&pool, b).await, 0);
             assert_eq!(scan.accepted(b), 0);
             assert!(
-                discord::mailbox_snapshot(&fx.shared, channel_id)
+                crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
                     .await
-                    .intervention_queue
                     .is_empty()
             );
         }
@@ -1137,9 +1149,8 @@ pub(super) mod exhausted_recovery_tests {
         assert_eq!(fx.pending(channel_id), Some(hold));
         assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
         assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
+            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
                 .await
-                .intervention_queue
                 .is_empty()
         );
         pool.close().await;
@@ -1203,9 +1214,8 @@ pub(super) mod exhausted_recovery_tests {
         );
         assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
         assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
+            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
                 .await
-                .intervention_queue
                 .is_empty()
         );
         assert_hold_excluded(&fx, channel_id);

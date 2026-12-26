@@ -34,7 +34,6 @@ impl Fixture {
             channel_id: serenity::ChannelId::new(self.channel),
             user_msg_id: serenity::MessageId::new(self.message),
             source_message_ids: vec![],
-            busy_followup_retry_user_msg_id: serenity::MessageId::new(self.message),
             request_owner: serenity::UserId::new(7),
             request_owner_name: "boot-user".into(),
             user_text: "one boot original".into(),
@@ -69,14 +68,15 @@ impl Fixture {
         )
         .await
     }
-    fn disk(&self) -> Vec<crate::services::turn_orchestrator::Intervention> {
-        crate::services::turn_orchestrator::load_channel_pending_queue_checked(
+    fn disk(&self) -> Vec<crate::services::turn_orchestrator::PendingQueueItem> {
+        crate::services::turn_orchestrator::read_channel_queue(
             &ProviderKind::Claude,
             &self.shared.token_hash,
             serenity::ChannelId::new(self.channel),
         )
         .unwrap()
-        .0
+        .map(|snapshot| snapshot.into_items())
+        .unwrap_or_default()
     }
     fn assert_refused(&self) {
         assert_eq!(self.checkpoints.load(Ordering::SeqCst), 0);
@@ -132,11 +132,8 @@ fn assert_one_custody(f: &Fixture) {
         1,
         "one durable original, including after redelivery/recovery"
     );
-    assert_eq!(disk[0].message_id.get(), f.message);
-    assert_eq!(
-        disk[0].source_message_ids,
-        vec![serenity::MessageId::new(f.message)]
-    );
+    assert_eq!(disk[0].message_id, f.message);
+    assert_eq!(disk[0].source_message_ids, vec![f.message]);
     assert_eq!(disk[0].text, f.request().user_text);
     assert_eq!(
         f.effects.load(Ordering::SeqCst),
@@ -216,8 +213,8 @@ async fn assert_no_custody(f: &Fixture) {
     assert!(f.disk().is_empty());
     let mailbox =
         crate::services::discord::mailbox_snapshot(&f.shared, f.request().channel_id).await;
-    assert!(mailbox.pending_user_dispatch.is_none());
-    assert!(mailbox.intervention_queue.is_empty());
+    assert!(!mailbox.holds_input());
+    assert_eq!(mailbox.queue_depth(), 0);
 }
 
 async fn check_skill_custody(f: &Fixture, owner: Option<&str>, registered: bool) {

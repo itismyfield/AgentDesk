@@ -70,9 +70,8 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             assert_eq!(provider_hosting::resolve_provider_session_selection_with_channel(
                 &ProviderKind::Claude, true, Some(f.channel)).driver, ProviderSessionDriver::LegacyPrompt);
             let channel = serenity::ChannelId::new(f.channel);
-            assert!(!router::live_checkpoint_waits(&ProviderKind::Claude, channel));
             let event = gateway_message(f);
-            crate::services::discord::queue_io::input_owner::ingress::ADOPTS.scope(true, async {
+            async {
                 assert_eq!(crate::services::discord::queue_io::input_owner::ingress::adopt(
                     &f.shared, &ProviderKind::Claude, channel).await, Ok(false));
                 assert!(matches!(for_input_placement("claude", f.channel).await, IntakeRoute::Hold(_)));
@@ -91,7 +90,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
                 }
                 assert!(f.shared.dispatch.intake_dedup.contains_key(&format!("mid:{}", f.message)),
                     "the live adapter observed the original before suppressing redelivery");
-            }).await;
+            }.await;
             drop(missing);
 
             let rebound = boot(&config(f.channel, true), f.channel);

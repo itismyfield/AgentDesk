@@ -209,7 +209,6 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
             channel_id: serenity::ChannelId::new(channel),
             user_msg_id: serenity::MessageId::new(message),
             source_message_ids: Vec::new(),
-            busy_followup_retry_user_msg_id: serenity::MessageId::new(message),
             request_owner: serenity::UserId::new(7),
             request_owner_name: "boot-user".into(),
             user_text: "keep this input through writer boot".into(),
@@ -230,23 +229,22 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
     )
     .await
     .unwrap();
-    let (queued, _) = crate::services::turn_orchestrator::load_channel_pending_queue_checked(
+    let queued = crate::services::turn_orchestrator::read_channel_queue(
         &ProviderKind::Claude,
         &shared.token_hash,
         serenity::ChannelId::new(channel),
     )
-    .unwrap();
+    .unwrap()
+    .unwrap()
+    .into_items();
     assert_eq!(
         queued.len(),
         1,
         "one durable original before writer readiness"
     );
-    assert_eq!(queued[0].message_id.get(), message);
+    assert_eq!(queued[0].message_id, message);
     assert_eq!(queued[0].text, "keep this input through writer boot");
-    assert_eq!(
-        queued[0].source_message_ids,
-        vec![serenity::MessageId::new(message)]
-    );
+    assert_eq!(queued[0].source_message_ids, vec![message]);
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     assert_eq!(checkpoints.load(Ordering::SeqCst), 1);
     release.add_permits(1);

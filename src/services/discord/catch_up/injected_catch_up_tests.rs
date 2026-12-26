@@ -43,9 +43,7 @@ async fn phase2_after(
             MessageId::new(8_300_000_000_000_000_000 + channel_id.get() % 1000 * 100 + index as u64)
         };
         let intervention = queued_intervention(id, index);
-        let outcome =
-            discord::mailbox_enqueue_intervention(shared, provider, channel_id, intervention);
-        assert!(discord::catch_up::catch_up_enqueue_accepted(&outcome.await));
+        super::seed_queue_for_tests(shared, provider, channel_id, intervention).await;
     }
     let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![
         discord_message(
@@ -88,6 +86,8 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
         .enumerate()
     {
         let channel_id = ChannelId::new(5_845_301 + n as u64);
+        #[cfg(unix)]
+        let _ready = super::ready_for_recovery_tests(channel_id);
         let message = message_id_with_age(11 + n as u64, Duration::from_secs(60));
         write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
         on_disk(&provider, channel_id, message, outcome);
@@ -130,6 +130,8 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     .enumerate()
     {
         let channel_id = ChannelId::new(5_845_321 + n as u64);
+        #[cfg(unix)]
+        let _ready = super::ready_for_recovery_tests(channel_id);
         let injected = message_id_with_age(21 + n as u64, Duration::from_secs(120));
         on_disk(&provider, channel_id, injected, outcome);
         let (retry, bot) =
@@ -160,6 +162,8 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_368);
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
     let anchor = message_id_with_age(71, Duration::from_secs(90)).get();
     let fresh = MessageId::new(anchor + 1);
     let page = [discord_message(
@@ -181,9 +185,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     let bots = SweepBotIds::resolve(&context).await;
     let entry = |i| queued_intervention(MessageId::new(anchor + 100 + i as u64), i);
     for i in 0..MAX_INTERVENTIONS_PER_CHANNEL - 1 {
-        let accepted =
-            discord::mailbox_enqueue_intervention(&shared, &provider, channel, entry(i)).await;
-        assert!(accepted.enqueued);
+        super::seed_queue_for_tests(&shared, &provider, channel, entry(i)).await;
     }
     let mut scan = try_channel_scan(&shared, channel, None).unwrap();
     let mut progress = recovery::Scan {
@@ -205,8 +207,7 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     ));
     assert!(futures::poll!(recovery_pass.as_mut()).is_pending());
     let live = entry(MAX_INTERVENTIONS_PER_CHANNEL - 1);
-    let accepted = discord::mailbox_enqueue_intervention(&shared, &provider, channel, live).await;
-    assert!(accepted.enqueued);
+    super::seed_queue_for_tests(&shared, &provider, channel, live).await;
     let before = queued_sources(&shared, channel).await;
     assert_eq!(before.len(), MAX_INTERVENTIONS_PER_CHANNEL);
     recovery_pass.await;
@@ -226,6 +227,8 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     authorize(&shared).await;
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(5_845_367);
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
     let origin = message_id_with_age(71, Duration::from_secs(90)).get();
     let [anchor, held, injected, command, answer, fresh] =
         [0, 1, 2, 3, 4, 5].map(|n| MessageId::new(origin + n));
@@ -260,9 +263,7 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
             MessageId::new(origin + 100 + i as u64)
         };
         let entry = queued_intervention(id, i);
-        let outcome =
-            discord::mailbox_enqueue_intervention(&shared, &provider, channel, entry).await;
-        assert!(discord::catch_up::catch_up_enqueue_accepted(&outcome));
+        super::seed_queue_for_tests(&shared, &provider, channel, entry).await;
     }
     let candidate = CatchUpChannelCandidate {
         channel_id: channel,
@@ -286,9 +287,16 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
         phase1_sweep::scan_channel(&context, &candidate, &mut state, &mut binding, &bots).await;
     assert_eq!(first.recovered, 0);
     assert_eq!(state.open_barriers[&channel].barrier, held.get());
-    let taken = discord::mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
-    let (head, _, lease) = taken.into_intervention().unwrap();
-    assert_eq!(head.message_id, held);
+    let handle = shared.mailbox(channel);
+    handle.v2_arm_head_for_tests("held-input").await.unwrap();
+    let receipt = handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let key = owner.active_attempt()?;
+            owner.settle(&key, true, 1)
+        })
+        .await;
+    receipt.unwrap();
     on_disk(&provider, channel, injected, InjectionOutcome::Observed);
     let second = phase2_sweep::scan_channel(
         &context,
@@ -308,7 +316,6 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
     assert_eq!(checkpoint(&shared, channel), Some(anchor.get()));
     assert_eq!(scan_progress::read(&provider, channel), Some(anchor.get()));
     assert_eq!(state.open_barriers[&channel].barrier, held.get());
-    drop(lease);
 }
 
 #[cfg(unix)]
@@ -346,7 +353,7 @@ pub(in crate::services::discord) async fn assert_bot_recovery(
     let newest = history[0].id;
     let api = TestCatchUpApi::new(history);
     let sweep = run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider).with_clock(&clock));
-    discord::OWNER_ADOPTS_FOR_TEST.scope(true, sweep).await;
+    sweep.await;
     let held =
         crate::services::turn_orchestrator::v2_held_sources(&provider, &shared.token_hash, channel);
     assert_eq!(held.owed, expected);
@@ -404,7 +411,6 @@ async fn provisional_tenure_defers_catch_up_until_the_preferred_node_is_offline_
 
 #[tokio::test(flavor = "current_thread")]
 async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
-    use crate::services::turn_orchestrator::save_channel_queue;
     use discord::runtime_bootstrap::{complete_active_reconcile, register_candidates};
 
     let root = scoped_runtime_root();
@@ -417,7 +423,23 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
         write_checkpoint(root.path(), &provider, channel, checkpoint.get());
     }
     let saved = queued_intervention(message_id_with_age(2, Duration::from_secs(30)), 0);
-    save_channel_queue(&provider, &shared.token_hash, queued, &[saved], None).unwrap();
+    let handle = shared.mailbox(queued);
+    handle
+        .v2_ensure_channel(&shared.queue_persistence_context(&provider), queued)
+        .await
+        .unwrap();
+    let item = crate::services::discord::queue_io::input_owner::ingress::original(
+        &provider, queued, None, &saved,
+    )
+    .unwrap();
+    assert!(matches!(
+        item.admit(&handle).await,
+        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+    ));
+    shared
+        .queue_fixture_parts()
+        .0
+        .remove_fixture_for_test(queued);
     shared
         .restart
         .reconcile_done
@@ -448,6 +470,9 @@ async fn provisional_boot_catch_up_does_not_hold_checkpoint_only_channels_pg() {
     let checkpoint_pending = shared.channel_restart_recovery_pending(checkpoint_only);
     let queued_pending = shared.channel_restart_recovery_pending(queued);
     let history_work = shared.remaining_restart_work(RestartWork::History);
+    #[cfg(unix)]
+    let queue_work = shared.remaining_restart_work(RestartWork::Owner);
+    #[cfg(not(unix))]
     let queue_work = shared.remaining_restart_work(RestartWork::Queue);
     shared.restart.shutting_down.store(true, Ordering::Release);
     pool.close().await;
@@ -488,6 +513,8 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
         authorize(&shared).await;
         super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
         let channel_id = ChannelId::new(8_518_031 + n as u64);
+        #[cfg(unix)]
+        let _ready = super::ready_for_recovery_tests(channel_id);
         let message = message_id_with_age(1, Duration::from_secs(age));
         write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
         let text = "sent while the preferred node was down";

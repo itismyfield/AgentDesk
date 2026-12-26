@@ -16,7 +16,6 @@ fn live_request(
         channel_id,
         user_msg_id: message_id,
         source_message_ids: vec![],
-        busy_followup_retry_user_msg_id: message_id,
         request_owner: serenity::UserId::new(HUMAN_ID),
         request_owner_name: "human".into(),
         user_text: format!("request {}", message_id.get()),

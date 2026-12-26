@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, mailbox_snapshot, router, session_runtime as route};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::services::turn_orchestrator::{
+    Intervention, InterventionMode, pending_queue_item_to_intervention,
+    queued_head::{v2::Fault, v2_types::SnapshotV2},
+};
 
 #[derive(Clone, Default)]
 struct Trace(Arc<Mutex<Vec<u8>>>);
@@ -435,8 +438,17 @@ async fn live_fixture(
 }
 
 async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
-    let (message, shared) = live_fixture(branch, root).await;
+    let (message, mut shared) = live_fixture(branch, root).await;
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
     let channel = message.channel_id;
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let (queue_path, _) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     let message_id = message.id;
     shared
         .core
@@ -476,19 +488,6 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
                 backlog,
             )
             .await;
-            for id in [older, message_id] {
-                for _ in
-                    0..crate::services::discord::busy_followup_retry_store::MAX_BUSY_RETRY_COUNT
-                {
-                    crate::services::discord::busy_followup_retry_store::record_busy_retry(
-                        &ProviderKind::Claude,
-                        channel.get(),
-                        id.get(),
-                        channel.get() + 8,
-                    )
-                    .unwrap();
-                }
-            }
             assert!(
                 crate::services::discord::mailbox_has_pending_soft_queue(
                     &shared,
@@ -554,7 +553,14 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let event = serenity::FullEvent::Message {
         new_message: message,
     };
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.fault = Fault::Before;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let task_data = data.clone();
     let task_ctx = ctx.clone();
     let mut called = tokio::spawn(async move {
@@ -573,24 +579,42 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         unreachable!()
     };
     let after = serde_json::to_value(&new_message).unwrap();
-    let snapshot = mailbox_snapshot(&shared, channel).await;
-    let queued = snapshot.intervention_queue;
-    let (durable, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        channel,
-    );
+    let (now, instant) = (std::time::SystemTime::now(), Instant::now());
+    let queued = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| pending_queue_item_to_intervention(item, now, instant))
+        .collect();
+    let read_durable = || {
+        let snapshot: SnapshotV2 = match std::fs::read(&queue_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("{error}"),
+        };
+        snapshot
+            .items
+            .into_iter()
+            .map(|item| pending_queue_item_to_intervention(item, now, instant))
+            .collect::<Vec<_>>()
+    };
+    let durable = read_durable();
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            assert!(owner.fault == Fault::Before);
+            owner.fault = Fault::None;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
     if matches!(branch, Branch::IdleBacklog) {
         assert_eq!(transport.channel_reads(channel), 1, "live restore");
     }
     let http = transport.calls.lock().unwrap().clone();
     let logs = String::from_utf8(trace.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(
-        crate::services::turn_orchestrator::test_support::queue_save_faults(channel, false),
-        0,
-        "{branch:?}: the real queue save consumed the injected failure"
-    );
     let mut later = new_message.clone();
     later.id = serenity::MessageId::new(message_id.get() + 1);
     if matches!(branch, Branch::AllowedBot) {
@@ -605,11 +629,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             .expect("later input and its duplicate succeed");
     }
     let followup_checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
-    let (saved, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        channel,
-    );
+    let saved = read_durable();
     assert!(
         saved.iter().all(
             |row| !row.source_message_ids.contains(&message_id) && row.message_id != message_id
@@ -1236,8 +1256,8 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     assert!(
         mailbox_snapshot(&shared, channel)
             .await
-            .intervention_queue
-            .is_empty()
+            .v2_queue
+            .is_none_or(|(count, _)| count == 0)
     );
     assert!(transport.notices.lock().unwrap().is_empty());
 }

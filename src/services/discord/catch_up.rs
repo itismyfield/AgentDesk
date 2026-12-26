@@ -65,9 +65,8 @@ use handled_command::{TextCommandEvidence, defer_unrecognized_command};
 #[cfg(test)]
 use phase2::catch_up_enqueue_accepted;
 use phase2::{
-    Phase2EnqueueCommit, Phase2PreGate, catch_up_last_item_dedup_is_checkpoint_safe,
-    classify_phase2_enqueue_commit, log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out,
-    phase2_pre_gate,
+    Phase2EnqueueCommit, Phase2PreGate, classify_phase2_enqueue_commit,
+    log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,
 };
 #[cfg(test)]
 use restart_notice::is_restart_gap_notice;
@@ -616,7 +615,6 @@ async fn prioritize_candidates<A: CatchUpDiscordApi + ?Sized>(
                     .is_ok_and(|reply| {
                         reply.is_ok_and(|s| {
                             s.cancel_token.is_some()
-                                || s.pending_user_dispatch.is_some()
                                 || s.queue_depth() != 0
                                 || s.v2_queue.is_some_and(|(_, held)| held)
                         })
@@ -910,6 +908,97 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
 }
 
 #[cfg(test)]
+async fn queued_items_for_tests(
+    shared: &super::SharedData,
+    channel: ChannelId,
+) -> Vec<crate::services::turn_orchestrator::Intervention> {
+    let owner = if let Some(handle) = shared.mailbox_peek(channel) {
+        handle
+            .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.snapshot.items.clone())))
+            .await
+            .expect("the actual owner answered")
+    } else {
+        None
+    };
+    let items = match owner {
+        Some(items) => items,
+        None => crate::services::turn_orchestrator::read_channel_queue(
+            &shared.provider,
+            &shared.token_hash,
+            channel,
+        )
+        .expect("durable V2 queue readable")
+        .map_or_else(Vec::new, |snapshot| snapshot.into_items()),
+    };
+    let now = (std::time::SystemTime::now(), std::time::Instant::now());
+    items
+        .into_iter()
+        .map(|item| {
+            crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                item, now.0, now.1,
+            )
+        })
+        .collect()
+}
+
+#[cfg(test)]
+async fn seed_queue_for_tests(
+    shared: &super::SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    item: crate::services::turn_orchestrator::Intervention,
+) {
+    let persistence = shared.queue_persistence_context(provider);
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &shared.mailbox(channel),
+        channel,
+        item,
+        &persistence,
+    )
+    .await
+    .expect("actual V2 input admitted");
+}
+
+#[cfg(all(test, unix))]
+struct RecoveryReadyForTests {
+    _host: crate::services::discord::health::HerdrReadyChannel,
+    muted: Vec<ChannelId>,
+}
+
+#[cfg(all(test, unix))]
+impl Drop for RecoveryReadyForTests {
+    fn drop(&mut self) {
+        for channel in &self.muted {
+            crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(*channel,None);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+fn ready_many_for_recovery_tests(channels: &[u64]) -> Option<RecoveryReadyForTests> {
+    if crate::services::tui_o::cutover::boot_snapshot().is_some() || channels.is_empty() {
+        return None;
+    }
+    let _host = crate::services::discord::health::HerdrReadyChannel::claude_many(channels);
+    let mut muted = Vec::new();
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    for &channel in channels {
+        let channel = ChannelId::new(channel);
+        if let Some(previous) = set_owner_wake_for_tests(channel, Some(Arc::new(|| {}))) {
+            set_owner_wake_for_tests(channel, Some(previous));
+        } else {
+            muted.push(channel);
+        }
+    }
+    Some(RecoveryReadyForTests { _host, muted })
+}
+
+#[cfg(all(test, unix))]
+fn ready_for_recovery_tests(channel: ChannelId) -> Option<RecoveryReadyForTests> {
+    ready_many_for_recovery_tests(&[channel.get()])
+}
+
+#[cfg(test)]
 mod catch_up_recovery_tests {
     use super::classification_order_tests::{
         discord_message, message_id_with_age as recent_message_id_with_age, scoped_runtime_root,
@@ -921,8 +1010,7 @@ mod catch_up_recovery_tests {
         CATCH_UP_SCAN_PACE_DEFAULT_MS, CatchUpClassification, CatchUpDeps, CatchUpDiscordApi,
         CatchUpFetchMode, CatchUpMessageView, CatchUpRetryScanDecision, CatchUpRetryState,
         ChannelId, MessageId, ProviderKind, RecentPageDecision, RuntimeChannelBindingStatus,
-        SystemClock, catch_up_enqueue_accepted, catch_up_fetch_mode_for_scan,
-        catch_up_intervention_created_at, catch_up_last_item_dedup_is_checkpoint_safe,
+        SystemClock, catch_up_fetch_mode_for_scan, catch_up_intervention_created_at,
         classify_catch_up_message, collect_catch_up_retry_pending_channels,
         consume_catch_up_retry_state_for_scan, insert_configured_catch_up_candidate,
         is_restart_gap_notice, parse_catch_up_scan_pace, prune_stale_checkpoint_files,
@@ -1417,6 +1505,8 @@ mod catch_up_recovery_tests {
         }
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(990000000000000101);
+        #[cfg(unix)]
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let author_id = 990000000000000102;
         let first_id = recent_message_id(1);
         let deferred_id = recent_message_id(2);
@@ -1483,21 +1573,17 @@ mod catch_up_recovery_tests {
         assert!(pending.checkpoint < deferred_id.get());
         assert_eq!(pending.fetch_failures, 0);
 
-        let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
+        let snapshot =
+            crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
         assert_eq!(
-            snapshot.intervention_queue.len(),
+            snapshot.len(),
             1,
             "phase1 must stop before committing the later message"
         );
-        assert_eq!(snapshot.intervention_queue[0].message_id, first_id);
-        assert_eq!(
-            snapshot.intervention_queue[0].source_message_ids,
-            vec![first_id]
-        );
+        assert_eq!(snapshot[0].message_id, first_id);
+        assert_eq!(snapshot[0].source_message_ids, vec![first_id]);
         assert!(
-            !snapshot.intervention_queue[0]
-                .source_message_ids
-                .contains(&later_id),
+            !snapshot[0].source_message_ids.contains(&later_id),
             "later message must not be merged or committed in the deferred pass"
         );
     }
@@ -1513,6 +1599,8 @@ mod catch_up_recovery_tests {
         }
         let provider = ProviderKind::Claude;
         let channel_id = ChannelId::new(990000000000000101);
+        #[cfg(unix)]
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let author_id = 990000000000000102;
         let capped_id = recent_message_id(1);
         super::agentdesk_config::write_bindings_for_test(
@@ -1523,7 +1611,7 @@ mod catch_up_recovery_tests {
 
         for index in 0..MAX_INTERVENTIONS_PER_CHANNEL {
             let message_id = recent_message_id(100 + index as u64);
-            let enqueue = super::super::mailbox_enqueue_intervention(
+            super::seed_queue_for_tests(
                 &shared,
                 &provider,
                 channel_id,
@@ -1546,14 +1634,11 @@ mod catch_up_recovery_tests {
                 },
             )
             .await;
-            assert!(catch_up_enqueue_accepted(&enqueue));
         }
 
-        let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-        assert_eq!(
-            snapshot.intervention_queue.len(),
-            MAX_INTERVENTIONS_PER_CHANNEL
-        );
+        let snapshot =
+            crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id).await;
+        assert_eq!(snapshot.len(), MAX_INTERVENTIONS_PER_CHANNEL);
         assert!(shared.last_message_ids.get(&channel_id).is_none());
 
         let fetch_attempts = Arc::new(AtomicUsize::new(0));
@@ -1596,6 +1681,8 @@ mod catch_up_recovery_tests {
             }
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(990000000000000101);
+            #[cfg(unix)]
+            let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
             let author_id = 990000000000000102;
             let scan_wall_time = chrono::Utc::now();
             let scan_instant = Instant::now();
@@ -1636,21 +1723,14 @@ mod catch_up_recovery_tests {
             assert_eq!(saved_checkpoint, resent_id.get());
             assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 
-            let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
+            let snapshot =
+                crate::services::discord::catch_up::queued_items_for_tests(&shared, channel_id)
+                    .await;
             let queued: Vec<_> = snapshot
-                .intervention_queue
                 .iter()
                 .flat_map(|item| item.source_message_ids.iter().copied())
                 .collect();
-            if rapid {
-                assert_eq!(queued, vec![first_id]);
-                assert!(catch_up_last_item_dedup_is_checkpoint_safe(
-                    snapshot.intervention_queue.last(),
-                    resent_id
-                ));
-            } else {
-                assert_eq!(queued, vec![first_id, resent_id]);
-            }
+            assert_eq!(queued, vec![first_id, resent_id]);
         }
     }
 
@@ -1667,6 +1747,8 @@ mod catch_up_recovery_tests {
             let shared = super::super::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel_id = ChannelId::new(990000000000000101);
+            #[cfg(unix)]
+            let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
             let checkpoint = 1505861793104000000;
             write_last_message_checkpoint(root.path(), &provider, channel_id, checkpoint);
             let armed_at = Instant::now()

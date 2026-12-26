@@ -53,7 +53,7 @@ async fn turn_running(channel: u64) -> Result<bool, (u16, &'static str)> {
         .map_err(|_| (503, "delegation_state_unavailable"))?;
     Ok(state.active_user_message_id.is_some()
         || state.cancel_token.is_some()
-        || state.pending_user_dispatch.is_some())
+        || state.holds_input())
 }
 
 pub(super) async fn delegation_worker(

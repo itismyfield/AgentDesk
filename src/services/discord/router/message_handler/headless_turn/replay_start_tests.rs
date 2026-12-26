@@ -273,7 +273,7 @@ fn agy_standby_http_start_refuses_without_queueing_pg() {
             false,
         )).await;
         let mailbox = crate::services::discord::mailbox_snapshot(&host.shared,channel).await;
-        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.intervention_queue.len()),(true,0),"{result:?}");
+        assert_eq!((matches!(&result, Err(HeadlessTurnStartError::Internal(reason)) if reason.contains("book")), mailbox.v2_queue.map_or(0, |(count, _)| count)),(true,0),"{result:?}");
         assert_eq!(host.starts(),0);
         drop(boot);
         host.close().await;

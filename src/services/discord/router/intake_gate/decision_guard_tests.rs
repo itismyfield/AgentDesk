@@ -280,7 +280,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
-        assert!(mailbox_snapshot(&shared, channel).await.intervention_queue.is_empty());
+        assert!(mailbox_snapshot(&shared, channel).await.v2_queue.is_none_or(|(count, _)| count == 0));
         assert!(posts.lock().unwrap().is_empty());
         assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
         assert_eq!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await, Ok(true));
