@@ -1107,6 +1107,33 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     drop(root);
 }
 
+#[tokio::test]
+async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
+    use super::gate::{Arrival, admit_message_id, parent_owns_message};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = &shared.provider;
+    let parent = serenity::ChannelId::new(940_632_889_000_000);
+    let message = serenity::MessageId::new(parent.get() + 1);
+    let queue = crate::services::turn_orchestrator::pending_queue_file_path(
+        provider,
+        &shared.token_hash,
+        parent,
+    )
+    .unwrap();
+    std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+    std::fs::write(&queue, "[]").unwrap();
+
+    let entries = &shared.dispatch.intake_dedup;
+    let now = Instant::now();
+    let in_parent = std::future::ready(false);
+    let first = admit_message_id(entries, provider, message, None, now, in_parent).await;
+    let in_thread = parent_owns_message(&shared, Some(parent), message);
+    let second = admit_message_id(entries, provider, message, Some(parent), now, in_thread).await;
+    assert_eq!([first, second], [Arrival::First, Arrival::Promoted]);
+}
+
 #[test]
 fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake() {
     use crate::domain::bot_role::UtilityBotRole;
