@@ -324,25 +324,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     Ok(message_outbox::insert_or_reuse(tx, row).await?)
 }
 
-pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_key: &str,
-    cancel_token: Option<&CancelToken>,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
-    enqueue_outbox_pg_with_exact_origin(
-        pool,
-        message,
-        dedupe_key,
-        cancel_token,
-        attachment,
-        None,
-        None,
-    )
-    .await
-}
-
 pub async fn enqueue_outbox_pg_with_exact_origin(
     pool: &PgPool,
     message: OutboxMessage<'_>,

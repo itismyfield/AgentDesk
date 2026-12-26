@@ -83,25 +83,28 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
     agents::delete_agent_row_pg(conn, agent_id).await.map(drop)
 }
 
+impl From<&AgentDef> for AgentChannelColumns {
+    fn from(agent: &AgentDef) -> Self {
+        let target = |key: &str| agent.channels.get(key).and_then(AgentChannelConfig::target);
+        let cc = target("claude");
+        let cdx = target("codex");
+        let provider_primary = match ProviderKind::from_str(&agent.provider) {
+            Some(ProviderKind::Claude | ProviderKind::Codex) | None => None,
+            Some(_) => target(&agent.provider),
+        };
+        Self {
+            id: provider_primary.or_else(|| cc.clone()),
+            alt: cdx.clone(),
+            cc,
+            cdx,
+        }
+    }
+}
+
 pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
 ) -> Result<(), String> {
-    let discord_channel_cc = agent
-        .channels
-        .get("claude")
-        .and_then(AgentChannelConfig::target);
-    let discord_channel_cdx = agent
-        .channels
-        .get("codex")
-        .and_then(AgentChannelConfig::target);
-    let provider_primary = match ProviderKind::from_str(&agent.provider) {
-        Some(ProviderKind::Claude) | Some(ProviderKind::Codex) | None => None,
-        Some(_) => agent
-            .channels
-            .get(&agent.provider)
-            .and_then(AgentChannelConfig::target),
-    };
     let provider_channels: serde_json::Map<String, serde_json::Value> = agent
         .channels
         .iter()
@@ -117,12 +120,7 @@ pub async fn upsert_agent_from_config_pg(
         name_ko: agent.name_ko.as_deref(),
         provider: &agent.provider,
         avatar_emoji: agent.avatar_emoji.as_deref(),
-        channels: AgentChannelColumns {
-            id: provider_primary.or_else(|| discord_channel_cc.clone()),
-            alt: discord_channel_cdx.clone(),
-            cc: discord_channel_cc,
-            cdx: discord_channel_cdx,
-        },
+        channels: AgentChannelColumns::from(agent),
         provider_channels: serde_json::Value::Object(provider_channels),
         preferred_intake_node_labels: agent
             .preferred_intake_node_labels
