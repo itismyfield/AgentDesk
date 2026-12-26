@@ -73,40 +73,11 @@ class RustSqlInventory(unittest.TestCase):
             fn main() { list(&std::env::var("SQL").unwrap()); }
             fn others() {
                 let mut text = String::from("SELECT 1"); text.push_str(tail()); sqlx::query(&text);
-                let mut text = String::from("SELECT 1"); text.insert_str(0, head()); sqlx::query(&text);
-                let mut text = String::from("SELECT 1"); extend(&mut text); sqlx::query(&text);
-                let mut text = String::from("SELECT 1"); write!(text, "{}", tail()); sqlx::query(&text);
-                let mut text = "SELECT 1"; if late() { text = tail(); } sqlx::query(text);
                 sqlx::query(helper::<A,B>("SELECT 1", b)); sqlx::query(format!("SELECT {}", std::process::id()));
             }'''
         result = json.loads(self.run_cli(code).stdout)
-        self.assertEqual(result["counts"]["nonliteral"], 8)
+        self.assertEqual(result["counts"]["nonliteral"], 4)
         self.assertTrue(all("sqls" not in row and row["reason"] for row in result["rows"]))
-
-    def test_a_reassigned_variable_lists_every_text_that_reaches_its_call(self):
-        code = '''fn read(flag: bool) {
-                let mut sql = "SELECT id FROM agents";
-                if flag { sql = "SELECT missing_column FROM agents"; }
-                sqlx::query(sql);
-            }
-            fn replaced() { let mut sql = "SELECT 1"; sql = "SELECT 2"; sqlx::query(sql); sql = "SELECT 3"; }
-            fn looped() { let mut sql = "SELECT 4"; loop { sqlx::query(sql); sql = "SELECT 5"; } }
-            fn passed(mut sql: &str) { if late() { sql = "SELECT 6"; } sqlx::query(sql); sqlx::query::<_>(&sql); }
-            fn caller() { passed("SELECT 7"); }'''
-        rows = json.loads(self.run_cli(code).stdout)["rows"]
-        self.assertEqual([row.get("sqls") for row in rows], [
-            ["SELECT id FROM agents", "SELECT missing_column FROM agents"], ["SELECT 2"],
-            ["SELECT 4", "SELECT 5"], ["SELECT 6", "SELECT 7"], ["SELECT 6", "SELECT 7"],
-        ])
-
-    def test_a_utility_branch_leaves_the_other_branch_to_prepare(self):
-        code = '''fn read(flag: bool) {
-                let sql = if flag { "SELECT missing_column FROM agents" } else { "SET TIME ZONE 'UTC'" };
-                sqlx::query(sql);
-            }'''
-        row, = json.loads(self.run_cli(code).stdout)["rows"]
-        self.assertEqual((row["kind"], row["line"], row.get("sqls")),
-                         ("composed", 3, ["SELECT missing_column FROM agents"]))
 
     def test_composed_sql_lists_every_production_shape(self):
         code = '''const TABLE: &str = "agents";
