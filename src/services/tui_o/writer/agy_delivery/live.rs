@@ -811,6 +811,20 @@ impl<'a> LiveReplay<'a> {
         })
     }
 
+    pub(super) fn into_replay<'b>(self, plan: &'b Plan) -> Result<Replay<'b>, StoreError>
+    where
+        'a: 'b,
+    {
+        self.journal.state().validate_plan(plan.stamp())?;
+        Ok(Replay {
+            gate: self.gate,
+            epoch: self.epoch,
+            lease: self.lease,
+            plan,
+            journal: self.journal,
+        })
+    }
+
     pub(super) async fn drain_sealed(
         replay: Replay<'a>,
         port: &impl LiveTransport,

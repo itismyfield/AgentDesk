@@ -453,7 +453,14 @@ async fn an_issue_reopened_without_unchecked_criteria_asks_until_one_is_written_
     }
     assert!(world.quiet());
 
-    world.body = "## DoD\n- [x] 눌린다\n- [ ] 저장된다";
+    let old = sqlx::query(
+        "UPDATE stage_runs SET input = replace(input::text, '## 완료 기준', '## DoD')::jsonb WHERE state <> 'settled' AND input->'ask'->>'question' LIKE '%`## 완료 기준`%'",
+    );
+    assert_eq!(
+        old.execute(&world.site.pool).await.unwrap().rows_affected(),
+        1
+    );
+    world.body = "요약\n\n## 왜 하나요\n이유\n\n## 무엇이 달라지나요\n- 저장\n\n## 완료 기준\n- [x] 눌린다\n- [ ] 저장된다";
     world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
@@ -532,7 +539,12 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     let crowd = |n| untrusted.iter().cycle().take(n).cloned();
     let mut comments: Vec<_> = crowd(20).collect();
     comments.extend([owner.clone(), member]);
-    comments.extend(crowd(40));
+    comments.extend(crowd(39));
+    comments.push(comment(
+        "OWNER",
+        actor("User", "owner"),
+        "<!-- adk-progress:start -->\n진행\n<!-- adk-progress:end -->",
+    ));
     world.event_at = Some(Utc::now());
     for fault in [
         CommentFault::MissingCursor,
@@ -625,6 +637,47 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
+async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    assert_eq!(world.write(&first).await["item"]["body"], world.body);
+    world.status("code", "issue-7", "done").await;
+
+    world.add("code", "other", "병행 작업").await;
+    let other = world.turn().await;
+    world
+        .until(&other.run(), "run", |run| run["state"] == "started")
+        .await;
+    let path = "/projects/code/items/issue-7";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let body = "수정된 설계 요청";
+    let patch = json!({"expected_revision":revision,"body":body});
+    world.site.done("PATCH", path, patch).await;
+    world
+        .site
+        .done(
+            "POST",
+            &format!("{path}/repin"),
+            json!({"reason":"새 본문 반영"}),
+        )
+        .await;
+
+    let next = world.turn().await;
+    let input = world.write(&next).await;
+    assert_eq!(input["item"]["id"], "issue-7");
+    assert_eq!(input["item"]["body"], body);
+    assert_eq!(
+        world.site.get(&other.run()).await["run"]["state"],
+        "started"
+    );
+    world.write(&other).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
     world.channels(json!({"codex":"4343"})).await;
@@ -648,7 +701,7 @@ async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
         .site
         .send(
             "POST",
-            "/projects/code/items/issue-7/repin",
+            "/projects/code/items/other/repin",
             json!({"reason":"manual"}),
         )
         .await
@@ -860,9 +913,11 @@ async fn a_registered_lane_without_accounts_starts_no_worker_pg() {
 
 #[tokio::test]
 async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg() {
-    let (world, mut server) = registered_lane(
-        json!({"quota": ["first"], "report": {"status": "ok", "outputs": {"doc": {"text": "빈 글"}}}}),
-    ).await;
+    let (world, mut server) = registered_lane(json!({"quota": ["first"], "report": {
+        "status": "ok", "outputs": {"doc": {"text": "빈 글"}},
+        "handle": {"host": "forged", "log": ["forged"]}
+    }}))
+    .await;
     let args = |call: &Value| call["args"].clone();
     world.flag("host-hold");
     world.flag("check-rework.hold");
@@ -893,8 +948,37 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     })
     .await;
     world.called("lane-host", 1).await;
+    let folder = world
+        .tools
+        .path()
+        .join("lane-state")
+        .join(initial["id"].as_str().unwrap());
+    let log = folder.join("run.log");
+    let mut lines = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    std::io::Write::write_all(&mut lines, b"2026-01-01T00:00:00Z refused turn=1 reason=/private/input account=first\n2026-01-01T00:00:00Z dispatch turn=2 token=hidden\n").unwrap();
     world.lift("host-hold");
-    actual_lane_finished(&world, &initial, |run| run["outcome"].is_string()).await;
+    let result = actual_lane_finished(&world, &initial, |run| run["outcome"].is_string()).await;
+    assert_eq!(
+        result["outputs"][0]["outputs"]["doc"]["value"]["text"],
+        "빈 글"
+    );
+    assert_eq!(result["handle"]["host"], "mac");
+    let events: Vec<_> = result["handle"]["log"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap().split_once(' ').unwrap().1)
+        .collect();
+    assert_eq!(
+        events,
+        [
+            "dispatch turn=1",
+            "refused turn=1",
+            "exit turn=1 code=75",
+            "dispatch turn=2",
+            "exit turn=2 code=0"
+        ]
+    );
     let calls = world.called("lane-host", 2).await;
     assert_eq!(calls[1]["action"], "resume");
     let second = args(&calls[1]);
@@ -906,7 +990,8 @@ async fn an_actual_registered_lane_survives_replays_and_preserves_ownership_pg()
     world.file("host-plan", "{}");
     world.lift("check-rework.hold");
     let rework = actual_lane_maker(&world, "code", "rework", 1).await;
-    actual_lane_finished(&world, &rework, |run| run["outcome"].is_string()).await;
+    let remade = actual_lane_finished(&world, &rework, |run| run["outcome"].is_string()).await;
+    assert_eq!(remade["handle"]["log"].as_array().unwrap().len(), 2);
     assert_eq!(
         world.steps("code", "rework").await,
         [&["make rejected", "check failed"][..], &PASSED].concat()
@@ -989,6 +1074,12 @@ async fn a_deferred_lane_result_with_a_bad_risk_tier_is_asked_to_fix_it_once_pg(
     assert!(ask["input"]["say"].as_str().unwrap().contains("risk_tier"));
     let ended = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
     assert_eq!(ended["outcome"], "errored");
+    assert!(
+        ended["handle"]["log"][3]
+            .as_str()
+            .unwrap()
+            .ends_with("exit turn=2 code=0")
+    );
     cancel_lane(&world, "bad-tier").await;
     world.close(server).await;
 }
@@ -1160,6 +1251,12 @@ async fn cancelling_a_live_registered_lane_starts_no_replacement_pg() {
     cancel_lane(&world, "cancel-live").await;
     let ended = actual_lane_finished(&world, &stopped, |run| run["outcome"].is_string()).await;
     assert_eq!(ended["outcome"], "cancelled");
+    assert!(
+        ended["handle"]["log"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("dispatch turn=1")
+    );
     world.called("lane-host", 1).await;
     world.lift("host-hold");
     world.close(server).await;
@@ -1173,8 +1270,21 @@ async fn a_registered_lane_starts_once_when_its_host_recovers_pg() {
     let unreachable = actual_lane_maker(&world, "code", "unreachable", 0).await;
     actual_lane_finished(&world, &unreachable, |run| run["state"] == "unknown").await;
     world.called("lane-host", 0).await;
+    let folder = world
+        .tools
+        .path()
+        .join("lane-state")
+        .join(unreachable["id"].as_str().unwrap());
+    let private = folder.join("native.log");
+    std::fs::write(&private, "2026-01-01T00:00:00Z dispatch turn=9\n").unwrap();
+    std::os::unix::fs::symlink(&private, folder.join("run.log")).unwrap();
     world.lift("host-unavailable");
-    actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
+    let result = actual_lane_finished(&world, &unreachable, |run| run["outcome"].is_string()).await;
+    assert_eq!(result["handle"]["log"], json!([]));
+    assert_eq!(
+        std::fs::read_to_string(private).unwrap(),
+        "2026-01-01T00:00:00Z dispatch turn=9\n"
+    );
     assert_eq!(world.steps("code", "unreachable").await, PASSED);
     world.called("lane-host", 1).await;
     world.close(server).await;
@@ -1285,6 +1395,12 @@ async fn registered_lanes_use_the_same_model_and_effort_on_mac_and_wsl_pg() {
     let run = actual_lane_maker(&world, "wsl", "other-host", 0).await;
     let finished = actual_lane_finished(&world, &run, |run| run["outcome"].is_string()).await;
     assert_eq!(finished["handle"]["host"], "wsl");
+    assert!(
+        finished["handle"]["log"][1]
+            .as_str()
+            .unwrap()
+            .ends_with("exit turn=1 code=0")
+    );
     assert_eq!(world.steps("wsl", "other-host").await, PASSED);
     let calls = world.called("lane-host", 2).await;
     let first = &calls[0]["args"];
@@ -1609,7 +1725,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
     );
     world.answers(
         "deploy_receipt-release",
-        &json!({"status": "ok", "outputs": {"rollout": {"commit": commit}}}),
+        &json!({"status": "ok", "outputs": {"rollout": {"deployed": commit}}}),
     );
     world.answers("lane-release", &json!({"status": "ok", "criteria": [{"id": "done", "pass": true, "reason": "fixture receipt"}]}));
     world.flag("deploy_receipt-release.hold");
@@ -1627,7 +1743,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
         "reports": {
             "make": {"status": "ok", "outputs": {"doc": {"text": "draft"}}},
             "merge": {"status": "ok", "outputs": {"main_commit": commit}},
-            "deploy": {"status": "ok", "outputs": {"rollout": {"commit": "b".repeat(40)}}}},
+            "deploy": {"status": "ok", "outputs": {"rollout": {"deployed": "b".repeat(40)}}}},
         "expected": "fail"});
     let evals = "/projects/release/evals";
     let asked = json!({"stage": "verify", "candidate": headless(), "samples": vec![sample; 5]});
@@ -1663,7 +1779,7 @@ async fn deployment_receipt_starts_the_headless_verifier_without_a_coordinator_p
     assert_eq!(assignment["base"], commit);
     let input = &lane[0]["runs"][0]["inputs"];
     assert_eq!(input["merge"]["main_commit"]["hash"], commit);
-    assert_eq!(input["deploy"]["rollout"]["value"]["commit"], commit);
+    assert_eq!(input["deploy"]["rollout"]["value"]["deployed"], commit);
     assert!(world.quiet());
     world.close(server).await;
 }

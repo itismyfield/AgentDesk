@@ -2313,7 +2313,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies in the rendered `## 의존성` section. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue using format 2. HTTP 201 returns the issue. block_on records positive, distinct issue numbers in the folded details. dry_run returns 200 with rendered_body, labels and capabilities including the unsupported auto_dispatch flag. Fix field and line errors (HTTP 422) before posting.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -2329,6 +2329,7 @@
         ],
         "dry_run": true,
         "repo": "ADK",
+        "summary": "Preview the issue before posting it.",
         "title": "Preview issue"
       },
       "response": {
@@ -2354,9 +2355,9 @@
           "repo": "itismyfield/AgentDesk",
           "url": null
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1,
-        "rendered_body": "## 배경\nCheck the generated markdown before creating anything.\n\n## 내용\n- render issue body\n\n## 의존성\n- #3718\n\n## DoD\n- [ ] response includes rendered_body",
+        "issue_format_version": 2,
+        "pmd_format_version": 2,
+        "rendered_body": "Preview the issue before posting it.\n\n## 왜 하나요\nCheck the generated markdown before creating anything.\n\n## 무엇이 달라지나요\n- render issue body\n\n## 완료 기준\n- [ ] response includes rendered_body\n\n<details>\n<summary>자세한 내용</summary>\n\n### 의존성\n```text\n- #3718\n```\n\n</details>",
         "unsupported_features": [],
         "validation_warnings": []
       },
@@ -2366,32 +2367,38 @@
     "example": {
       "request": {
         "agent_id": "adk-backend",
-        "background": "AgentDesk 내부에서 issue 포맷을 서버 API로 직접 생성해야 한다.",
+        "background": "등록하기 전에는 본문과 라벨을 확인하기 어렵다.",
         "content": [
-          "POST /api/github/issues/create 엔드포인트를 추가한다.",
-          "서버에서 issue 마크다운 포맷을 강제한다."
+          "미리보기에서 실제 발행할 글을 보여 준다."
         ],
         "dod": [
-          "성공 시 GitHub issue URL을 반환한다",
-          "DoD는 서버에서 - [ ] 체크리스트로 변환된다"
+          "미리보기에서 본문과 라벨을 확인할 수 있다.",
+          "미리보기를 해도 이슈와 공지가 생성되지 않는다."
+        ],
+        "dod_summaries": {
+          "2": "미리보기는 글을 게시하지 않는다."
+        },
+        "labels": [
+          "내 부탁"
         ],
         "repo": "ADK",
-        "title": "create-issue 스킬을 ADK API로 승격"
+        "title": "이슈를 등록하기 전에 본문을 확인할 수 있다"
       },
       "response": {
         "applied_labels": [
-          "agent:adk-backend"
+          "agent:adk-backend",
+          "내 부탁"
         ],
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
           "url": "https://github.com/itismyfield/AgentDesk/issues/819"
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1
+        "issue_format_version": 2,
+        "pmd_format_version": 2
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -2402,34 +2409,40 @@
         "type": "string"
       },
       "background": {
-        "description": "Required `## 배경` body text",
+        "description": "Reason under `## 왜 하나요`",
         "location": "body",
         "required": true,
         "type": "string"
       },
       "block_on": {
-        "description": "Optional positive GitHub issue numbers rendered into `## 의존성`",
+        "description": "Positive issue numbers recorded in the folded details and response",
         "location": "body",
         "required": false,
         "type": "array[number]"
       },
       "content": {
-        "description": "Required bullet items for `## 내용`",
+        "description": "Changes under `## 무엇이 달라지나요`",
         "location": "body",
         "required": true,
         "type": "array[string]"
       },
       "dependencies": {
-        "description": "Optional dependency references rendered into `## 의존성`",
+        "description": "Dependency references shown only in folded details",
         "location": "body",
         "required": false,
         "type": "array[number|string|object]"
       },
       "dod": {
-        "description": "Required DoD checklist items (1-10 entries, emitted as `- [ ]`)",
+        "description": "1–10 original criteria. Supply dod_summaries for long, multiline or technical items.",
         "location": "body",
         "required": true,
         "type": "array[string]"
+      },
+      "dod_summaries": {
+        "description": "Public text by one-based position, up to 94 Unicode characters. Each changed original is folded and used for acceptance.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "dry_run": {
         "default": false,
@@ -2439,7 +2452,13 @@
         "type": "boolean"
       },
       "hints": {
-        "description": "Optional kickoff hints rendered into `## 착수 힌트` with a warning banner",
+        "description": "Code locations, notes and investigation in folded details",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
+      },
+      "labels": {
+        "description": "Existing labels, combined with agent_id. Use a single agent label.",
         "location": "body",
         "required": false,
         "type": "array[string]"
@@ -2451,13 +2470,19 @@
         "type": "string"
       },
       "risks": {
-        "description": "Optional risk bullets rendered into `## 리스크`",
+        "description": "Risks in folded details",
         "location": "body",
         "required": false,
         "type": "array[string]"
       },
+      "summary": {
+        "description": "One-line summary. Defaults to the title.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "title": {
-        "description": "Issue title",
+        "description": "One sentence describing the user-visible change, without category prefixes",
         "location": "body",
         "required": true,
         "type": "string"
@@ -7440,7 +7465,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Carries an ETag.",
+    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists dependencies, the sole predecessor whose release would make it ready (ready_after), waiting reason, run state and retry eligibility. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7458,6 +7483,18 @@
     "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_revision_conflict` carries the stored revision; owner, repo and umbrella refusals are those of creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "expected_revision": {
         "description": "Project revision the caller read.",
         "location": "body",
@@ -7620,7 +7657,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item; no revision is needed. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7686,7 +7723,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7838,6 +7875,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "expected": {
+        "description": "Item revision, control_epoch and pipeline_revision. With these preconditions, reopen prepares a failed task only on a settled, stopped project. Resume is separate.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "id": {
         "description": "Project id.",
@@ -8004,6 +8047,24 @@
     "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open and the sessions of its threads are closed. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",
@@ -8031,6 +8092,24 @@
     "description": "Resume a stopped project under a new control epoch. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",

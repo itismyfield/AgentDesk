@@ -79,10 +79,7 @@ fn elapsed_milliseconds_floor_at_every_second_minute_and_hour_boundary() {
             let prefix = match outcome {
                 Outcome::Completed => "-# ⏱️ ",
                 Outcome::Cancelled => "-# ⏹ 중단 · ",
-                Outcome::Failed
-                | Outcome::AccountLimited
-                | Outcome::ModelUnavailable
-                | Outcome::AuthenticationFailed => "-# ⚠️ 오류 · ",
+                _ => "-# ⚠️ 오류 · ",
             };
             assert_eq!(
                 render(outcome, Some(milliseconds), None),
@@ -250,6 +247,9 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
 
     let provider_limit = "The provider rate limit was reached";
     let five_hour = "You've hit your 5-hour limit";
+    let account_limited = |failure: Option<FailureEvidence>| {
+        Outcome::from(failure.unwrap()) == Outcome::AccountLimited
+    };
     for (text, code, limited) in [
         (provider_limit, None, true),
         (
@@ -291,10 +291,11 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
             );
         }
         assert_eq!(
-            FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
-                .and_then(FailureEvidence::limit),
-            code.map(|value| value == "rate_limit")
-                .or(limited.then_some(true)),
+            account_limited(FailureEvidence::terminal(
+                claude_failure(&assistant),
+                claude_failure(&result)
+            )),
+            limited,
             "{result}"
         );
 
@@ -310,19 +311,13 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
         .as_object_mut()
         .unwrap()
         .remove("isApiErrorMessage");
-    assert_eq!(
-        claude_failure(&sdk_error).and_then(FailureEvidence::limit),
-        Some(true)
-    );
+    assert!(account_limited(claude_failure(&sdk_error)));
     let mut sidechain = error.clone();
     sidechain["isSidechain"] = json!(true);
     let mut refusal = error;
     refusal["message"]["stop_reason"] = json!("refusal");
     for row in [sidechain, refusal] {
-        assert_eq!(
-            claude_failure(&row).and_then(FailureEvidence::limit),
-            Some(false)
-        );
+        assert!(!account_limited(claude_failure(&row)));
     }
 
     for (assistant_text, assistant_code, result_text, result_code, limited) in [
@@ -347,15 +342,52 @@ fn claude_record_rate_limit_precedence_decides_the_footer() {
             None,
             true,
         ),
+        (
+            "New diagnostic",
+            Some("rate_limit"),
+            "Connection refused",
+            None,
+            true,
+        ),
+        ("Connection refused", None, five_hour, None, true),
     ] {
         let assistant = json!({"type":"assistant","isApiErrorMessage":true,"error":assistant_code,
             "message":{"content":[{"type":"text","text":assistant_text}]}});
         let result =
             json!({"type":"result","is_error":true,"result":result_text,"error":result_code});
         assert_eq!(
-            FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result))
-                .and_then(FailureEvidence::limit),
-            Some(limited)
+            account_limited(FailureEvidence::terminal(
+                claude_failure(&assistant),
+                claude_failure(&result)
+            )),
+            limited,
+            "{assistant} {result}"
         );
     }
+
+    let refused =
+        "API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)";
+    let mut assistant = json!({"type":"assistant","isApiErrorMessage":true,"error":"server_error",
+        "message":{"content":[{"type":"text","text":refused}]}});
+    let mut result = json!({"type":"result","is_error":true,"result":refused});
+    let ended = FailureEvidence::terminal(claude_failure(&assistant), claude_failure(&result));
+    let generic = json!({"type":"assistant","isApiErrorMessage":true,"error":"server_error",
+        "message":{"content":[{"type":"text","text":"Request failed"}]}});
+    let clarified = FailureEvidence::terminal(claude_failure(&generic), claude_failure(&result));
+    let coded =
+        json!({"type":"result","is_error":true,"result":"Request failed","error":"ECONNREFUSED"});
+    for failure in [&assistant, &result, &coded]
+        .map(claude_failure)
+        .into_iter()
+        .chain([ended, clarified])
+    {
+        assert_eq!(
+            render(failure.unwrap().into(), None, None),
+            "-# ⚠️ 오류\n모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요."
+        );
+    }
+    assistant.as_object_mut().unwrap().remove("error");
+    assistant["isApiErrorMessage"] = json!(false);
+    result["is_error"] = json!(false);
+    assert!(claude_failure(&assistant).is_none() && claude_failure(&result).is_none());
 }

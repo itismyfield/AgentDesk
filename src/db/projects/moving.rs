@@ -131,7 +131,7 @@ pub async fn transfer(
         {
             side.editable()?;
         } else {
-            side.graph_editable(&mut tx).await?;
+            side.edit_at(&mut tx, true).await?;
         }
     }
     sqlx::query(

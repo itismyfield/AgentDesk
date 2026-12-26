@@ -1310,7 +1310,8 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         }
     }
 
-    for releases in [true, false] {
+    let channel = 8_120_550_001;
+    for outcome in ["release", "timeout", "cancel"] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let gate = OwnershipGate::default();
@@ -1318,7 +1319,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         let record = |id_num, body: &str| {
             let execution = Uuid::new_v4();
             let key = TurnKey {
-                destination: id(7),
+                destination: id(channel),
                 id: id(id_num),
                 nonce: Uuid::new_v4(),
             };
@@ -1332,26 +1333,66 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         let (execution, plan) = record(101, "old answer");
         let wire = Wire::default();
         let projection = Finishing(tokio::sync::Semaphore::new(0));
-        let finish = finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &projection);
-        tokio::pin!(finish);
+        let mut finish = Box::pin(finish_recorded(
+            root,
+            &gate,
+            epoch,
+            &plan,
+            &wire,
+            &Delivery,
+            &projection,
+        ));
         assert!(futures::poll!(finish.as_mut()).is_pending());
         assert_eq!(
             wire.messages.lock().unwrap().last().unwrap().content,
             DONE_FOOTER
         );
-        let clear = close_for_clear(root, &gate, epoch, 7, execution);
-        tokio::pin!(clear);
+        let clear_guard = crate::services::herdr_launch::clear_epoch::begin_clear(
+            "antigravity",
+            "fixture",
+            channel,
+        );
+        let deadline = tokio::time::Instant::now() + crate::services::discord_http::REQUEST_LIMIT;
+        let mut clear = Box::pin(wait_for_channel_writers(root.to_owned(), channel, deadline));
         assert!(futures::poll!(clear.as_mut()).is_pending());
-        if !releases {
-            assert!(clear.await.unwrap_err().would_block());
+        assert!(
+            close_for_clear(root, &gate, epoch, channel, execution)
+                .await
+                .unwrap_err()
+                .would_block()
+        );
+        if outcome == "timeout" {
+            assert!(
+                matches!(clear.await, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+            );
+            drop(clear_guard);
+            drop(finish);
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &Settled)
+                    .await
+                    .unwrap()
+            );
             continue;
         }
-        projection.0.add_permits(1);
-        assert!(finish.await.unwrap());
+        if outcome == "cancel" {
+            drop(finish);
+        } else {
+            projection.0.add_permits(1);
+            assert!(finish.await.unwrap());
+        }
         clear.await.unwrap();
+        assert!(
+            !finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &Settled)
+                .await
+                .unwrap()
+        );
+        close_for_clear(root, &gate, epoch, channel, execution)
+            .await
+            .unwrap();
+        drop(clear_guard);
         let (_, next) = record(102, "new answer");
         for _ in 0..2 {
-            close_for_clear(root, &gate, epoch, 7, execution)
+            close_for_clear(root, &gate, epoch, channel, execution)
                 .await
                 .unwrap();
             assert!(
@@ -4940,6 +4981,10 @@ IFS= read -r stop
                 &Delivery,
             ))
             .await
+            .map(|(plan, live)| {
+                drop(live);
+                plan
+            })
         };
         let key = |message| TurnLease {
             key: TurnKey {

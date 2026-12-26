@@ -306,8 +306,9 @@ impl<'a> Place<'a> {
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
+        let title = crate::services::channel_roles::config_projection::channel_name(self.channel);
         let spec = CreateSpec {
-            host_name: &self.endpoint.herdr_session,
+            host_name: title.as_deref().unwrap_or(&self.owner.logical_key),
             cwd: &reserved.command.cwd,
             argv: &["/bin/sh".into(), "-c".into(), program],
             env: &path.into_iter().collect::<Vec<_>>(),
@@ -381,7 +382,7 @@ impl<'a> Place<'a> {
             return Err(format!("launch {nonce} is still being created"));
         }
         let host = self.host()?;
-        let found = host.find_by_idempotency_key(&self.endpoint.herdr_session, nonce);
+        let found = host.find_by_idempotency_key(nonce);
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
             let session = HostSessionRef {
                 kind: self.kind,
@@ -466,7 +467,7 @@ fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     let session = match host.create(spec) {
         Ok(session) => session,
         Err(CreateError::Indeterminate(why)) => {
-            match host.find_by_idempotency_key(spec.host_name, spec.idempotency_key) {
+            match host.find_by_idempotency_key(spec.idempotency_key) {
                 Ok(Some(session)) => session,
                 other => return Made::Unknown(format!("{why}; looked for it again: {other:?}")),
             }
