@@ -430,14 +430,11 @@ pub async fn exercise_tail_switch_entry_order(
         super::super::supervisor::spawn(shared.clone(), provider.clone());
     }
     let unbound = ChannelId::new(69_183_700);
-    let watch = lock(&WATCHES).entry(unbound.get()).or_default().clone();
-    let generation = lock(&watch).generation;
+    let previous = reading_now(&shared, &provider, unbound).await;
+    assert_eq!(previous.publish_if_current(|| ()).await, Some(()));
     let reading = reading_now(&shared, &provider, unbound).await;
-    assert_eq!(
-        lock(&watch).generation,
-        generation + 1,
-        "Tail off bypassed Unbound invalidation"
-    );
+    assert_eq!(previous.publish_if_current(|| ()).await, None);
+    assert_eq!(reading.publish_if_current(|| ()).await, Some(()));
     assert!(reading.session().is_none() && reading.source().is_none());
     if !supervisor_first {
         super::super::supervisor::spawn(shared.clone(), provider.clone());
@@ -474,13 +471,11 @@ pub async fn exercise_tail_switch_entry_order(
         settled_reason(&rig.shared, &provider, channel).await,
         "closed"
     );
-    write(&path, &[end()]);
-    assert!(std::fs::metadata(&path).unwrap().len() > size);
-    assert_eq!(
-        settled_reason(&rig.shared, &provider, channel).await,
-        "closed",
-        "Tail off stopped installed Full growth"
-    );
+    for (row, expected_reason) in [(prompt("C"), "open"), (end(), "closed")] {
+        write(&path, &[row]);
+        let reason = settled_reason(&rig.shared, &provider, channel).await;
+        assert_eq!(reason, expected_reason);
+    }
     let full_pool = rig.pool().clone();
     drop(turn);
     drop(limits);
