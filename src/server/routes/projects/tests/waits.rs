@@ -178,8 +178,9 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             assert_ne!(question["id"], limit["id"]);
             assert_eq!(rejected(&world.runs(&item).await), 6);
             let calls = world.called("lane-retry", 6).await;
-            let mut feedback = calls.iter().flat_map(|call| reasons(&call["runs"][0]));
-            assert!(feedback.any(|reason| reason.contains("src/a.rs")));
+            let feedback = reasons(&calls[3]["runs"][0]);
+            assert!(feedback.contains(&"제목이 빠졌습니다"));
+            assert!(feedback.iter().any(|reason| reason.contains("src/a.rs")));
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
             world.decide(&question, Some("stop")).await;
             world.status("code", id, "failed").await;

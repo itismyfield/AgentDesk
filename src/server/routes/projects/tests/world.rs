@@ -179,7 +179,7 @@ pub async fn answer_limit(
     let run = crate::db::projects::runs::get(pool, id).await?;
     let count = run.input.ask.unwrap().options.len();
     let report = match choice {
-        "retry" => json!({"choice":"retry","reason":"입력 조건을 보완합니다."}),
+        "retry" => json!({"choice":"retry","reason":"src/a.rs 입력/출력 기준 누락을 보완합니다."}),
         _ => json!({"decision":decision(count)}),
     };
     let owner = crate::domain::pipeline::digest(&turn.origin);
