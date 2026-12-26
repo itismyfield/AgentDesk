@@ -338,7 +338,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/recovery_known_ids.rs:166` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/router/message_handler/provider_isolation.rs` | reconcile_managed_tmux_runtime_kind_for_config | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/runtime_bootstrap.rs:39` | complete_active_reconcile | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `discord/runtime_bootstrap/o_writer_host.rs:352` | legacy_busy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `discord/runtime_bootstrap/o_writer_host.rs` | legacy_busy (removed) | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/runtime_bootstrap/queued_recovery.rs:50` | restore_queued_and_inflight_work | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/tmux_reaper.rs` (removed; former lines 346,689) | clean_orphan_sessions / reap_fresh_routine_orphan | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `qwen/session_lifecycle.rs` (removed), former lines 111 | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |

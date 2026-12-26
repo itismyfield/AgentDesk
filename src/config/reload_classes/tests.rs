@@ -359,9 +359,11 @@ fn intake_routing_rejects_capacity_aware() {
 fn removed_unread_keys_keep_existing_yaml_parseable() {
     let config: Config = serde_yaml::from_str(
         "server: {}\nreview_mcp_allowlist: [memento]\nonboarding:\n  provider_options: [codex]\n  \
-         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n",
+         default_provider: codex\nmemory:\n  file: {sam_path: old/sam, ltm_root: kept/ltm}\n\
+         tui_o:\n  writer: {late_adopt: true, channels: [41]}\n",
     )
     .unwrap();
+    assert!(config.tui_o.unwrap().writer.channels.contains(&41));
     assert_eq!(config.onboarding.default_provider.as_deref(), Some("codex"));
     assert_eq!(config.memory.unwrap().file.ltm_root, "kept/ltm");
 }

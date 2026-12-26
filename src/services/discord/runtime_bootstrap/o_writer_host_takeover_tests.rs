@@ -129,9 +129,6 @@ impl<H: HostIo> HostIo for Late<H> {
     fn bindings(&self, _: u64, _: ShadowProvider) -> Arc<Log> {
         Arc::clone(&self.log)
     }
-    fn late_adopt_enabled(&self) -> bool {
-        true
-    }
     fn activation_facts(
         &self,
         channel: u64,
@@ -146,11 +143,15 @@ impl<H: HostIo> HostIo for Late<H> {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         self.host.intake_fence(channel, provider)
     }
+    fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: ShadowProvider,
+    ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
+        self.host.prelaunch_fence(channel, provider)
+    }
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.host.local_custody(channel, provider)
-    }
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.host.intake_busy(channel)
     }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.host.adopted(channel, provider);
@@ -170,7 +171,7 @@ fn reserve_as(provider: &str, channels: &[u64]) -> test_override::ChannelsGuard 
         .collect();
     let config: Config = serde_json::from_value(serde_json::json!({
         "server": {}, "agents": agents,
-        "tui_o": {"writer": {"channels": channels, "late_adopt": true}}
+        "tui_o": {"writer": {"channels": channels}}
     }))
     .unwrap();
     let states: BTreeMap<_, _> = channels.iter().map(|&c| (c, Adoption::Pending)).collect();
@@ -474,13 +475,6 @@ async fn busy_takeover() {
     std::fs::write(&old_path, &old).unwrap();
     let log = Log::of(channel, Claude);
     log.bind_now(&source_id_for(session, &old_path).unwrap());
-    let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let fired = Arc::clone(&refused);
-    test_hook::set(channel, Step::AfterFence, move || {
-        fired.store(true, Ordering::SeqCst);
-        Err("a new Discord turn claimed the mailbox".into())
-    });
-
     let local = crate::services::cluster::node_registry::SELF_INSTANCE_ID.get();
     let local = local.map_or("takeover-local", String::as_str);
     let prepared = test_host::claude_parts(&shared, Arc::clone(&rest.http), local);
@@ -498,46 +492,24 @@ async fn busy_takeover() {
         gate: prepared.gate,
         readiness: prepared.readiness,
     };
-    let owned = crate::services::tui_o::cutover::boot_ownership();
-    let mut handles = host::start_managed(Claude, true, owned, || parts);
-    assert_eq!(handles.len(), 1);
-    assert!(
-        within(60, || refused.load(Ordering::SeqCst)).await,
-        "the delivered old transcript's quiet commit reached the fence"
-    );
-
     let token = Arc::new(CancelToken::new());
     let (owner, message) = (UserId::new(1), MessageId::new(10));
     let claim = crate::services::discord::mailbox_try_start_turn;
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
-    assert!(io.intake_busy(channel).await);
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
 
-    let new_path = transcripts.path().join("claude-new.jsonl");
-    std::fs::write(&new_path, prompted()).unwrap();
-    let taken = source_id_for(session, &new_path).unwrap();
-    log.bind_now(&taken);
+    let owned = crate::services::tui_o::cutover::boot_ownership();
+    let mut handles = host::start_managed(Claude, true, owned, || parts);
+    assert_eq!(handles.len(), 1);
     let root = crate::config::runtime_root().unwrap();
-    let store = OStore::existing(&root);
-    let read_init = || {
-        store
-            .as_ref()
-            .and_then(|s| s.read_init(channel).ok().flatten())
-    };
-    assert!(
-        within(60, || read_init().is_some()).await,
-        "a busy mailbox does not stop the takeover"
-    );
+    assert!(within(60, || host::channel_accepts(channel)).await);
     let store = OStore::existing(&root).unwrap();
-    assert_eq!(init_sources(&store, channel), [(taken, 0)]);
-    let origin = store.read_init_origin(channel).unwrap();
-    assert_eq!(origin, InitOrigin::LateClaudeTakeover);
-    assert!(
-        io.intake_busy(channel).await,
-        "the Discord turn still holds the mailbox"
+    assert_eq!(
+        init_sources(&store, channel),
+        [(source_id_for(session, &old_path).unwrap(), old.len() as u64)]
     );
-    assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Free));
+    assert_eq!(store.read_init_origin(channel).unwrap(), InitOrigin::Fresh);
 
     let reply_id = "msg_1";
     let piece = (
@@ -552,9 +524,13 @@ async fn busy_takeover() {
     let confirmed = || confirmed_post(&root, channel, &piece, Rest::BOT_ID).is_some();
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(&new_path)
+        .open(&old_path)
         .unwrap();
-    std::io::Write::write_all(&mut file, answer(reply_id, reply).as_bytes()).unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        (prompted() + &answer(reply_id, reply)).as_bytes(),
+    )
+    .unwrap();
     assert!(
         within(60, || rest.posts_with(reply) > 0).await,
         "O posts the answer while the turn holds the mailbox"

@@ -306,7 +306,6 @@ tui_o:
   writer:
     channels: []
     all_tui: null
-    late_adopt: null
     dormant_channels: []
   tool_cards:
     enabled: true

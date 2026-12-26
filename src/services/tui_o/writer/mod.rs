@@ -9,7 +9,6 @@ pub mod binding;
 pub mod boot;
 pub mod codex_adoption;
 pub mod confirm;
-mod deferred;
 pub mod deliver;
 mod diagnostics;
 pub mod host;

@@ -422,7 +422,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "tui_o": {
             "writer": {
                 "channels": ids if features["tui_writer"] else [],
-                "all_tui": False, "late_adopt": True, "dormant_channels": [],
+                "all_tui": False, "dormant_channels": [],
             },
             "turn": {
                 "channels": ids if features["tui_turn"] else [],

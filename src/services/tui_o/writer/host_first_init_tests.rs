@@ -10,10 +10,7 @@ use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 
 /// A channel of its own per test, since activation hooks are keyed by channel process-wide.
 fn fresh_on(channel: u64) -> Harness {
-    let harness = Harness::build_channel(channel, |_| Vec::new());
-    let store_dir = harness._runtime.path().join("o_store");
-    std::fs::remove_dir_all(store_dir.join(channel.to_string())).unwrap();
-    std::fs::remove_file(store_dir.join("o_era")).unwrap();
+    let harness = Harness::before_adoption(channel);
     p5_log(harness._runtime.path(), channel, b"");
     harness
 }
@@ -145,10 +142,7 @@ async fn a_close_racing_the_first_init_returns_only_after_its_write() {
 #[tokio::test(start_paused = true)]
 async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again() {
     const HELD: u64 = 61_806;
-    let harness = Harness::build_channel(HELD, |_| Vec::new());
-    let store_dir = harness._runtime.path().join("o_store");
-    std::fs::remove_dir_all(store_dir.join(HELD.to_string())).unwrap();
-    std::fs::remove_file(store_dir.join("o_era")).unwrap();
+    let harness = Harness::before_adoption(HELD);
     let closed = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});
     let delivered = [row("m0", "delivered"), format!("{closed}\n").into_bytes()].concat();
     let path = harness._runtime.path().join("held.jsonl");
@@ -157,7 +151,7 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     let startup = p5_event(HELD, "claude", p5::BindingTarget::Source(source));
     p5_log(harness._runtime.path(), HELD, &startup);
     harness.gate.acquired();
-    let _selected = test_override::force_candidates(&[(HELD, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(HELD, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let closing = Arc::clone(&harness.gate);
     let reached = Arc::new(AtomicBool::new(false));
@@ -280,7 +274,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
         "server": {},
         "agents": [{"id": "c", "name": "C",
             "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [channel], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [channel]},
             "turn": {"channels": [channel]}}
     }))
     .unwrap();
@@ -363,7 +357,7 @@ async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
     p5_log(root, channel, &history);
 
     harness.gate.acquired();
-    let io = TestIo::for_late_adoption(&harness);
+    let io = TestIo::over(&harness);
     if !sessionless {
         *io.producer.lock().unwrap() = ProducerObservation {
             presence: ProducerPresence::Absent,

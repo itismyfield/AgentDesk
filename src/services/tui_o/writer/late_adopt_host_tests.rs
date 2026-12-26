@@ -1,5 +1,3 @@
-//! Late binding, transient refusal, rotation and live OFF use the actual managed host.
-
 use super::*;
 use crate::config::Config;
 use crate::services::tui_o::channel_policy;
@@ -17,7 +15,7 @@ pub(super) fn config(foreign: bool) -> Config {
             "instance_id": if foreign { WORKER } else { GATEWAY },
             "gateway_preferred_instance_id": GATEWAY
         },
-        "tui_o": {"writer": {"channels": [CHANNEL], "late_adopt": true}},
+        "tui_o": {"writer": {"channels": [CHANNEL]}},
         "agents": [{"id": "late", "name": "Late", "channels": {
             "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
         }}]
@@ -60,7 +58,6 @@ impl Late {
         harness.gate.acquired();
         let boot = seed(&harness, false);
         let io = TestIo::over(&harness);
-        io.late_enabled.store(true, Ordering::SeqCst);
         Self {
             harness,
             path,
@@ -114,160 +111,6 @@ impl Late {
         append(&self.path, &row("late-new", "unique new payload"));
         polls(3).await;
         assert_eq!(self.harness.port.posts(), ["unique new payload"]);
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn late_claude_first_output_after_failed_first_session() {
-    if !test_override::isolated_binding_case(concat!(
-        module_path!(),
-        "::late_claude_first_output_after_failed_first_session"
-    )) {
-        return;
-    }
-    use crate::services::provider::ProviderKind;
-    use crate::services::tmux_common as tc;
-    use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
-    use crate::services::tui_prompt_dedupe::binding_context::{
-        PreparedIncarnation, SpawnNonceMarker, observe_spawn_nonce_marker, stable_host_identity,
-    };
-    use crate::test_support::wait::{WAIT_CAP, await_within, join_within};
-
-    for (before_start, old_output) in [(true, false), (false, false), (false, true)] {
-        let f = Late::new();
-        let runtime = f.harness._runtime.path();
-        let _root = crate::config::set_agentdesk_root_for_test(runtime);
-        p5::set_test_root(Some(runtime));
-        let tmux = ProviderKind::Claude.build_tmux_session_name("first-writer-end");
-        let mut predecessor = std::process::Command::new(if before_start {
-            "/usr/bin/true"
-        } else {
-            "/bin/cat"
-        })
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-        if before_start {
-            assert!(predecessor.wait().unwrap().success());
-        } else {
-            assert!(predecessor.try_wait().unwrap().is_none());
-        }
-        let bind = |session: &str, path: &Path| {
-            let launch = PreparedIncarnation::prepare_pinned(
-                "claude",
-                &tmux,
-                Some(CHANNEL),
-                Some(session),
-                false,
-                Some(runtime.to_owned()),
-                (None, None),
-            )
-            .unwrap();
-
-            launch
-                .finish_spawn(tc::spawn_markers::stamp_spawn_markers(&tmux, Some(&launch)))
-                .unwrap();
-            let result = p5::record_source(&p5::Proposal {
-                channel_id: CHANNEL,
-                provider: "claude",
-                tmux_session: &tmux,
-                session_id: Some(session),
-                path: path.to_str().unwrap(),
-                replaced: None,
-                cause: p5::CauseSource::Launch,
-                hook: None,
-            });
-            assert_eq!(result.unwrap(), p5::Committed::Appended);
-        };
-        let end_predecessor = move |logical: &str| {
-            drop(predecessor.stdin.take());
-            let waiter = std::thread::spawn(move || predecessor.wait());
-            assert!(join_within(waiter, WAIT_CAP).unwrap().success());
-            let SpawnNonceMarker::Known(execution_nonce) = observe_spawn_nonce_marker(logical)
-            else {
-                panic!("the predecessor has no execution nonce")
-            };
-            let (source, binding_seq) =
-                p5::claude_fold::settled_pane_source(CHANNEL, logical, Some(&execution_nonce))
-                    .unwrap();
-            let end = ClearEnd {
-                channel: CHANNEL,
-                provider: "claude".into(),
-                tmux_session: logical.into(),
-                execution_nonce,
-                source,
-                binding_seq,
-                host: stable_host_identity(),
-                ended_at: chrono::Utc::now(),
-                basis: "confirmed_clear".into(),
-            };
-            assert_eq!(clear_end::append(runtime, end).unwrap(), Appended::Durable);
-            {
-                let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(logical).unwrap();
-                crate::services::session_host::with_tmux_source_authority(logical, |authority| {
-                    tc::cleanup_session_temp_files_under_source_authority(
-                        authority, logical, &fence,
-                    )
-                })
-                .unwrap();
-            }
-            assert_eq!(
-                observe_spawn_nonce_marker(logical),
-                SpawnNonceMarker::Absent
-            );
-        };
-        let mut retire = Some(end_predecessor);
-        let successor = runtime.join("successor.jsonl");
-        let bind_successor = || {
-            std::fs::write(&successor, b"{\"type\":\"mode\",\"sessionId\":\"s2\"}\n").unwrap();
-            bind("s2", &successor);
-        };
-
-        if old_output {
-            let mut pending: serde_json::Value =
-                serde_json::from_slice(&row("old-body", "undelivered predecessor body")).unwrap();
-            pending["sessionId"] = serde_json::json!("s1");
-            append(&f.path, format!("{pending}\n").as_bytes());
-        }
-        bind("s1", &f.path);
-        if before_start {
-            retire.take().unwrap()(&tmux);
-            bind_successor();
-        }
-        let handle = f.start();
-        if !before_start {
-            polls(1).await;
-            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
-            assert!(!f.harness.store.has_channel_dir(CHANNEL));
-            retire.take().unwrap()(&tmux);
-            bind_successor();
-        }
-        if old_output {
-            polls(4).await;
-            assert_eq!(adoption(CHANNEL), Adoption::Deferred);
-            assert!(!f.harness.store.has_channel_dir(CHANNEL));
-            assert!(f.harness.port.posts().is_empty());
-        } else {
-            f.adopted().await;
-            let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
-            assert_eq!(
-                f.harness.store.read_init_origin(CHANNEL).unwrap(),
-                crate::services::tui_o::store::InitOrigin::LateClaudeTakeover
-            );
-            let [source] = init.sources.as_slice() else {
-                panic!("first adoption must read only the successor: {init:?}");
-            };
-            assert_eq!(source.source_id, source_id_for("s2", &successor).unwrap());
-            assert_eq!(source.delivery_start, 0);
-            append(&successor, &row("successor", "successor's first body"));
-            polls(4).await;
-            assert_eq!(f.harness.port.posts(), ["successor's first body"]);
-        }
-        await_within(handle.stop_and_join(), WAIT_CAP)
-            .await
-            .unwrap();
     }
 }
 
@@ -427,7 +270,7 @@ async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
         return;
     }
     let f = Late::new();
-    f.io.busy.store(true, Ordering::SeqCst);
+    f.io.queued_bodies.store(1, Ordering::SeqCst);
     let source = source_id_for("s1", &f.path).unwrap();
     startup_binds(&f, std::slice::from_ref(&source));
     let history = [row("late-old", "old payload"), closed()].concat();
@@ -437,7 +280,7 @@ async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
     assert_eq!(adoption(CHANNEL), Adoption::Deferred);
     assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
     assert!(f.io.alarms.0.lock().unwrap().is_empty());
-    f.io.busy.store(false, Ordering::SeqCst);
+    f.io.queued_bodies.store(0, Ordering::SeqCst);
     f.assert_new_once(history.len() as u64).await;
     assert!(f.io.alarms.0.lock().unwrap().is_empty());
     await_within(handle.stop_and_join(), WAIT_CAP)

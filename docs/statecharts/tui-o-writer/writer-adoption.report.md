@@ -18,21 +18,27 @@ Code baseline: `13f9acdd9a0f5e3aa500d20cd1b9a31a91e7ced4`; line numbers below ar
 
 One TUI-bound channel carries one turn; one non-TUI channel in the same config carries a headless turn. The model checks who posts the TUI turn's body, when its row and the watcher dispatch may be settled, and whether a held turn is eventually answered.
 
+## Claude root initialization (Refs #9307)
+
+A selected root without a store reserves a writer at boot. The writer checks the gateway epoch, intake fence, custody and binding history before writing the first `init`. A restart recovers a durable `init`. Only a configured host with a ready writer may launch. Protected threads still verify their own sources. See [Claude root checks](claude-first-adoption.report.md).
+
+TLC checked four configurations of `WriterAdoption.tla` in 11 runs. `WriterClaudeFirstAfter`, `WriterAdoptionAllOAfter` and `WriterCodexLateFencedDesign` passed. The negative control `WriterClaudeFirstBefore` broke exactly `ClaudeRootReady` and `ClaudeFirstDelivered`. The scoped checker returned `STEP_RC=0`.
+
 ## Values and where they come from
 
 | Variable | Values | Code |
 |---|---|---|
-| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs:61-67`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
+| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `WriterChannelsConfig::all_tui` in `shadow/tap.rs`, the [former `late_adopt` switch](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/shadow/tap.rs#L64-L66) for `lateOff`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
 | `site` | home, foreign | `Site` in `channel_policy/adoption.rs`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
 | `root` | runtime root present or not | `stored` in `channel_policy/adoption.rs` reads every channel as `Held` without a root |
 | `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs` |
-| `bound` | none, fresh, withOutput | `writer/late_adopt/codex.rs:205-207` (no new bind, Retry), `writer/codex_adoption/scan.rs:164-186` with `codex.rs:229-230` (bound rollout already has output, Skip) |
+| `bound` | none, fresh, withOutput | `attempt` in `writer/late_adopt/codex.rs` (no new bind, Retry), `writer/codex_adoption/scan.rs` with the same `attempt` (bound rollout already has output, Skip) |
 | `store` | none, init, damaged | `stored` in `channel_policy/adoption.rs` |
 | `adopt` | None, Pending, Deferred, Committed, Held, Released, Refused | `channel_policy/adoption.rs:16-28`; `Refused` is the stage-1 refusal (plan r2 G5) |
-| custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/deferred.rs:89-92`; the kinds block alike, so the model keeps whose custody it is |
+| custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/host/first_init.rs` (`prelaunch_once`); the kinds block alike, so the model keeps whose custody it is |
 | `attempts` | 0..3, tmux absent | `discord/inflight.rs:349-352`, `recovery_paths/shared.rs:156-171` |
 
-Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`run_terminal_commit_epilogue` in [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs)), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
+Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`run_terminal_commit_epilogue` in [T3 이전 terminal commit epilogue](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_watcher/terminal_commit_epilogue.rs)), Claude prelaunch (`writer/host/first_init.rs`), protected threads and Codex takeover (`writer/late_adopt.rs`, `writer/late_adopt/codex.rs`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
 
 After a restart, `restore_inflight_states` in `recovery_engine/restore_inflight.rs` calls `spawn_turn_bridge` so the bridge can reassess a running turn. A held row waits for recovery once per boot.
 
@@ -174,7 +180,7 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 | 전이 | 코드 입구와 증거 |
 |---|---|
 | 현재 전사 pin | `src/services/tui_o/writer/adoption.rs`의 `pin` (Claude), `codex_end` (Codex). 현재 닫힌 EOF와 파일 신원·길이·해시를 고정한다. |
-| 같은 바인딩 및 fence 확인 | `src/services/tui_o/writer/deferred.rs`의 `attempt`, `src/services/tui_o/writer/host/first_init.rs`의 `prelaunch_once`, `src/services/tui_o/writer/late_adopt/codex/eof.rs`의 `take`. PG intake, 현역 custody, 전송 내역과 바인딩 재검사를 거쳐 init을 쓴다. |
+| 같은 바인딩 및 fence 확인 | `src/services/tui_o/writer/host/first_init.rs`의 `prelaunch_once`, `src/services/tui_o/writer/late_adopt/codex/eof.rs`의 `take`. PG intake, 현역 custody, 전송 내역과 바인딩 재검사를 거쳐 init을 쓴다. |
 | 현역 자식 PendingStart, Codex 첫 입장 | `src/services/discord/runtime_bootstrap/o_writer_host.rs`의 `local_custody`가 제공한 row의 경로·시작 위치를 `src/services/tui_o/writer/host/activation_io.rs`의 `owns_pending`으로 보호 전사와 대조한다. `src/services/tui_o/cutover/channel_gate.rs`의 동일 nonce 첫 입장 대기는 보존한다. |
 
 ## W04 완료 푸터 (#7651 D06)

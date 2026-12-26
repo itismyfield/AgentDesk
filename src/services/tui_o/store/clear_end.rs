@@ -1,5 +1,4 @@
 //! Confirmed Claude pane ends. A `!clear` can prove an existing writer's next hop.
-//! Launch absence records live separately and are read for first adoption.
 
 use std::collections::HashMap;
 use std::fs;
@@ -11,13 +10,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use super::ChannelStore;
 use super::durable;
-use super::{ChannelStore, OStore};
 use crate::services::tui_o::shadow::SourceId;
 
 pub(crate) const DIR_NAME: &str = "o_clear_ends";
-const ABSENT_DIR: &str = "o_claude_launch_ends";
-pub(crate) const LAUNCH_ABSENCE: &str = "confirmed_tmux_absence";
 /// Records kept per channel; an older one only proves a hop O has not applied yet.
 pub(crate) const MAX_RECORDS: usize = 16;
 const MAX_BYTES: u64 = 16 << 10;
@@ -134,20 +131,6 @@ fn append_in(dir: &Path, record: ClearEnd) -> Result<Appended, String> {
         super::wake::wake(channel);
     }
     Ok(appended)
-}
-
-impl OStore {
-    pub(crate) fn first_claude_ends(&self, channel: u64) -> Result<Vec<ClearEnd>, String> {
-        let root = self.root.parent().ok_or("the store has no runtime root")?;
-        let mut records = read(root, channel)?;
-        records.retain(|end| end.basis == "confirmed_clear");
-        records.extend(
-            read_in(&root.join(ABSENT_DIR), channel)?
-                .into_iter()
-                .filter(|end| end.basis == LAUNCH_ABSENCE),
-        );
-        Ok(records)
-    }
 }
 
 #[cfg(test)]

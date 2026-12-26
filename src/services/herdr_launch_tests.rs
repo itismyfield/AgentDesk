@@ -861,7 +861,7 @@ fn a_late_reserved_channel_is_not_o_owned_for_a_herdr_turn() {
     let root = tempfile::tempdir().unwrap();
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "tui_o": {"writer": {"channels": [LATE], "late_adopt": true}},
+        "tui_o": {"writer": {"channels": [LATE]}},
         "agents": [{"id": "late", "name": "Late", "channels": {
             "claude": {"id": LATE.to_string(), "runtime": "tui"}
         }}]

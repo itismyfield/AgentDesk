@@ -94,14 +94,8 @@ impl HostIo for Io {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.base.local_custody(channel, provider)
     }
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.base.intake_busy(channel)
-    }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.base.adopted(channel, provider);
-    }
-    fn late_adopt_enabled(&self) -> bool {
-        self.base.late_adopt_enabled()
     }
 }
 
@@ -159,7 +153,6 @@ impl Fixture {
         harness.gate.acquired();
         let boot = seed(&harness, false);
         let base = TestIo::over(&harness);
-        base.late_enabled.store(true, Ordering::SeqCst);
         Self {
             harness,
             path,
@@ -252,7 +245,7 @@ async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
     let io = f.io.base.clone();
     test_hook::set(CHANNEL, Step::BeforeLock, move || {
         log.replace(vec![first, second]);
-        io.busy.store(true, Ordering::SeqCst);
+        io.queued_bodies.store(1, Ordering::SeqCst);
         Ok(())
     });
     let handle = f.start();
@@ -279,7 +272,7 @@ async fn late_adopt_rotated_closed_sources_commit_at_eof() {
         let f = Fixture::new();
         let candidate =
             test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
-        f.io.base.busy.store(true, Ordering::SeqCst);
+        f.io.base.queued_bodies.store(1, Ordering::SeqCst);
         append(&f.path, &[row("old", "old answer"), closed()].concat());
         let mut events = vec![bound(1, source_id_for("s1", &f.path).unwrap())];
         f.io.log.replace(events.clone());
@@ -295,11 +288,6 @@ async fn late_adopt_rotated_closed_sources_commit_at_eof() {
         );
         tokio::pin!(activation);
         assert!(futures::poll!(activation.as_mut()).is_pending());
-        assert_eq!(
-            candidate.late_adoption_reason(),
-            Some("no unique transcript bound since the floor")
-        );
-
         let transcript = |seq| root(&f.harness).join(format!("rotated-{seq}.jsonl"));
         for seq in 2..=newest {
             let path = transcript(seq);
@@ -318,7 +306,7 @@ async fn late_adopt_rotated_closed_sources_commit_at_eof() {
         assert_eq!(candidate.peek(), Adoption::Deferred);
         assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
 
-        f.io.base.busy.store(false, Ordering::SeqCst);
+        f.io.base.queued_bodies.store(0, Ordering::SeqCst);
         f.io.log.notice.send_replace(newest);
         assert!(
             tokio::time::timeout(Duration::from_secs(1), activation.as_mut())
@@ -352,7 +340,6 @@ async fn late_adopt_rotated_closed_sources_commit_at_eof() {
 #[tokio::test(start_paused = true)]
 async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
     use crate::services::tui_o::store::{ERA_FILE, STORE_DIR_NAME, fault};
-    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
     use crate::services::tui_o::writer::late_adopt;
     use std::time::Duration;
 
@@ -367,7 +354,7 @@ async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
         let candidate =
             test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
         append(&f.path, &[row("old", "old answer"), closed()].concat());
-        let mut first = bound(1, source_id_for("s1", &f.path).unwrap());
+        let first = bound(1, source_id_for("s1", &f.path).unwrap());
         let era = root(&f.harness).join(STORE_DIR_NAME).join(ERA_FILE);
         let failure = held.then(|| {
             fault::plant(
@@ -378,18 +365,9 @@ async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
             )
         });
         if !held {
-            let other = root(&f.harness).join("named.jsonl");
-            std::fs::write(&other, b"").unwrap();
-            let BindingRecord::Bound { parent_hint, .. } = &mut first.record else {
-                unreachable!()
-            };
-            *parent_hint = Some(source_id_for("named", &other).unwrap());
-            test_hook::set(CHANNEL, Step::AfterFence, move || {
-                append(
-                    &other,
-                    &row("grew", "a named-only source is no longer empty"),
-                );
-                Ok(())
+            *f.io.base.facts.lock().unwrap() = Ok(ActivationFacts {
+                runner_sessions: 1,
+                ..ActivationFacts::default()
             });
         }
         f.io.log.replace(vec![first]);
@@ -420,10 +398,10 @@ async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
         let alarms = f.io.base.alarms.0.lock().unwrap();
         match (held, alarms.as_slice()) {
             (true, [(CHANNEL, WriterAlarm::Halted { detail })]) => {
-                assert!(detail.contains("first activation: init:"), "{detail}");
+                assert!(detail.contains("init:"), "{detail}");
             }
             (false, [(CHANNEL, WriterAlarm::Released { detail })]) => {
-                assert!(detail.contains("already holds"), "{detail}");
+                assert!(detail.contains("sessions on another node"), "{detail}");
             }
             _ => panic!("unexpected terminal alarms: {alarms:?}"),
         }

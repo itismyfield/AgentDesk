@@ -35,8 +35,6 @@ pub struct BootChannels {
     /// Every TUI binding in the boot config, selected or not.
     tui_bindings: BTreeSet<u64>,
     dormant_channels: BTreeSet<u64>,
-    /// Initial reservations can only be installed before this snapshot is published.
-    late_adopt_capable: bool,
     /// The boot turn selection, which live reloads never change.
     turn: crate::services::tui_o::turn_mode::TurnConfig,
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
@@ -328,7 +326,6 @@ impl BootChannels {
                 .flatten()
                 .collect(),
             dormant_channels,
-            late_adopt_capable: tui_o.writer.late_adopt(),
             turn: tui_o.turn.clone(),
             channels,
             kinds,
@@ -445,8 +442,7 @@ impl BootChannels {
     }
 
     fn seed_candidate(&self, channel: u64, state: Adoption) -> Candidate {
-        let reserve = self.late_adopt_capable
-            && self.selected.contains(&channel)
+        let reserve = self.selected.contains(&channel)
             && self.kind(channel).is_some()
             && state == Adoption::Pending;
         if reserve {
@@ -480,9 +476,8 @@ impl BootChannels {
             .difference(&self.channels)
             .copied()
             .collect();
-        let setting = if writer.late_adopt == Some(false) && !self.tui_bindings.is_empty() {
-            Some("tui_o.writer.late_adopt: false")
-        } else if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty()) {
+        let setting = if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty())
+        {
             None
         } else if writer.channels.is_empty() {
             Some("tui_o.writer.all_tui: false")
@@ -492,13 +487,8 @@ impl BootChannels {
         let Some(setting) = setting else {
             return Ok(());
         };
-        let bound: Vec<u64> = if left.is_empty() {
-            self.tui_bindings.iter().copied().collect()
-        } else {
-            left
-        };
         anyhow::bail!(
-            "{setting} leaves TUI-bound channels {bound:?} without the O writer, and Legacy no \
+            "{setting} leaves TUI-bound channels {left:?} without the O writer, and Legacy no \
              longer posts TUI bodies; remove the setting"
         )
     }
@@ -506,10 +496,6 @@ impl BootChannels {
     /// Installed dormant policy, kept fixed across live config reloads.
     pub(crate) fn dormant_channels(&self) -> &BTreeSet<u64> {
         &self.dormant_channels
-    }
-
-    pub(crate) fn late_adopt_capable(&self) -> bool {
-        self.late_adopt_capable
     }
 
     pub fn turn(&self) -> &crate::services::tui_o::turn_mode::TurnConfig {

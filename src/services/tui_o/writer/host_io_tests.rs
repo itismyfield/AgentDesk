@@ -74,10 +74,6 @@ impl HostIo for BindingLogHost {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
 }
 
 #[derive(Default)]
@@ -228,7 +224,6 @@ pub struct TestHost {
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    pub(crate) busy: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,
 }
 
@@ -249,7 +244,6 @@ impl TestHost {
             on_facts: Mutex::default(),
             sessions: Mutex::default(),
             custody: Mutex::default(),
-            busy: Default::default(),
             permit: Mutex::default(),
         })
     }
@@ -313,11 +307,6 @@ impl HostIo for TestHost {
         Arc::new(Startup { event, notice })
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        crate::services::tui_o::cutover::boot_snapshot()
-            .is_some_and(|boot| boot.late_adopt_capable())
-    }
-
     fn activation_facts(
         &self,
         _: u64,
@@ -346,10 +335,6 @@ impl HostIo for TestHost {
         let custody = *locked(&self.custody);
         custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
-
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
-    }
 }
 
 #[cfg(unix)]
@@ -357,7 +342,6 @@ impl HostIo for TestHost {
 async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::store::{OStore, StoreConfig, no_channel_store};
-    use crate::services::tui_o::writer::adoption;
     use futures::FutureExt;
 
     let (channel, provider) = (82_705, ShadowProvider::Claude);
@@ -368,11 +352,6 @@ async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
         std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
         let source = source_id_for("s1", &path).unwrap();
         let io = TestHost::new([(channel, source)]);
-        assert!(adoption::holds_output(
-            &*io.bindings(channel, provider),
-            channel
-        ));
-
         let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
             .unwrap()
             .unwrap();

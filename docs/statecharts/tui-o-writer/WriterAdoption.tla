@@ -3,11 +3,12 @@ EXTENDS Naturals
 VARIABLES lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
           lateCommits, lateSkips, lateEnd, lateKind, lateCheckedOutput,
           lateLife, lateSends, lateBadCommit, lateRestored,
-          lateRevision, lateCheckedRevision, lateClaude
-lateVars == <<lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
+          lateRevision, lateCheckedRevision, claudeRoot
+lateFields == <<lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
               lateCommits, lateSkips, lateEnd, lateKind, lateCheckedOutput,
               lateLife, lateSends, lateBadCommit, lateRestored,
-              lateRevision, lateCheckedRevision, lateClaude>>
+              lateRevision, lateCheckedRevision>>
+lateVars == <<lateFields, claudeRoot>>
 CONSTANTS Fix, Mut
 VARIABLE agy
 VARIABLES sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
@@ -27,7 +28,7 @@ vars == <<sel, site, root, exec, bound, store, adopt, oStart, turn, waitMark,
 \*   site     adoption.rs:384-390 (only the O home has candidates)
 \*   root     adoption.rs:419-421 (no runtime root reads every channel as held)
 \*   exec     channel_policy.rs:446-513, execution.rs:72-79, channel_gate.rs:461-471
-\*   bound    late_adopt/codex.rs:205-207 (no new bind), codex_adoption/scan.rs:164-186 with
+\*   bound    late_adopt/codex.rs attempt (no new bind), codex_adoption/scan.rs with
 \*            codex.rs:229-230 (bound rollout already has output), fresh source or rollout
 \*   store    adoption.rs:414-439 (init, damaged or era-only, none)
 \*   adopt    adoption.rs:16-28; Refused is the stage-1 refusal state
@@ -73,13 +74,14 @@ OwnCustody == turn \in {"running", "held"}
 Exempt == Mut = "exemptAllRows" \/ (Fix # "main" /\ waitMark /\ turn = "held")
 Blocked == (otherCustody /\ Mut # "exemptAllRows") \/ (OwnCustody /\ ~Exempt)
 
-QuietLate ==
+QuietLateFields ==
     /\ lateModal = FALSE /\ lateBound = FALSE /\ lateOutput = FALSE
     /\ lateBoundFirst = FALSE /\ lateJudge = "waiting"
     /\ lateCommits = 0 /\ lateSkips = 0 /\ lateEnd = "waiting"
     /\ lateKind = "clean" /\ lateCheckedOutput = FALSE /\ lateLife = "live"
     /\ lateSends = 0 /\ lateBadCommit = FALSE /\ lateRestored = FALSE
-    /\ lateRevision = 0 /\ lateCheckedRevision = 0 /\ lateClaude = 0
+    /\ lateRevision = 0 /\ lateCheckedRevision = 0
+QuietLate == QuietLateFields /\ claudeRoot = 0
 Init ==
     /\ QuietLate /\ agy = 0
     /\ sel \in {"default", "explicitOff", "listExcl", "lateOff", "defaultOff"}
@@ -222,7 +224,7 @@ Commit(start) ==
     /\ UNCHANGED <<turn, waitMark, otherCustody, lp, op, rowCleared, dispatchSettled,
                     attempts, restarts, recovered, rejected, hturn, hp>>
 
-\* A fresh source or rollout is taken before it has output (late_adopt.rs:182-186, codex.rs:203-310).
+\* A fresh source or rollout is taken before it has output (late_adopt.rs activate, late_adopt/codex.rs attempt and commit).
 FreshAdopt == /\ Booted /\ adopt \in {"Deferred", "Pending"} /\ bound = "fresh" /\ ~Blocked
               /\ Commit("F")
 \* Warm takeover from the Legacy delivery frontier (stage 1 P3a and P3b).
@@ -425,14 +427,6 @@ LegacyIdleExceptRow ==
     /\ dispatchSettled = 0 /\ attempts = 0 /\ restarts = 0 /\ recovered = 0
     /\ rejected = 0 /\ commitWithOther = 0 /\ hturn = 0 /\ hp = 0
 LegacyIdle == LegacyIdleExceptRow /\ rowCleared = 0
-ClaudeFirst == Fix \in {"claudeFirstBefore", "claudeFirstAfter"}
-ClaudeFirstInit ==
-    \E entry \in {"boot", "ordinary", "child", "clear"},
-       storePresent, oldDebt, readable, unique, canConfirm \in BOOLEAN :
-       lateClaude = [entry |-> entry, storePresent |-> storePresent,
-                     oldDebt |-> oldDebt, readable |-> readable, unique |-> unique,
-                     prior |-> "awaiting", canConfirm |-> canConfirm]
-
 LateInit == /\ LegacyIdle /\ agy = 0
             /\ lateModal \in BOOLEAN
             /\ lateBound = FALSE /\ lateOutput = FALSE /\ lateBoundFirst = FALSE
@@ -443,31 +437,7 @@ LateInit == /\ LegacyIdle /\ agy = 0
             /\ lateLife = "live" /\ lateSends = 0
             /\ lateBadCommit = FALSE /\ lateRestored = FALSE
             /\ lateRevision = 0 /\ lateCheckedRevision = 0
-            /\ IF ClaudeFirst THEN ClaudeFirstInit ELSE lateClaude = 0
-
-LateClaudeEligible ==
-    /\ lateClaude.entry # "child" /\ ~lateClaude.storePresent
-    /\ lateClaude.prior = "confirmed" /\ lateClaude.unique
-    /\ ~lateClaude.oldDebt /\ lateClaude.readable /\ lateSends = 0
-
-LateClaudeUnchanged ==
-    UNCHANGED <<vars, lateModal, lateBound, lateOutput, lateBoundFirst, lateJudge,
-                lateCommits, lateSkips, lateEnd, lateKind, lateCheckedOutput, lateLife,
-                lateSends, lateBadCommit, lateRestored, lateRevision, lateCheckedRevision>>
-LateClaudeEnd ==
-    /\ ClaudeFirst /\ lateClaude.prior = "awaiting"
-    /\ lateClaude' = [lateClaude EXCEPT !.prior =
-                        IF lateClaude.canConfirm THEN "confirmed" ELSE "unconfirmed"]
-    /\ LateClaudeUnchanged
-
-\* A proof may change during the intake fence.
-LateClaudeFenceChange ==
-    /\ ClaudeFirst /\ lateJudge = "checked"
-    /\ lateClaude' \in {[lateClaude EXCEPT !.storePresent = TRUE],
-                        [lateClaude EXCEPT !.oldDebt = TRUE],
-                        [lateClaude EXCEPT !.unique = FALSE],
-                        [lateClaude EXCEPT !.readable = FALSE]}
-    /\ LateClaudeUnchanged
+            /\ claudeRoot = 0
 
 LateValid == ~lateOutput \/ lateKind \in {"announced", "identified", "turnEnd"}
 LateAccept == IF Fix = "lateBuffered"
@@ -479,7 +449,6 @@ LateRecheck == ~(Mut = "recheck" \/ (Mut = "bufferedRecheck" /\ lateCheckedOutpu
 
 LateBind == /\ UNCHANGED vars /\ ~lateModal /\ ~lateBound
             /\ (Fix # "lateBefore" \/ lateOutput)
-            /\ (IF ClaudeFirst THEN lateClaude.prior # "awaiting" ELSE TRUE)
             /\ lateBound' = TRUE /\ lateBoundFirst' = ~lateOutput
             /\ UNCHANGED <<lateModal, lateOutput, lateJudge, lateCommits, lateSkips,
                             lateEnd, lateKind, lateCheckedOutput, lateLife, lateSends,
@@ -508,9 +477,6 @@ LateAppend ==
 
 \* Separate initial judge and final judgment: output can arrive during intake_fence.await.
 LateJudge == /\ UNCHANGED vars /\ lateBound /\ lateJudge = "waiting" /\ LateCurrent
-             /\ (IF ClaudeFirst
-                 THEN LateClaudeEligible /\ Fix # "claudeFirstBefore"
-                 ELSE TRUE)
              /\ lateJudge' = IF LateAccept THEN "checked" ELSE "skipped"
              /\ lateCheckedOutput' = lateOutput
              /\ lateCheckedRevision' = lateRevision
@@ -522,7 +488,6 @@ LateJudge == /\ UNCHANGED vars /\ lateBound /\ lateJudge = "waiting" /\ LateCurr
 LateCommit ==
     /\ UNCHANGED vars /\ lateJudge = "checked" /\ LateCurrent
     /\ IF (~LateAccept /\ LateRecheck) \/ ~LateQuiet
-             \/ (IF ClaudeFirst THEN ~LateClaudeEligible ELSE FALSE)
        THEN /\ lateJudge' = "skipped" /\ lateSkips' = 1
             /\ UNCHANGED <<lateCommits, lateBadCommit>>
        ELSE IF lateCheckedRevision # lateRevision /\ LateRecheck
@@ -530,8 +495,7 @@ LateCommit ==
                  /\ UNCHANGED <<lateSkips, lateCommits, lateBadCommit>>
             ELSE /\ lateJudge' = "committed" /\ lateCommits' = lateCommits + 1
                  /\ lateBadCommit' = (~LateValid \/ lateSends # 0 \/ lateLife # "live"
-                                      \/ lateRevision # lateCheckedRevision
-                                      \/ (IF ClaudeFirst THEN lateOutput ELSE FALSE))
+                                      \/ lateRevision # lateCheckedRevision)
                  /\ UNCHANGED lateSkips
     /\ UNCHANGED <<lateModal, lateBound, lateOutput, lateBoundFirst, lateEnd,
                     lateKind, lateCheckedOutput, lateLife, lateSends, lateRestored,
@@ -555,7 +519,7 @@ LateRestore ==
                     lateSends, lateBadCommit, lateRevision, lateCheckedRevision>>
 
 LateConflictingSend ==
-    /\ UNCHANGED vars /\ (Fix = "lateBuffered" \/ ClaudeFirst) /\ ~lateModal /\ lateSends = 0
+    /\ UNCHANGED vars /\ Fix = "lateBuffered" /\ ~lateModal /\ lateSends = 0
     /\ lateJudge # "committed"
     /\ Mut \in {"admissionHold", "unfenced"}
     /\ lateSends' = 1
@@ -574,18 +538,16 @@ LateStartupEnd ==
 
 LateNext ==
     /\ UNCHANGED agy
-    /\ \/ LateClaudeEnd \/ LateClaudeFenceChange
-       \/ /\ UNCHANGED lateClaude
-          /\ (LateBind \/ LateNativeOutput \/ LateAppend \/ LateJudge \/ LateCommit
-              \/ LateStartupEnd \/ LateInvalidate \/ LateRestore \/ LateConflictingSend)
+    /\ UNCHANGED claudeRoot
+    /\ (LateBind \/ LateNativeOutput \/ LateAppend \/ LateJudge \/ LateCommit
+        \/ LateStartupEnd \/ LateInvalidate \/ LateRestore \/ LateConflictingSend)
 LateSpec == LateInit /\ [][LateNext]_<<lateVars, agy>>
-            /\ WF_lateVars(LateBind /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateNativeOutput /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateJudge /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateCommit /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateStartupEnd /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateRestore /\ UNCHANGED lateClaude)
-            /\ WF_lateVars(LateClaudeEnd)
+            /\ WF_lateVars(LateBind /\ UNCHANGED claudeRoot)
+            /\ WF_lateVars(LateNativeOutput /\ UNCHANGED claudeRoot)
+            /\ WF_lateVars(LateJudge /\ UNCHANGED claudeRoot)
+            /\ WF_lateVars(LateCommit /\ UNCHANGED claudeRoot)
+            /\ WF_lateVars(LateStartupEnd /\ UNCHANGED claudeRoot)
+            /\ WF_lateVars(LateRestore /\ UNCHANGED claudeRoot)
 
 LateBindingPrecedesOutput == lateOutput => lateBound
 LateCommitAtMostOnce == lateCommits <= 1
@@ -596,11 +558,64 @@ LateNoUnsafeCommit == ~lateBadCommit
 LateEligibleCommits == []((lateBound /\ LateValid /\ lateLife = "live" /\ lateSends = 0)
                           => <>(lateCommits = 1 \/ ~LateValid \/ lateLife # "live"))
 LateRestartRestores == [](lateLife = "restarted" => <>lateRestored)
-LateClaudeProtectsHistory ==
-    lateCommits = 1 => (LateClaudeEligible /\ lateBoundFirst)
-LateClaudeEligibleCommits ==
-    []((lateBound /\ LateClaudeEligible /\ ~lateOutput)
-       => <>(lateCommits = 1 \/ ~LateClaudeEligible \/ lateOutput))
+ClaudeRootInit ==
+    /\ LegacyIdle /\ agy = 0 /\ QuietLateFields
+    /\ \E existing, hosted, busy, owned, history \in BOOLEAN :
+         claudeRoot = [init |-> existing, ready |-> FALSE, hosted |-> hosted,
+                       busy |-> busy, owned |-> owned, fenced |-> FALSE,
+                       history |-> history, pinned |-> existing /\ history,
+                       writes |-> IF existing THEN 1 ELSE 0, lost |-> FALSE,
+                       restarted |-> FALSE, launched |-> FALSE, posts |-> 0]
+ClaudeAcquire ==
+    /\ ~claudeRoot.owned
+    /\ claudeRoot' = [claudeRoot EXCEPT !.owned = TRUE]
+ClaudeSettle ==
+    /\ claudeRoot.busy
+    /\ claudeRoot' = [claudeRoot EXCEPT !.busy = FALSE]
+ClaudeFence ==
+    /\ claudeRoot.owned /\ ~claudeRoot.busy /\ ~claudeRoot.init /\ ~claudeRoot.fenced
+    /\ (Fix # "claudeFirstBefore" \/ claudeRoot.launched \/ claudeRoot.history)
+    /\ claudeRoot' = [claudeRoot EXCEPT !.fenced = TRUE]
+ClaudeLose ==
+    /\ claudeRoot.owned /\ ~claudeRoot.lost
+    /\ claudeRoot' = [claudeRoot EXCEPT !.owned = FALSE, !.lost = TRUE,
+                        !.fenced = FALSE, !.ready = FALSE]
+ClaudeInitWrite ==
+    /\ claudeRoot.fenced
+    /\ claudeRoot' = [claudeRoot EXCEPT !.init = TRUE, !.writes = @ + 1,
+                        !.pinned = claudeRoot.history, !.fenced = FALSE]
+ClaudeRecover ==
+    /\ claudeRoot.owned /\ claudeRoot.init /\ ~claudeRoot.ready
+    /\ claudeRoot' = [claudeRoot EXCEPT !.ready = TRUE]
+ClaudeRestart ==
+    /\ ~claudeRoot.restarted
+    /\ claudeRoot' = [claudeRoot EXCEPT !.restarted = TRUE, !.ready = FALSE,
+                        !.owned = FALSE, !.fenced = FALSE]
+ClaudeLaunch ==
+    /\ claudeRoot.hosted /\ claudeRoot.ready /\ ~claudeRoot.launched
+    /\ claudeRoot' = [claudeRoot EXCEPT !.launched = TRUE]
+ClaudePost ==
+    /\ claudeRoot.ready /\ claudeRoot.launched /\ claudeRoot.posts = 0
+    /\ claudeRoot' = [claudeRoot EXCEPT !.posts = @ + 1]
+ClaudeProgress ==
+    ClaudeAcquire \/ ClaudeSettle \/ ClaudeFence \/ ClaudeInitWrite \/ ClaudeRecover
+    \/ ClaudeLaunch \/ ClaudePost
+ClaudeRootSpec ==
+    /\ ClaudeRootInit
+    /\ [][(ClaudeProgress \/ ClaudeLose \/ ClaudeRestart) /\ UNCHANGED <<vars, agy, lateFields>>]_lateVars
+    /\ WF_claudeRoot(ClaudeProgress)
+ClaudeOwnership ==
+    /\ (claudeRoot.fenced => claudeRoot.owned /\ ~claudeRoot.busy /\ ~claudeRoot.init)
+    /\ (claudeRoot.ready => claudeRoot.owned /\ claudeRoot.init)
+    /\ (claudeRoot.launched => claudeRoot.hosted /\ claudeRoot.init)
+ClaudeFirstInit ==
+    /\ claudeRoot.writes = (IF claudeRoot.init THEN 1 ELSE 0)
+    /\ claudeRoot.pinned = (claudeRoot.history /\ claudeRoot.init)
+    /\ claudeRoot.posts <= 1
+    /\ (claudeRoot.posts > 0 => claudeRoot.launched)
+ClaudeRootReady == []<>claudeRoot.ready
+ClaudeFirstDelivered == claudeRoot.hosted => <>(claudeRoot.posts = 1)
+
 \* Antigravity has a durable logical owner before a one-shot child can run.
 \* One unit has one or three ordered pieces; counts stand for remote effects,
 \* not POST attempts. Store/authority interruptions preserve durable debt.

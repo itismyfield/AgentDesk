@@ -275,7 +275,7 @@ B는 if/else-if·match guard·bool let/closure의 조건을 lexical token으로 
 
 모델 변수 값의 코드 출처는 §1 모든 행과 §2 소비 좌표다. r2 표의 Before RED→After GREEN→mutant RED는 새 기능 수용 projection의 실행 계획이다. main이 이미 지키는 GC/consent safety의 Before GREEN을 RED로 날조하지 않고 기존 known-gap cfg도 보존한다. O의 floor/init/capability/rollback 순서는 WriterAdoption의 lifecycle projection 또는 같은 조각의 작은 cfg에 추가하고 floor 없이 child init·O-a로 rollback을 금지하는 invariant를 검증한다. 최소한 `surface={channel,thread}`, `parentResolution={notThread,recorded,legacyUnresolved,verified,unknown}`, `policyHost={T,H}`, `actualHost={T,H,unknown}`, `inputSource={discord,imessage,terminal,genericStart}`와 기존 `originClass={human,machine}`, `writerStart={gateway,execution,cleanup/resume,threadAdmission}`, `stage={cold,restoring,ready,held,restarting,retirementPending,dormant}`를 각 해당 기존 모델에 필요한 만큼만 넣는다. 단순히 모든 변수를 한 새 거대 모델에 넣지 않는다.
 
-재시작·부팅·incarnation 경로는 `session_runtime.rs:425` thread bootstrap, `runtime_bootstrap/owner_execution.rs:70` boot, `:233` refresh, `o_writer_host.rs:484` gateway spawn·`:796` execution spawn·`:819` resume, `recovery_engine/restore_inflight.rs:677,722,949`, `commands/restart.rs:216`를 전이로 대응한다. 같은 상태 소비자는 stop/cancel/terminate/clear/reset/resume/idle cleanup이며 §1 행을 빠뜨리지 않는다. thread policy가 부모를 가리킨다는 이유로 이 전이의 actual owner가 부모가 되는 모델은 잘못이다.
+재시작·부팅·incarnation 경로는 `session_runtime.rs:425` thread bootstrap, `runtime_bootstrap/owner_execution.rs:70` boot, `:233` refresh, `o_writer_host.rs`의 `spawn` gateway spawn·`spawn_execution` execution spawn·`resume_gateway` resume, `recovery_engine/restore_inflight.rs:677,722,949`, `commands/restart.rs:216`를 전이로 대응한다. 같은 상태 소비자는 stop/cancel/terminate/clear/reset/resume/idle cleanup이며 §1 행을 빠뜨리지 않는다. thread policy가 부모를 가리킨다는 이유로 이 전이의 actual owner가 부모가 되는 모델은 잘못이다.
 
 ExecutionAuthority의 같은 tick에 ResolveLegacyChild를 연결하고 일시 실패 후 eventual 성공 공정성을 명시한다. HostedCleanup의 은퇴 projection은 delete→new input/rebind→late marker, I/O 실패·crash/boot·next input 재활성화를 넣고 `Dormant => exactDelete && sameIdentity && writerStopped && debt0`, HistoryBytesPreserved·DormantNeverLegacy를 확인한다. 은퇴 진행성은 exact delete 근거 보존·새 input 없음·부채 eventual 정산·정상 stop·durable write eventual 성공 조건 아래에서만 주장한다.
 
@@ -819,7 +819,7 @@ src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:63:        if delet
 | [pre-T3 submission tmux L13](https://github.com/itismyfield/AgentDesk/blob/8fe53725d68c7b6ddbdf4d24ea7e305b89f958df/src/services/tui_input/submission_tmux.rs#L13) | `run` | argv 실행 → `run_submission` | 아니오 · T |
 | `src/services/tui_input/writer_lease_tests.rs:34` | `WRITERS[legacy literal]` | 입력 → `send_literal` | 시험 전용 |
 | `src/services/tui_input/writer_lease_tests.rs:46` | `WRITERS[session host text]` | 입력 → `send_text` | 시험 전용 |
-| `src/services/tui_o/writer/late_adopt_host_tests.rs:210` | `late_claude_first_output_after_failed_first_session` | 관찰 → `presence` | 시험 전용 |
+| [당시 시험](https://github.com/itismyfield/AgentDesk/blob/02a5e98bafb5f9a02677d0912cc57dd7c7635216/src/services/tui_o/writer/late_adopt_host_tests.rs#L210) | `late_claude_first_output_after_failed_first_session` | 관찰 → `presence` | 시험 전용 |
 | `src/services/tui_prompt_dedupe/binding_context.rs:482` | `finish_spawn` | 종료 → `kill` | 아니오 · T |
 
 **스크립트(실행하지 않음).** Rust ratchet 밖이다. 이 표의 운영도구와 dev/E2E 계정은 provider의 제품 우회 수에 포함하지 않는다.

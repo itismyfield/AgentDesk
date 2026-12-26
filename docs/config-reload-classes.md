@@ -154,7 +154,6 @@ seconds with content comparison, independently of native filesystem notification
 | `prompt_manifest_retention` | restart | `src/db/prompt_manifests/retention.rs` install_retention_config (OnceLock set from bootstrap::initialize) |
 | `tui_o.writer.channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.writer.all_tui` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
-| `tui_o.writer.late_adopt` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) (late_adopt_capable) |
 | `tui_o.writer.dormant_channels` | restart | `src/services/tui_o/channel_policy.rs` install (BOOT OnceLock; bootstrap::install_boot_snapshots) |
 | `tui_o.tool_cards.enabled` | live | `src/services/tui_o/store/tool_card_switch.rs` global_enabled (current()) |
 | `tui_o.turn` | restart | `src/services/discord/turn_retirement.rs` confirm_at_boot (turn_mode CONFIRMED set) |

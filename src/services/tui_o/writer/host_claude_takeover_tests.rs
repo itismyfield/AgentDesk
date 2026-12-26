@@ -1,6 +1,3 @@
-//! A reserved store-less Claude channel through the real host: a transcript bound after the floor
-//! commits before its first output; a moved source rebases on proof the old one was delivered.
-
 use super::*;
 use crate::config::Config;
 use crate::services::session_host;
@@ -35,7 +32,7 @@ fn boot_for(selected: u64) -> BootChannels {
         "server": {},
         "agents": [{"id": "c", "name": "C",
             "channels": {"claude": {"id": selected.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [selected], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [selected]},
             "turn": {"channels": [selected]}}
     }))
     .unwrap();
@@ -290,7 +287,6 @@ fn reservation(
     let path = before(&harness, &binds);
     let io = TestIo::over(&harness);
     *io.custody.lock().unwrap() = Ok(custody);
-    io.late_enabled.store(true, Ordering::SeqCst);
     Reserved {
         harness,
         io,
@@ -677,7 +673,6 @@ async fn prelaunched(
     let binds = Binds::new(channel);
     let old = history(harness._runtime.path(), &binds);
     let io = TestIo::over(&harness);
-    io.late_enabled.store(true, Ordering::SeqCst);
     let path = harness._runtime.path().join("prelaunch.jsonl");
     setup(&io, &harness.gate);
     let mut fixture = Reserved {
@@ -845,7 +840,6 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     f.stop_host().await;
 
     *f.io.custody.lock().unwrap() = Ok(Custody::Free);
-    f.io.busy.store(true, Ordering::SeqCst);
     f.start_host_with(process_readiness());
     tokio::time::timeout(Duration::from_secs(3), async {
         while !channel_accepts(CH) {
@@ -1162,8 +1156,6 @@ async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     assert!(f.body_posts().is_empty());
 }
 
-/// Until its prelaunch init a reserved Herdr Claude root's Claude input waits for the writer of a
-/// gateway owner instead of running on Legacy; a lost gateway, Codex or no Herdr does not hold it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_prelaunch_root_holds_its_input_for_its_writer() {
@@ -1198,7 +1190,7 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
             .contains(&CH.to_string())
     );
     drop(hosts);
-    assert_eq!(intake_route::route("claude", CH), IntakeRoute::Unselected);
+    assert_eq!(intake_route::route("claude", CH), route);
 }
 
 #[cfg(unix)]

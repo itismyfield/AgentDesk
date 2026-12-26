@@ -76,10 +76,6 @@ impl HostIo for AliasIo {
         Ok(Custody::Free)
     }
 
-    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-
     fn repost(&self, _: u64, _: &Arc<FakePort>) -> Option<host::RepostTurn<Self>> {
         self.boots.fetch_add(1, Ordering::SeqCst);
         None

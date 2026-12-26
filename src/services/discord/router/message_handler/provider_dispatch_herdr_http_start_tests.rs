@@ -920,9 +920,6 @@ impl host::HostIo for OutputHost {
     ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
         self.base.local_custody(channel, provider)
     }
-    fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.base.intake_busy(channel)
-    }
 }
 
 pub(super) fn start_writer(

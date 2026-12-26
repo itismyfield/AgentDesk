@@ -2,11 +2,11 @@
 
 This runbook covers a fresh Claude TUI channel selected for the
 [O writer](tui-o-writer-channels.md) before its first prompt. The O writer is built in. An explicit
-empty selection (`all_tui: false`) or `late_adopt: false` refuses startup while a TUI binding
+empty selection (`all_tui: false`) refuses startup while a TUI binding
 exists. A non-empty writer list must cover every TUI binding, except a committed channel kept by
 the preferred node on its own restart (every node without clustering).
 
-The canary uses Claude's first-turn adoption path. For a channel that already holds output, use
+The canary uses Claude's prelaunch initialization path. For a channel that already holds output, use
 the historical adoption checks in §3.1. Writer activation and turn-mode confirmation are
 separate gates. Historical code coordinates below refer to
 `945aac2668ce010b92053fdb39f541ae51629e20`; recheck them for the deployed build.
@@ -44,8 +44,8 @@ applying the configuration. Other channels may keep working through the managed 
 ## 2. Apply
 
 1. Register the Claude TUI binding in `agentdesk.yaml` on every node. Keep the default writer
-   selection or include every TUI binding's channel ID in `tui_o.writer.channels`. Keep
-   `tui_o.writer.late_adopt` enabled. All nodes must carry the same bindings and writer selection.
+   selection or include every TUI binding's channel ID in `tui_o.writer.channels`.
+   All nodes must carry the same bindings and writer selection.
    Saving the file marks the change as restart-required.
    Separately select this channel in `tui_o.turn.channels`, keeping `tui_o.turn.all_owned: false`
    for the single-channel run. Its default is an empty list with `all_owned` unset, which selects
@@ -53,9 +53,8 @@ applying the configuration. Other channels may keep working through the managed 
    (`TurnConfig` in `src/services/tui_o/turn_mode.rs`).
 2. Restart the gateway node through the managed restart path. The new list applies at boot only.
 3. Restart any standby or runner node the same way, so no node keeps the old list.
-4. Verify the O home owns the gateway lease, then send one marked Discord prompt (§5). The first
-   prompt creates the transcript binding. The writer can adopt the new binding before any
-   body is sent. Confirm the binding and the writer's `init` (§3) before sending another prompt.
+4. Verify the O home owns the gateway lease and the writer is ready (§3).
+   Send one marked Discord prompt (§5) and confirm the new transcript binding.
 
 Every TUI channel is selected by default: `tui_o.writer.all_tui` unset with `tui_o.writer.channels`
 empty or absent selects them all, as does `all_tui: true`; a file with `all_tui: true` and a list
@@ -91,8 +90,8 @@ Check the channel's `turn_presence` status; an `init` alone does not confirm tur
 
 - The release log has `[tui_o] writer host created the channel's init` for the channel, once.
 - `<runtime_root>/o_store/o_era` exists (first canary only) and
-  `<runtime_root>/o_store/<channel>/init` exists and lists the current transcript with
-  `delivery_start` of 0 for the fresh Claude source. Historical adoption uses the verified
+  `<runtime_root>/o_store/<channel>/init` exists with an empty source list before the
+  first Claude launch. The writer reads the newly bound transcript from byte zero. Historical adoption uses the verified
   transcript boundary described in §3.1.
 - The release log has no `[tui_o] writer host held the channel` or `left the channel to Legacy`
   line for the channel, and `/api/health` has no `tui_o:halted:<channel>` or

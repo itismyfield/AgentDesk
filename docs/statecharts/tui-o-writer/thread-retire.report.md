@@ -13,7 +13,7 @@ Values come only from the entry table below. `Observe` is the pin taken before t
 | Row delete | `src/db/dispatched_sessions/thread_gc.rs` (`delete_stale_thread_cleanup_row_pg`) |
 | Request after the judgement, successor read | `thread_gc.rs:94` (`retire_child_store`), `src/db/dispatched_sessions/thread_gc.rs:47` (`child_retirement_is_current_pg`) |
 | Production GC caller | `src/services/discord/runtime_bootstrap/session_gc.rs:10` |
-| Handle kept instead of detached | `src/services/tui_o/writer/host/child_retirement.rs:24` (`keep_stoppable`), callers `writer/host.rs:539`, `runtime_bootstrap/o_writer_host.rs:817,845` |
+| Handle kept instead of detached | `src/services/tui_o/writer/host/child_retirement.rs:24` (`keep_stoppable`), callers `writer/host.rs:539`, `spawn_execution` and `resume_gateway` in `runtime_bootstrap/o_writer_host.rs` |
 | Transition, debt read, stop and join | `writer/host/child_retirement.rs:100` (`retire_child`), `writer/host.rs:606` (`stop_and_join`) |
 | Generation and epoch compare, mark publish | `src/services/tui_o/channel_policy/children/lifecycle.rs:139,166` |
 | Mark write and read | `src/services/tui_o/store/thread_children/lifecycle.rs:31,46` |

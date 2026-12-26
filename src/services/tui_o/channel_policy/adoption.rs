@@ -36,12 +36,7 @@ impl Adoption {
 pub struct Candidate {
     init_scope: Option<Arc<crate::services::session_host::surface_policy::InitScope>>,
     state: Arc<Mutex<Adoption>>,
-    late_adoption_reason: Arc<Mutex<Option<&'static str>>>,
-    /// Immutable boot origin, shared by every clone, distinct from ordinary Deferred retries.
     late_origin: bool,
-    /// Fixed by the reservation's first host's first read and kept for every host that takes the
-    /// reservation over.
-    late_boundary: Arc<OnceLock<u64>>,
     first_changes: tokio::sync::watch::Sender<()>,
     first_pauses: Arc<AtomicU64>,
     /// A thread child's verified relationship, set once and read by its first init.
@@ -88,9 +83,7 @@ impl Candidate {
         Self {
             init_scope: None,
             state: Arc::new(Mutex::new(state)),
-            late_adoption_reason: Arc::default(),
             late_origin: false,
-            late_boundary: Arc::default(),
             first_changes: tokio::sync::watch::channel(()).0,
             first_pauses: Arc::default(),
             child: Arc::default(),
@@ -127,11 +120,6 @@ impl Candidate {
         self.late_origin
     }
 
-    /// Fixes the boundary `judge` returns unless one is fixed already, and returns the fixed one.
-    pub(crate) fn fix_late_boundary(&self, judge: impl FnOnce() -> u64) -> u64 {
-        *self.late_boundary.get_or_init(judge)
-    }
-
     pub(crate) fn late_cleanup_guard(
         &self,
         channel: u64,
@@ -157,28 +145,6 @@ impl Candidate {
     /// Read without deciding anything, for callers that carry no body.
     pub fn peek(&self) -> Adoption {
         *self.lock()
-    }
-
-    pub(crate) fn observe_late_adoption_reason(&self, reason: &'static str) {
-        let state = self.lock();
-        if *state == Adoption::Deferred {
-            *self
-                .late_adoption_reason
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(reason);
-        }
-    }
-
-    /// The latest safe observation for this candidate while it remains unadopted.
-    pub fn late_adoption_reason(&self) -> Option<&'static str> {
-        let state = self.lock();
-        if state.owned() {
-            return None;
-        }
-        *self
-            .late_adoption_reason
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(in crate::services) fn claim(&self, channel: u64) -> bool {

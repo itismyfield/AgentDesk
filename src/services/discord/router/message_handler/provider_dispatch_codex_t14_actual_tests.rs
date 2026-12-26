@@ -580,9 +580,6 @@ impl HostIo for ActualIo {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-    async fn intake_busy(&self, _: u64) -> bool {
-        false
-    }
 }
 struct ActualWriter {
     handles: Vec<host::ManagedWriterHandle>,

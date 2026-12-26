@@ -44,10 +44,6 @@ impl HostIo for LoggedHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.0.local_custody(channel, provider)
     }
-
-    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.0.intake_busy(channel)
-    }
 }
 
 fn body(id: &str, text: &str) -> Vec<u8> {

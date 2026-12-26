@@ -186,9 +186,6 @@ impl HostIo for HttpIo {
     fn local_custody(&self, c: u64, p: ShadowProvider) -> Result<host::Custody, String> {
         self.base.local_custody(c, p)
     }
-    async fn intake_busy(&self, c: u64) -> bool {
-        self.base.intake_busy(c).await
-    }
 }
 impl Fixture {
     pub async fn new(root: &Path) -> Self {

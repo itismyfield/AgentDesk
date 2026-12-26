@@ -11,7 +11,7 @@ fn herdr_launch(source: SourceId) -> Vec<u8> {
 async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_result_once() {
     let (harness, path) = fresh(herdr_launch);
     harness.gate.acquired();
-    let first = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let first = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let tasks = start_host(&harness, &io, &ready);
     polls(3).await;
@@ -23,7 +23,7 @@ async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_r
     drop(first);
     let written = std::fs::read(init_path(&harness, CHANNEL)).unwrap();
 
-    let released = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let released = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     test_override::with_channels(|boot| {
         let candidate = boot.unwrap().candidate(CHANNEL).unwrap();
         candidate.release_for_test(CHANNEL);
@@ -58,7 +58,7 @@ async fn a_released_boot_holds_the_herdr_store_and_the_next_adoption_posts_its_r
     polls(2).await;
     drop(released);
 
-    let _next = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _next = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
     let tasks = start_host(&harness, &io, &ready);
     polls(6).await;

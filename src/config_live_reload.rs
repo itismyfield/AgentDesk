@@ -318,10 +318,6 @@ pub fn test_live_guard_after_shared_test_env_lock() -> TestLiveGuard {
 }
 
 #[cfg(test)]
-#[path = "config/late_live_reload_tests.rs"]
-mod late_live_reload_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

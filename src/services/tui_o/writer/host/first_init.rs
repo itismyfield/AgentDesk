@@ -26,9 +26,7 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::rotation::bound_source;
-use crate::services::tui_o::writer::{
-    AlarmSink, ProducerPresence, deferred, late_adopt, renumbered,
-};
+use crate::services::tui_o::writer::{AlarmSink, ProducerPresence, late_adopt, renumbered};
 use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
 use super::super::actor::native_input::hold_after_policy;
@@ -121,31 +119,6 @@ pub(super) async fn start<I: HostIo>(
     } else if candidate.late_adopt_origin() {
         let late = late_adopt::activate(&**io, channel, provider, &fresh, &*log, candidate, gate);
         if unless_stopped(stopping, late).await != Some(true) {
-            return None;
-        }
-    } else if provider == ShadowProvider::Claude && adoption::holds_output(&*log, channel) {
-        if !candidate.defer(channel) {
-            stop(
-                candidate,
-                &alarms,
-                channel,
-                &format!(
-                    "first activation: adoption is already {:?}",
-                    candidate.peek()
-                ),
-            );
-            return None;
-        }
-        let waiting = deferred::Waiting {
-            io: &**io,
-            channel,
-            provider,
-            candidate,
-            gate: &**gate,
-            store: &fresh,
-            log: &*log,
-        };
-        if unless_stopped(stopping, deferred::retry(waiting)).await != Some(true) {
             return None;
         }
     } else {
@@ -393,17 +366,14 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
-        if io.late_adopt_enabled() {
-            until_owned(gate).await;
-            let at = (channel, provider);
-            let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
-                Ok(done) => return done,
-                Err(detail) => detail,
-            };
-            if logged.replace(detail.clone()) != Some(detail.clone()) {
-                tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
-            }
-            candidate.observe_late_adoption_reason("Claude prelaunch init waits");
+        until_owned(gate).await;
+        let at = (channel, provider);
+        let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
+            Ok(done) => return done,
+            Err(detail) => detail,
+        };
+        if logged.replace(detail.clone()) != Some(detail.clone()) {
+            tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
         }
         wake.wait().await;
     }

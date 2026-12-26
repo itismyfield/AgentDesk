@@ -174,7 +174,7 @@ fn fixture_with_debt(
 
 async fn observe_host(settled: usize) -> Duration {
     let _fixture = STARTUP_FIXTURE.lock().await;
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let (harness, _, _) = fixture(settled);
     harness.gate.acquired();
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
@@ -580,7 +580,7 @@ fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
 
 #[tokio::test]
 async fn restart_replay_host_orders_many_sources_without_repeated_link_scans() {
-    let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
+    let _selected = test_override::reserve_channels(&[(CHANNEL, ClaudeTui)]);
     let bodies: Vec<_> = (0..128)
         .map(|index| format!("replay body {index:03}"))
         .collect();
@@ -658,7 +658,7 @@ async fn writer_restarts_replay_only_sources_bound_before_shutdown() {
         (ShadowProvider::Claude, ClaudeTui, "claude"),
         (ShadowProvider::Codex, CodexTui, "codex"),
     ] {
-        let _selected = test_override::force_candidates(&[(CHANNEL, kind)]);
+        let _selected = test_override::reserve_channels(&[(CHANNEL, kind)]);
         let (harness, _, source) = switched_over(b"");
         let runtime = harness._runtime.path();
         let line = p5_event(CHANNEL, name, p5::BindingTarget::Source(source.clone()));

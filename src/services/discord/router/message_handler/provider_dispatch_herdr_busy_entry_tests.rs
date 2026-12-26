@@ -87,9 +87,6 @@ impl HostIo for SourceHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.io.intake_busy(channel)
-    }
 }
 
 struct Intake {

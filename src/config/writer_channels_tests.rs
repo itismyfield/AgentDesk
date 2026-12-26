@@ -258,7 +258,7 @@ fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
     }
 }
 
-fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
+fn boot_selection(config: &Config) -> (Vec<u64>, Vec<u64>) {
     use crate::services::tui_o::channel_policy::BootChannels;
     let boot = BootChannels::validate(config).unwrap();
     let channels: Vec<u64> = boot.channels().iter().copied().collect();
@@ -271,7 +271,7 @@ fn boot_selection(config: &Config) -> (Vec<u64>, bool, Vec<u64>) {
         .copied()
         .filter(|&id| turn.selects(id))
         .collect();
-    (channels, boot.late_adopt_capable(), offered)
+    (channels, offered)
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise
                     gemini: {id: '43'}";
     let select =
         |writer: &str| boot_selection(&load_fixture(root.path(), writer, bindings, "{}").unwrap());
-    let all = (vec![41, 42], true, vec![41, 42]);
+    let all = (vec![41, 42], vec![41, 42]);
     for writer in [
         "",
         "tui_o: {tool_cards: {enabled: false}}",
@@ -290,23 +290,10 @@ fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise
         assert_eq!(select(writer), all, "{writer:?}");
     }
     let cases = [
-        ("tui_o: {writer: {all_tui: false}}", (vec![], true, vec![])),
-        (
-            "tui_o: {writer: {channels: [41]}}",
-            (vec![41], true, vec![41]),
-        ),
-        (
-            "tui_o: {writer: {late_adopt: false}}",
-            (vec![41, 42], false, vec![41, 42]),
-        ),
-        (
-            "tui_o: {turn: {all_owned: false}}",
-            (vec![41, 42], true, vec![]),
-        ),
-        (
-            "tui_o: {turn: {channels: [42]}}",
-            (vec![41, 42], true, vec![42]),
-        ),
+        ("tui_o: {writer: {all_tui: false}}", (vec![], vec![])),
+        ("tui_o: {writer: {channels: [41]}}", (vec![41], vec![41])),
+        ("tui_o: {turn: {all_owned: false}}", (vec![41, 42], vec![])),
+        ("tui_o: {turn: {channels: [42]}}", (vec![41, 42], vec![42])),
     ];
     for (writer, expected) in cases {
         assert_eq!(select(writer), expected, "{writer:?}");
@@ -319,7 +306,7 @@ fn tui_o_default_selection_turns_off_on_a_cluster_node_without_ids() {
     let cluster = "cluster: {enabled: true, instance_id: a}\ntui_o:";
     let load =
         |writer: &str| load_fixture(root.path(), &format!("{cluster} {writer}"), BINDINGS, "{}");
-    let (channels, _, offered) = boot_selection(&load("{}").expect("default selection boots"));
+    let (channels, offered) = boot_selection(&load("{}").expect("default selection boots"));
     assert_eq!((channels, offered), (vec![], vec![]));
     for writer in ["{writer: {all_tui: true}}", "{writer: {channels: [41]}}"] {
         let error = load(writer).unwrap_err();

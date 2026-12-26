@@ -32,10 +32,3 @@ pub(super) fn tui_o_writer_dormant_channels(old: &Config, new: &Config) -> bool 
         .unwrap_or_else(|| channel_policy::configured_dormant_channels(old))
         != channel_policy::configured_dormant_channels(new)
 }
-
-pub(super) fn tui_o_writer_late_adopt(old: &Config, new: &Config) -> bool {
-    let capable = channel_policy::boot()
-        .map(|boot| boot.late_adopt_capable())
-        .unwrap_or_else(|| channel_policy::tui_o_of(old).writer.late_adopt());
-    channel_policy::tui_o_of(new).writer.late_adopt() && !capable
-}
