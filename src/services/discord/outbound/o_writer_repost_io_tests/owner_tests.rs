@@ -10,7 +10,7 @@ use crate::services::tui_o::{
     ownership::OwnershipGate,
     shadow::ShadowProvider,
     store::ledger::{LedgerEntry, PieceOutcome},
-    store::{Initialized, OStore, StoreConfig},
+    store::{ChannelStore, InitOrigin, Initialized, OStore, StoreConfig},
 };
 
 #[derive(Clone, Default)]
@@ -26,6 +26,52 @@ impl DeliveryLease for Lease {
     fn try_acquire(&self, _: u64, _: u64) -> Option<()> {
         Some(())
     }
+}
+
+fn channel_store(runtime: &std::path::Path, channel: u64) -> ChannelStore {
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime)
+        .unwrap()
+        .unwrap();
+    if store.read_era().unwrap().is_none() {
+        let init = Initialized {
+            initial_binding_seq: None,
+            policy_parent: None,
+            channel,
+            sources: Vec::new(),
+            initial_anchor: 0,
+            build_digest: "fixture".into(),
+            at: chrono::Utc::now(),
+        };
+        store
+            .begin_fixture_era_as(&init, InitOrigin::Fresh)
+            .unwrap();
+    }
+    let era = store.read_era().unwrap().unwrap();
+    store.open_channel(&era, channel).unwrap().unwrap()
+}
+
+#[cfg(unix)]
+fn output_piece(
+    channel: u64,
+    kind: UnitKind,
+    native_key: &str,
+    payload: &str,
+) -> crate::services::tui_o::writer::pieces::Derived {
+    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
+    Derived::Piece(PieceWork {
+        tool_card_members: Vec::new(),
+        output_origin: None,
+        unit_key: UnitKey {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            native_key: native_key.into(),
+            kind,
+        },
+        index: 0,
+        payload: payload.into(),
+        notice_origin: None,
+        reply: None,
+    })
 }
 
 #[tokio::test]
@@ -154,23 +200,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     assert_eq!(denied.wire, 0);
     assert_eq!(mock.seen.lock().unwrap().len(), 1);
     let runtime = tempfile::tempdir().unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
-        .unwrap()
-        .unwrap();
-    let init = Initialized {
-        initial_binding_seq: None,
-        policy_parent: None,
-        channel: 73369490,
-        sources: Vec::new(),
-        initial_anchor: 0,
-        build_digest: "fixture".into(),
-        at: chrono::Utc::now(),
-    };
-    store
-        .begin_fixture_era_as(&init, crate::services::tui_o::store::InitOrigin::Fresh)
-        .unwrap();
-    let era = store.read_era().unwrap().unwrap();
-    let mut opened = store.open_channel(&era, 73369490).unwrap().unwrap();
+    let mut opened = channel_store(runtime.path(), 73369490);
     opened
         .append_ledger(LedgerEntry::OutputOrigin {
             serial: 0,
@@ -263,7 +293,6 @@ async fn owner_repost_wire_mentions_override_unsafe_client_defaults() {
 async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     use super::settle_over_http::{BOT, message, ok};
     use crate::services::discord::outbound::o_writer_io::GatewayPort;
-    use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
     use crate::services::tui_o::writer::{deliver::Step, local_retry};
 
     const OUTAGE_CHANNEL: u64 = 73_369_491;
@@ -278,22 +307,6 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     let card = "-# ▸ Bash  ?";
     let mock = Mock::start(vec![ok(message(OUTAGE_CHANNEL, 9001, BOT, card))]).await;
     let runtime = tempfile::tempdir().unwrap();
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, runtime.path())
-        .unwrap()
-        .unwrap();
-    let init = Initialized {
-        initial_binding_seq: None,
-        policy_parent: None,
-        channel: OUTAGE_CHANNEL,
-        sources: Vec::new(),
-        initial_anchor: 0,
-        build_digest: "fixture".into(),
-        at: chrono::Utc::now(),
-    };
-    store
-        .begin_fixture_era_as(&init, crate::services::tui_o::store::InitOrigin::Fresh)
-        .unwrap();
-    let era = store.read_era().unwrap().unwrap();
     let http = serenity::HttpBuilder::new("test-token")
         .proxy(mock.base.clone())
         .ratelimiter_disabled(true)
@@ -307,27 +320,15 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     gate.acquired();
     let alarms = Alarms::default();
     let mut writer = ChannelWriter::new(
-        store.open_channel(&era, OUTAGE_CHANNEL).unwrap().unwrap(),
+        channel_store(runtime.path(), OUTAGE_CHANNEL),
         gate,
         Arc::new(port),
         Lease,
         alarms.clone(),
     );
     let item = |key: &str| {
-        Derived::Piece(PieceWork {
-            tool_card_members: Vec::new(),
-            output_origin: None,
-            unit_key: UnitKey {
-                channel_id: OUTAGE_CHANNEL,
-                provider: ShadowProvider::Claude,
-                native_key: format!("{key}:0#card"),
-                kind: UnitKind::Tool,
-            },
-            index: 0,
-            payload: card.into(),
-            notice_origin: None,
-            reply: None,
-        })
+        let native_key = format!("{key}:0#card");
+        output_piece(OUTAGE_CHANNEL, UnitKind::Tool, &native_key, card)
     };
 
     writer.deliver(&item("outage")).await;
@@ -354,5 +355,150 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     assert!(writer.is_stopped());
     assert_eq!(mock.requests().len(), 1);
     starved.close().await;
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn transferred_owner_cannot_repost_an_unstamped_previous_answer_pg() {
+    let (_db, pool, origin) = output::tests::fixture(&CHANNEL.to_string()).await;
+    output::tests::revoke(&pool, &origin).await;
+    let mock = Mock::start(vec![created(Some(MARKER))]).await;
+    let port = mock.port().with_owner_scope(Some(output::Scope {
+        pool: pool.clone(),
+        provider: "claude".into(),
+        execution: Some(("returned-home".into(), 1)),
+    }));
+    let envelope = RepostEnvelope::additional_for_test(
+        CHANNEL,
+        "x".into(),
+        RepostIds::for_piece(MARKER).unwrap(),
+    );
+    let report = send_within(&port, &envelope, always(), Duration::from_secs(5)).await;
+    assert_eq!(report.wire, 0);
+    assert!(matches!(report.outcome, WireOutcome::Withheld(_)));
+    assert!(mock.requests().is_empty());
+    pool.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg() {
+    use super::settle_over_http::{BOT, message};
+    use crate::services::cluster::intake_router_hook::owner_record as owner;
+    use crate::services::discord::outbound::o_writer_io::GatewayPort;
+    use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
+    use crate::services::tui_o::repost::io::probe::ProbeRead;
+    use crate::services::tui_o::repost::io::probe::evidence::{
+        FIRST_PASS_AFTER, RunScope, SECOND_PASS_AFTER,
+    };
+    use crate::services::tui_o::repost::o_piece_delivery::active_channels;
+    use crate::services::tui_o::repost::runner::{ChannelTurn, Runner};
+    use crate::services::tui_o::writer::deliver::Step;
+    use axum::Json;
+    use axum::http::{Method, StatusCode, Uri};
+
+    const MOVED: u64 = 73_369_492;
+    let (_db, pool, origin) = output::tests::fixture(&MOVED.to_string()).await;
+    let posts = Arc::new(StdMutex::new(Vec::<(u16, Value)>::new()));
+    let seen = posts.clone();
+    let discord = axum::Router::new().fallback(axum::routing::any(
+        move |method: Method, uri: Uri, body: axum::body::Bytes| {
+            let mut posts = seen.lock().unwrap();
+            let (status, answer) = if method == Method::POST {
+                let sent: Value = serde_json::from_slice(&body).unwrap();
+                let status = [502, 429].get(posts.len()).copied().unwrap_or(200);
+                let id = 9_000 + posts.len() as u64;
+                let made = message(MOVED, id, BOT, sent["content"].as_str().unwrap());
+                posts.push((status, made.clone()));
+                (status, made)
+            } else {
+                let shown = posts.iter().rev().filter(|(status, _)| *status == 200);
+                let shown: Vec<_> = shown.map(|(_, made)| made.clone()).collect();
+                let id = uri.path().rsplit('/').next();
+                let one = shown.iter().find(|made| made["id"].as_str() == id);
+                (200, one.cloned().unwrap_or_else(|| Value::from(shown)))
+            };
+            let status = StatusCode::from_u16(status).unwrap();
+            std::future::ready((status, [("retry-after", "3600")], Json(answer)))
+        },
+    ));
+    let (base, _server) = serve_recording_rest(discord).await;
+    let open = |runtime: &tempfile::TempDir, node: &str, generation: i64| {
+        let scope = output::Scope {
+            pool: pool.clone(),
+            provider: "claude".into(),
+            execution: Some((node.into(), generation)),
+        };
+        let http = serenity::HttpBuilder::new("test-token")
+            .proxy(base.clone())
+            .ratelimiter_disabled(true)
+            .build();
+        let port = GatewayPort::new(Arc::new(http), BOT)
+            .with_owner_scope(scope.clone())
+            .with_settlement_look_delays(Duration::ZERO, Duration::ZERO);
+        let limited = Arc::new(serenity::Http::new("test-token"));
+        let wire = RepostHttp::at(limited, base.clone()).unwrap();
+        let wire = Arc::new(wire.with_owner_scope(Some(scope)));
+        let run = RunScope {
+            holder: node.into(),
+            run: format!("{node}-{generation}"),
+            credentials: wire.credentials(),
+            evidence_generation: 1,
+        };
+        let turn = ChannelTurn::new(
+            Runner::new(pool.clone(), BOT, run),
+            Box::new(move || Some(wire.clone())),
+            MOVED,
+            runtime.path().join("repost.jsonl"),
+        );
+        let gate = Arc::new(OwnershipGate::default());
+        gate.acquired();
+        let store = channel_store(runtime.path(), MOVED);
+        ChannelWriter::new(store, gate, Arc::new(port), Lease, Alarms::default())
+            .with_repost(Some(Box::new(turn)))
+    };
+    let confirm = async |writer: &mut ChannelWriter<GatewayPort, Lease, Alarms>| {
+        for wait in [Duration::ZERO, FIRST_PASS_AFTER, SECOND_PASS_AFTER] {
+            tokio::time::pause();
+            tokio::time::advance(wait).await;
+            tokio::time::resume();
+            writer.repost_turn_for_test().await;
+        }
+    };
+    let answer = |key: &str| output_piece(MOVED, UnitKind::Body, key, key);
+    let [home, away] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+
+    let mut old = open(&home, "executor", 0);
+    assert_eq!(old.deliver(&answer("lost")).await, Step::Done);
+    let card = output_piece(MOVED, UnitKind::Tool, "unsent:0#card", "unsent");
+    assert_eq!(old.deliver(&card).await, Step::Done);
+    old.repost_turn_for_test().await;
+    assert!(active_channels(&pool).await.unwrap().contains(&MOVED));
+    drop(old);
+    output::tests::revoke(&pool, &origin).await;
+
+    let mut next = open(&away, "returned-home", 1);
+    assert_eq!(next.deliver(&answer("moved")).await, Step::Done);
+    confirm(&mut next).await;
+    assert_eq!(next.deliver(&answer("moved-again")).await, Step::Done);
+    drop(next);
+    let mut tx = pool.begin().await.unwrap();
+    let id = owner::OwnerIdentity::new("claude", &MOVED.to_string());
+    owner::custody::lock(&mut tx, &id).await.unwrap();
+    owner::transfer_owner_in_tx(&mut tx, &id, "returned-home", 1, "executor")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut back = open(&home, "executor", 2);
+    let later = chrono::Utc::now() + chrono::Duration::hours(2);
+    assert_eq!(back.retry_local_for_test(later).await, Step::Done);
+    assert_eq!(back.deliver(&answer("returned")).await, Step::Done);
+    confirm(&mut back).await;
+    let sent: Vec<_> = (posts.lock().unwrap().iter())
+        .map(|(_, made)| made["content"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent, ["lost", "unsent", "moved", "moved-again", "returned"]);
+    assert!(!active_channels(&pool).await.unwrap().contains(&MOVED));
     pool.close().await;
 }
