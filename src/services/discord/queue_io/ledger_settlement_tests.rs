@@ -49,7 +49,7 @@ fn queued(id: u64, text: &str) -> Intervention {
         )],
         source_text_segments: Vec::new(),
         text: text.to_string(),
-        mode: InterventionMode::Soft,
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
         created_at: Instant::now(),
         reply_context: None,
         has_reply_boundary: false,
