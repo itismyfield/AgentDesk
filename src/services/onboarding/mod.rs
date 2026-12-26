@@ -497,7 +497,7 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
         config.discord.guild_id,
         config.discord.owner_id.map(|id| id.to_string()),
         providers,
-        runtime_root.as_deref(),
+        crate::config::runtime_root().as_deref(),
     ))
 }
 
