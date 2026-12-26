@@ -737,9 +737,14 @@ async fn acknowledge_native_selector(
     Ok(true)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct IdleClear<'a>(
+    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a Arc<SharedData>,
+);
+
 pub(crate) async fn clear_idle(
-    http: &Arc<poise::serenity_prelude::Http>,
-    shared: &Arc<SharedData>,
+    IdleClear(http, shared): IdleClear<'_>,
     channels: &[u64],
     actor: &str,
 ) -> Result<Vec<Option<ClearHostTarget>>, bool> {

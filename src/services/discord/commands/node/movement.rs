@@ -1,3 +1,4 @@
+use super::super::control::native::settlement::{IdleClear, clear_idle};
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::*;
 use crate::services::session_forwarding::{
@@ -24,23 +25,17 @@ pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {
 }
 
 async fn clear(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
+    runtime: IdleClear<'_>,
     old: &str,
     channels: &[u64],
     actor: serenity::UserId,
 ) -> Result<Vec<Option<ClearHostTarget>>, bool> {
+    let shared = runtime.1;
     let state = ForwardCallerContext::from_live_globals(shared.pg_pool.clone());
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     match forward::resolve_forward_target(&state, Some(old), pool).await {
         ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
-            super::super::control::native::settlement::clear_idle(
-                http,
-                shared,
-                channels,
-                &actor.to_string(),
-            )
-            .await
+            clear_idle(runtime, channels, &actor.to_string()).await
         }
         ForwardResolution::Forward(target) => {
             let path = format!("/api/channels/{}/clear", channels[0]);
@@ -54,14 +49,14 @@ async fn clear(
 }
 
 pub(super) async fn apply(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
+    runtime: IdleClear<'_>,
     pick: &NodePickerPending,
     next: Option<&str>,
     cleared: &mut bool,
 ) -> Result<WriteOutcome> {
+    let shared = runtime.1;
     let parent = pick.target_channel_id.get();
-    let _gate = super::super::super::router::admission_gate(parent).try_write_owned()?;
+    let _gate = shared.dispatch.admission_gate(parent).try_write_owned()?;
     let channels = family(parent)?;
     let pool = shared
         .pg_pool
@@ -77,10 +72,10 @@ pub(super) async fn apply(
         let owner = read_latest_owner_in_tx(&mut tx, &id).await?;
         ensure!(owner.as_ref().is_none_or(|o| o.status == "active"));
         let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-        let busy: bool = sqlx::query_scalar(&format!(
+        let busy: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
                AND (routing_state='held' OR NOT replay_only AND status IN ({open})))"
-        ))
+        )))
         .bind(provider)
         .bind(id.raw_channel_id())
         .fetch_one(&mut *tx)
@@ -117,7 +112,7 @@ pub(super) async fn apply(
             .bind(provider).bind(id.raw_channel_id()).bind(old).fetch_one(&mut *tx).await?;
         ensure!(!unsafe_session);
     }
-    let proofs = clear(http, shared, old, &channels, pick.owner)
+    let proofs = clear(runtime, old, &channels, pick.owner)
         .await
         .map_err(|partial| {
             *cleared = partial;
@@ -134,12 +129,15 @@ pub(super) async fn apply(
                     && record.owner.channel_id == id.raw_channel_id()
                     && record.owner.discord_token_hash == shared.token_hash
             );
-            record.state = crate::db::dispatched_sessions::hosted_execution::HostedState::Retired;
-            let changed=sqlx::query("UPDATE sessions SET hosted_execution=NULL,status='disconnected',instance_id=NULL
-                WHERE id=$1 AND session_key=$2 AND hosted_execution=$3 AND active_dispatch_id IS NULL
-                AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)")
-                .bind(host.row).bind(host.locator).bind(serde_json::to_value(record)?).execute(&mut *tx).await?;
-            ensure!(changed.rows_affected() == 1);
+            ensure!(
+                crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired(
+                    &mut tx,
+                    host.row,
+                    &host.locator,
+                    record
+                )
+                .await?
+            );
         }
         let attached:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
            AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))")
@@ -160,10 +158,12 @@ pub(super) async fn apply(
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
     ensure!(matches!(outcome, WriteOutcome::Applied(_)));
     tx.commit().await?;
-    if let WriteOutcome::Applied(saved) = &outcome
-        && let Some(boot) = cutover::boot_snapshot()
-    {
-        boot.observe_home(parent, saved.clone());
+    if let WriteOutcome::Applied(saved) = &outcome {
+        crate::services::session_host::thread_host::observe_home(
+            parent,
+            saved.revision,
+            saved.home_instance_id.clone(),
+        );
     }
     match homes::read(pool, id).await {
         Ok(read) if matches!(&outcome, WriteOutcome::Applied(saved) if read.as_ref()==Some(saved)) => {

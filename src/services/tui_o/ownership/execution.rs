@@ -298,7 +298,7 @@ pub async fn read_observation_on(
         .execute(&mut *tx)
         .await
         .map_err(ReadError::postgres)?;
-    let policy = crate::services::tui_o::cutover::writer_policy_channel(channel);
+    let policy = session_host::surface_policy::policy_channel(channel);
     let preference = crate::db::channel_home_preferences::read(
         &mut *tx,
         &OwnerIdentity::new(provider, &policy.to_string()),
@@ -309,9 +309,7 @@ pub async fn read_observation_on(
         .as_ref()
         .is_some_and(|h| h.home_instance_id.is_some());
     if let Some(home) = preference {
-        crate::services::tui_o::cutover::with_boot_channels(|boot| {
-            boot.map(|b| b.observe_home(policy, home))
-        });
+        session_host::thread_host::observe_home(policy, home.revision, home.home_instance_id);
     }
     let adopted: Option<Value> = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND hosted_execution -> 'ownership' IS NOT NULL")
         .bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;

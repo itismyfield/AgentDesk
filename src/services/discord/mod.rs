@@ -68,7 +68,7 @@ use adk_discord::services::discord::recovery_engine;
 pub(crate) use receipt_settle::settle_v2_drops;
 mod gateway_holder;
 pub(crate) mod restart_report;
-pub(crate) mod router;
+mod router;
 mod runtime_bootstrap;
 mod safety_refusal;
 use adk_discord::services::discord::safety_refusal_card;

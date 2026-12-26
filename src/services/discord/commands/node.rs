@@ -169,9 +169,7 @@ fn node_selection_rejection(
         } => {
             via_parent.is_some()
                 || endpoint.execution_node != node.instance_id
-                    && (home.is_none()
-                        || crate::config::session_hosts::endpoint_on(&endpoint, &node.instance_id)
-                            .is_none())
+                    && (home.is_none() || endpoint.on_node(&node.instance_id).is_none())
         }
         PolicyHost::Unknown(_) => true,
         PolicyHost::Unconfigured => home.is_some_and(|(_, h, _)| h != node.instance_id),
@@ -417,8 +415,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        &ctx.http,
-        &data.shared,
+        super::control::native::settlement::IdleClear(&ctx.http, &data.shared),
         &pending,
         selected_instance.as_deref(),
         &mut cleared,

@@ -83,8 +83,16 @@ pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
 
 #[derive(Default)]
 pub struct DispatchRoutingState {
+    admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
     pub cold_intake: super::session_transition::SessionTransitionLocks,
+}
+
+impl DispatchRoutingState {
+    pub fn admission_gate(&self, channel: u64) -> Arc<tokio::sync::RwLock<()>> {
+        let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
+        self.admissions.entry(parent).or_default().clone()
+    }
 }
 
 pub fn fast_mode_reset_pending_key(

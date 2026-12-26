@@ -1,3 +1,4 @@
+use super::super::control::native::settlement::IdleClear;
 use super::*;
 use crate::config::{
     TestEnvVarGuard,
@@ -128,7 +129,7 @@ async fn exercise(
         };
         let shared = agy;
         assert!(
-            movement::apply(&http, &shared, &pick, Some(B), &mut cleared)
+            movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared)
                 .await
                 .is_err()
         );
@@ -154,7 +155,7 @@ async fn exercise(
         .await
     );
     assert!(
-        movement::apply(&http, &shared, &pick, Some(B), &mut cleared)
+        movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared)
             .await
             .is_err()
     );
@@ -175,9 +176,9 @@ async fn exercise(
     rig.answers();
     assert_eq!(rig.turn(), Ok(()));
     let first = rig.record();
-    let gate = discord::router::admission_gate(channel);
+    let gate = shared.dispatch.admission_gate(channel);
     {
-        let moving = movement::apply(&http, &shared, &pick, Some(B), &mut cleared);
+        let moving = movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared);
         tokio::pin!(moving);
         assert!(futures::poll!(&mut moving).is_pending());
         let incoming = gate.read_owned();
@@ -219,7 +220,8 @@ async fn exercise(
             sqlx::query("ALTER TABLE channel_home_preferences ADD CONSTRAINT reject_return CHECK(home_instance_id <> 'test-node')").execute(&rig.pool).await.unwrap();
         }
         cleared = false;
-        let result = movement::apply(&http, &shared, &pick, Some(NODE), &mut cleared).await;
+        let result =
+            movement::apply(IdleClear(&http, &shared), &pick, Some(NODE), &mut cleared).await;
         assert!(cleared);
         if rollback {
             assert!(result.is_err());

@@ -67,13 +67,17 @@ pub async fn clear_channel(
         else {
             return unavailable();
         };
-        let Ok(_gate) =
-            crate::services::discord::router::admission_gate(channel_id.get()).try_write_owned()
+        let Ok(_gate) = shared
+            .dispatch
+            .admission_gate(channel_id.get())
+            .try_write_owned()
         else {
             return unavailable();
         };
-        let result =
-            commands::control::native::settlement::clear_idle(&http, &shared, &ids, &actor).await;
+        let result = {
+            use commands::control::native::settlement::{IdleClear, clear_idle};
+            clear_idle(IdleClear(&http, &shared), &ids, &actor).await
+        };
         return (StatusCode::OK, Json(json!(result)));
     }
     let outcome = registry

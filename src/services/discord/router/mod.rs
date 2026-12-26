@@ -1,11 +1,3 @@
-pub(crate) fn admission_gate(channel: u64) -> std::sync::Arc<tokio::sync::RwLock<()>> {
-    use std::sync::{Arc, LazyLock};
-    static GATES: LazyLock<dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>> =
-        LazyLock::new(Default::default);
-    let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
-    GATES.entry(parent).or_default().clone()
-}
-
 mod enqueue_loss;
 mod intake_dispatch;
 mod intake_gate;

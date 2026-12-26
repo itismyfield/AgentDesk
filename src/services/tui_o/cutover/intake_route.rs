@@ -54,10 +54,12 @@ pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, boo
             return None;
         }
         let (policy, home, routed) = boot.configured_home(channel)?;
-        Some(match boot.selected_home(policy) {
-            Some(selected) => (policy, selected, true),
-            None => (policy, home, routed),
-        })
+        Some(
+            match crate::services::session_host::thread_host::selected_home(policy) {
+                Some(selected) => (policy, selected, true),
+                None => (policy, home, routed),
+            },
+        )
     })
 }
 

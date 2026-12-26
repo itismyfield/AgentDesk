@@ -29,6 +29,7 @@ pub enum PolicyHost {
 struct Choices {
     #[cfg(unix)]
     orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    homes: HashMap<u64, (i64, Option<String>)>,
     saved: HashMap<u64, HostKind>,
     switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
     live: HashMap<u64, HostKind>,
@@ -104,6 +105,18 @@ fn chosen_host(channel: u64, parent: Option<u64>) -> Option<HostKind> {
         .copied()
 }
 
+pub fn observe_home(channel: u64, revision: i64, node: Option<String>) {
+    let mut choices = choices();
+    let entry = choices.homes.entry(channel).or_default();
+    if revision > entry.0 {
+        *entry = (revision, node);
+    }
+}
+
+pub(crate) fn selected_home(channel: u64) -> Option<String> {
+    choices().homes.get(&channel)?.1.clone()
+}
+
 pub fn parent_policy(channel: u64) -> PolicyHost {
     if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
         let parent = record.external()?.parent_channel_id.parse().ok()?;
@@ -123,11 +136,9 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             Relation::Child { parent } => (boot(parent), Some(parent)),
         },
     };
-    let selected = crate::services::tui_o::cutover::with_boot_channels(|boot| {
-        boot?.selected_home(via_parent.unwrap_or(channel))
-    });
+    let selected = selected_home(via_parent.unwrap_or(channel));
     let configured = match (&configured, selected) {
-        (Some(base), Some(node)) => match crate::config::session_hosts::endpoint_on(base, &node) {
+        (Some(base), Some(node)) => match base.on_node(&node) {
             Some(endpoint) => Some(endpoint),
             None => return PolicyHost::Unknown("selected node has no matching endpoint"),
         },
