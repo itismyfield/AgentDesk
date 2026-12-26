@@ -491,15 +491,13 @@ pub(crate) fn allows_host_defaults() -> bool {
 }
 
 pub fn read_secret(name: &str) -> Option<String> {
-    let env = std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned());
-    env.filter(|value| !value.is_empty()).or_else(|| {
-        let root = runtime_root().filter(|_| crate::utils::secret_file::is_valid_bot_name(name))?;
-        crate::utils::secret_file::read_trimmed_token(
-            &crate::runtime_layout::credential_token_path(&root, name),
-        )
-    })
+    use crate::utils::secret_file::{is_valid_bot_name, read_trimmed_token};
+    let value = std::env::var(name).unwrap_or_default();
+    if !value.trim().is_empty() {
+        return Some(value.trim().to_owned());
+    }
+    let root = runtime_root().filter(|_| is_valid_bot_name(name))?;
+    read_trimmed_token(&crate::runtime_layout::credential_token_path(&root, name))
 }
 
 fn env_var_is_present(name: &str) -> bool {
@@ -530,10 +528,7 @@ impl Config {
     }
 
     fn apply_runtime_defaults(mut self) -> Self {
-        let file_only = self
-            .memory
-            .as_ref()
-            .is_some_and(|memory| memory.backend == "file");
+        let file_only = matches!(&self.memory, Some(memory) if memory.backend == "file");
         if let Some((name, server)) = default_memento_mcp_server().filter(|_| !file_only) {
             self.mcp_servers.entry(name).or_insert(server);
         }

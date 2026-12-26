@@ -22,7 +22,7 @@ struct ResolvedMcpServer {
     bearer_token_env_var: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct McpSyncState {
     #[serde(default)]
     managed_servers: BTreeSet<String>,
@@ -111,12 +111,8 @@ fn sync_provider_file(
         Ok((next != raw).then_some(next))
     })
     .map_err(failed)?;
-    let state = McpSyncState {
-        managed_servers: managed,
-    };
-    let state = serde_json::to_string_pretty(&state)
-        .map_err(|error| format!("Failed to serialize MCP sync state: {error}"))?;
-    atomic_write(&state_path, &state)
+    let state = json!({"managed_servers": managed});
+    atomic_write(&state_path, &antigravity::render(&state)?)
 }
 
 fn merge_claude_servers(
