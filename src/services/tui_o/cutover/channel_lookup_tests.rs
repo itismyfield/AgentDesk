@@ -192,15 +192,15 @@ fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() 
                     claim,
                 };
                 let reading = matches!(claim, Claim::Reading | Claim::Permitted(Unknown));
+                let local = matches!(
+                    claim,
+                    Claim::Home
+                        | Claim::Prelaunch
+                        | Claim::Permitted(Owned { .. } | ExecutionOwned { .. })
+                );
                 let entitled = gateway != Lost
-                    && !matches!(writer, WriterState::Down | WriterState::Failed)
-                    && (reading
-                        || matches!(
-                            claim,
-                            Claim::Home
-                                | Claim::Prelaunch
-                                | Claim::Permitted(Owned { .. } | ExecutionOwned { .. })
-                        ));
+                    && writer != WriterState::Failed
+                    && (reading || (local && writer != WriterState::Down));
                 let (wait, hold) = (seen.wait(), seen.hold());
                 if hold.is_ok() != entitled
                     || wait.is_some() != entitled

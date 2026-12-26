@@ -221,6 +221,7 @@ mod movement_tests {
             channel_policy::BootChannels,
             cutover::{boot_snapshot, record_discord_channel_read, test_override::force_boot},
             ownership::execution,
+            writer::host::test_io::ready_delivery_writer,
         },
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
@@ -251,6 +252,7 @@ mod movement_tests {
         let pool = shared.pg_pool.as_ref().unwrap();
         let row = spawn(pool, node, shared.provider.as_str()).await;
         assert_eq!(row.id, delivery);
+        let _writer = ready_delivery_writer(pool, &row).await;
         let request = crate::services::cluster::intake_worker::test_executor::request(&row);
         assert_eq!(
             worker_replay_admission(shared, &request, false).await,
