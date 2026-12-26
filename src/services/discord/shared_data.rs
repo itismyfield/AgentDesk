@@ -287,9 +287,7 @@ pub fn make_shared_data_for_tests_with_ports(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        dispatch: DispatchRoutingState {
-            intake_dedup: dashmap::DashMap::new(),
-        },
+        dispatch: DispatchRoutingState::default(),
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: dashmap::DashMap::new(),
