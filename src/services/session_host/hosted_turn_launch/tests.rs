@@ -1092,18 +1092,13 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
 async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
     use std::process::{Command, Stdio};
 
-    let shells = [
-        ("cat >/dev/null", true, false),
-        ("read held", false, false),
-        ("read held", false, true),
-    ];
-    let cases = CORES
-        .into_iter()
-        .flat_map(|kind| shells.map(|shell| (kind, shell)));
-    for ((kind, (script, busy, closes)), channel) in cases.zip(7_583_181..) {
-        let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
+    let cases = ["busy", "beside", "idle", "closed", "refused"];
+    for (case, channel) in cases.into_iter().zip(7_583_181..) {
+        let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, channel).await;
         rig.answers();
-        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let busy = case == "busy";
+        let script = if busy { "cat >/dev/null" } else { "read held" };
         let mut shell = Command::new("bash")
             .args(["-c", &format!("echo ready; {script}; :")])
             .stdin(Stdio::piped())
@@ -1117,19 +1112,27 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
         while busy && HostOs.has_children(shell.id()) == Ok(false) {
             std::thread::yield_now();
         }
-        rig.core(kind).world().pid = Some(shell.id());
-        if closes {
+        let world = || rig.core(HostKind::Rex).world();
+        world().pid = Some(shell.id());
+        world().beside = case == "beside";
+        world().refuse_destroy = case == "refused";
+        if case == "closed" {
             let core = CoreExecution::of(&rig.record()).unwrap();
             block_in_place(|| core.end()).unwrap();
-            assert!(!rig.core(kind).world().sessions[0].live, "{kind:?} closed");
+            assert!(!world().sessions[0].live, "{case}");
         }
-        let retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
-        let kept = rig.core(kind).world().sessions[0].live;
+        let mut retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        if case == "refused" {
+            assert!(retired.is_err() && rig.record().state == HostedState::Bound);
+            world().refuse_destroy = false;
+            retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        }
+        let kept = world().sessions[0].live;
         drop(shell.stdin.take());
         shell.wait().unwrap();
-        assert!(retired.is_ok(), "{kind:?}: {retired:?}");
-        assert_eq!(rig.record().state, HostedState::Retired, "{kind:?}");
-        assert_eq!(kept, busy, "{kind:?} {script}");
+        assert!(retired.is_ok(), "{case}: {retired:?}");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
+        assert_eq!(kept, ["busy", "beside"].contains(&case), "{case}");
     }
 }
 

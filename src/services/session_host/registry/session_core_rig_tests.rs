@@ -90,6 +90,8 @@ pub struct World {
     pub pid: Option<u32>,
     pub foreground: Option<u32>,
     pub unreported: Option<usize>,
+    pub beside: bool,
+    pub refuse_destroy: bool,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
 }
@@ -331,8 +333,21 @@ impl World {
                     "block_id":layout["block_id"], "label": self.sessions[index].block_label
                 }]}]}]}))
             }
+            "session.list_blocks" => {
+                let index = session(field("session_id"))?;
+                let (id, it) = (format!("block:{index}"), &self.sessions[index]);
+                let own = it
+                    .live
+                    .then(|| json!({"block_id": id, "label": it.block_label}));
+                let other = self.beside.then(|| json!({"block_id": "block:beside"}));
+                let blocks: Vec<_> = own.into_iter().chain(other).collect();
+                Ok(json!({"blocks": blocks}))
+            }
             "session.destroy" => {
                 let index = session(field("session_id"))?;
+                if self.refuse_destroy {
+                    return Err((3, "conflict"));
+                }
                 if !std::mem::replace(&mut self.sessions[index].live, false) {
                     return Err(gone_session);
                 }

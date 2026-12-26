@@ -1573,6 +1573,14 @@ fn an_external_claude_is_named_only_by_its_own_process() {
         Err(ProbeRefusal::PaneMissing)
     );
 
+    external.rig.show_panes(&[PANE, "w1:p9"]);
+    let answered_for_another = external.probe(ExternalTarget::Session(SID));
+    assert!(
+        matches!(&answered_for_another, Err(ProbeRefusal::SessionUnread(why)) if why.contains("w1:p9")),
+        "{answered_for_another:?}"
+    );
+    external.rig.show_panes(&[PANE]);
+
     external.run(Ok(outside.clone()), &["claude", "--session-id", OTHER]);
     assert_eq!(
         pane(),
