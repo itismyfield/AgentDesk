@@ -566,6 +566,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref()) {
             return step;
         }
+        let ledger = self.store.ledger();
+        let origin = match ledger.latest_piece(&piece.unit_key, piece.index) {
+            Some((serial, _)) => ledger.output_origin(serial).cloned(),
+            None => self.port.output_scope().and_then(|scope| scope.stamp()),
+        };
+        if !self.executed(origin.as_ref()) {
+            return self.record_stale(&piece.unit_key, settled_coord);
+        }
         let reply_to = match self.reply_for(piece).await {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
@@ -618,10 +626,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                         store.append_ledger(prepared::image_attempt(piece)).map_err(|error| {
                             Refusal::Store { detail: format!("{error:?}"), unsent: None }
                         })?;
-                    } else {
-                        prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
-                            .map_err(Refusal::Violation)?;
                     }
+                    prepared::append_origins(store, serial, origin.clone(), reply_to)
+                        .map_err(Refusal::Violation)?;
                     store
                         .append_ledger(prepared())
                         .map_err(|error| Refusal::Store {
@@ -638,11 +645,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let running = posts.take().map(Running::start);
                     let post: Request = match attachment {
                         Some(image) => Box::pin(port.post_unit_attachment(
-                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            channel, piece.payload.clone(), origin.clone(),
                             image.bytes.clone(), image.filename.clone(),
                         )),
                         None => Box::pin(port.post_origin_reply(
-                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            channel, piece.payload.clone(), origin.clone(),
                             reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
                         )),
                     };
@@ -1067,8 +1074,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> TurnWriter for ChannelWrite
         self.store.ledger()
     }
 
-    fn withholds(&mut self, unit: &UnitKey) -> bool {
-        self.store.ledger().excluded(unit).is_some() || self.exclude_ended_thought(unit)
+    fn withholds(&mut self, key: &PieceKey) -> bool {
+        self.store.ledger().excluded(key.unit()).is_some()
+            || self.exclude_ended_thought(key.unit())
+            || !self.executed(self.piece_origins(key).0.as_ref())
     }
 
     fn set_live(&self, live: bool) {

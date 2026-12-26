@@ -264,7 +264,8 @@ mod movement_tests {
             provider: row.provider,
             execution: Some((node.into(), row.owner_generation.unwrap())),
         };
-        let guard = scope.acquire_for_test(&row.channel_id, "answer", None);
+        let stamp = scope.stamp();
+        let guard = scope.acquire_for_test(&row.channel_id, "answer", stamp.as_ref());
         drop(guard.await.unwrap());
         scope
     }
@@ -567,7 +568,8 @@ mod movement_tests {
         }
         placement(&rig.pool, &pick, channel, NODE).await;
         let raw = channel.to_string();
-        let stale = scope.acquire_for_test(&raw, "answer", None);
+        let stamp = scope.stamp();
+        let stale = scope.acquire_for_test(&raw, "answer", stamp.as_ref());
         assert!(matches!(
             stale.await,
             Err(output::AcquireError::Withheld(_))

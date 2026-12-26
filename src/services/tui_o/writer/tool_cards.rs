@@ -561,7 +561,6 @@ fn settled_evals(value: &Value) -> Vec<(u64, bool)> {
 fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
     Derived::Piece(PieceWork {
         tool_card_members,
-        output_origin: None,
         unit_key,
         index: 0,
         payload,

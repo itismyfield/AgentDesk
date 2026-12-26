@@ -259,12 +259,14 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                     .unwrap()
                     .unwrap();
                 let unprompted = "finished without a Discord message";
-                let unprompted = || port.post_origin(channel, unprompted.into(), None);
-                let shown = unprompted().await;
+                let unprompted = |stamp| port.post_origin(channel, unprompted.into(), stamp);
+                let stamp = port.output_scope().and_then(|scope| scope.stamp());
+                let shown = unprompted(stamp.clone()).await;
                 assert!(
                     matches!(shown, PostOutcome::Created(_)),
                     "{local}/{role} owner must POST output no message asked for: {shown:?}"
                 );
+                assert!(matches!(unprompted(None).await, PostOutcome::Withheld(_)));
                 let original = origin(&pool, provider.as_str(), channel, local, delivery).await;
                 let body = format!("{local} {role} {}", provider.as_str());
                 assert!(
@@ -282,7 +284,7 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
                         .await,
                     PostOutcome::Withheld(_)
                 ));
-                assert!(matches!(unprompted().await, PostOutcome::Withheld(_)));
+                assert!(matches!(unprompted(stamp).await, PostOutcome::Withheld(_)));
                 assert_eq!(discord.posts.lock().unwrap().len(), before);
             }
         }

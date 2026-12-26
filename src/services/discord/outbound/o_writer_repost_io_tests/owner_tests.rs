@@ -60,7 +60,6 @@ fn output_piece(
     use crate::services::tui_o::writer::pieces::{Derived, PieceWork};
     Derived::Piece(PieceWork {
         tool_card_members: Vec::new(),
-        output_origin: None,
         unit_key: UnitKey {
             channel_id: channel,
             provider: ShadowProvider::Claude,
@@ -244,7 +243,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     let mut writer = ChannelWriter::new(opened, gate, gateway, Lease, alarms.clone());
     let ledger = writer.store().ledger();
     let key = PieceKey::new(ledger.piece(0).unwrap().unit_key.clone(), 0).unwrap();
-    let stored = ledger.output_origin_for_test(0).cloned();
+    let stored = ledger.output_origin(0).cloned();
     assert!(stored.is_some());
     assert_eq!(RepostWriter::output_origin(&writer, &key), stored);
     assert_eq!(RepostWriter::reply_to(&writer, &key), Some(4242));
@@ -406,9 +405,13 @@ async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg
             let mut posts = seen.lock().unwrap();
             let (status, answer) = if method == Method::POST {
                 let sent: Value = serde_json::from_slice(&body).unwrap();
-                let status = [502, 429].get(posts.len()).copied().unwrap_or(200);
+                let status = [502, 429, 200, 502]
+                    .get(posts.len())
+                    .copied()
+                    .unwrap_or(200);
                 let id = 9_000 + posts.len() as u64;
-                let made = message(MOVED, id, BOT, sent["content"].as_str().unwrap());
+                let mut made = message(MOVED, id, BOT, sent["content"].as_str().unwrap());
+                made["components"] = sent.get("components").cloned().unwrap_or(json!([]));
                 posts.push((status, made.clone()));
                 (status, made)
             } else {
@@ -475,10 +478,21 @@ async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg
     old.repost_turn_for_test().await;
     assert!(active_channels(&pool).await.unwrap().contains(&MOVED));
     drop(old);
+    let mut crashed = channel_store(home.path(), MOVED);
+    let ledger = crashed.ledger();
+    let (serial, artifact) = (ledger.next_serial(), ledger.output_origin(0).cloned());
+    let artifact = artifact.unwrap();
+    crashed
+        .append_ledger(LedgerEntry::OutputOrigin { serial, artifact })
+        .unwrap();
+    drop(crashed);
     output::tests::revoke(&pool, &origin).await;
 
     let mut next = open(&away, "returned-home", 1);
     assert_eq!(next.deliver(&answer("moved")).await, Step::Done);
+    assert_eq!(next.deliver(&answer("own-lost")).await, Step::Done);
+    drop(next);
+    let mut next = open(&away, "returned-home", 1);
     confirm(&mut next).await;
     assert_eq!(next.deliver(&answer("moved-again")).await, Step::Done);
     drop(next);
@@ -498,7 +512,8 @@ async fn moved_channel_never_posts_what_an_earlier_execution_left_undelivered_pg
     let sent: Vec<_> = (posts.lock().unwrap().iter())
         .map(|(_, made)| made["content"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(sent, ["lost", "unsent", "moved", "moved-again", "returned"]);
+    let own = ["own-lost", "own-lost", "moved-again", "returned"];
+    assert_eq!(sent, [&["lost", "unsent", "moved"], &own[..]].concat());
     assert!(!active_channels(&pool).await.unwrap().contains(&MOVED));
     pool.close().await;
 }

@@ -36,8 +36,6 @@ pub struct PieceWork {
     pub unit_key: UnitKey,
     pub index: u32,
     pub payload: String,
-    pub output_origin:
-        Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub notice_origin: Option<Box<super::input_notices::NoticeOrigin>>,
     pub reply: Option<super::reply_anchor::ReplyRef>,
 }
@@ -870,7 +868,6 @@ impl UnitDeriver {
         let piece = |(index, (payload, _))| {
             Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
-                output_origin: None,
                 unit_key: unit_key.clone(),
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 payload,
@@ -924,7 +921,6 @@ fn image_work(result: &UnitKey, body: ImageBody) -> Option<Derived> {
         },
         index: 0,
         payload,
-        output_origin: None,
         notice_origin: None,
         reply: None,
     };

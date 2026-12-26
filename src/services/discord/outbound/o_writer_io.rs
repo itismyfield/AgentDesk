@@ -194,8 +194,8 @@ impl DiscordPort for GatewayPort {
         self.settlement_look_delays
     }
 
-    fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
-        self.owner.as_ref().map(|scope| &scope.pool)
+    fn output_scope(&self) -> Option<&output::Scope> {
+        self.owner.as_ref()
     }
 
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {

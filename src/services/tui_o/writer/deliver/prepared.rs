@@ -212,6 +212,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(Some(anchor))
     }
 
+    pub(super) fn executed(&self, output: Option<&Artifact>) -> bool {
+        let scope = self.port.output_scope();
+        let executed = scope.is_none_or(|scope| scope.executed(output));
+        if !executed {
+            let channel = self.channel;
+            tracing::warn!(channel, ?output, "[tui_o] other execution's output closed");
+        }
+        executed
+    }
+
     pub(super) fn piece_origins(&self, key: &PieceKey) -> (Option<Artifact>, Option<u64>) {
         let ledger = self.store.ledger();
         let Some((serial, _)) = ledger.latest_piece(key.unit(), key.piece_index()) else {

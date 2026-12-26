@@ -308,15 +308,7 @@ impl LedgerState {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn output_origin_for_test(
-        &self,
-        serial: u64,
-    ) -> Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact> {
-        self.output_origin(serial)
-    }
-
-    pub(crate) fn output_origin(
+    pub fn output_origin(
         &self,
         serial: u64,
     ) -> Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact> {
@@ -577,16 +569,10 @@ impl LedgerState {
             }
             LedgerEntry::ReplyTo { serial, anchor } => self.replay_reply_to(serial, anchor),
             LedgerEntry::OutputOrigin { serial, artifact } => {
-                if serial != self.next_serial
-                    || self.open_serial.is_some()
-                    || self
-                        .output_origins
-                        .get(&serial)
-                        .is_some_and(|old| old != &artifact)
-                {
-                    self.violate("output origin cannot replace an existing artifact".into());
+                if serial != self.next_serial || self.open_serial.is_some() {
+                    self.violate("output origin must precede its own prepared serial".into());
                 } else {
-                    self.output_origins.entry(serial).or_insert(artifact);
+                    self.output_origins.insert(serial, artifact);
                 }
             }
             LedgerEntry::Prepared {

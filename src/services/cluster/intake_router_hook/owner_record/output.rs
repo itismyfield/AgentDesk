@@ -5,7 +5,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::future::Future;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
     pub(super) delivery: i64,
@@ -66,6 +66,23 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Er
 }
 
 impl Scope {
+    pub fn stamp(&self) -> Option<Artifact> {
+        let (executor, generation) = self.execution.clone()?;
+        let origin = Origin {
+            provider: self.provider.clone(),
+            executor,
+            generation,
+            ..Origin::default()
+        };
+        Some(origin.seal(""))
+    }
+
+    pub(crate) fn executed(&self, output: Option<&Artifact>) -> bool {
+        let ours = output.filter(|output| output.provider() == self.provider);
+        let made_by = ours.map(|o| (o.origin.executor.clone(), o.origin.generation));
+        self.execution.is_none() || self.execution == made_by
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn acquire_for_test(
         &self,
@@ -83,7 +100,8 @@ impl Scope {
         artifact: Option<&Artifact>,
     ) -> Result<EffectGuard, AcquireError> {
         let id = OwnerIdentity::new(&self.provider, channel);
-        if let Some(artifact) = artifact {
+        let input = artifact.filter(|artifact| artifact.origin.delivery != 0);
+        if let Some(artifact) = input {
             let o = &artifact.origin;
             if o.provider != id.provider()
                 || o.channel != id.raw_channel_id()
@@ -103,7 +121,7 @@ impl Scope {
         }
         let mut tx = begin(&self.pool).await?;
         channel_custody_lock::lock(&mut tx, &id).await?;
-        match (artifact, &self.execution) {
+        match (input, artifact) {
             (Some(artifact), _) => {
                 let o = &artifact.origin;
                 let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
@@ -116,9 +134,9 @@ impl Scope {
                     ));
                 }
             }
-            (None, Some((executor, generation))) => {
+            (None, Some(Artifact { origin, .. })) => {
                 let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4 AND status='active')")
-                    .bind(id.provider()).bind(id.raw_channel_id()).bind(executor).bind(generation).fetch_one(&mut *tx).await?;
+                    .bind(id.provider()).bind(id.raw_channel_id()).bind(&origin.executor).bind(origin.generation).fetch_one(&mut *tx).await?;
                 if !owns {
                     return Err(AcquireError::Withheld("output owner revoked"));
                 }
@@ -126,7 +144,7 @@ impl Scope {
             (None, None) => {
                 let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
-                if managed {
+                if managed || self.execution.is_some() {
                     return Err(AcquireError::Withheld("managed output has no origin stamp"));
                 }
             }
@@ -136,12 +154,6 @@ impl Scope {
 }
 
 impl Artifact {
-    pub(crate) fn retain_payload_prefix(&mut self, original: &str, prefix: &str) {
-        if original.starts_with(prefix) && self.payload_hash == hash(original) {
-            self.payload_hash = hash(prefix);
-        }
-    }
-
     pub fn provider(&self) -> &str {
         &self.origin.provider
     }
