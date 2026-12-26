@@ -38,6 +38,9 @@ impl Edits {
             return;
         }
         let original = payload(rows, false);
+        if original.is_empty() {
+            return;
+        }
         let mut rows = rows.to_vec();
         for (row, status) in rows.iter_mut().zip(statuses) {
             row.status = *status;

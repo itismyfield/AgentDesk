@@ -51,11 +51,7 @@ impl CommandContext for FakeContext {
 async fn auth_rejection_has_no_reply_or_files() {
     let mut ctx = FakeContext::new(Some(ProviderKind::Claude));
     ctx.authorized = false;
-    for action in [
-        ToolCallAction::On,
-        ToolCallAction::Off,
-        ToolCallAction::Status,
-    ] {
+    for action in [Some(Level::Detail), Some(Level::Off), None] {
         run(&ctx, Display::Tool, action).await.unwrap();
     }
     assert!(ctx.replies.lock().unwrap().is_empty());
@@ -65,11 +61,7 @@ async fn auth_rejection_has_no_reply_or_files() {
 #[tokio::test]
 async fn non_o_channel_creates_no_hidden_override() {
     let ctx = FakeContext::new(None);
-    for action in [
-        ToolCallAction::On,
-        ToolCallAction::Off,
-        ToolCallAction::Status,
-    ] {
+    for action in [Some(Level::Detail), Some(Level::Off), None] {
         run(&ctx, Display::Tool, action).await.unwrap();
     }
     assert_eq!(std::fs::read_dir(ctx.root.path()).unwrap().count(), 0);
@@ -90,14 +82,12 @@ async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata
         ProviderKind::Antigravity,
     ] {
         let ctx = FakeContext::new(Some(kind));
-        run(&ctx, Display::Tool, ToolCallAction::Off).await.unwrap();
+        run(&ctx, Display::Tool, Some(Level::Off)).await.unwrap();
         let stored = Display::Tool.status(ctx.root.path(), 123).unwrap().unwrap();
-        assert!(!stored.enabled);
+        assert_eq!(stored.enabled, Level::Off);
         assert_eq!(stored.by, 456);
-        run(&ctx, Display::Tool, ToolCallAction::Status)
-            .await
-            .unwrap();
-        run(&ctx, Display::Tool, ToolCallAction::On).await.unwrap();
+        run(&ctx, Display::Tool, None).await.unwrap();
+        run(&ctx, Display::Tool, Some(Level::Detail)).await.unwrap();
         let replies = ctx.replies.lock().unwrap();
         assert!(!replies[0].1);
         assert!(replies[0].0.contains("진행 중인 묶음"));
@@ -105,12 +95,13 @@ async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata
         assert!(replies[1].0.contains("채널 설정"));
         assert!(replies[1].0.contains("<@456>"));
         assert!(!replies[2].1);
-        assert!(
+        assert_eq!(
             Display::Tool
                 .status(ctx.root.path(), 123)
                 .unwrap()
                 .unwrap()
-                .enabled
+                .enabled,
+            Level::Detail
         );
     }
 }
@@ -125,18 +116,16 @@ async fn published_sync_failure_response_and_status_match_the_live_value() {
         std::io::ErrorKind::Other,
         Some(1),
     );
-    run(&ctx, Display::Tool, ToolCallAction::On).await.unwrap();
+    run(&ctx, Display::Tool, Some(Level::Detail)).await.unwrap();
     drop(failure);
-    run(&ctx, Display::Tool, ToolCallAction::Status)
-        .await
-        .unwrap();
+    run(&ctx, Display::Tool, None).await.unwrap();
     let replies = ctx.replies.lock().unwrap();
     assert!(replies[0].0.contains("현재 설정은 적용됐지만"));
     assert!(replies[0].0.contains("실효값은 끔"));
     assert!(
         replies[1]
             .0
-            .contains("도구 카드: 끔 · 근거: 설정 전체 차단")
+            .contains("도구 카드: off · 근거: 설정 전체 차단")
     );
 }
 
@@ -150,12 +139,12 @@ async fn thinking_on_off_and_status_are_independent_of_tool_cards_on_every_provi
         let mut ctx = FakeContext::new(Some(kind));
         ctx.global = false;
         for (display, action) in [
-            (Display::Thinking, ToolCallAction::Status),
-            (Display::Tool, ToolCallAction::Off),
-            (Display::Thinking, ToolCallAction::Off),
-            (Display::Thinking, ToolCallAction::Status),
-            (Display::Thinking, ToolCallAction::On),
-            (Display::Tool, ToolCallAction::Status),
+            (Display::Thinking, None),
+            (Display::Tool, Some(Level::Off)),
+            (Display::Thinking, Some(Level::Off)),
+            (Display::Thinking, None),
+            (Display::Thinking, Some(Level::Detail)),
+            (Display::Tool, None),
         ] {
             run(&ctx, display, action).await.unwrap();
         }
@@ -163,6 +152,34 @@ async fn thinking_on_off_and_status_are_independent_of_tool_cards_on_every_provi
         assert!(replies[0].1 && replies[0].0.starts_with("생각 줄: 켬 · 근거: 기본값"));
         assert!(replies[3].1 && replies[3].0.starts_with("생각 줄: 끔 · 근거: 채널 설정"));
         assert!(replies[4].0.starts_with("생각 줄: 켬"));
-        assert!(replies[5].0.starts_with("도구 카드: 끔"));
+        assert!(replies[5].0.starts_with("도구 카드: off"));
+    }
+}
+
+#[tokio::test]
+async fn minimal_is_saved_and_reported_for_every_supported_provider() {
+    for kind in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
+        let ctx = FakeContext::new(Some(kind));
+        run(&ctx, Display::Tool, None).await.unwrap();
+        run(&ctx, Display::Tool, Some(Level::Minimal))
+            .await
+            .unwrap();
+        run(&ctx, Display::Tool, None).await.unwrap();
+        let replies = ctx.replies.lock().unwrap();
+        assert!(replies[0].1 && replies[0].0.starts_with("도구 카드: detail"));
+        assert!(!replies[1].1 && replies[1].0.starts_with("도구 카드: minimal"));
+        assert!(replies[2].1 && replies[2].0.starts_with("도구 카드: minimal"));
+        assert_eq!(
+            Display::Tool
+                .status(ctx.root.path(), 123)
+                .unwrap()
+                .unwrap()
+                .enabled,
+            Level::Minimal
+        );
     }
 }
