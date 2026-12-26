@@ -317,15 +317,9 @@ async fn receipt_transitions_old_writers_and_delivery_settlement_preserve_author
     .await
     .unwrap();
     assert_eq!(projected, "withheld");
-    let error = crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new(
-        &pool,
-        id,
-        "operator retry",
-    )
-    .await
-    .expect_err("replay-only receipt cannot parent a delivery retry");
-    assert!(
-        matches!(error, crate::db::intake_outbox_force_fail::ForceFailError::Db(ref e) if is_replay_fence_refusal(e))
+    assert_fenced(
+        intake_outbox::insert_pending(&pool, &payload("transitions", "source"), 2, Some(id)).await,
+        "replay-only receipt cannot parent a delivery retry",
     );
 
     let normal = legacy_on(&pool, "delivery", "claude", "delivery-source", "spawned")

@@ -88,27 +88,38 @@ fn integration_process_and_ordinary_child_use_process_temporary_roots() {
 
 #[test]
 fn integration_child_using_the_normal_agentdesk_library_audits_a_temporary_root() {
+    assert!(std::env::var_os("AGENTDESK_TEST_RUNTIME").is_some());
     let home = tempfile::tempdir().unwrap();
-    let output = if let Some(binary) = option_env!("CARGO_BIN_EXE_agentdesk") {
-        println!("normal child: agentdesk config audit --dry-run");
-        Command::new(binary)
-            .args(["config", "audit", "--dry-run"])
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = if let Some(binary) = option_env!("CARGO_BIN_EXE_agentdesk") {
+        let invalid = home.path().join("invalid-fixture");
+        std::fs::write(&invalid, "[").unwrap();
+        let command = Command::new(binary)
+            .args(["config", "sync-mcp"])
             .env("HOME", home.path())
             .env("USERPROFILE", home.path())
+            .env("TMPDIR", sandbox.path())
+            .env("TMP", sandbox.path())
+            .env("TEMP", sandbox.path())
+            .env("AGENTDESK_CONFIG", &invalid)
             .env_remove("AGENTDESK_ROOT_DIR")
             .output()
+            .unwrap();
+        assert!(!command.status.success(), "{command:?}");
+        assert!(
+            String::from_utf8_lossy(&command.stderr).contains("Failed to load config"),
+            "{command:?}"
+        );
+        let roots: Vec<_> = std::fs::read_dir(sandbox.path())
             .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|root| root.join("config").is_dir())
+            .collect();
+        assert_eq!(roots.len(), 1, "{roots:?}");
+        roots.into_iter().next().unwrap()
     } else {
-        println!("normal child: standalone production resolver");
-        run_probe(home.path(), None, true)
-    };
-    assert!(output.status.success(), "{output:?}");
-    let root = if option_env!("CARGO_BIN_EXE_agentdesk").is_some() {
-        let audit: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        let path = PathBuf::from(audit["sources"]["yaml_path"].as_str().unwrap());
-        assert!(path.ends_with("config/agentdesk.yaml"));
-        path.parent().unwrap().parent().unwrap().to_owned()
-    } else {
+        let output = run_probe(home.path(), None, true);
+        assert!(output.status.success(), "{output:?}");
         PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
     };
     assert!(root.starts_with(std::env::temp_dir()), "{root:?}");
