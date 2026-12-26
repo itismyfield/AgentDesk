@@ -206,12 +206,11 @@ fn node_selection_rejection(
     channel: u64,
 ) -> Option<&'static str> {
     use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    use crate::services::tui_o::cutover::intake_route::configured_home;
+    use crate::services::tui_o::cutover::intake_route::routed_home;
     if node.status != "online" || !node.session_api_routable {
         return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
     }
-    if configured_home(provider.as_str(), channel)
-        .is_some_and(|(_, home, _)| home != node.instance_id)
+    if routed_home(provider.as_str(), channel).is_some_and(|(_, home)| home != node.instance_id)
         || match parent_policy(channel) {
             PolicyHost::Hosted { endpoint, .. } => endpoint.execution_node != node.instance_id,
             PolicyHost::Unknown(_) => true,
