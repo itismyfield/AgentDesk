@@ -16,8 +16,8 @@ use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwnership,
-    HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
+    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwner,
+    HostedOwnership, HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
@@ -335,17 +335,10 @@ impl Place {
 
 pub mod binding;
 
-fn destination(
+pub(super) fn destination(
     place: &Place,
     provider: &ProviderKind,
-) -> Result<
-    (
-        String,
-        String,
-        crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ),
-    Refusal,
-> {
+) -> Result<(String, String, HostedOwner), Refusal> {
     let thread = place.thread.id;
     let basis = super::session_runtime::synthetic_thread_channel_name(&place.parent.name, thread);
     let session_key = build_namespaced_session_key(
@@ -415,6 +408,9 @@ pub async fn adopt(
     pool: &PgPool,
     request: AdoptRequest,
 ) -> Result<Value, Refusal> {
+    if let Some(pid) = request.pid {
+        return binding::bind(health, pool, pid, request).await;
+    }
     request.check()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let (asked, probing) = (request.clone(), nonce.clone());

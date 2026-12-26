@@ -38,13 +38,13 @@ pub enum ProbeRefusal {
     ServerUnsupported,
     #[error("no such pane")]
     PaneMissing,
-    #[error("AgentDesk launched this pane")]
+    #[error("AgentDesk가 직접 시작한 세션은 다시 등록할 수 없습니다.")]
     ManagedPane,
     #[error("the pane does not run one live provider: {0}")]
     ProviderUnverified(String),
     #[error("the pane runs no provider")]
     ProviderAbsent,
-    #[error("the provider is not supported for adoption")]
+    #[error("Claude와 Codex 세션에서만 쓸 수 있습니다. agy는 #11415 이후 지원합니다.")]
     ProviderUnsupported,
     #[error("the pane's transcript is not proven by its process")]
     TranscriptUnproven {
@@ -432,7 +432,7 @@ pub fn caller(
         pid = HostOs.parent(pid).map_err(absent)?;
         let exec = HostOs.exec_path(pid);
         let argv = HostOs.argv(pid).unwrap_or_default();
-        let Ok(provider) = provider_of(&argv[..argv.len().min(1)], exec.as_deref()) else {
+        let Ok(provider) = provider_of(&argv, exec.as_deref()) else {
             continue;
         };
         let start = HostOs.start(pid).map_err(absent)?.identity;

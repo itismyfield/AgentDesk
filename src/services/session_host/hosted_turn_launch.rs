@@ -315,8 +315,16 @@ impl<'a> Place<'a> {
             idempotency_key: &nonce,
             labels: &labels,
         };
-        let available = super::herdr::external_probe::available(self.channel, &self.owner.provider);
-        let made = if !self.runtime.block_on(available) {
+        let available = async {
+            use crate::db::dispatched_sessions::hosted_execution::external;
+            matches!(
+                external::detached(self.pool, &self.owner.channel_id).await,
+                Ok(false)
+            ) && super::herdr::external_probe::available(self.channel, &self.owner.provider).await
+        };
+        let made = if super::thread_host::registration(self.channel).is_some()
+            && !self.runtime.block_on(available)
+        {
             Made::Nothing("the registered conversation is unavailable".into())
         } else {
             match reserved.checked.begin_effect() {

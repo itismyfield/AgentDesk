@@ -478,25 +478,17 @@ pub(crate) fn execute(
             super::direct::cmd_release_migrate_postgres(),
         )),
         Commands::Bind { channel } => {
+            use super::{client::cmd_api, herdr::ADOPT_ROUTE};
             let body = serde_json::json!({"pid":std::process::id(),"parent_channel_id":channel});
-            exit_for_cli(super::client::cmd_api(
-                "POST",
-                super::herdr::ADOPT_ROUTE,
-                Some(&body.to_string()),
-                None,
-            ))
+            exit_for_cli(cmd_api("POST", ADOPT_ROUTE, Some(&body.to_string()), None))
         }
         Commands::Unbind { thread } => {
             let id = thread.map_or_else(
                 || format!("self?pid={}", std::process::id()),
                 |id| id.to_string(),
             );
-            exit_for_cli(super::client::cmd_api(
-                "DELETE",
-                &format!("{}/{id}", super::herdr::ADOPT_ROUTE),
-                None,
-                None,
-            ))
+            let path = format!("{}/{id}", super::herdr::ADOPT_ROUTE);
+            exit_for_cli(super::client::cmd_api("DELETE", &path, None, None))
         }
         Commands::Bindings => exit_for_cli(super::client::cmd_api(
             "GET",

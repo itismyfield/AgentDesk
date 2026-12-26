@@ -10,20 +10,13 @@ async fn caller(
     pid: u32,
     binding: bool,
 ) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), Refusal> {
-    let found = tokio::task::spawn_blocking(move || external_probe::caller(pid, binding))
+    tokio::task::spawn_blocking(move || external_probe::caller(pid, binding))
         .await
-        .map_err(unavailable)?;
-    found.map_err(|e| match e {
-        ProbeRefusal::ProviderUnsupported => Refusal::new(
-            422,
-            e.code(),
-            "Claude와 Codex 세션에서만 쓸 수 있습니다. agy는 #11415 이후 지원합니다.",
-        ),
-        _ => e.into(),
-    })
+        .map_err(unavailable)?
+        .map_err(Into::into)
 }
 
-pub async fn bind(
+pub(super) async fn bind(
     health: &dyn RuntimeHealth,
     pool: &PgPool,
     pid: u32,
@@ -33,6 +26,7 @@ pub async fn bind(
     let original = intent.original.as_ref().ok_or(AdoptRefusal::Incomplete)?;
     let cwd = &original.cwd;
     let asked = named(&request.parent_channel_id);
+    let local = crate::config::session_hosts::local_cores();
     let mut choices = Vec::new();
     for role in channel_roles::list_registered_channel_bindings() {
         if role.owner_provider != provider {
@@ -43,9 +37,7 @@ pub async fn bind(
             continue;
         };
         if endpoint.execution_node != original.node
-            || !crate::config::session_hosts::local_cores()
-                .iter()
-                .any(|core| core.host == endpoint.host)
+            || !local.iter().any(|core| core.host == endpoint.host)
         {
             continue;
         }

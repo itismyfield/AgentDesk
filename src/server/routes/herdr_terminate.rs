@@ -250,7 +250,7 @@ pub(super) async fn adopt(
             return refused(StatusCode::BAD_REQUEST, "bad_request", &error.body_text());
         }
     };
-    if let Some(pid) = request.pid {
+    if request.pid.is_some() {
         if is_forwarded_request(&caller.headers)
             || request.node.is_some()
             || request.endpoint.is_some()
@@ -264,16 +264,7 @@ pub(super) async fn adopt(
                 "bind from this process only",
             );
         }
-        let Some(registry) = state.health_registry.clone() else {
-            return refused(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "no runtime");
-        };
-        let pool = caller.pool.clone();
-        return detached(async move {
-            external_adopt::binding::bind(registry.as_ref(), &pool, pid, request).await
-        })
-        .await;
-    }
-    if let Err(refusal) = request.check() {
+    } else if let Err(refusal) = request.check() {
         return reply(Err(refusal));
     }
     let node = request.node.clone();
@@ -281,9 +272,10 @@ pub(super) async fn adopt(
         .as_deref()
         .map(str::trim)
         .filter(|node| !node.is_empty());
-    if let Some(answer) = caller
-        .forwarded(node, (Method::POST, ROUTE), Some(&request))
-        .await
+    if request.pid.is_none()
+        && let Some(answer) = caller
+            .forwarded(node, (Method::POST, ROUTE), Some(&request))
+            .await
     {
         return answer;
     }

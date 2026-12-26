@@ -330,6 +330,17 @@ fn activate_external<I: HostIo>(
             })
             .collect())
     };
+    takeover(&**io, (channel, provider), store, candidate, gate, bound)
+}
+
+fn takeover<I: HostIo>(
+    io: &I,
+    (channel, provider): (u64, ShadowProvider),
+    store: &OStore,
+    candidate: &Candidate,
+    gate: &OwnershipGate,
+    bound: impl FnOnce() -> Result<Vec<InitSource>, String>,
+) -> Result<(), String> {
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     admitted(channel, gate, None, || {
         activation::activate_takeover(
@@ -402,7 +413,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
-        if io.late_adopt_enabled() {
+        if io.late_adopt_enabled()
+            || crate::services::session_host::thread_host::registration(channel).is_some()
+        {
             until_owned(gate).await;
             let at = (channel, provider);
             let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
@@ -448,20 +461,7 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
                 prefix_hash: pin.prefix_hash,
             }])
         };
-        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-        return admitted(channel, gate, None, || {
-            activation::activate_takeover(
-                store,
-                channel,
-                (Default::default(), 0),
-                local,
-                candidate,
-                bound,
-                InitOrigin::ExternalAdopted,
-            )
-        })
-        .ok_or("execution gate closed")?
-        .map(|()| true);
+        return takeover(io, (channel, provider), store, candidate, gate, bound).map(|()| true);
     }
     let fresh_thread = !prelaunch
         && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)

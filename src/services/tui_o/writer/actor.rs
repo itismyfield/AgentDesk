@@ -698,18 +698,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .sources
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
-        let ledger = store.ledger();
-        let unresolved = (1..ledger.next_serial())
-            .filter_map(|serial| ledger.piece(serial))
-            .filter(|p| {
-                matches!(
-                    p.outcome,
-                    Some(crate::services::tui_o::store::ledger::PieceOutcome::Unresolved(_))
-                )
-            })
-            .count();
         Some(Undelivered {
-            unresolved,
+            unresolved: store.ledger().unresolved_count(),
             owed,
             notice_owed,
             prepared,
