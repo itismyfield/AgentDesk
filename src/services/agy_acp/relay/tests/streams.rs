@@ -347,6 +347,16 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
             ));
             assert_eq!(relay.accepted("session/cancel"), 1, "{dialect:?}");
             assert_eq!(relay.accepted("session/prompt"), 1, "{dialect:?}");
+            if dialect == Dialect::Agy {
+                let mut found = snapshot(relay, relay.key);
+                let end = found.terminal.take();
+                for (end, since) in [(None, None), (end, Some(chrono::DateTime::UNIX_EPOCH))] {
+                    (found.terminal, found.terminal_at) = (end, since);
+                    let next = authority.0.acquired();
+                    found.recover_display(source.0, source.1, (authority.0, next));
+                    assert_eq!(recorded_state(CHANNEL).unwrap().state_since, since);
+                }
+            }
         })
         .await;
     }

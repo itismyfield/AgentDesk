@@ -834,6 +834,8 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             r#"{"type":"system","subtype":"turn_duration"}"#,
             "\n",
         )).unwrap();
+        let ended = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(ended).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         admit_herdr_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
@@ -854,6 +856,8 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let tick = LiveSupervisor::SUPERVISOR_TICK;
         worker.tick_at(at).await;
         assert_eq!(worker.state()["reason"], "closed");
+        let signal = || crate::services::discord::turn_presence::supervisor::snapshot()[id.to_string()].clone();
+        assert_eq!(signal(), serde_json::json!(["done", 1_790_000_000]));
         let labels = ["turn_presence.supervisor", "turn_presence.rehydrate"];
         let warm = labels.map(&counts);
         assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
@@ -887,6 +891,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert_eq!(settled_reason(&shared,&provider,id).await,"open");
         worker.tick_at(at + tick * 6).await;
         assert_eq!(worker.state()["reason"], "open");
+        assert_eq!(signal()[0], "working");
         for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
             let mut tx = pool.begin().await.unwrap();
             if i == 9 {
