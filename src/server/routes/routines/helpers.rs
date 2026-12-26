@@ -115,15 +115,6 @@ pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
         .ok_or_else(|| AppError::bad_request("script_ref is required"))
 }
 
-pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
-    match status {
-        "running" | "succeeded" | "failed" | "skipped" | "paused" | "interrupted" => Ok(()),
-        other => Err(AppError::bad_request(format!(
-            "unsupported routine run status '{other}'"
-        ))),
-    }
-}
-
 pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {
     const DEFAULT_LIMIT: i64 = 20;
 
