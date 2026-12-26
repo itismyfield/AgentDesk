@@ -227,14 +227,11 @@ fn provider_capability_summary(provider: &ProviderKind) -> String {
 }
 
 fn provider_credential_summary(probe: &ProviderRuntimeProbe) -> String {
-    match (probe.credential_present, probe.credential_source.as_deref()) {
-        (true, Some(source)) => {
-            format!("credentials=present source={source} (auth usability unverified)")
-        }
-        (true, None) => {
-            "credentials=present source=unknown (auth usability unverified)".to_string()
-        }
-        (false, _) => "credentials=not_observed (auth usability unverified)".to_string(),
+    if probe.credential_present {
+        let source = probe.credential_source.as_deref().unwrap_or("unknown");
+        format!("credentials=present source={source}")
+    } else {
+        "credentials=not_observed".into()
     }
 }
 
@@ -245,13 +242,14 @@ fn provider_auth_check_command(binary_name: &str) -> String {
     )
 }
 
-fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
+fn provider_runtime_evidence(probe: &ProviderRuntimeProbe, login: ProgramState) -> Value {
     json!({
         "provider": probe.provider.as_str(),
         "credential_present": probe.credential_present,
         "credential_source": probe.credential_source.clone(),
         "credential_status_basis": "presence_only",
-        "auth_usability_verified": false,
+        "login_status": login,
+        "auth_usability_verified": login == ProgramState::Ready,
         "auth_check_argv": crate::domain::provider::provider_auth_check_argv(probe.capabilities.binary_name).map(|argv| argv.join(" ")),
         "binary_source": probe.resolution.source.clone(),
         "resolved_path": probe.resolution.resolved_path.clone(),
@@ -292,10 +290,8 @@ fn check_provider_cli(
                     })
                     .unwrap_or(ProgramState::Unavailable)
             };
-            let mut evidence = provider_runtime_evidence(&probe);
-            evidence["login_status"] = json!(login);
             let probed = base
-                .with_evidence(evidence)
+                .with_evidence(provider_runtime_evidence(&probe, login))
                 .with_security_exposure(SecurityExposure::CredentialMetadata);
             match (
                 probe.resolution.resolved_path.clone(),
@@ -332,7 +328,7 @@ fn check_provider_cli(
                             .with_expected_actual("provider CLI login ready", format!("{login:?}"))
                             .with_next_steps(vec![
                                 program(provider.as_str())
-                                    .and_then(|row| row.manual)
+                                    .map(|row| row.manual)
                                     .unwrap_or("로그인 상태를 확인하세요.")
                                     .to_owned(),
                                 provider_auth_check_command(binary_name),

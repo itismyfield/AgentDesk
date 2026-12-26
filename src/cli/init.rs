@@ -1,5 +1,6 @@
 use crate::services::onboarding::{
     self,
+    dependencies::{self, OnboardingProgram, ProgramState},
     init::{self, OnboardingAgentKind},
     secretary,
 };
@@ -130,12 +131,15 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
     }
 }
 
-fn choose_engine() -> Option<&'static str> {
+fn choose_engine() -> Result<Option<&'static str>, String> {
     use crate::services::session_host::registry::CoreEngineUsability::*;
-    use onboarding::engine::{EngineStep, status};
-    println!("\n터미널 엔진");
+    use onboarding::engine::{EngineStep, require_ready, status};
     loop {
         let found = status();
+        if found.step == EngineStep::NotRequired {
+            return require_ready(&found, None);
+        }
+        println!("\n터미널 엔진");
         for engine in &found.engines {
             let state = match &engine.usability {
                 Usable => "쓸 수 있음".into(),
@@ -147,28 +151,32 @@ fn choose_engine() -> Option<&'static str> {
         match (found.step, found.selected) {
             (EngineStep::Ask, Some(selected)) => {
                 let picked = prompt_line_default("  기본 엔진", selected);
-                let mut usable = found.engines.iter().filter(|e| e.usability == Usable);
-                if let Some(engine) = usable.find(|e| e.engine == picked) {
-                    return Some(engine.engine);
+                match require_ready(&found, Some(&picked)) {
+                    Ok(engine) => return Ok(engine),
+                    Err(error) => println!("{error}"),
                 }
                 continue;
             }
             (_, Some(selected)) => {
-                println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
-                return Some(selected);
+                println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.")
             }
             (EngineStep::Recheck, None) if prompt_yes_no("  다시 확인할까요?", true) => {
                 continue;
             }
-            (EngineStep::Recheck, None) => return None,
+            (EngineStep::Install, None) => {
+                let mut options: Vec<_> = found.engines.iter().map(|e| e.note).collect();
+                options.push("종료");
+                if let Some(engine) = found
+                    .engines
+                    .get(prompt_select("설치할 엔진을 고르세요:", &options))
+                    && install_onboarding_program(engine.engine, engine.install)
+                {
+                    continue;
+                }
+            }
             _ => {}
         }
-        let mut options: Vec<_> = found.engines.iter().map(|e| e.note).collect();
-        options.push("건너뛰기");
-        let engine = (found.engines).get(prompt_select("설치할 엔진을 고르세요:", &options))?;
-        if !install_onboarding_program(engine.engine, engine.install) {
-            return None;
-        }
+        return require_ready(&found, None);
     }
 }
 
@@ -203,32 +211,33 @@ fn cli_init_provider_from_index(index: usize) -> &'static str {
         .map_or("claude", |entry| entry.id)
 }
 
-fn offer_programs(rt: &tokio::runtime::Runtime) {
-    use onboarding::dependencies::ProgramState::*;
-    loop {
-        let found = rt.block_on(onboarding::dependencies::optional_statuses());
-        let missing: Vec<_> = found.iter().filter(|row| row.state != Ready).collect();
-        if missing.is_empty() {
-            return;
-        }
-        for row in &missing {
-            println!("  {}: {} ({:?})", row.name, row.note, row.state);
-            if let Some(manual) = row.manual {
-                println!("    {manual}");
-            }
-        }
-        let mut options: Vec<_> = missing.iter().map(|row| row.name).collect();
-        options.push("모두 건너뛰기");
-        let Some(row) = missing.get(prompt_select("설치하거나 다시 확인할 프로그램:", &options))
-        else {
-            return;
-        };
-        if row.state == Missing {
-            let _ = install_onboarding_program(row.id, row.install);
-        } else if !prompt_yes_no("  안내대로 직접 확인한 뒤 다시 확인할까요?", false)
-        {
-            return;
-        }
+fn offer_programs(
+    mut programs: Vec<OnboardingProgram>,
+    select: impl FnOnce(&str, &[&str]) -> usize,
+) -> Option<OnboardingProgram> {
+    programs.retain(|row| row.state != ProgramState::Ready);
+    if programs.is_empty() {
+        return None;
+    }
+    for row in &programs {
+        println!("  {}: {} ({:?})", row.name, row.note, row.state);
+        println!("    {}", row.manual);
+    }
+    let mut options: Vec<_> = programs.iter().map(|row| row.name).collect();
+    options.push("모두 건너뛰기");
+    programs
+        .get(select("설치하거나 다시 확인할 프로그램:", &options))
+        .copied()
+}
+
+fn postgres_setup_error(
+    error: &crate::db::postgres::PgConnectFailure,
+    password: Option<&str>,
+) -> String {
+    let message = crate::utils::redact::redact_known_secrets(&error.to_string());
+    match password {
+        Some(value) if !value.is_empty() => message.replace(value, "***"),
+        _ => message,
     }
 }
 
@@ -625,12 +634,13 @@ fn prompt_postgres_config(
     database.dbname = prompt_line_default("  PostgreSQL database name", &database.dbname);
     database.user = prompt_line_default("  PostgreSQL user", &database.user);
 
-    let current_password = database
+    let password = prompt_line("  PostgreSQL password (Enter로 기존 값 유지): ");
+    if !password.is_empty() {
+        database.password = Some(password);
+    }
+    database
         .password
-        .clone()
-        .unwrap_or_else(|| "agentdesk".to_string());
-    let password = prompt_line_default("  PostgreSQL password", &current_password);
-    database.password = Some(password);
+        .get_or_insert_with(|| "agentdesk".to_owned());
     database.pool_max = prompt_parsed(
         "  PostgreSQL pool_max",
         database.pool_max.max(1),
@@ -773,40 +783,39 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
             return Err("로그인된 provider CLI가 필요합니다.".into());
         }
     };
-    let engine = Some(choose_engine().ok_or("쓸 수 있는 터미널 엔진 하나가 필요합니다.")?);
+    let engine = choose_engine()?;
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =
         prompt_line("Discord 사용자 ID (Enter로 건너뛰기 — 첫 메시지 발신자가 자동 등록): ");
     println!("\nStep 5/6: PostgreSQL 설정");
     let database = loop {
-        let database = prompt_postgres_config(&existing_database);
-        let config = crate::config::Config {
-            database: database.clone(),
-            ..Default::default()
-        };
-        let ready = rt.block_on(async {
-            let pool = crate::db::postgres::connect_for_bootstrap(&config)
-                .await
-                .ok()
-                .flatten();
-            onboarding::dependencies::postgres_ready(pool.as_ref()).await
-        });
-        if ready {
-            break database;
+        let mut config = crate::config::Config::default();
+        config.database = prompt_postgres_config(&existing_database);
+        match rt.block_on(crate::db::postgres::connect_for_bootstrap(&config)) {
+            Ok(Some(_)) => break config.database,
+            Ok(None) => println!("  PostgreSQL이 비활성화되어 있습니다."),
+            Err(error) => println!(
+                "  {}",
+                postgres_setup_error(&error, config.database.password.as_deref())
+            ),
         }
-        let row = onboarding::dependencies::postgres_program(false);
-        println!(
-            "  {}: {} / {}",
-            row.name,
-            row.manual.unwrap_or(""),
-            onboarding::dependencies::install_hint(row.install)
-        );
+        println!("  {}", dependencies::postgres_guidance());
         if !prompt_yes_no("  PostgreSQL을 준비한 뒤 다시 확인할까요?", false) {
             return Err("PostgreSQL 연결이 필요합니다.".into());
         }
     };
-    offer_programs(&rt);
+    while let Some(row) = offer_programs(
+        rt.block_on(dependencies::optional_statuses()),
+        prompt_select,
+    ) {
+        if row.state == ProgramState::Missing {
+            install_onboarding_program(row.id, row.install);
+        } else if !prompt_yes_no("  안내대로 직접 확인한 뒤 다시 확인할까요?", false)
+        {
+            break;
+        }
+    }
 
     println!("\nStep 6/6: 설정 파일 생성\n");
     let setup = init::PrimaryBot {

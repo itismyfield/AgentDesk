@@ -19,6 +19,7 @@ pub enum EngineStep {
     Ask,
     Recheck,
     Install,
+    NotRequired,
 }
 
 #[derive(Deserialize)]
@@ -33,7 +34,7 @@ pub struct OnboardingEngineInstallResponse {
 }
 
 pub fn status() -> OnboardingEnginesResponse {
-    let saved = super::init::saved_config().unwrap_or_default();
+    let saved = super::saved_config().unwrap_or_default();
     status_for_config(&saved)
 }
 
@@ -58,7 +59,11 @@ fn select(
         .filter(|engine| usable.contains(engine))
         .or_else(|| usable.first().copied());
     let step = match usable.len() {
-        0 if (engines.iter()).any(|engine| engine.usability != CoreEngineUsability::Absent) => {
+        0 if engines.is_empty() => EngineStep::NotRequired,
+        0 if engines
+            .iter()
+            .any(|engine| engine.usability != CoreEngineUsability::Absent) =>
+        {
             EngineStep::Recheck
         }
         0 => EngineStep::Install,
@@ -76,17 +81,17 @@ fn select(
 pub fn require_ready(
     found: &OnboardingEnginesResponse,
     selected: Option<&str>,
-) -> Result<&'static str, String> {
+) -> Result<Option<&'static str>, String> {
+    if found.step == EngineStep::NotRequired {
+        return Ok(None);
+    }
     if let Some(engine) = selected.or(found.selected).and_then(|chosen| {
         found
             .engines
             .iter()
             .find(|e| e.engine == chosen && e.usability == CoreEngineUsability::Usable)
     }) {
-        return Ok(engine.engine);
-    }
-    if found.engines.is_empty() {
-        return Err("이 운영체제에는 지원하는 터미널 엔진이 없습니다.".into());
+        return Ok(Some(engine.engine));
     }
     let instructions = found
         .engines
@@ -171,7 +176,7 @@ mod tests {
             }
             let found = select(registry::onboarding_engines(&[]), current);
             assert_eq!((found.step, found.selected), (step, selected));
-            assert_eq!(require_ready(&found, None).ok(), selected);
+            assert_eq!(require_ready(&found, None).ok(), selected.map(Some));
             assert!(require_ready(&found, Some("not-an-engine")).is_err());
             let shown = serde_json::to_value(&found.engines).unwrap();
             if hc == BAD {
@@ -194,10 +199,10 @@ mod tests {
             assert!(!row.required && !row.note.is_empty());
         }
         for provider in crate::services::provider::provider_registry() {
-            assert!(super::super::dependencies::catalogued(provider.id));
+            assert!(super::super::dependencies::catalog_entry(provider.id).is_some());
         }
         for host in registry::hosted_kinds() {
-            assert!(super::super::dependencies::catalogued(host.label()));
+            assert!(super::super::dependencies::catalog_entry(host.label()).is_some());
         }
         assert!(program("agent-op").is_none());
         assert!(install("agent-op").error.is_some());

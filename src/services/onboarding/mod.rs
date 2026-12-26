@@ -453,8 +453,15 @@ fn connection_status(
     }
 }
 
+fn saved_config() -> Result<crate::config::Config, String> {
+    match crate::config::runtime_root() {
+        Some(root) => load_onboarding_config(&onboarding_config_path(&root)),
+        None => Ok(crate::config::Config::default()),
+    }
+}
+
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
-    let config = init::saved_config()?;
+    let config = saved_config()?;
     let agent_count = config.agents.len() as i64;
     let agents = config
         .agents
@@ -1890,13 +1897,7 @@ async fn complete_reply<R>(
 
     let required = async {
         if !dependencies::postgres_ready(state.pg_pool_ref()).await {
-            let row = dependencies::postgres_program(false);
-            return Err(format!(
-                "{}: {} ({})",
-                row.name,
-                row.manual.unwrap_or(""),
-                dependencies::install_hint(row.install)
-            ));
+            return Err(dependencies::postgres_guidance());
         }
         require_provider(provider).await?;
         if normalized_optional_text(body.provider_token_2.as_deref()).is_some() {
@@ -1905,16 +1906,15 @@ async fn complete_reply<R>(
                 require_provider(&secondary).await?;
             }
         }
-        let selected = body.engine.clone();
         let found = tokio::task::spawn_blocking(engine::status)
             .await
             .map_err(|_| "엔진 확인 실패".to_owned())?;
-        engine::require_ready(&found, selected.as_deref())
+        engine::require_ready(&found, body.engine.as_deref())
     }
     .await;
-    let selected = required
+    body.engine = required
+        .map(|selected| selected.map(str::to_owned))
         .map_err(|error| ctx.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new()))?;
-    body.engine = Some(selected.to_owned());
     let body = &body;
 
     let discord_token = body

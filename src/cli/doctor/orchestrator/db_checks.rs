@@ -2,21 +2,17 @@ use super::{Check, CheckGroup, CheckTemplate, dcserver_log_hint};
 use crate::cli::doctor::contract::SecurityExposure;
 use crate::config;
 use crate::domain::fix_safety::FixSafety;
+use crate::services::onboarding::dependencies::{install_hint, postgres_program};
 use serde_json::{Value, json};
 
 pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let tmpl = CheckTemplate::new("postgres_connection", CheckGroup::Core, "PostgreSQL");
     let summary = crate::db::postgres::database_summary(cfg);
-    let required = crate::services::onboarding::dependencies::postgres_program(false);
+    let required = postgres_program(false);
     let disabled = tmpl
-        .warn(
-            "disabled",
-            required.manual.unwrap_or("PostgreSQL 연결 필요"),
-        )
+        .warn("disabled", required.manual)
         .with_expected_actual("postgres bootstrap configured", "disabled")
-        .with_next_steps(vec![
-            crate::services::onboarding::dependencies::install_hint(required.install).into(),
-        ]);
+        .with_next_steps(vec![install_hint(required.install).into()]);
     if !crate::db::postgres::database_enabled(cfg) {
         return disabled;
     }

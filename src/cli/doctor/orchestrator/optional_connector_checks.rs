@@ -32,7 +32,7 @@ pub(super) fn program_check(row: OnboardingProgram) -> Check {
         template.ok(detail)
     } else {
         template
-            .warn(detail, row.manual.unwrap_or("공식 설치 방법을 확인하세요."))
+            .warn(detail, row.manual)
             .with_next_steps(vec![install_hint(row.install).to_owned()])
     }
 }

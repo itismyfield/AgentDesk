@@ -40,31 +40,21 @@ pub enum OnboardingProviderCheckResponse {
 pub async fn check_provider(
     body: CheckProviderBody,
 ) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
-    let Some((provider, capabilities)) = ProviderKind::from_str(&body.provider)
-        .and_then(|provider| provider.capabilities().map(|caps| (provider, caps)))
+    let Some((provider, cmd, setup)) =
+        ProviderKind::from_str(&body.provider).and_then(|provider| {
+            let cmd = provider.capabilities()?.binary_name;
+            Some((provider, cmd, program(cmd)?))
+        })
     else {
+        let error = format!(
+            "provider must be one of {}",
+            supported_provider_ids().join(", ")
+        );
         return (
             StatusCode::BAD_REQUEST,
-            Json(OnboardingProviderCheckResponse::Error {
-                error: format!(
-                    "provider must be one of {}",
-                    supported_provider_ids().join(", ")
-                ),
-            }),
+            Json(OnboardingProviderCheckResponse::Error { error }),
         );
     };
-    let Some((setup, login)) =
-        program(provider.as_str()).and_then(|row| row.manual.map(|login| (row, login)))
-    else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(OnboardingProviderCheckResponse::Error {
-                error: "provider installation information unavailable".into(),
-            }),
-        );
-    };
-    let cmd = capabilities.binary_name;
-
     let probe = tokio::task::spawn_blocking(move || {
         crate::services::platform::probe_provider_binary_version(cmd)
     })
@@ -84,7 +74,7 @@ pub async fn check_provider(
             installed,
             logged_in,
             install: setup.install,
-            login,
+            login: setup.manual,
             version,
             path: resolution.resolved_path,
             canonical_path: resolution.canonical_path,
@@ -118,24 +108,23 @@ pub async fn require_provider(provider: &str) -> Result<(), String> {
         provider: provider.into(),
     })
     .await;
+    use OnboardingProviderCheckResponse::*;
     match reply {
-        OnboardingProviderCheckResponse::Checked {
-            installed: true,
-            logged_in: true,
-            ..
+        Checked {
+            logged_in: true, ..
         } => Ok(()),
-        OnboardingProviderCheckResponse::Checked {
+        Checked {
             installed: true,
             login,
             ..
         } => Err(format!(
             "{provider}: CLI 응답과 로그인을 확인하세요. {login}"
         )),
-        OnboardingProviderCheckResponse::Checked { install, login, .. } => Err(format!(
+        Checked { install, login, .. } => Err(format!(
             "{provider}: CLI 설치가 필요합니다. {} / {login}",
             super::dependencies::install_hint(install)
         )),
-        OnboardingProviderCheckResponse::Error { error } => Err(error),
+        Error { error } => Err(error),
     }
 }
 

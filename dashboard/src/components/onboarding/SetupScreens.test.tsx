@@ -19,7 +19,7 @@ const ko = (text: string) => text;
 const COMMAND = "curl -fsSL https://example.test/install.sh | sh";
 const engine = (name: string, usability: OnboardingEngine["usability"], install: OnboardingEngine["install"] = { kind: "run", value: COMMAND }): OnboardingEngine =>
   ({ engine: name, note: `${name} 설명`, usability, install });
-const pg: OnboardingProgram = { id: "postgres", name: "PostgreSQL", note: "DB 연결", state: "ready", install: { kind: "open", value: "https://example.test/pg" }, manual: null, required: true };
+const pg: OnboardingProgram = { id: "postgres", name: "PostgreSQL", note: "DB 연결", state: "ready", install: { kind: "open", value: "https://example.test/pg" }, manual: "DB 연결 확인", required: true };
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -93,7 +93,7 @@ it("lets the person switch away from the preselected engine", async () => {
 });
 
 it("recommends only missing programs and installs only the explicitly selected item", async () => {
-  const optional = (id: string, name: string, note: string, manual: string | null = null): OnboardingProgram =>
+  const optional = (id: string, name: string, note: string, manual = "설치 안내"): OnboardingProgram =>
     ({ id, name, note, manual, required: false, state: "missing", install: { kind: "open", value: "https://example.test/download" } });
   const programs: OnboardingProgram[] = [
     pg,

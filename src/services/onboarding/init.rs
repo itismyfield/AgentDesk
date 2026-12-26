@@ -11,13 +11,6 @@ use crate::utils::secret_file::{
     audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,
 };
 
-pub(super) fn saved_config() -> Result<crate::config::Config, String> {
-    match crate::config::runtime_root() {
-        Some(root) => load_onboarding_config(&onboarding_config_path(&root)),
-        None => Ok(crate::config::Config::default()),
-    }
-}
-
 pub fn has_existing_configuration(root: &Path) -> bool {
     onboarding_config_path(root).exists() || crate::runtime_layout::org_schema_path(root).exists()
 }

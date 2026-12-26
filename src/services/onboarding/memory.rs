@@ -49,7 +49,7 @@ fn configured(config: &Config) -> Option<(&str, Option<String>)> {
 }
 
 pub async fn status() -> OnboardingMemoryResponse {
-    let config = super::init::saved_config().unwrap_or_default();
+    let config = super::saved_config().unwrap_or_default();
     let (connected, error) = match configured(&config) {
         Some((url, key)) => {
             let error = MementoBackend::verify_connection(url, key.as_deref())
@@ -86,7 +86,7 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
         }
         _ => None,
     };
-    let mut config = super::init::saved_config().map_err(|_| "Cannot load memory configuration")?;
+    let mut config = super::saved_config().map_err(|_| "Cannot load memory configuration")?;
     let memory = config.memory.get_or_insert_default();
     let mut staged = None;
     let mut replaced = None;
