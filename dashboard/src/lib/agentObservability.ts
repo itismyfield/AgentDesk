@@ -372,7 +372,7 @@ export function formatKstTimestamp(epochMs: number | null | undefined, tr: ObsTr
     hour12: false,
   }).formatToParts(new Date(epochMs));
   const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const formatted = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")} KST`;
+  const formatted = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")}`;
   return tr(`${formatted} 복구`, `Resets ${formatted}`);
 }
 
