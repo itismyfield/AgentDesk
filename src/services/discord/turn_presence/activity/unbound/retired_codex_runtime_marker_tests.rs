@@ -275,6 +275,68 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn migrated_codex_channel_on_hc_needs_previous_host_end_evidence_pg() {
+    use crate::services::session_host::thread_host::{begin_switch, end_switch, reattach_route};
+    use crate::services::session_host::{
+        HostKind::HerdrCore, registry::session_core_rig_tests::FakeCore,
+    };
+
+    let id = 69_186_903;
+    let fixture = RetiredCodex::new(id).await;
+    let rig = &fixture.rig;
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+    let socket = &fixture.socket;
+    let old = session_host::adopted::endpoint(&fixture.execution).unwrap();
+    let _registry =
+        socket.registry_as_on_this_thread(&old.execution_node, &old.key, &old.herdr_session);
+    let core = FakeCore::start(HerdrCore);
+    let mut config = rig.config.clone();
+    config.session_hosts.herdr_core = serde_json::from_value(serde_json::json!({"endpoints": {
+        "here": {"execution_node": "test-node", "socket_path": core.socket()}
+    }}))
+    .unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let pool = rig.pool();
+    let age = sqlx::query(
+        "UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '43 days', active_turn_nonce='finished'
+         WHERE session_key=$1",
+    );
+    age.bind(&fixture.key).execute(pool).await.unwrap();
+    begin_switch(id, HerdrCore, None);
+    end_switch(id, true);
+    assert_eq!(reattach_route(id).unwrap().endpoint.host, HerdrCore);
+    let presence = async || {
+        let reading = reading_now(&rig.shared, &ProviderKind::Codex, rig.channel).await;
+        (reading.observed, reading.notice_observation().hold_leaf)
+    };
+    let held = (
+        observed(Activity::Unknown, "session_identity_unresolved"),
+        Some("hosted_active_or_unknown"),
+    );
+    assert_eq!(presence().await, held);
+    let migration = sqlx::raw_sql(include_str!(
+        "../../../../../../migrations/postgres/20261227010000_disconnect_ended_idle_sessions.sql"
+    ));
+    migration.execute(pool).await.unwrap();
+    let status = sqlx::query_scalar("SELECT status FROM sessions WHERE session_key=$1");
+    let stored: String = status.bind(&fixture.key).fetch_one(pool).await.unwrap();
+    assert_eq!(stored, "disconnected");
+    assert_eq!(presence().await, held);
+    let row = fixture.row().await;
+    let recovery = root_replaced::recover_retired(&rig.shared, pool, &row, None).await;
+    assert_eq!(recovery, root_replaced::Recovery::Retired);
+    assert_eq!(presence().await, held);
+    let expected = fixture.execution.expected.as_ref().unwrap();
+    socket.show_panes(&[]);
+    socket.exists(expected.provider_process.pid, false);
+    assert_eq!(
+        presence().await,
+        (observed(Activity::Idle, "no_session"), None)
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker_is_gone_pg() {
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};

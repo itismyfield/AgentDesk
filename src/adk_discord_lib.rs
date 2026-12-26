@@ -338,8 +338,6 @@ pub mod services {
         pub(crate) use receipt_settle::settle_v2_drops;
         use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
-        pub use session_idle_cleanup::test_support::mark_session_disconnected_for_idle_cleanup;
-        #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::DiscordSession;
 

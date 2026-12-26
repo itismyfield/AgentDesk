@@ -42,14 +42,16 @@ async fn update_target(
     let updated = sqlx::query(concat!(
         "UPDATE sessions SET
             status = CASE
-              WHEN lower($2) = 'awaiting_bg'
+              WHEN lower($2) = 'idle' OR (lower($2) = 'awaiting_bg'
                AND COALESCE(active_children, 0) = 0
                AND NOT EXISTS (
                    SELECT 1 FROM sessions child
                     WHERE child.parent_session_id = sessions.id
                       AND child.closed_at IS NULL
-               )
-              THEN 'idle'
+               ))
+              THEN CASE WHEN hosted_execution->>'state' = 'retired'
+                        THEN session_idle_status(sessions, hosted_execution)
+                        ELSE 'idle' END
               ELSE $2
             END,
             instance_id = COALESCE(NULLIF(BTRIM($3), ''), instance_id),

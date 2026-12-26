@@ -1,0 +1,15 @@
+CREATE OR REPLACE FUNCTION session_idle_status(s sessions, execution JSONB)
+RETURNS TEXT LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN (execution IS NULL OR execution->>'state' = 'retired')
+        AND (s).active_dispatch_id IS NULL
+        AND NOT replay_session_held((s).current_replay_receipt_id, (s).active_dispatch_id)
+        AND NOT EXISTS (
+            SELECT 1 FROM intake_outbox i
+            WHERE i.channel_id IN ((s).channel_id, (s).thread_channel_id)
+              AND (i.status IN ('pending', 'claimed', 'accepted', 'spawned', 'dispatched') OR i.routing_state = 'held')
+        ) THEN 'disconnected' ELSE 'idle' END
+$$;
+
+UPDATE sessions s SET status = 'disconnected'
+WHERE status = 'idle' AND (last_heartbeat IS NULL OR last_heartbeat < NOW() - INTERVAL '1 day')
+  AND session_idle_status(s, hosted_execution) = 'disconnected';

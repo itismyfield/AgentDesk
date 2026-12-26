@@ -1,11 +1,11 @@
+use super::session_runtime::is_actual_thread_kind as is_thread;
 use super::*;
 use crate::services::channel_roles::config_projection::{
     remember_channel_name, remember_thread_parent,
 };
-use crate::services::discord::commands::autocomplete::{
-    already_routed, mark_routed, query_deadline,
-};
+use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
 use crate::services::discord::text_reply;
+use adk_runtime::services::discord_http::channel as fetch_channel;
 
 struct ChannelPolicy {
     binding: ChannelId,
@@ -21,7 +21,7 @@ struct ChannelInfo {
 }
 
 enum Route {
-    Allowed,
+    Allowed(Option<String>),
     Rejected(ChannelPolicy),
     Unverified,
 }
@@ -41,14 +41,14 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
         .await);
     };
     let deadline = query_deadline(ctx).await;
-    if already_routed(ctx).await {
+    if routed_name(ctx).await.is_some() {
         return Ok(true);
     }
     let route = tokio::time::timeout_at(deadline.into(), route(ctx, app.interaction))
         .await
         .unwrap_or(Route::Unverified);
-    if matches!(route, Route::Allowed) {
-        mark_routed(ctx).await;
+    if let Route::Allowed(name) = route {
+        mark_routed(ctx, name).await;
         return Ok(true);
     }
     tracing::info!(channel_id = %ctx.channel_id(), provider = ctx.data().provider.as_str(), command = %ctx.command().name, "CMD-GUARD: rejecting slash command");
@@ -105,7 +105,13 @@ async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> 
     };
     let settings = ctx.data().shared.settings.read().await.clone();
     if validates(&settings, &ctx.data().provider, &channel) {
-        Route::Allowed
+        Route::Allowed(channel.provider_name.map(|name| {
+            if channel.binding == ctx.channel_id() {
+                name
+            } else {
+                session_runtime::synthetic_thread_channel_name(&name, ctx.channel_id())
+            }
+        }))
     } else {
         Route::Rejected(channel)
     }
@@ -125,15 +131,6 @@ fn validates(
         channel.is_dm,
     )
     .is_ok()
-}
-
-fn is_thread(kind: serenity::ChannelType) -> bool {
-    matches!(
-        kind,
-        serenity::ChannelType::PublicThread
-            | serenity::ChannelType::PrivateThread
-            | serenity::ChannelType::NewsThread
-    )
 }
 
 fn is_dm(kind: serenity::ChannelType) -> bool {
@@ -196,10 +193,8 @@ async fn channel_info(
     if providers.is_some() {
         return Err(());
     }
-    let info = match adk_runtime::services::discord_http::admitted(id.to_channel(&ctx.http))
-        .await
-        .map_err(|_| ())?
-    {
+    let read = fetch_channel(&ctx.http, id, "command");
+    let info = match read.await.map_err(|_| ())? {
         serenity::Channel::Guild(channel) => ChannelInfo {
             name: Some(channel.name),
             kind: channel.kind,

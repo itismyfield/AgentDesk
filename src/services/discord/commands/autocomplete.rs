@@ -8,7 +8,7 @@ use std::{
 
 struct InvocationBudget {
     deadline: Instant,
-    routed: bool,
+    routed: Option<String>,
 }
 
 pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> Instant {
@@ -21,7 +21,7 @@ pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> In
     });
     ctx.set_invocation_data(InvocationBudget {
         deadline,
-        routed: false,
+        routed: None,
     })
     .await;
     deadline
@@ -41,15 +41,15 @@ pub(in crate::services::discord) fn interaction_deadline(
     Instant::now() + Duration::from_millis(2300).saturating_sub(age)
 }
 
-pub(in crate::services::discord) async fn already_routed(ctx: Context<'_>) -> bool {
+pub(in crate::services::discord) async fn routed_name(ctx: Context<'_>) -> Option<String> {
     ctx.invocation_data::<InvocationBudget>()
         .await
-        .is_some_and(|budget| budget.routed)
+        .and_then(|budget| budget.routed.clone())
 }
 
-pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>) {
+pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>, name: Option<String>) {
     if let Some(mut budget) = ctx.invocation_data::<InvocationBudget>().await {
-        budget.routed = true;
+        budget.routed = name;
     }
 }
 

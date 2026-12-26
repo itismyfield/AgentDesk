@@ -1,4 +1,4 @@
-use adk_runtime::services::discord_http::discord_api_base_url;
+use adk_runtime::services::discord_http::{discord_api_base_url, rest_admission::admitted};
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -207,7 +207,7 @@ async fn fetch_discord_channel_info(
     channel_id: ChannelId,
 ) -> Option<Value> {
     let url = format!("{api_base}/channels/{}", channel_id.get());
-    adk_runtime::services::discord_http::admitted(discord_get(client, &url, token).send())
+    admitted("read", discord_get(client, &url, token).send())
         .await
         .ok()
         .filter(|resp| resp.status().is_success())?
@@ -342,16 +342,14 @@ async fn fetch_channel_messages(
 ) -> AppResult<Value> {
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
     let read = discord_get(&client, url, token).query(query_params);
-    let response = adk_runtime::services::discord_http::admitted(read.send())
-        .await
-        .map_err(|error| {
-            tracing::warn!(
-                channel_id,
-                error = %error,
-                "[#2723] channel_messages discord request failed"
-            );
-            request_failed()
-        })?;
+    let response = admitted("read", read.send()).await.map_err(|error| {
+        tracing::warn!(
+            channel_id,
+            error = %error,
+            "[#2723] channel_messages discord request failed"
+        );
+        request_failed()
+    })?;
     channel_messages_outcome(channel_id, response).await
 }
 
@@ -490,7 +488,7 @@ pub async fn channel_info(
     let token = live_command_token().ok_or_else(token_missing)?;
     let url = format!("{base}/channels/{}", channel_id.get());
     let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
-    adk_runtime::services::discord_http::admitted(discord_get(&client, &url, &token).send())
+    admitted("read", discord_get(&client, &url, &token).send())
         .await
         .map_err(|_| request_failed())?
         .json::<DiscordChannelInfo>()
@@ -597,6 +595,189 @@ mod tests {
             .expect("the read deadline must end the request")
             .err()
             .map(|e| (e.status(), e.code()))
+    }
+
+    #[tokio::test]
+    async fn i11657_slow_channel_reads_leave_other_posts_and_thread_ack_responsive() {
+        check_cross_channel_delivery(false).await;
+    }
+
+    #[tokio::test]
+    async fn i11657_rate_limited_requests_leave_other_posts_and_thread_ack_responsive() {
+        check_cross_channel_delivery(true).await;
+    }
+
+    async fn check_cross_channel_delivery(limited: bool) {
+        use crate::services::discord::test_fixtures::discord_http as fake;
+        use adk_discord::services::discord::{http, session_runtime::checked_thread_parent};
+        use adk_runtime::services::tui_o::repost::{io::send_limited, send::AttemptGuard};
+        use axum::response::IntoResponse;
+        use poise::serenity_prelude::{
+            HttpBuilder, InteractionId,
+            http::{LightMethod, Request, Route},
+        };
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering::SeqCst},
+        };
+        use tokio::time::timeout;
+
+        let logs = tempfile::NamedTempFile::new().unwrap();
+        crate::logging::test_capture::pin_callsite_interest();
+        let _logging = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(Arc::new(logs.reopen().unwrap()))
+                .finish(),
+        );
+        let (seen, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(tokio::sync::Semaphore::new(0));
+        let counts = Arc::new([const { AtomicUsize::new(0) }; 3]);
+        let (gate, calls) = (release.clone(), counts.clone());
+        let router = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let (gate, calls, seen) = (gate.clone(), calls.clone(), seen.clone());
+            async move {
+                let value = match uri.path() {
+                    "/channels/22/messages" => {
+                        calls[0].fetch_add(1, SeqCst);
+                        seen.send(()).unwrap();
+                        gate.acquire().await.unwrap().forget();
+                        json!([])
+                    }
+                    "/api/v10/channels/22" => {
+                        if calls[0].fetch_add(1, SeqCst) == 0 {
+                            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0.1")]).into_response();
+                        }
+                        let headers = [
+                            ("x-ratelimit-limit", "1"),
+                            ("x-ratelimit-remaining", "0"),
+                            ("x-ratelimit-reset-after", "30"),
+                        ];
+                        return (headers, Json(json!({}))).into_response();
+                    }
+                    "/api/v10/channels/33" => json!({"id":"33","type":11,"name":"thread","parent_id":"44","guild_id":"7","position":0,"permission_overwrites":[]}),
+                    "/api/v10/channels/55/messages" => {
+                        calls[1].fetch_add(1, SeqCst);
+                        fake::message_json(1, 55, 2, "ok", "2026-12-26T14:00:00Z")
+                    }
+                    path if path.ends_with("/callback") => {
+                        calls[2].fetch_add(1, SeqCst);
+                        return StatusCode::NO_CONTENT.into_response();
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                Json(value).into_response()
+            }
+        });
+        let (base, server) = fake::serve_recording_rest(router).await;
+        let bots = ["claude", "codex", "agy"].map(|bot| {
+            Arc::new(
+                HttpBuilder::new(bot)
+                    .proxy(&base)
+                    .ratelimiter_disabled(true)
+                    .build(),
+            )
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("discord.com", "127.0.0.1:1".parse().unwrap())
+            .build()
+            .unwrap();
+        let http = Arc::new(
+            HttpBuilder::new("limited")
+                .client(client.clone())
+                .proxy(&base)
+                .build(),
+        );
+        let channel_id = ChannelId::new(22);
+        let budget = Duration::from_secs(2);
+        if limited {
+            let req = Request::new(Route::Channel { channel_id }, LightMethod::Get);
+            let build = || {
+                client
+                    .get(format!("{base}/api/v10/channels/22"))
+                    .build()
+                    .map_err(|e| e.to_string())
+            };
+            let guard = AttemptGuard::until(None);
+            let prime = send_limited((&http, &client), &req, build, &guard, None);
+            assert_eq!(
+                timeout(budget, prime).await.unwrap().unwrap().status(),
+                StatusCode::OK
+            );
+        }
+        let mut pending = tokio::task::JoinSet::new();
+        for _ in 0..10 {
+            let (base, http) = (base.clone(), http.clone());
+            pending.spawn(async move {
+                if limited {
+                    checked_thread_parent(&http, channel_id).await.unwrap();
+                } else {
+                    assert_eq!(read_status(&base, 22, 4900).await, None);
+                }
+            });
+        }
+        if !limited {
+            for _ in 0..8 {
+                timeout(budget, arrivals.recv()).await.unwrap().unwrap();
+            }
+        }
+        assert!(
+            timeout(Duration::from_millis(1100), pending.join_next())
+                .await
+                .is_err()
+        );
+        let posts = bots.iter().map(|bot| async {
+            http::send_channel_message(bot, ChannelId::new(55), "ok")
+                .await
+                .unwrap()
+        });
+        let slash = async {
+            let parent = checked_thread_parent(&bots[0], ChannelId::new(33))
+                .await
+                .unwrap();
+            assert_eq!(parent, Some(ChannelId::new(44)));
+            bots[0]
+                .create_interaction_response(
+                    InteractionId::new(2),
+                    "test",
+                    &json!({"type":5}),
+                    vec![],
+                )
+                .await
+                .unwrap();
+        };
+        let sent = timeout(
+            budget,
+            futures::future::join(futures::future::join_all(posts), slash),
+        )
+        .await;
+        assert!(pending.try_join_next().is_none());
+        assert!(sent.is_ok(), "cross-channel delivery exceeded 2s");
+        if !limited {
+            assert_eq!(counts[0].load(SeqCst), 8);
+            release.add_permits(10);
+            timeout(budget, pending.join_all()).await.unwrap();
+            let log = std::fs::read_to_string(logs.path()).unwrap();
+            let waits = log
+                .lines()
+                .filter(|line| line.contains("kind=read"))
+                .filter_map(|line| {
+                    line.split_once("wait_ms=")?
+                        .1
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                });
+            assert!(waits.filter(|ms| *ms > 1000).count() >= 2, "{log}");
+        }
+        assert_eq!(
+            counts.each_ref().map(|n| n.load(SeqCst)),
+            [if limited { 2 } else { 10 }, 3, 1]
+        );
+        server.abort();
     }
 
     #[tokio::test]

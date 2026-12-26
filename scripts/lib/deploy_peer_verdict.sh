@@ -44,10 +44,11 @@ try:
                 marker_detail = peer_binary_failure or line
             elif line.startswith("✗ DEPLOY_FAILED_PEER: "):
                 peer_binary_failure = line[len("✗ "):]
-            elif line.startswith("▸ [rollback-verdict] "):
-                # #8496: the peer keep-new baseline, from the log that carries its marker.
-                kept = re.fullmatch(r"▸ \\[rollback-verdict\\] keep-new blocking=<[^<>]*> before=<([A-Za-z0-9_:.,%~|-]+)> new=<none>", line)
-                peer_baseline = f"kept:{kept.group(1)}" if kept and kept.group(1) != "none" else "none"
+            elif line.startswith("▸ [deploy-baseline] "):
+                before = re.fullmatch(r"▸ \\[deploy-baseline\\] blocking=<([A-Za-z0-9_:.,%~|-]+)>", line)
+                peer_baseline = before[1] if before and all(before[1].split(",")) else "none"
+            elif line.startswith("▸ [rollback-verdict] rollback "):
+                peer_baseline = "none"
             elif line.startswith("▸ Pre-existing reader-count alarms (non-blocking after deploy): "):
                 ids = line.partition(": ")[2]
                 peer_readers = ids if re.fullmatch(ids_pattern, ids) else ""
@@ -239,7 +240,8 @@ _wait_for_peer_deploy_verdict() {
         if [ -n "$health_body" ] \
             && health_json_is_ready "$health_body" 1 1 1 1 >/dev/null 2>&1; then
             health_ready="true"
-        elif [ -n "$health_body" ] && _deploy_peer_kept_preexisting "$health_body" "$peer_baseline"; then
+        elif [ -n "$health_body" ] && [ -n "$peer_baseline" ] && [ "$peer_baseline" != none ] \
+            && _deploy_keep_new_on_preexisting_degraded "$health_body" "$peer_baseline" >/dev/null; then
             health_ready="true"
         fi
 

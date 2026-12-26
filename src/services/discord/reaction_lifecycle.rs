@@ -1,6 +1,7 @@
-use adk_runtime::services::discord_http::admitted;
+use adk_runtime::services::discord_http::{channel, discord_request};
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
+use serenity::http::{LightMethod, Request, Route};
 
 use crate::logging::intake_stage::{Reaction, defer_reaction};
 use std::time::Instant;
@@ -128,12 +129,20 @@ async fn apply_reaction_action_detailed(
     let reaction = serenity::ReactionType::Unicode(request.emoji.to_string());
     request.record(at, "reaction_attempt", "started", None);
     let started = request.observe.then(Instant::now);
-    let result = if request.add {
-        admitted(channel_id.create_reaction(http, message_id, reaction)).await
+    let route = Route::ChannelMessageReactionMe {
+        channel_id,
+        message_id,
+        reaction: &reaction.as_data(),
+    };
+    let method = if request.add {
+        LightMethod::Put
     } else {
-        admitted(channel_id.delete_reaction(http, message_id, None, reaction)).await
-    }
-    .map_err(ReactionLifecycleError::from_serenity);
+        LightMethod::Delete
+    };
+    let result = discord_request(http, Request::new(route, method), "reaction")
+        .await
+        .map(drop)
+        .map_err(ReactionLifecycleError::from_serenity);
     match &result {
         Ok(()) => {
             request.record(at, "reaction_ack", "success", started);
@@ -160,13 +169,8 @@ async fn thread_parent_channel_from_http(
     http: &serenity::Http,
     channel_id: ChannelId,
 ) -> Option<ChannelId> {
-    let channel = admitted(channel_id.to_channel(http)).await.ok()?.guild()?;
-    let is_thread = matches!(
-        channel.kind,
-        serenity::ChannelType::NewsThread
-            | serenity::ChannelType::PublicThread
-            | serenity::ChannelType::PrivateThread
-    );
+    let channel = channel(http, channel_id, "read").await.ok()?.guild()?;
+    let is_thread = super::session_runtime::is_actual_thread_kind(channel.kind);
     (channel.id == channel_id && is_thread)
         .then_some(channel.parent_id)
         .flatten()

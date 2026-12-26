@@ -4,8 +4,7 @@ use crate::services::discord::text_reply;
 use super::super::{Context, Error, check_auth};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};
 use super::config::{
-    channel_fast_mode_setting, effective_provider_for_channel,
-    fallback_channel_name_for_feature_toggle, resolve_model_for_turn, session_toggle_reset_line,
+    channel_fast_mode_setting, feature_target, resolve_model_for_turn, session_toggle_reset_line,
     update_channel_fast_mode,
 };
 
@@ -62,15 +61,7 @@ pub(in crate::services::discord) async fn cmd_fast(ctx: Context<'_>) -> Result<(
     log_command_received!(ctx.channel_id().get(), user_name, "/fast");
 
     let channel_id = ctx.channel_id();
-    let channel_name_hint = fallback_channel_name_for_feature_toggle(ctx, channel_id).await;
-    let effective_provider = effective_provider_for_channel(
-        &ctx.data().shared,
-        channel_id,
-        &ctx.data().provider,
-        channel_name_hint.as_deref(),
-    )
-    .await;
-
+    let (effective_provider, _) = feature_target(ctx).await;
     if let Err(reason) = effective_provider.session_feature(|f| f.fast) {
         text_reply::say(ctx, reason).await?;
         return Ok(());
