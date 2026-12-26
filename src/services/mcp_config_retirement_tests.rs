@@ -16,6 +16,8 @@ pub(super) fn isolated(run: impl FnOnce(&Path)) {
         .env("AGENTDESK_ROOT_DIR", temp.path().join("runtime"))
         .env_remove("AGENTDESK_CONFIG")
         .env_remove("MEMENTO_ACCESS_KEY")
+        .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .unwrap();
     assert!(
