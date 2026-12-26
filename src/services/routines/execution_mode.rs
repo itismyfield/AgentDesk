@@ -51,11 +51,21 @@ impl RoutineExecutionMode {
     }
 }
 
-pub fn run_attention_in_routine_thread(mode: Option<&str>) -> bool {
-    !matches!(
-        mode.and_then(RoutineExecutionMode::parse),
-        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script)
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionTarget {
+    None,
+    Thread,
+    Channel,
+}
+
+pub(super) fn attention_target(mode: Option<&str>) -> AttentionTarget {
+    match mode.and_then(RoutineExecutionMode::parse) {
+        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script) => {
+            AttentionTarget::None
+        }
+        Some(RoutineExecutionMode::Channel) => AttentionTarget::Channel,
+        None | Some(RoutineExecutionMode::Thread) => AttentionTarget::Thread,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
