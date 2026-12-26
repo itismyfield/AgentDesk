@@ -1,17 +1,15 @@
 # Session choice cards
 
-Base commit `28b689d32e`. [State chart](session-choice.chart.mmd)
+Repair base `53090e6ce0`. [State chart](session-choice.chart.mmd)
 
-TLC 1.7.4 generated 18,606 states, explored 5,566 distinct states to depth 47 and left none pending. All five safety rules and the closing rule passed. Exit code 0.
+The model covers three windows, three actionable revisions per window and one restart. Revision zero can display a request without choices. The initial POST has no active buttons. Only a stored message can be activated by an edit. If the server stops between POST and storage, the disabled message may remain visible.
 
-The model follows three windows, three revisions and one restart. A window appears only from the host status, its hook details may come later, and it can be replaced or released at any step, including between the claim and the key. One stored card moves through click, claim, key, close, repaint and delete.
+- `StoredBeforeActivation` and `OneCardWithButtons` require a single stored card to own every active button. A forbidden edit leaves the displayed revision and buttons unchanged. Settlement requires the final edit or confirmation that the message is gone.
+- `OneKeyPerRevision` and `OneKeyPerWindow` bound delivery. A host refusal sends zero keys and opens a new revision.
+- `OnlyThisBootPresses` excludes clicks from an earlier server. `KeysMatchWindow` compares the card and observed window at the final host check. Release and replacement are possible between claim and that check.
+- `ScreenNeverRead` excludes screen reads.
+- `ClosedCardLosesButtons` assumes the pending edit can eventually succeed. A persistent permissions failure leaves the old message recorded and prevents a replacement.
 
-- `OneKeyPerRevision`, `OneKeyPerWindow`: a claimed click sends at most one key. A host refusal sends none and opens a new revision.
-- `OneCardWithButtons`: the earlier card loses its buttons before the next window is posted.
-- `OnlyThisBootPresses`: a click stored before a restart never sends a key.
-- `ScreenNeverRead`: no action reads the screen.
-- `ClosedCardLosesButtons`: a closed card is repainted, given that Discord eventually answers.
+The final check represents the structured host observation immediately before key dispatch. HerdrCore and rex expose separate status and key operations. A terminal answer between these operations remains possible. The result shown to the user requires separate evidence from the matching tool call.
 
-Two changed copies were checked by hand. Deleting a closed row before its repaint breaks `OneCardWithButtons`. Reopening the same revision after a key breaks `OneKeyPerRevision`.
-
-The model does not rule out a terminal answer between the last check and the key. The code holds the composer lock there, but a person at the terminal does not take that lock.
+The previous run of 5,566 distinct states covered the earlier model. The revised configuration requires a new TLC run for `session-choice/SessionChoice.cfg`.

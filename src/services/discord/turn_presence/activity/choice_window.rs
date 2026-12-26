@@ -20,37 +20,30 @@ impl ChoiceWindow {
     }
 }
 
-pub(super) fn note(run: &HostedExecution, seen: &HostStatusObservation) {
-    let Ok(channel) = run.owner.channel_id.parse::<u64>() else {
+pub(super) fn note(channel: u64, run: &HostReading) {
+    if run.unread {
         return;
-    };
-    let record = match seen {
-        HostStatusObservation::Unavailable(_) => return,
-        HostStatusObservation::Reported(now) => Some(*now).filter(|now| {
-            matches!(
-                now.kind,
-                Some(BlockedKind::Permission | BlockedKind::Question)
-            )
-        }),
-        _ => None,
-    };
+    }
+    let record = run.status.filter(|now| {
+        matches!(
+            now.kind,
+            Some(BlockedKind::Permission | BlockedKind::Question)
+        )
+    });
     CHOICE_WINDOWS.send_if_modified(|windows| {
         let Some(record) = record else {
-            return windows.insert(channel, None).flatten().is_some();
+            return windows.get_mut(&channel).and_then(Option::take).is_some();
         };
-        let same = |last: &ChoiceWindow| {
-            last.record == record && last.nonce == run.execution_nonce && last.owner == run.owner
-        };
-        if windows
-            .get(&channel)
-            .and_then(Option::as_ref)
-            .is_some_and(same)
+        if let Some(Some(last)) = windows.get(&channel)
+            && last.record == record
+            && last.nonce == run.nonce
+            && last.owner == run.owner
         {
             return false;
         }
         let window = ChoiceWindow {
             opened: uuid::Uuid::new_v4(),
-            nonce: run.execution_nonce.clone(),
+            nonce: run.nonce.clone(),
             owner: run.owner.clone(),
             record,
         };
@@ -59,11 +52,12 @@ pub(super) fn note(run: &HostedExecution, seen: &HostStatusObservation) {
     });
 }
 
-pub(super) fn forget(shared: &SharedData, provider: &ProviderKind, channel: ChannelId) {
+pub(in crate::services::discord::turn_presence) fn forget(channel: u64, bot: &str, provider: &str) {
     CHOICE_WINDOWS.send_if_modified(|windows| {
-        let known = windows.get(&channel.get()).and_then(Option::as_ref);
-        known.is_some_and(|window| window.belongs(shared, provider))
-            && windows.remove(&channel.get()).is_some()
+        let known = windows.get(&channel).and_then(Option::as_ref);
+        known.is_none_or(|window| {
+            window.owner.discord_token_hash == bot && window.owner.provider == provider
+        }) && windows.remove(&channel).is_some()
     });
 }
 

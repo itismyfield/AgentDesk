@@ -260,6 +260,10 @@ impl Reading {
         if !current {
             return None;
         }
+        #[cfg(unix)]
+        if let Some(host) = &stamp.osc {
+            choice_window::note(stamp.key.channel, host);
+        }
         Some(publish())
     }
 }
@@ -484,7 +488,7 @@ async fn read_now(
         Some((quiet, now)) => {
             let run = quiet.admitted_herdr(shared, provider, channel, now).await;
             if run.is_none() {
-                choice_window::forget(shared, provider, channel);
+                choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
             }
             (
                 run.as_ref().map(|r| r.record.owner.logical_key.clone()),
@@ -564,7 +568,9 @@ struct HostReading {
     route: ReattachRoute,
     nonce: String,
     turn: Option<u64>,
+    owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
     status: Option<Osc7501Record>,
+    unread: bool,
 }
 
 #[cfg(unix)]
@@ -586,13 +592,19 @@ impl HostReading {
         let Some(run) = run else {
             return answer;
         };
+        let mut unread = false;
         let status = CoreExecution::of(&run.record).and_then(|core| {
-            let seen = core.host().observe_status(core.session());
-            choice_window::note(&run.record, &seen);
-            let HostStatusObservation::Reported(status) = seen else {
-                return None;
-            };
-            (core.liveness() == HostLiveness::Live).then_some(status)
+            match core.host().observe_status(core.session()) {
+                HostStatusObservation::Reported(status) => {
+                    let live = core.liveness();
+                    unread = live == HostLiveness::ProbeError;
+                    (live == HostLiveness::Live).then_some(status)
+                }
+                seen => {
+                    unread = matches!(seen, HostStatusObservation::Unavailable(_));
+                    None
+                }
+            }
         });
         let Some(stamp) = &mut answer.1 else {
             return answer;
@@ -608,7 +620,9 @@ impl HostReading {
             nonce,
             route: run.route,
             turn: status.and_then(|r| r.turn).or(last),
+            owner: run.record.owner,
             status,
+            unread,
         });
         stamp.osc = Some(next.clone());
         if guard.key.as_ref() != Some(&stamp.key)

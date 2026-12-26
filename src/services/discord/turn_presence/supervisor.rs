@@ -360,6 +360,16 @@ pub struct Supervisor<E: Effects> {
     quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
+#[cfg(unix)]
+impl<E: Effects> Drop for Supervisor<E> {
+    fn drop(&mut self) {
+        for &channel in self.channels.keys() {
+            let scope = self.effects.notice_scope(channel);
+            super::activity::choice_window::forget(channel, &scope.token_hash, &scope.provider);
+        }
+    }
+}
+
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {

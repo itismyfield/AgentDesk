@@ -127,7 +127,7 @@ pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
-    window: Option<u64>,
+    window: Option<(u64, u64)>,
 }
 
 #[cfg(unix)]
@@ -138,7 +138,8 @@ impl Osc7501Record {
     #[cfg(unix)]
     pub fn says(self, msg: &str) -> bool {
         use std::hash::BuildHasher;
-        self.window == Some(WINDOWS.hash_one(("", msg)))
+        self.window
+            .is_some_and(|(_, message)| message == WINDOWS.hash_one(msg))
     }
 
     #[cfg(unix)]
@@ -162,7 +163,10 @@ impl Osc7501Record {
                 _ => None,
             };
             let text = |field: &str| record[field].as_str().unwrap_or_default();
-            report.window = Some(WINDOWS.hash_one((text("title"), text("msg"))));
+            report.window = Some((
+                WINDOWS.hash_one(text("title")),
+                WINDOWS.hash_one(text("msg")),
+            ));
         }
         Some(report)
     }
