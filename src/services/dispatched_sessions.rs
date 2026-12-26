@@ -151,16 +151,12 @@ pub async fn get_claude_session_id<R>(
         dispatched_sessions_db::load_provider_session_ids_pg(pool, &params.session_key, provider)
             .await
             .map_err(AppError::database)?;
-    let Some(ids) = loaded else {
+    let Some(mut ids) = loaded else {
         return no_selector();
     };
-    let fenced = dispatched_sessions_db::provider_resume_fence::load_by_resolved_key_pg(
-        pool,
-        &ids.resolved_session_key,
-    )
-    .await
-    .map_err(AppError::database)?;
-    if fenced.is_some()
+    let decode = dispatched_sessions_db::provider_resume_fence::decode;
+    let fence = decode(ids.id, ids.provider_resume_fence.take()).map_err(AppError::database)?;
+    if fence.is_some_and(|f| ids.codex_recorded_at.is_none_or(|at| at <= f.set_at))
         || crate::services::tui_o::cutover::requires_fresh_session(
             ids.channel_id.as_deref(),
             ids.instance_id.as_deref(),
@@ -368,6 +364,9 @@ mod provider_resume_tests {
             discord_token_hash: None,
             instance_id: None,
             resolved_session_key: "test-session".to_string(),
+            id: 1,
+            provider_resume_fence: None,
+            codex_recorded_at: None,
             claude_session_id: claude_session_id.map(str::to_string),
             raw_provider_session_id: raw_provider_session_id.map(str::to_string),
             cwd: cwd.map(|path| path.display().to_string()),
