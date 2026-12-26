@@ -378,7 +378,6 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
             None
         }
         "task_complete" => {
-            state.mixed_turn |= state.started_turn.is_none();
             let own = started_turn_named_by(state, payload);
             if let Some((message, code, _)) = task_complete_error(payload) {
                 if !state.mixed_turn
@@ -393,6 +392,7 @@ fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<Stre
                 return None;
             }
             state.turn_complete_seen = true;
+            state.mixed_turn |= state.started_turn.is_none();
             state.own_turn_complete_seen |= own;
             let text = payload
                 .get("last_agent_message")
