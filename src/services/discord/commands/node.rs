@@ -599,3 +599,6 @@ mod home_pg_tests;
 #[cfg(test)]
 #[path = "node_snapshot_tests.rs"]
 mod snapshot_tests;
+
+#[cfg(all(test, unix))]
+mod movement_tests;

@@ -218,14 +218,22 @@ impl Rig {
         (channels, accepts)
     }
 
+    pub fn on_local_node(&mut self) {
+        self.owner.owner_node = crate::config::session_hosts::local_node().unwrap();
+    }
+
     pub fn answers(&self) {
         for core in &self.cores {
-            let (starts, takes) = (Program::of(self), Program::of(self));
-            core.world().program(
-                move |session| starts.start(session),
-                move |session| takes.take(session),
-            );
+            self.answers_on(core);
         }
+    }
+
+    pub fn answers_on(&self, core: &FakeCore) {
+        let (starts, takes) = (Program::of(self), Program::of(self));
+        core.world().program(
+            move |session| starts.start(session),
+            move |session| takes.take(session),
+        );
     }
 
     pub fn swallows(&self) {

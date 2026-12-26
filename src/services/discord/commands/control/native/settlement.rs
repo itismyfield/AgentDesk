@@ -785,6 +785,19 @@ pub(crate) async fn clear_idle(
         {
             return Err(false);
         }
+        match canonical_host(shared, pool, channel).await {
+            HostedLookup::Missing => {}
+            HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Legacy => {}
+                HostedRecord::Known(host)
+                    if host.state == HostedState::Retired
+                        || host.state == HostedState::Bound
+                            && crate::services::session_host::hosted_run::of(host)
+                                .is_some_and(|run| run.rests()) => {}
+                _ => return Err(false),
+            },
+            _ => return Err(false),
+        }
         family.push((channel, owner));
     }
     let mut ended = Vec::new();

@@ -76,10 +76,15 @@ pub(super) async fn apply(
         custody::lock(&mut tx, &id).await?;
         let owner = read_latest_owner_in_tx(&mut tx, &id).await?;
         ensure!(owner.as_ref().is_none_or(|o| o.status == "active"));
-        let busy:bool=sqlx::query_scalar(
+        let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+        let busy: bool = sqlx::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
-               AND (routing_state='held' OR NOT replay_only AND status IN ('pending','claimed','accepted','spawned','dispatched')))")
-            .bind(provider).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
+               AND (routing_state='held' OR NOT replay_only AND status IN ({open})))"
+        ))
+        .bind(provider)
+        .bind(id.raw_channel_id())
+        .fetch_one(&mut *tx)
+        .await?;
         ensure!(!busy);
         rows.push((id, owner));
     }
@@ -155,17 +160,15 @@ pub(super) async fn apply(
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
     ensure!(matches!(outcome, WriteOutcome::Applied(_)));
     tx.commit().await?;
-    ensure!(
-        homes::read(pool, id).await?.as_ref()
-            == match &outcome {
-                WriteOutcome::Applied(saved) => Some(saved),
-                _ => None,
-            }
-    );
     if let WriteOutcome::Applied(saved) = &outcome
         && let Some(boot) = cutover::boot_snapshot()
     {
         boot.observe_home(parent, saved.clone());
     }
-    Ok(outcome)
+    match homes::read(pool, id).await {
+        Ok(read) if matches!(&outcome, WriteOutcome::Applied(saved) if read.as_ref()==Some(saved)) => {
+            Ok(outcome)
+        }
+        other => Ok(WriteOutcome::Conflict(other.ok().flatten())),
+    }
 }
