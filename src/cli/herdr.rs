@@ -1,5 +1,5 @@
 use clap::{Args, Subcommand};
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
 
@@ -38,46 +38,6 @@ pub(crate) enum HerdrCommand {
         #[arg(long)]
         verify_by_pane: bool,
     },
-    #[command(
-        about = "Bind an externally started pane to an unused thread: Claude on Herdr, hc or rex, Codex on Herdr"
-    )]
-    Adopt {
-        #[arg(long, help = "Node running the pane; defaults to this node")]
-        node: Option<String>,
-        #[arg(
-            long,
-            help = "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints"
-        )]
-        endpoint: Option<String>,
-        #[arg(
-            long,
-            required_unless_present = "session_id",
-            conflicts_with = "session_id",
-            help = "Herdr pane id, hc terminal address or rex `session|block`"
-        )]
-        pane_id: Option<String>,
-        #[arg(long, help = "Provider session id that exactly one live pane runs")]
-        session_id: Option<String>,
-        #[arg(
-            long,
-            required_unless_present = "parent_channel",
-            conflicts_with = "parent_channel",
-            help = "Unused Discord thread id"
-        )]
-        thread: Option<u64>,
-        #[arg(long, help = "Channel in which a new thread is created")]
-        parent_channel: Option<u64>,
-        #[arg(long, requires = "parent_channel", help = "Name of the new thread")]
-        name: Option<String>,
-    },
-    #[command(about = "Release an adopted pane; its process keeps running")]
-    Unbind {
-        thread: u64,
-        #[arg(long, help = "Settle the database only, for a node that cannot answer")]
-        force_offline: bool,
-    },
-    #[command(about = "List adopted panes and their threads")]
-    ListAdopted,
     /// Check the execution user's own herdr server once; reads no AgentDesk config or database
     ProbeUserDefault {
         /// Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock
@@ -100,39 +60,6 @@ pub(crate) fn run(args: HerdrArgs) -> Result<(), String> {
             }
             return terminate(&super::client::api_base(), &body);
         }
-        HerdrCommand::Adopt {
-            node,
-            endpoint,
-            pane_id,
-            session_id,
-            thread,
-            parent_channel,
-            name,
-        } => {
-            let fields = [
-                ("node", node),
-                ("endpoint", endpoint),
-                ("pane_id", pane_id),
-                ("session_id", session_id),
-                ("thread_id", thread.map(|id| id.to_string())),
-                ("parent_channel_id", parent_channel.map(|id| id.to_string())),
-                ("name", name),
-            ];
-            let body: serde_json::Map<_, _> = fields
-                .into_iter()
-                .filter_map(|(key, value)| Some((key.to_owned(), value?.into())))
-                .collect();
-            let body = Value::Object(body).to_string();
-            return super::client::cmd_api("POST", ADOPT_ROUTE, Some(&body), None);
-        }
-        HerdrCommand::Unbind {
-            thread,
-            force_offline,
-        } => {
-            let path = format!("{ADOPT_ROUTE}/{thread}?force_offline={force_offline}");
-            return super::client::cmd_api("DELETE", &path, None, None);
-        }
-        HerdrCommand::ListAdopted => return super::client::cmd_api("GET", ADOPT_ROUTE, None, None),
         #[cfg(unix)]
         HerdrCommand::ProbeUserDefault { socket } => {
             return user_probe::run(socket, std::env::var_os("HOME"), &mut std::io::stdout());
@@ -210,10 +137,7 @@ mod node {
                     Ok(retired) => Ok(retired_text(channel, &retired)),
                     Err(refusal) => Err(format!("herdr retire {channel} refused: {refusal:?}")),
                 },
-                HerdrCommand::Terminate { .. }
-                | HerdrCommand::Adopt { .. }
-                | HerdrCommand::Unbind { .. }
-                | HerdrCommand::ListAdopted => Err("this command goes to the server".into()),
+                HerdrCommand::Terminate { .. } => Err("this command goes to the server".into()),
                 HerdrCommand::ProbeUserDefault { .. } => {
                     Err("herdr probe-user-default reads no database".into())
                 }

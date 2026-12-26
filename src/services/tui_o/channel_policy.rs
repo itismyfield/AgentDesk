@@ -501,11 +501,6 @@ impl BootChannels {
 
     pub(super) fn configured_home(&self, channel: u64) -> Option<(u64, String, bool)> {
         let policy = self.writer_policy_channel(channel);
-        if let Some(permit) = self.execution(channel).and_then(|view| view.verified())
-            && permit.external().is_some()
-        {
-            return Some((policy, permit.executor.clone(), true));
-        }
         let site = self.sites.get(&policy)?;
         let home = match site {
             Site::Home => self.configured_id()?,

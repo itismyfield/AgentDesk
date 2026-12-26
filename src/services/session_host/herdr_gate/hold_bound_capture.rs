@@ -190,7 +190,6 @@ impl HerdrTarget {
         let pane = &self.0;
         let expected = pane.expected.as_ref()?;
         let reads = Reads {
-            external: false,
             transport: pane.transport.as_ref(),
             next_id: &pane.next_id,
             pane: &pane.pane,

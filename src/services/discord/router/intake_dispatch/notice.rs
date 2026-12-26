@@ -77,7 +77,7 @@ pub(super) async fn notify_blocked_intake(
         IntakeBlockedReason::ExternalSessionUnbound => (
             "external_session_unbound",
             "이 스레드에 연결했던 외부 세션은 해제됐습니다.".to_owned(),
-            "`agentdesk herdr adopt`로 새 스레드에 다시 연결하세요.",
+            "`agentdesk bind`로 새 스레드에 다시 연결하세요.",
         ),
         IntakeBlockedReason::AttachmentUnavailable { detail } => (
             "attachment_unavailable",

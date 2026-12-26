@@ -106,18 +106,6 @@ pub fn context_presence(provider: &str, nonce: &str) -> ContextPresence {
 }
 
 pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
-    match (
-        session_host::adopted::by_logical(tmux),
-        stored_spawn_nonce(tmux),
-    ) {
-        (Some(record), SpawnNonceMarker::Absent) => {
-            SpawnNonceMarker::Known(record.execution_nonce.clone())
-        }
-        (_, stored) => stored,
-    }
-}
-
-pub(crate) fn stored_spawn_nonce(tmux: &str) -> SpawnNonceMarker {
     for path in [
         session_host::session_temp_path_read_only(tmux, "spawn_nonce"),
         session_host::legacy_tmp_session_path(tmux, "spawn_nonce"),
@@ -224,25 +212,6 @@ fn checked_context(path: &Path, provider: &str) -> Result<BindingContext, Absent
 }
 
 pub fn execution_context(provider: &str, nonce: &str) -> Result<BindingContext, String> {
-    if let Some(record) = session_host::adopted::by_nonce(provider, nonce) {
-        let adoption = record.external();
-        return Ok(BindingContext {
-            schema: 1,
-            provider: provider.to_owned(),
-            created_at: DateTime::UNIX_EPOCH,
-            execution_nonce: nonce.to_owned(),
-            tmux_session: record.owner.logical_key.clone(),
-            channel_id: record.owner.channel_id.parse().ok(),
-            owner_runtime_root: current_runtime_owner(),
-            host: Some(record.owner.owner_node.clone()),
-            expected_native_session_id: adoption.map(|held| held.provider_session_id.clone()),
-            launch_mode: "adopted".to_owned(),
-            provider_root: session_host::adopted::provider_root(&record),
-            first_prompt_digest: None,
-            source_policy: None,
-            resume_start: None,
-        });
-    }
     let own = context_path(provider, nonce).map_err(|error| error.to_string())?;
     let ctx = checked_context(&own, provider).map_err(|reason| format!("{reason:?}"))?;
     if ctx.execution_nonce != nonce {

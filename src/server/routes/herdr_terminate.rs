@@ -2,22 +2,17 @@ use std::net::SocketAddr;
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{ConnectInfo, Path, Query, State};
-use axum::http::{HeaderMap, Method, StatusCode, header::ORIGIN};
+use axum::http::{HeaderMap, StatusCode, header::ORIGIN};
 use axum::{Extension, Json};
-use poise::serenity_prelude::ChannelId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{AppState, auth::is_tailnet_peer};
+use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::domain::provider::ProviderKind;
-use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal, UnbindCause};
+use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, terminate_registered_herdr};
-use crate::services::session_forwarding::{
-    ForwardCallerContext, ForwardResolution, enforce_receiver_fence, forward_json_response,
-    forwarder_is_at, is_forwarded_request, resolve_forward_target, trusted_request,
-};
+use crate::services::session_forwarding::is_forwarded_request;
 use crate::services::session_host::operation_policy::terminate_enabled;
 
 #[derive(Deserialize)]
@@ -124,15 +119,6 @@ fn authenticated(
         .filter(|strength| !token_mode || *strength == AuthStrength::ServerAdmin)
 }
 
-async fn from_registered_node(state: &AppState, peer: SocketAddr, headers: &HeaderMap) -> bool {
-    let Some(pool) = state.pg_pool.as_ref() else {
-        return false;
-    };
-    is_tailnet_peer(Some(peer))
-        && !headers.contains_key(ORIGIN)
-        && forwarder_is_at(&ForwardCallerContext::from(state), headers, peer.ip(), pool).await
-}
-
 fn status_of(result: &str) -> StatusCode {
     match result {
         "retired" => StatusCode::OK,
@@ -141,12 +127,8 @@ fn status_of(result: &str) -> StatusCode {
     }
 }
 
-const ROUTE: &str = "/api/sessions/adopt-external";
-
 struct Caller<'a> {
-    state: &'a AppState,
     pool: &'a PgPool,
-    headers: HeaderMap,
 }
 
 fn reply(result: Result<Value, Refusal>) -> Reply {
@@ -168,29 +150,13 @@ async fn detached(work: impl Future<Output = Result<Value, Refusal>> + Send + 's
 }
 
 impl<'a> Caller<'a> {
-    async fn admit(
+    fn admit(
         state: &'a AppState,
         peer: SocketAddr,
         principal: Option<Extension<RequestPrincipal>>,
-        headers: HeaderMap,
-        from_nodes: bool,
+        headers: &HeaderMap,
     ) -> Result<Self, Reply> {
-        if from_nodes && is_forwarded_request(&headers) {
-            let node = match authenticated(state, principal) {
-                Some(AuthStrength::ServerAdmin) => true,
-                Some(_) => from_registered_node(state, peer, &headers).await,
-                None => false,
-            };
-            if !node {
-                return Err(refused(
-                    StatusCode::UNAUTHORIZED,
-                    "unauthorized",
-                    "cluster node required",
-                ));
-            }
-        } else {
-            local_operator(state, peer, principal, &headers)?;
-        }
+        local_operator(state, peer, principal, headers)?;
         let Some(pool) = state.pg_pool.as_ref() else {
             return Err(refused(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -198,38 +164,7 @@ impl<'a> Caller<'a> {
                 "runtime unavailable",
             ));
         };
-        Ok(Self {
-            state,
-            pool,
-            headers,
-        })
-    }
-
-    async fn forwarded(
-        &self,
-        node: Option<&str>,
-        (method, path): (Method, &str),
-        body: Option<&AdoptRequest>,
-    ) -> Option<Reply> {
-        let local = self.state.cluster_instance_id.as_deref();
-        if is_forwarded_request(&self.headers) {
-            return enforce_receiver_fence(&self.headers, node, local).err();
-        }
-        let context = ForwardCallerContext::from(self.state);
-        let target = match resolve_forward_target(&context, node, self.pool).await {
-            ForwardResolution::Local => return None,
-            ForwardResolution::Unavailable { status, body } => return Some((status, Json(body))),
-            ForwardResolution::Forward(target) => target,
-        };
-        let request = match trusted_request(&context, &target, method, path) {
-            Ok(request) => request,
-            Err(refusal) => return Some(refusal),
-        };
-        let request = match body {
-            Some(body) => request.json(body),
-            None => request,
-        };
-        Some(forward_json_response(request, "adopt-external", &target).await)
+        Ok(Self { pool })
     }
 }
 
@@ -240,7 +175,7 @@ pub(super) async fn adopt(
     headers: HeaderMap,
     body: Result<Json<AdoptRequest>, JsonRejection>,
 ) -> Reply {
-    let caller = match Caller::admit(&state, peer, principal, headers, true).await {
+    let caller = match Caller::admit(&state, peer, principal, &headers) {
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
@@ -250,34 +185,12 @@ pub(super) async fn adopt(
             return refused(StatusCode::BAD_REQUEST, "bad_request", &error.body_text());
         }
     };
-    if request.pid.is_some() {
-        if is_forwarded_request(&caller.headers)
-            || request.node.is_some()
-            || request.endpoint.is_some()
-            || request.pane_id.is_some()
-            || request.session_id.is_some()
-            || request.thread_id.is_some()
-        {
-            return refused(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "bind from this process only",
-            );
-        }
-    } else if let Err(refusal) = request.check() {
-        return reply(Err(refusal));
-    }
-    let node = request.node.clone();
-    let node = node
-        .as_deref()
-        .map(str::trim)
-        .filter(|node| !node.is_empty());
-    if request.pid.is_none()
-        && let Some(answer) = caller
-            .forwarded(node, (Method::POST, ROUTE), Some(&request))
-            .await
-    {
-        return answer;
+    if is_forwarded_request(&headers) {
+        return refused(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "bind from this process only",
+        );
     }
     let pool = caller.pool.clone();
     let Some(registry) = state.health_registry.clone() else {
@@ -296,7 +209,7 @@ pub(super) async fn list(
     principal: Option<Extension<RequestPrincipal>>,
     headers: HeaderMap,
 ) -> Reply {
-    match Caller::admit(&state, peer, principal, headers, false).await {
+    match Caller::admit(&state, peer, principal, &headers) {
         Ok(caller) => reply(external_adopt::list(caller.pool).await),
         Err(refusal) => refusal,
     }
@@ -306,8 +219,6 @@ pub(super) async fn list(
 #[serde(deny_unknown_fields)]
 pub(super) struct UnbindQuery {
     pid: Option<u32>,
-    #[serde(default)]
-    force_offline: bool,
 }
 
 pub(super) async fn unbind(
@@ -318,68 +229,30 @@ pub(super) async fn unbind(
     thread: Result<Path<String>, PathRejection>,
     query: Result<Query<UnbindQuery>, QueryRejection>,
 ) -> Reply {
-    let force_offline = query.as_ref().is_ok_and(|Query(query)| query.force_offline);
-    let caller = match Caller::admit(&state, peer, principal, headers, !force_offline).await {
+    let caller = match Caller::admit(&state, peer, principal, &headers) {
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
     if let (Ok(Path(key)), Ok(Query(q))) = (&thread, &query)
         && let Some(pid) = q.pid
-        && !force_offline
         && key == "self"
-        && !is_forwarded_request(&caller.headers)
+        && !is_forwarded_request(&headers)
     {
         return reply(external_adopt::binding::release_self(caller.pool, pid).await);
     }
     let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
-    let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None, .. }))) = (thread, query) else {
+    let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None }))) = (thread, query) else {
         return refused(
             StatusCode::BAD_REQUEST,
             "bad_request",
             "invalid thread id or query",
         );
     };
-    let channel = ChannelId::new(thread);
-    if force_offline {
-        return reply(external_adopt::unbind_offline(caller.pool, channel).await);
-    }
-    if let Some(result) = external_adopt::binding::request(caller.pool, &thread.to_string()).await {
-        return reply(result);
-    }
-    let record = match external_adopt::adopted_row(caller.pool, channel).await {
-        Ok((_, record)) => record,
-        Err(refusal) => return reply(Err(refusal)),
-    };
-    let node = Some(record.owner.owner_node.as_str());
-    let path = format!("{ROUTE}/{thread}");
-    if let Some(answer) = caller.forwarded(node, (Method::DELETE, &path), None).await {
-        return answer;
-    }
-    let parent = record
-        .external()
-        .and_then(|adoption| adoption.parent_channel_id.parse().ok())
-        .map(ChannelId::new);
-    let provider = ProviderKind::from_str(&record.owner.provider);
-    let shared = match (provider, parent, &state.health_registry) {
-        (Some(provider), Some(parent), Some(registry)) => {
-            registry
-                .shared_for_provider_on_channel(&provider, parent)
-                .await
-        }
-        _ => None,
-    };
-    let Some(shared) = shared else {
-        return refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "unavailable",
-            "no runtime owns the adopted thread",
-        );
-    };
-    let pool = caller.pool.clone();
-    detached(
-        async move { external_adopt::unbind(&shared, &pool, channel, UnbindCause::Operator).await },
+    reply(
+        external_adopt::binding::request(caller.pool, &thread.to_string())
+            .await
+            .unwrap_or_else(|| Err(Refusal::new(404, "not_bound", thread))),
     )
-    .await
 }
 
 #[cfg(test)]

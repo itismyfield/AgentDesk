@@ -122,11 +122,9 @@ A에서 재시도해야 한다.
 [`/api/discord/send`](../src/server/routes/health_api.rs)에도 별도의 loopback 또는
 Bearer 검사가 있다.
 
-[외부 세션 입양 API](../src/server/routes/herdr_terminate.rs) `/api/sessions/adopt-external`은
-이 호스트의 비브라우저 프로세스만 직접 호출할 수 있다. 다른 노드가 전달한 입양과 일반 해제는
-토큰을 설정했으면 유효한 Bearer로 받는다. 토큰 미설정이면 전달자가 온라인 등록 노드이고, 받는
-노드의 `cluster.nodes.<전달 노드>.trusted_forward_origin`이 그 노드가 알린 주소와 같으며, 연결한
-Tailscale 주소가 그 주소로 확인될 때만 받는다. 목록 조회와 `force_offline` 해제는 전달을 받지 않는다.
+[세션 연결 API](../src/server/routes/herdr_terminate.rs) `/api/sessions/adopt-external`은
+loopback에서 Origin 없이 요청해야 한다. 토큰을 설정한 경우 ServerAdmin Bearer가 필요하다.
+PID를 사용하는 등록과 자기 세션 해제는 전달된 요청을 거부한다.
 
 [`/ws`](../src/server/ws.rs)는 토큰 미설정 시 토큰 검사 없이 연결을 허용한다.
 토큰을 설정한 설치의 브라우저는 `POST /api/auth/ws-ticket`으로 발급한 1회용

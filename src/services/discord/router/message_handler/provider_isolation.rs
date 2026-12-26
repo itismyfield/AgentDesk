@@ -220,9 +220,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     provider: &ProviderKind,
     channel_name: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
-    if crate::services::session_host::adopted::by_channel(channel_id.get()).is_some() {
-        return ProviderWorktreeIsolationOutcome::default();
-    }
     let Some(policy) = super::super::super::agentdesk_config::resolve_worktree_isolation_policy(
         channel_id,
         channel_name,
