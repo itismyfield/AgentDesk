@@ -23,7 +23,7 @@ use super::*;
 use crate::cli::args::Commands;
 use crate::cli::project::send;
 use crate::config::TestEnvVarGuard;
-use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
 use crate::db::decisions::discussion::{Admission, Source, admit};
 use crate::db::decisions::requests::{
@@ -578,7 +578,11 @@ impl World {
     }
 
     pub async fn with(edit: impl FnOnce(&mut Value)) -> Self {
-        let live = test_live_guard(acquire_shared_test_env_lock());
+        Self::with_lock(acquire_shared_test_env_lock(), edit).await
+    }
+
+    pub async fn with_lock(lock: SharedTestEnvLockGuard, edit: impl FnOnce(&mut Value)) -> Self {
+        let live = test_live_guard(lock);
         let tools = tempfile::tempdir().unwrap();
         let root = "AGENTDESK_ROOT_DIR";
         let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
@@ -1046,15 +1050,10 @@ impl World {
 }
 
 pub(super) fn git(path: impl AsRef<std::path::Path>, args: &str) -> String {
-    let out = std::process::Command::new("git")
-        .current_dir(path)
+    let out = crate::services::git::GitCommand::new()
+        .repo(path)
         .args(args.split_whitespace())
-        .output()
+        .run_output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "{args}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

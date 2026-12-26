@@ -345,6 +345,14 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         world.work(&first).await["item"]["branch"].as_str().unwrap()
     );
     drop(killed);
+    let answer = crate::db::projects::runs::thread_session(
+        &world.site.pool,
+        (first.channel, first.parent),
+        ("lab-agent", &first.provider),
+        Some("decision:00000000-0000-4000-8000-000000000000"),
+    )
+    .await;
+    assert!(matches!(answer, Ok(Some(session)) if &session.cwd == tree));
     let server = world.serve(SOON);
     world.report(&first, pending(Value::Null)).await;
     world.leave(&first).await;
@@ -361,7 +369,7 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         let mut report = world::built();
         report["outputs"]["commit"] = json!(head);
         world.report(&turn, report).await;
-        let review = world.turn().await;
+        let mut review = world.turn().await;
         let judge = review.session.as_ref().unwrap();
         assert_eq!((&*review.provider, review.parent), ("claude", 4242));
         assert_eq!(judge.model.as_deref(), Some("claude-opus-5-6"));
@@ -388,7 +396,24 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
             let path = world.file("report.json", &result.to_string());
             let line = review.told("run submit").replace("<JSON 파일>", &path);
             assert_eq!(world.cli(&line).await.0, 409);
-            std::fs::remove_file(extra).unwrap();
+            git(&judge.cwd, "add extra");
+            std::fs::write(extra.with_extension("json"), "left").unwrap();
+            let stop = json!({"mode":"immediate","reason":"심사 중단"});
+            world.site.done("POST", "/projects/code/stop", stop).await;
+            world.leave(&review).await;
+            let stopped = |project: &Value| project["control"] == "stopped";
+            world.until("/projects/code", "project", stopped).await;
+            let resume = json!({"reason":"다시 심사"});
+            world
+                .site
+                .done("POST", "/projects/code/resume", resume)
+                .await;
+            let next = world.turn().await;
+            assert_eq!(next.channel, review.channel);
+            let retried = &next.session.as_ref().unwrap().cwd;
+            assert_eq!(git(retried, "rev-parse HEAD"), head);
+            assert_eq!(git(retried, "status --porcelain"), "");
+            review = next;
         }
         world.report(&review, result).await;
         if !pass {
@@ -1313,13 +1338,19 @@ async fn codex_used(world: &World, buckets: Value) {
     refresh_provider_pressure_from_db(&world.site.pool).await;
 }
 
+fn thread_writers(body: &mut Value) {
+    world::commits(body);
+    body["pipeline"]["roles"]["writer"] = json!([code_agent(codex()), code_agent(headless())]);
+}
+
 #[tokio::test]
 async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
     use crate::config::TestEnvVarGuard;
     use crate::db::turns::TerminalOutcome;
     use crate::services::discord::runtime_store::org_schema_path;
 
-    let mut world = World::open().await;
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let mut world = World::with_lock(lock, |_| ()).await;
     let repo = world.repository();
     let home = world.tools.path().canonicalize().unwrap();
     let home_guard = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
@@ -1335,11 +1366,7 @@ async fn thread_handoff_waits_for_all_channel_accounts_and_then_for_reset_pg() {
     });
     std::fs::write(org, serde_yaml::to_string(&schema).unwrap()).unwrap();
     world.channels(json!({"codex":"4343"})).await;
-    let either = |body: &mut Value| {
-        world::commits(body);
-        body["pipeline"]["roles"]["writer"] = json!([code_agent(codex()), code_agent(headless())]);
-    };
-    world.shaped("code", thread(), either).await;
+    world.shaped("code", thread(), thread_writers).await;
     let reset = Utc::now().timestamp() + 3600;
     let full = json!([{"name":"5h","utilization":100,"reset":reset}]);
     codex_used(&world, full.clone()).await;
@@ -1439,7 +1466,7 @@ async fn a_repair_whose_model_is_out_of_quota_starts_on_another_from_the_commit_
 
 #[tokio::test]
 async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg() {
-    let world = World::with(|source| {
+    let mut world = World::with(|source| {
         also_codex(source);
         source["projects"]["judge_eval"] = json!({"min_samples": 5});
     })
@@ -1471,6 +1498,12 @@ async fn at_the_weekly_work_line_a_model_still_judges_but_makes_nothing_new_pg()
     assert_eq!(world.steps("code", "fix").await, PASSED);
     let calls = world.called("lane-fix", 2).await;
     assert_eq!(calls[1]["assignment"]["provider"], "codex");
+    let repo = world.repository();
+    world.channels(json!({"codex": "4343"})).await;
+    world.shaped("threads", thread(), thread_writers).await;
+    world.add("threads", "new", "초안").await;
+    assert_eq!(world.turn().await.provider, "claude");
+    drop(repo);
     codex_used(&world, json!([])).await;
     world.close(server).await;
 }
