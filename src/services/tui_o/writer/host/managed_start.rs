@@ -175,7 +175,7 @@ pub fn start_managed<I: HostIo>(
         };
         let generation = claim.generation;
         let settled = Arc::clone(&claim.settled);
-        let (stop, stopping) = watch::channel(false);
+        let (stop, stopping) = locked(&readiness.hosted)[&channel].stop.clone();
         let retired_stop = stop.clone();
         let io = Arc::clone(&io);
         let wake = claim.prioritize_boot(provider, stopping.clone());

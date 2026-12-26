@@ -142,6 +142,7 @@ pub struct Readiness {
 }
 
 struct HostSlot {
+    stop: (watch::Sender<bool>, watch::Receiver<bool>),
     generation: u64,
     boot: Option<managed_start::BootPriority>,
 }
@@ -234,6 +235,7 @@ impl Readiness {
         hosted.insert(
             channel,
             HostSlot {
+                stop: watch::channel(false),
                 generation,
                 boot: None,
             },
@@ -262,6 +264,16 @@ impl Readiness {
 
     pub fn is_hosted(&self, channel: u64) -> bool {
         locked(&self.hosted).contains_key(&channel)
+    }
+
+    pub async fn retire(&self, channel: u64) {
+        let stop = locked(&self.hosted)
+            .get(&channel)
+            .map(|slot| slot.stop.0.clone());
+        if let Some(stop) = stop {
+            stop.send_replace(true);
+            stop.closed().await;
+        }
     }
 
     pub fn hosted_under(&self, channel: u64, gate: &Arc<OwnershipGate>) -> bool {

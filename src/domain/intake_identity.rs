@@ -1,3 +1,5 @@
+pub const MISSING_STAMP: &str = "managed output has no origin stamp";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerIdentity {
     provider: String,

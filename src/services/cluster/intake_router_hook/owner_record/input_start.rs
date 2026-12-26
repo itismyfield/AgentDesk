@@ -9,8 +9,14 @@ pub struct StoredDelivery {
     pub target_instance_id: String,
     matches_input: bool,
     pub waiting: bool,
+    pub writer_waiting: bool,
     pub local: bool,
     pub done: bool,
+}
+
+pub enum InputWriter {
+    Unmanaged,
+    Managed(Option<i64>),
 }
 
 pub async fn admit_source(
@@ -18,12 +24,26 @@ pub async fn admit_source(
     input: &write::CanonicalInput,
     worker: Option<(i64, bool)>,
     front: Option<serde_json::Value>,
+    writer: fn(&str, &str, &str) -> InputWriter,
 ) -> Result<Option<StoredDelivery>, sqlx::Error> {
     let (delivery, enqueue) = worker.unzip();
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let tx = if front.is_some() || worker.is_some() {
+        let mut tx = pool.begin().await?;
+        let id = OwnerIdentity::new(&input.provider, &input.channel);
+        custody::lock(&mut tx, &id).await?;
+        Some(tx)
+    } else {
+        None
+    };
+    let (unmanaged, generation) = match writer(&input.provider, &input.channel, &local) {
+        InputWriter::Unmanaged => (true, None),
+        InputWriter::Managed(generation) => (false, generation),
+    };
     let query = sqlx::query_as(
         "WITH delivery AS (
            SELECT d.id,d.routing_state,d.status,d.target_instance_id,r.id AS receipt,r.replay_disposition,r.replay_preserved,
+             ($11 OR (d.owner_generation=$12::bigint) IS TRUE) AS writer_ready,
              (r.replay_source_message_ids=$2 AND r.user_text=$3 AND r.provider=$4 AND r.channel_id=$5) AS matches_input,
              jsonb_build_object('delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation,'front',$6::jsonb) AS binding,
              EXISTS(SELECT 1 FROM intake_session_owners o WHERE o.provider=d.provider AND o.raw_channel_id=d.channel_id
@@ -32,7 +52,7 @@ pub async fn admit_source(
            FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id AND r.provider=d.provider AND r.channel_id=d.channel_id
            WHERE r.replay_request_key=$1 AND ($8::bigint IS NULL OR d.id=$8)
          ), eligible AS (
-           SELECT * FROM delivery WHERE matches_input AND owned AND routing_state='admitted'
+           SELECT * FROM delivery WHERE matches_input AND owned AND writer_ready AND routing_state='admitted'
              AND (($8 IS NOT NULL AND status='spawned') OR ($6 IS NOT NULL AND status IN ('spawned','done')))
          ), started AS (
            UPDATE intake_outbox r SET replay_disposition='started_unclassified', replay_owner_incarnation=$9,
@@ -44,21 +64,20 @@ pub async fn admit_source(
            FROM started s WHERE $6 IS NOT NULL AND d.routing_receipt_id=s.id AND d.status='spawned'
          )
          SELECT id,routing_state,target_instance_id,matches_input,status='done' AS done,
+           (owned AND NOT writer_ready AND status IN ('spawned','done') AND
+             (replay_disposition='registered_not_started' OR replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) IS TRUE AS writer_waiting,
            (target_instance_id=$7 AND (routing_state='held' OR (owned AND status IN ('pending','claimed','accepted')))) AS waiting,
            EXISTS(SELECT 1 FROM started) OR EXISTS(SELECT 1 FROM eligible WHERE ($10 AND replay_disposition='registered_not_started')
              OR ($6 IS NOT NULL AND replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) AS local
          FROM delivery")
         .bind(&input.request_key).bind(&input.sources).bind(&input.original_text).bind(&input.provider).bind(&input.channel)
-        .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false));
-    let stored: Option<StoredDelivery> = if front.is_none() && worker.is_none() {
-        query.fetch_optional(pool).await?
-    } else {
-        let mut tx = pool.begin().await?;
-        let id = OwnerIdentity::new(&input.provider, &input.channel);
-        custody::lock(&mut tx, &id).await?;
+        .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false)).bind(unmanaged).bind(generation);
+    let stored: Option<StoredDelivery> = if let Some(mut tx) = tx {
         let row = query.fetch_optional(&mut *tx).await?;
         tx.commit().await?;
         row
+    } else {
+        query.fetch_optional(pool).await?
     };
     if stored.as_ref().is_some_and(|row| !row.matches_input) {
         let error = "routed input source or body changed";

@@ -32,6 +32,12 @@ impl PieceRecord {
         self.posted_payload_thinking || self.payload.starts_with(THINKING_LABEL)
     }
 
+    pub(crate) fn needs_origin(&self) -> bool {
+        use crate::domain::intake_identity::MISSING_STAMP;
+        self.unit_key.kind == crate::services::tui_o::shadow::UnitKind::Body
+            && matches!(&self.outcome, Some(PieceOutcome::Unresolved(reason)) if reason == MISSING_STAMP)
+    }
+
     pub(in crate::services::tui_o) fn next_send(&self, serial: u64) -> Option<LocalRetryMark> {
         match (&self.local_retry, &self.outcome) {
             (Some(LocalRetryMark::Budget), Some(PieceOutcome::NotFound)) => {
@@ -39,6 +45,9 @@ impl PieceRecord {
                     root_serial: serial,
                 })
             }
+            _ if self.needs_origin() => Some(LocalRetryMark::Attempt {
+                root_serial: serial,
+            }),
             (mark, Some(PieceOutcome::NotSent)) => mark.clone(),
             _ => None,
         }
@@ -62,6 +71,11 @@ impl PieceRecord {
 }
 
 impl super::LedgerState {
+    pub(crate) fn awaiting_origin(&self) -> bool {
+        self.budget_roots(0)
+            .any(|serial| self.piece(serial).is_some_and(PieceRecord::needs_origin))
+    }
+
     pub(in crate::services::tui_o) fn retry_root(
         &self,
         serial: u64,
@@ -73,7 +87,12 @@ impl super::LedgerState {
         {
             return None;
         }
-        Some((root, root.next_send(serial)?, root.retry_due(delay)?))
+        let due = if root.needs_origin() {
+            root.outcome_at?
+        } else {
+            root.retry_due(delay)?
+        };
+        Some((root, root.next_send(serial)?, due))
     }
 
     pub(in crate::services::tui_o) fn unsent_original(

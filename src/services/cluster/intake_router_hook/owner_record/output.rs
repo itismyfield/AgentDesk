@@ -1,5 +1,6 @@
 use super::OwnerIdentity;
 use crate::db::channel_custody_lock;
+use crate::domain::intake_identity::MISSING_STAMP;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -145,7 +146,7 @@ impl Scope {
                 let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed || self.execution.is_some() {
-                    return Err(AcquireError::Withheld("managed output has no origin stamp"));
+                    return Err(AcquireError::Withheld(MISSING_STAMP));
                 }
             }
         }
@@ -236,7 +237,7 @@ pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGua
     let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND routing_receipt_id IS NOT NULL)")
         .bind(channel).fetch_one(&mut *tx).await?;
     if managed {
-        Err(AcquireError::Withheld("managed output has no origin stamp"))
+        Err(AcquireError::Withheld(MISSING_STAMP))
     } else {
         Ok(EffectGuard(Some(tx)))
     }

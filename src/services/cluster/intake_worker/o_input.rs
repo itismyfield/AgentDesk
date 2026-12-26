@@ -8,7 +8,13 @@ async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, targe
         .map(|plan| &plan["home_proof"])
         .filter(|proof| proof["o_home"].is_string())
     else {
-        return intake_route::routed_home(provider, channel).is_none();
+        return intake_route::routed_home(provider, channel).is_none()
+            && (row.routing_plan.is_none()
+                || !crate::services::tui_o::cutover::owns_output(channel)
+                || row.owner_generation.is_some_and(|generation| {
+                    intake_route::execution_generation(provider, channel, &row.channel_id, target)
+                        == Some(generation)
+                }));
     };
     let Some(parent) = proof["policy_channel"]
         .as_str()
