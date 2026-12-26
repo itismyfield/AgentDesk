@@ -9,16 +9,10 @@ pub use codex_resume::operator_codex_start;
 
 #[cfg(unix)]
 pub use crate::services::tui_prompt_dedupe::binding_context::hosted_resume::operator_resume_records;
+mod endpoint;
 mod owner_port;
 mod placement;
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct HostedLaunchEndpoint {
-    pub execution_node: String,
-    pub config_key: String,
-    pub socket_addr: String,
-    pub session_name: String,
-}
-
+pub use endpoint::HostedLaunchEndpoint;
 mod prepared;
 #[cfg(unix)]
 pub mod retire;
