@@ -251,6 +251,33 @@ mod movement_tests {
         );
     }
 
+    fn runtime(
+        pool: &sqlx::PgPool,
+        provider: &ProviderKind,
+    ) -> (Arc<serenity::Http>, Arc<SharedData>, tempfile::TempDir) {
+        let http = Arc::new(
+            serenity::HttpBuilder::new("fixture")
+                .proxy("http://127.0.0.1:9".to_owned())
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.token_hash = TOKEN.into();
+        let root = tempfile::tempdir().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(root.path()).unwrap();
+        let namespace = format!("{}/{TOKEN}", provider.as_str());
+        let activation =
+            ActivationRoot::activate(&authority, root.path(), &namespace, || Ok(())).unwrap();
+        let owners = discord::shared_state::ChannelOwners::new(activation)
+            .unwrap()
+            .with_clear_ports(discord::commands::control::native::clear_ports());
+        assert!(data.restart.native_channel_owners.set(owners).is_ok());
+        (http, shared, root)
+    }
+
     async fn exercise(
         kind: HostKind,
         provider: ProviderKind,
@@ -299,26 +326,7 @@ mod movement_tests {
         config.runtime.herdr_terminate_enabled = Some(true);
         crate::config_live_reload::install(config.clone());
         let _a = boot(&config);
-        let http = Arc::new(
-            serenity::HttpBuilder::new("fixture")
-                .proxy("http://127.0.0.1:9".to_owned())
-                .ratelimiter_disabled(true)
-                .build(),
-        );
-        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
-        let data = Arc::get_mut(&mut shared).unwrap();
-        data.provider = provider.clone();
-        data.token_hash = TOKEN.into();
-        let root = tempfile::tempdir().unwrap();
-        let authority =
-            adk_runtime::services::dcserver_singleton::acquire_for_tests(root.path()).unwrap();
-        let namespace = format!("{}/{TOKEN}", provider.as_str());
-        let activation =
-            ActivationRoot::activate(&authority, root.path(), &namespace, || Ok(())).unwrap();
-        let owners = discord::shared_state::ChannelOwners::new(activation)
-            .unwrap()
-            .with_clear_ports(discord::commands::control::native::clear_ports());
-        assert!(data.restart.native_channel_owners.set(owners).is_ok());
+        let (http, shared, _root) = runtime(&rig.pool, &provider);
         let mut pick = NodePickerPending {
             owner: 42.into(),
             target_channel_id: parent.into(),
@@ -366,16 +374,6 @@ mod movement_tests {
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
         let gate = shared.dispatch.admission_gate(channel);
-        let marker = || {
-            use crate::services::tui_prompt_dedupe::binding_context::{
-                SpawnNonceMarker, observe_spawn_nonce_marker,
-            };
-            match observe_spawn_nonce_marker(&first.owner.logical_key) {
-                SpawnNonceMarker::Absent => Ok(false),
-                SpawnNonceMarker::Known(_) => Ok(true),
-                SpawnNonceMarker::Unreadable => Err("local marker unreadable".into()),
-            }
-        };
         {
             let mut cleared = false;
             let outbound = pick.clone();
@@ -392,7 +390,7 @@ mod movement_tests {
             config.cluster.instance_id = Some(B.into());
             let _b = boot(&config);
             let _id = local(B);
-            execution::read_observation(&rig.pool, &pick.provider, channel, B, marker)
+            execution::read_observation(&rig.pool, &pick.provider, channel, B)
                 .await
                 .map_err(|e| e.reason)
                 .unwrap()
@@ -405,11 +403,14 @@ mod movement_tests {
             assert_ne!(second.execution_nonce, first.execution_nonce);
             assert_eq!(other.world().sessions.len(), 1);
             assert_eq!(other.world().sessions[0].typed.len(), 1);
-            execution::read_observation(&rig.pool, &pick.provider, channel, B, marker)
+            let refreshed = execution::read_observation(&rig.pool, &pick.provider, channel, B)
                 .await
                 .map_err(|e| e.reason)
                 .expect("새 세션이 열린 뒤에도 실행 권한을 읽어야 한다")
                 .expect("선택한 채널의 권한");
+            assert!(
+                matches!(&refreshed.session_ref, execution::SessionRef::Bound(record) if **record == second)
+            );
             assert!(!rig.core(kind).world().sessions[0].live);
             drop(admitted);
             pick.revision = 1;
@@ -430,7 +431,7 @@ mod movement_tests {
             assert!(matches!(result.unwrap(), WriteOutcome::Applied(_)));
         }
         placement(&rig.pool, &pick, channel, NODE).await;
-        execution::read_observation(&rig.pool, &pick.provider, channel, NODE, marker)
+        execution::read_observation(&rig.pool, &pick.provider, channel, NODE)
             .await
             .map_err(|e| e.reason)
             .unwrap()
@@ -463,13 +464,83 @@ mod movement_tests {
         exercise(HerdrCore, Claude, 7930703, Some(7930704), false).await;
     }
 
-    #[test]
-    fn receiver_accepts_the_family_the_gateway_sends() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn receiver_accepts_the_family_the_gateway_sends_pg() {
+        use crate::services::{
+            cluster::node_registry::force_kill::Authority,
+            discord::{
+                health::HealthRegistry,
+                herdr_terminate::route_tests::{JSON, post_to},
+            },
+            tui_o::cutover,
+        };
         let (parent, child) = (7930705_u64, 7930706_u64);
-        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _root = RuntimeRoot::new();
+        let _id = local(B);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
         let mut config = boot_config((B, &parent.to_string(), &Claude), HerdrCore, &[]);
         config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
+        let origin = "http://100.64.0.5:8791";
+        Authority::register_for_test(
+            &pool,
+            NODE,
+            false,
+            json!({"agentdesk_api":{"base_url":origin,"session_forwarding":true}}),
+        )
+        .await;
+        config.cluster.nodes.insert(
+            NODE.into(),
+            crate::config::ClusterNodeConfig {
+                trusted_forward_origin: Some(origin.into()),
+                allow_private_forwarding: true,
+                allow_insecure_http_forwarding: true,
+            },
+        );
         let _boot = force_boot(BootChannels::validate(&config).unwrap());
+        let _lookups = cutover::test_override::force_channel_lookups();
+        cutover::install_channel_lookup(
+            "claude",
+            Arc::new(move |id| {
+                Box::pin(async move {
+                    assert_eq!(id, child);
+                    Ok(Some(serde_json::from_value(json!({"id":child.to_string(),"name":"thread","type":11,"parent_id":parent.to_string()})).unwrap()))
+                })
+            }),
+        );
+        let (http, shared, _runtime) = runtime(&pool, &Claude);
+        let _rest = adk_discord::services::discord::shared_state::test_rest::install(http);
+        shared
+            .settings
+            .write()
+            .await
+            .allowed_channel_ids
+            .push(parent);
+        let registry = Arc::new(HealthRegistry::new());
+        registry.register_worker("claude".into(), shared).await;
+        let app = crate::server::routes::cancel_route_test_app(
+            config,
+            Some(pool.clone()),
+            Some(registry),
+            B,
+        );
+        assert_eq!(movement::family(parent).unwrap(), vec![parent]);
+        let (status, reply) = post_to(
+            &app,
+            &format!("/channels/{parent}/clear"),
+            "100.64.0.5:1234",
+            &[
+                JSON,
+                ("x-agentdesk-forwarded-by", NODE),
+                ("x-agentdesk-session-owner", B),
+            ],
+            &json!({"provider":"claude","reason":"/node","idle_family":[parent,child]}).to_string(),
+        )
+        .await;
+        assert_eq!(status.as_u16(), 200, "{reply}");
+        assert_eq!(reply, json!({"Ok":[null,null]}));
         assert_eq!(movement::family(parent).unwrap(), vec![parent, child]);
+        pool.close().await;
+        db.drop().await;
     }
 }

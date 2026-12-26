@@ -49,7 +49,9 @@ pub async fn clear_channel(
     let actor = format!("api:{caller}");
     #[cfg(unix)]
     if let Some(ids) = body.idle_family {
-        use crate::services::{discord::commands::node::movement::family, session_forwarding};
+        use crate::services::{
+            discord::commands::node::movement::family, session_forwarding, tui_o::cutover,
+        };
         use adk_discord::services::discord::shared_state::IdleClear;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
             return unavailable();
@@ -57,7 +59,7 @@ pub async fn clear_channel(
         let local = state.cluster_instance_id.as_deref();
         if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
-            || family(channel_id.get()).ok().as_ref() != Some(&ids)
+            || ids.first() != Some(&channel_id.get())
         {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
@@ -69,6 +71,17 @@ pub async fn clear_channel(
         let Ok(_gate) = gate.try_write_owned() else {
             return unavailable();
         };
+        for &child in &ids[1..] {
+            if cutover::record_thread_child_by_id(child, channel_id.get())
+                .await
+                .is_err()
+            {
+                return refusal(StatusCode::CONFLICT, "unverified idle clear");
+            }
+        }
+        if family(channel_id.get()).ok().as_ref() != Some(&ids) {
+            return refusal(StatusCode::CONFLICT, "unverified idle clear");
+        }
         let result = IdleClear(&http, &shared).run(&ids, &actor).await;
         return (StatusCode::OK, Json(json!(result)));
     }

@@ -182,10 +182,7 @@ pub fn record_discord_channel_read(
 
 /// As `record_thread_child` for a channel known by id, read through the checked lookup; only
 /// when `hinted_parent`, which is no evidence, names a channel O selects.
-pub(crate) async fn record_thread_child_by_id(
-    channel: u64,
-    hinted_parent: u64,
-) -> Result<bool, String> {
+pub async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
     let provider = test_override::with_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {

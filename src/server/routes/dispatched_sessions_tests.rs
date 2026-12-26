@@ -1931,8 +1931,7 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
                 find_pane,
                 &pool
             ));
-            let read =
-                || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE, || Ok(true));
+            let read = || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE);
 
             let active = ExternalPane::talks_in(&root, SID);
             assert!(matches!(read().await, Ok(Some(_))));
@@ -2199,7 +2198,7 @@ fn adopted_parent_child_output_exactly_once() {
 
             let row = load_external_by_thread_pg(&pool, &THREAD.to_string()).await.unwrap().unwrap();
             assert!(adopted::register(record.clone(), session_host::herdr_registry::adopted_pane, &pool));
-            let permit = execution::read_observation(&pool, "claude", THREAD, NODE, || Ok(true))
+            let permit = execution::read_observation(&pool, "claude", THREAD, NODE)
                 .await.ok().flatten().unwrap();
             let source = adopted::source_id(&record.external().unwrap().parent);
             let io = TestHost::new([(THREAD, source)]);
