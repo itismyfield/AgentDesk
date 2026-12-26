@@ -4,15 +4,17 @@ import { Link } from "react-router";
 import { isMissing, type Project, type ProjectItem } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
+import { formatDurationMs } from "../../lib/formatDuration";
 import { plainLine } from "../../lib/plainLine";
 import { AgentDetailSection, SectionErrorRetry, SectionLoading } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
 import { Cap, cn, StatusDot } from "../common/KitPrimitives";
 import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
+import { ItemProgress } from "./ProjectBoard";
 import { ProjectRunEvidence } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
-import { itemNumber, itemState, itemSteps, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
+import { itemNumber, itemState, nextStep, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
 
 const FACTS = "m-0 grid min-w-0 grid-cols-[4rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2 text-[13px] leading-5";
 const LINK = "text-[var(--accent-fg)] hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center";
@@ -44,7 +46,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
   const number = itemNumber(item);
   const unread = query.isError ? tr("불러오지 못했어요", "Could not load") : tr("불러오는 중이에요", "Loading");
-  const { now, next } = itemSteps({ project, item, detail, unread, isKo: language === "ko", tr });
+  const next = nextStep({ project, item, detail, unread, isKo: language === "ko", tr });
   const waiting = personWait(item);
   const decision = waiting?.decision_request_id;
   const lead = detail && leadLine(detail.body, detail.title);
@@ -62,12 +64,12 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
         {lead ? <p className="m-0 line-clamp-3 text-[13px] leading-5 text-[var(--fg-dim)]">{lead}</p> : null}
       </header>
       <dl className={FACTS}>
-        <Fact label={tr("지금", "Now")} testId="item-now"><strong className="font-semibold">{now}</strong></Fact>
+        <Fact label={tr("지금", "Now")} testId="item-now"><ItemProgress item={item} tr={tr} isKo={language === "ko"} /></Fact>
         <Fact label={tr("다음", "Next")} testId="item-next">
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
-        {waiting ? (
-          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting.text)}</Fact>
+        {waiting || item.pending ? (
+          <Fact label={decision ? tr("물음", "Question") : tr("이유", "Reason")} testId="item-why" clamp={Boolean(decision)}>{plainLine(waiting?.text ?? item.pending!.text)}</Fact>
         ) : null}
       </dl>
       <dl className={FACTS}>
@@ -99,7 +101,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
                   <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
                     <StatusDot tone={tone} />
                     <span className="min-w-0 flex-1 truncate">{[project.board?.find((known) => known.id === stage.id)?.name ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
-                    <Cap className="shrink-0">{[text, stage.attempt > 1 && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
+                    <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko"), stage.attempt > 1 && stage.duration_ms != null && tr(`${stage.attempt}번째`, `attempt ${stage.attempt}`)].filter(Boolean).join(" · ")}</Cap>
                   </ProjectRunEvidence>
                 );
               })}
