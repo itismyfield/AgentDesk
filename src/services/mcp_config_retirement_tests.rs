@@ -79,7 +79,7 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         let codex = home.join(".codex/config.toml");
         write(
             &claude,
-            r#"{"mcpServers":{"mine":{"command":"mine"},"memento":{"url":"http://old.test/mcp","headers":{"X-Mine":"kept"}}},"projects":{"/p":{"a":1}}}"#,
+            r#"{"mcpServers":{"mine":{"command":"mine"},"memento":{"command":"local","args":["serve"]}},"projects":{"/p":{"a":1}}}"#,
         );
         write(
             &codex,
@@ -95,15 +95,21 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         for name in ["memento", "anchormind"] {
             config.mcp_servers.insert(name.into(), server.clone());
         }
-        sync_claude_mcp_servers(&config).unwrap();
+        assert!(
+            sync_claude_mcp_servers(&config)
+                .unwrap_err()
+                .contains("memento")
+        );
         sync_codex_mcp_servers(&config).unwrap();
 
         let bearer = format!("Bearer {key}");
         let saved: Value = serde_json::from_slice(&std::fs::read(&claude).unwrap()).unwrap();
         let servers = &saved["mcpServers"];
-        assert_eq!(servers["memento"]["url"], "http://new.test/mcp");
-        assert_eq!(servers["memento"]["headers"]["X-Mine"], "kept");
-        assert_eq!(servers["memento"]["headers"]["Authorization"], bearer);
+        assert_eq!(
+            servers["memento"],
+            json!({"command":"local","args":["serve"]})
+        );
+        assert_eq!(servers["anchormind"]["headers"]["Authorization"], bearer);
         assert_eq!(servers["anchormind"]["type"], "http");
         assert_eq!(servers["mine"]["command"], "mine");
         assert_eq!(saved["projects"]["/p"]["a"], 1);
@@ -121,6 +127,17 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
             assert_eq!(mode & 0o777, 0o600, "{}", path.display());
         }
 
+        config.mcp_servers.remove("memento");
+        let changed = config.mcp_servers.get_mut("anchormind").unwrap();
+        changed.url = "http://other.test/mcp".into();
+        changed.auth = None;
+        sync_claude_mcp_servers(&config).unwrap();
+        sync_codex_mcp_servers(&config).unwrap();
+        for path in [&claude, &codex] {
+            let saved = std::fs::read_to_string(path).unwrap();
+            assert!(saved.contains("http://other.test/mcp"));
+            assert!(!saved.contains("Authorization") && !saved.contains(&key));
+        }
         sync_claude_mcp_servers(&Config::default()).unwrap();
         sync_codex_mcp_servers(&Config::default()).unwrap();
         for (path, known) in [

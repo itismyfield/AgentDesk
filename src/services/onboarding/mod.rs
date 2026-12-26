@@ -2132,13 +2132,13 @@ mod role_map_retirement_tests {
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
         let cli_id = 918734100002;
         let web_id = 918734100003;
-        let cli = |dir: &Path, reconfigure| {
+        let cli = |dir: &Path, reconfigure, choice| {
             init::PrimaryBot {
                 guild_id: "918734100000",
                 token: "onboarding-fixture",
                 provider: "claude",
                 owner_id: None,
-                engine: None,
+                engine: choice,
             }
             .write_config(
                 dir,
@@ -2154,11 +2154,23 @@ mod role_map_retirement_tests {
             .unwrap()
         };
         let read = |path: &Path| crate::config::load_from_path(path).unwrap();
-        let missing = read(&cli(&root.path().join("missing"), false));
+        let missing = read(&cli(
+            &root.path().join("missing"),
+            false,
+            engine::status().selected,
+        ));
         assert_eq!(missing.session_hosts, Default::default());
         registry::use_core_binary_for_test(hc.clone(), binary.clone());
+        registry::use_core_binary_for_test(root.path().join("hc"), binary.clone());
+        let declined = read(&cli(
+            &root.path().join("declined"),
+            false,
+            engine::status().selected,
+        ));
+        assert_eq!(declined.session_hosts, Default::default());
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
         let cli_dir = root.path().join("cli");
-        let cli_file = cli(&cli_dir, false);
+        let cli_file = cli(&cli_dir, false, engine::status().selected);
         let mut saved = read(&cli_file);
         let policy = |config: &crate::config::Config, channel| {
             let _guard = session_hosts::force_config_for_test(config);
@@ -2166,7 +2178,7 @@ mod role_map_retirement_tests {
         };
         let web_dir = root.path().join("web");
         let body: CompleteBody = serde_json::from_value(json!({
-            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [], "engine": engine::status().selected
         }))
         .unwrap();
         write_agentdesk_config(
@@ -2204,10 +2216,11 @@ mod role_map_retirement_tests {
             assert!(registry::takes_turns(HostKind::HerdrCore, &provider));
         }
 
-        registry::use_core_binary_for_test(rex.clone(), binary);
-        let ambiguous = read(&cli(&root.path().join("ambiguous"), false));
+        registry::use_core_binary_for_test(rex.clone(), binary.clone());
+        registry::use_core_binary_for_test(root.path().join("rex"), binary);
+        let ambiguous = read(&cli(&root.path().join("ambiguous"), false, None));
         assert_eq!(ambiguous.session_hosts, Default::default());
-        let reopened = read(&cli(&cli_dir, true));
+        let reopened = read(&cli(&cli_dir, true, None));
         assert_eq!(reopened.session_hosts, saved.session_hosts);
         assert_eq!(reopened.cluster.instance_id, saved.cluster.instance_id);
         assert_eq!(policy(&reopened, cli_id), policies[0]);
@@ -2219,7 +2232,7 @@ mod role_map_retirement_tests {
         crate::config::save_to_path(&cli_file, &saved).unwrap();
         let no_hc = root.path().join("not-installed.sock");
         let _no_hc = root.set_value("HC_SOCKET", no_hc.to_str().unwrap());
-        let reopened = read(&cli(&cli_dir, true));
+        let reopened = read(&cli(&cli_dir, true, Some("rex")));
         let core = &reopened.session_hosts.herdr_core;
         assert_eq!(core, &saved.session_hosts.herdr_core);
         assert_eq!(reopened.runtime.herdr_turn_enabled, Some(false));
@@ -2247,9 +2260,8 @@ mod role_map_retirement_tests {
         let binary = root.path().join("fake-core");
         std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        for socket in [&hc, &rex] {
-            registry::use_core_binary_for_test(socket.clone(), binary.clone());
-        }
+        registry::use_core_binary_for_test(hc.clone(), binary.clone());
+        registry::use_core_binary_for_test(root.path().join("hc"), binary.clone());
         let host = |config: &crate::config::Config, channel| {
             let _guard = session_hosts::force_config_for_test(config);
             match thread_host::parent_policy(channel) {
@@ -2275,16 +2287,23 @@ mod role_map_retirement_tests {
                 created: false,
                 resolution: ChannelResolutionKind::ProvidedId,
             };
-            write_agentdesk_config(root.path(), &body, "codex", &[mapping]).unwrap();
-            crate::config::load_from_path(&onboarding_config_path(root.path())).unwrap()
+            write_agentdesk_config(root.path(), &body, "codex", &[mapping])?;
+            crate::config::load_from_path(&onboarding_config_path(root.path()))
+                .map_err(|e| e.to_string())
         };
         let [first, second, third] = [918734100011, 918734100012, 918734100013];
-        assert_eq!(host(&web(first, Some("rex")), first), HostKind::Rex);
-        let switched = web(second, Some("hc"));
+        assert!(web(first, Some("rex")).is_err());
+        registry::use_core_binary_for_test(rex.clone(), binary.clone());
+        registry::use_core_binary_for_test(root.path().join("rex"), binary);
+        assert_eq!(
+            host(&web(first, Some("rex")).unwrap(), first),
+            HostKind::Rex
+        );
+        let switched = web(second, Some("hc")).unwrap();
         assert_eq!(host(&switched, first), HostKind::Rex);
         assert_eq!(host(&switched, second), HostKind::HerdrCore);
         assert_eq!(session_hosts::onboarding_default(&switched), Some("hc"));
-        let kept = web(third, None);
+        let kept = web(third, None).unwrap();
         assert_eq!(host(&kept, first), HostKind::Rex);
         assert_eq!(host(&kept, third), HostKind::HerdrCore);
     }
@@ -2756,9 +2775,16 @@ mod local_helper_tests {
             .unwrap(),
             ..OnboardingDraft::default()
         };
+        let mut wire = serde_json::to_value(draft).unwrap();
+        wire["engine"] = json!("rex");
+        let draft: OnboardingDraft = serde_json::from_value(wire).unwrap();
         save_onboarding_draft(root, &draft).unwrap();
         let loaded_draft = load_onboarding_draft(root).unwrap().unwrap();
         assert_eq!(loaded_draft.step, 3);
+        assert_eq!(
+            serde_json::to_value(&loaded_draft).unwrap()["engine"],
+            "rex"
+        );
         assert_eq!(loaded_draft.owner_id, "");
         assert_eq!(loaded_draft.agents, draft.agents);
         assert!(

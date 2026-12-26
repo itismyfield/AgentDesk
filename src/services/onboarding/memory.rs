@@ -118,15 +118,26 @@ mod tests {
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
 
-    async fn server(key: String) -> String {
+    async fn server(key: String, tools: &[&str]) -> String {
+        let tools = tools
+            .iter()
+            .map(|name| json!({"name":name}))
+            .collect::<Vec<_>>();
         let answer = move |headers: HeaderMap, Json(body): Json<Value>| async move {
             let sent = headers["authorization"].to_str().unwrap().to_owned();
+            if sent == "Bearer fixture-rpc" {
+                return Json(
+                    json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-1,"message":sent}}),
+                )
+                .into_response();
+            }
             if sent != format!("Bearer {key}") {
                 return (StatusCode::UNAUTHORIZED, format!("rejected {sent}")).into_response();
             }
             let result = match body["method"].as_str() {
                 Some("initialize") => json!({"protocolVersion": "2025-06-18"}),
-                _ => json!({"tools": [{"name": "context"}]}),
+                Some("notifications/initialized") => return StatusCode::ACCEPTED.into_response(),
+                _ => json!({"tools": tools}),
             };
             let reply = json!({"jsonrpc": "2.0", "id": body["id"], "result": result});
             ([("MCP-Session-Id", "fixture")], Json(reply)).into_response()
@@ -148,9 +159,9 @@ mod tests {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let path = onboarding_config_path(root.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let [good, bad] = ["good", "bad"].map(|name| ["fixture", name, "access"].join("-"));
-        let url = server(good.clone()).await;
-        let token = crate::runtime_layout::credential_token_path(root.path(), ACCESS_KEY_NAME);
+        let [good, bad] = ["good", "bad"].map(|name| ["fixture", name].join("-"));
+        let url = server(good.clone(), &["remember", "recall"]).await;
+        let credentials = crate::runtime_layout::credential_dir(root.path());
 
         let refused = choose(body(MemoryChoice::Connect, &url, &bad)).await;
         assert!(!refused.connected);
@@ -159,7 +170,13 @@ mod tests {
             refused.contains("401") && !refused.contains(&bad),
             "{refused}"
         );
-        assert!(!path.exists() && !token.exists());
+        let rpc = choose(body(MemoryChoice::Connect, &url, "fixture-rpc")).await;
+        assert!(!rpc.connected && !rpc.error.unwrap().contains("fixture-rpc"));
+        assert!(
+            !path.exists()
+                && (!credentials.exists()
+                    || std::fs::read_dir(&credentials).unwrap().next().is_none())
+        );
 
         let mut named = Config::default();
         let server = McpServerConfig {
@@ -170,20 +187,68 @@ mod tests {
         crate::config::save_to_path(&path, &named).unwrap();
         assert!(!status().await.connected);
 
+        let _external = root.set_value("ANCHORMIND_ACCESS_KEY", &bad);
         let joined = choose(body(MemoryChoice::Connect, &url, &good)).await;
         assert!(joined.connected && joined.error.is_none());
         assert!(status().await.connected);
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.contains(ACCESS_KEY_NAME) && !saved.contains(&good));
+        assert!(!saved.contains(&good));
         let config = load_onboarding_config(&path).unwrap();
         assert_eq!(config.mcp_servers.len(), 1);
         assert_eq!(config.mcp_servers["memento"].url, url);
-        assert_eq!(config.memory.unwrap().backend, "memento");
+        let memory = config.memory.unwrap();
+        assert_eq!(memory.backend, "memento");
+        assert!(
+            crate::config::read_secret(&memory.mcp.access_key_env).as_deref()
+                == Some(good.as_str())
+        );
+        let token = std::fs::read_dir(&credentials)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
         let mode = std::fs::metadata(&token).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
         for reply in [joined, status().await] {
             assert!(!serde_json::to_string(&reply).unwrap().contains(&good));
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn memory_requires_both_tools_before_saving() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = onboarding_config_path(root.path());
+        let key = "fixture-original";
+        for tools in [vec!["context"], vec!["remember"], vec!["recall"]] {
+            let url = server(key.into(), &tools).await;
+            let reply = choose(body(MemoryChoice::Connect, &url, key)).await;
+            assert!(!reply.connected && reply.error.is_some());
+            assert!(!path.exists());
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn failed_reconnect_preserves_the_working_key() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = onboarding_config_path(root.path());
+        let key = "fixture-original";
+        let tools = ["remember", "recall"];
+        let url = server(key.into(), &tools).await;
+        assert!(
+            choose(body(MemoryChoice::Connect, &url, key))
+                .await
+                .connected
+        );
+        let config = load_onboarding_config(&path).unwrap();
+
+        let name = &config.memory.as_ref().unwrap().mcp.access_key_env;
+        std::fs::write(&path, "[broken").unwrap();
+        let url = server("replacement".into(), &tools).await;
+        let reply = choose(body(MemoryChoice::Connect, &url, "replacement")).await;
+        assert!(!reply.connected && reply.error.is_some());
+        assert!(crate::config::read_secret(name).as_deref() == Some(key));
+        assert!(!config.shared_knowledge_injection_enabled());
     }
 
     #[tokio::test(flavor = "current_thread")]

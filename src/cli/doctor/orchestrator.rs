@@ -866,11 +866,7 @@ mod profile_filter_tests {
             ),
         ] {
             let path = root.path().join(name);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n"),
-            )
-            .unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             use_core_binary_for_test(path.clone(), path);
         }
@@ -885,12 +881,12 @@ mod profile_filter_tests {
             "installed but not responding: test server refused\n"
         );
         assert!(!rex.guidance.as_deref().unwrap().contains("install"));
-        for engine in ["hc", "rex"] {
-            assert_eq!(
-                std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(),
-                "."
-            );
-        }
+        assert!(
+            rex.guidance
+                .as_deref()
+                .unwrap()
+                .contains("rex --autostart=false ls")
+        );
     }
 
     #[cfg(unix)]
@@ -918,6 +914,10 @@ mod profile_filter_tests {
             for (engine, expected) in [("hc", hc), ("rex", rex)] {
                 let check = checks.iter().find(|check| check.id == engine).unwrap();
                 assert_eq!(check.status, expected, "{engine} on {node}");
+                if expected == Fail {
+                    let fix = check.guidance.as_deref().unwrap();
+                    assert!(fix.contains("curl -fsSL") || fix.contains("open https://"));
+                }
             }
         }
     }

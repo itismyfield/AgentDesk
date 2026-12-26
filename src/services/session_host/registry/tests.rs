@@ -251,6 +251,12 @@ fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
 fn install_reports_the_scripts_own_reason() {
     let wait = Duration::from_secs(5);
     assert_eq!(run_install("exit 0", wait), Ok(()));
+    for host in &HOSTS {
+        if let Some((_, EngineInstall::Run(script))) = host.onboarding {
+            let failed = format!("curl() {{ echo offline >&2; return 6; }}; {script}");
+            assert_eq!(run_install(&failed, wait), Err("offline\n".into()));
+        }
+    }
     assert_eq!(
         run_install("printf 'no network\\n' >&2; exit 4", wait),
         Err("no network\n".into())

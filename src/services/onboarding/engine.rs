@@ -77,6 +77,33 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn onboarding_uses_the_configured_socket_even_when_another_engine_answers() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _hc = root.set_value("HC_SOCKET", "/tmp/ambient-core.sock");
+        let mut config = crate::config::Config::default();
+        config.cluster.instance_id = Some("here".into());
+        config.session_hosts.herdr_core.endpoints.insert(
+            "local".into(),
+            crate::config::session_hosts::CoreConfig {
+                execution_node: "here".into(),
+                socket_path: "/tmp/configured-core.sock".into(),
+            },
+        );
+        let path = super::super::onboarding_config_path(root.path());
+        crate::config::save_to_path(&path, &config).unwrap();
+        for (name, body) in [
+            ("hc", r#"test "$HC_SOCKET" = /tmp/configured-core.sock"#),
+            ("rex", "exit 0"),
+        ] {
+            let path = root.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            registry::use_core_binary_for_test(path.clone(), path);
+        }
+        assert_eq!(status().selected, Some("hc"));
+    }
+
+    #[test]
     fn found_engines_decide_the_next_step_and_the_preselected_default() {
         const OK: Option<&str> = Some("exit 0");
         const BAD: Option<&str> = Some("printf 'socket refused\\n' >&2; exit 3");

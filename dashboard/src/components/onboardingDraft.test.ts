@@ -48,6 +48,7 @@ describe("onboardingDraft", () => {
       version: 1,
       updated_at_ms: 20,
       step: 4,
+      engine: "rex",
       provider_bots: [{ provider: "codex", token: "server-token" }],
       command_token: "announce-token",
       selected_template: "operations",
@@ -65,6 +66,7 @@ describe("onboardingDraft", () => {
 
     const preferred = pickPreferredOnboardingDraft(localDraft, serverDraft);
     expect(preferred?.updatedAtMs).toBe(20);
+    expect(normalizeOnboardingDraft(JSON.parse(JSON.stringify(preferred)))).toMatchObject({ engine: "rex" });
     expect(preferred?.providerBots[0]?.provider).toBe("codex");
     expect(preferred?.providerBots[0]?.token).toBe("server-token");
     expect(preferred?.channelAssignments[0]?.channelId).toBe("1234");

@@ -134,7 +134,7 @@ it("connects without keeping the key on screen and asks nothing once connected",
 it("gives the first message in restart-then-paste order with its channel", async () => {
   await showFollowUp({ connected: false, error: null, first_message: null });
   replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: "설치해 줘" };
-  await click("에이전트에게 설치 맡기기");
+  await click("에이전트에게 보낼 설치 요청 준비");
   const steps = [...container.querySelectorAll("ol li")].map((item) => item.textContent);
   expect(steps[0]).toContain("agentdesk restart-dcserver");
   expect(steps[1]).toContain("#help-cc");
