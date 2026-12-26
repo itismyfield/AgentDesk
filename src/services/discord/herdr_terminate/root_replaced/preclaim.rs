@@ -8,22 +8,6 @@ use std::sync::Arc;
 
 pub struct Held;
 
-pub(in crate::services::discord) async fn hold_queued_input(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> Result<bool, Held> {
-    if before_idle(shared, provider, channel).await?
-        || replaced::holds_input(shared, provider, channel)
-            .await
-            .is_none()
-    {
-        return Ok(false);
-    }
-    replaced::request(shared, provider, channel);
-    Ok(true)
-}
-
 pub async fn before_idle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,

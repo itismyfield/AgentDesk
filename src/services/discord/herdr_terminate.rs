@@ -1648,9 +1648,9 @@ pub mod test_queue {
         if mailbox.has_blocking_active_turn().await.ok()? {
             return None;
         }
-        if super::root_replaced::preclaim::hold_queued_input(shared, &provider, channel)
+        if super::root_replaced::preclaim::before_idle(shared, &provider, channel)
             .await
-            .ok()?
+            .is_err()
             || super::super::recovery_engine::herdr_reader::first_input_waits_with_transition(
                 shared,
                 &provider,
