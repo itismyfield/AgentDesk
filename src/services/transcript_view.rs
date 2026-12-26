@@ -328,7 +328,7 @@ async fn transcript_page(
     } else {
         "st.events_json AS events,"
     });
-    query.push(r#" p.has_more, p.created_at AS cursor_at, st.duration_ms::BIGINT AS duration_ms,
+    query.push(r#" p.has_more, p.created_at AS cursor_at, COALESCE(t.duration_ms, st.duration_ms)::BIGINT AS duration_ms,
                   COALESCE(to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS'), '') AS created_at
              FROM page p JOIN session_transcripts st ON st.id = p.id
              LEFT JOIN parents ON parents.id = p.id

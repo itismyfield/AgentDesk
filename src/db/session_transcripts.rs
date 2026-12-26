@@ -557,7 +557,7 @@ async fn persist_native_turn_pg_on(
                      user_message = $6,
                      assistant_message = $7,
                      events_json = CAST($8 AS jsonb),
-                     duration_ms = COALESCE((SELECT duration_ms FROM turns WHERE turn_id = $1), $9),
+                     duration_ms = $9,
                      channel_context = channel_context AND $10,
                      record_ids = COALESCE(NULLIF($11::text[], '{}'), record_ids)
                  WHERE turn_id = $1 AND channel_id = $3 AND id = $12 AND xmin::text = $13",
@@ -616,8 +616,7 @@ where
             duration_ms,
             channel_context,
             record_ids
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb),
-            COALESCE((SELECT duration_ms FROM turns WHERE turn_id = $1), $9), $10, $11::text[])
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, CAST($8 AS jsonb), $9, $10, $11::text[])
          ON CONFLICT (turn_id) DO UPDATE SET
             session_key = EXCLUDED.session_key,
             channel_id = EXCLUDED.channel_id,

@@ -463,10 +463,7 @@ pub mod projection {
                         user_message: &row.user_text,
                         assistant_message: body.unwrap_or_default(),
                         events,
-                        duration_ms: crate::db::turns::completed_duration_ms(
-                            &row.started_at,
-                            receipt.confirmed_at,
-                        ),
+                        duration_ms: None,
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
                         )),
