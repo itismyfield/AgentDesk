@@ -9,6 +9,7 @@ pub struct ClosedBoundary {
     pub through: u64,
     pub grew_at: Instant,
     pub aborted: bool,
+    pub ended_at: Option<chrono::DateTime<chrono::Utc>>,
     pub range: Option<((u64, u64), u64)>,
     pub file: (u64, u64),
 }
@@ -41,11 +42,9 @@ pub(super) fn closed_boundary(
         _ => return Err(NoBoundary::because("no_facts")),
     };
     if facts.pending_receipt() {
-        let owed_inputs = facts.owed_inputs();
-        let reason = "pending_receipt";
         return Err(NoBoundary {
-            reason,
-            owed_inputs,
+            reason: "pending_receipt",
+            owed_inputs: facts.owed_inputs(),
         });
     }
     let aborted = (facts.last_close_aborted()).ok_or(NoBoundary::because("opener_unread"))?;
@@ -55,6 +54,7 @@ pub(super) fn closed_boundary(
         through: guard.through,
         grew_at: guard.grew_at,
         aborted,
+        ended_at: facts.last_closed_at,
         range: facts.last_closed_range(),
         file: (facts.binding().source.dev, facts.binding().source.ino),
     })
