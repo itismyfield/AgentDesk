@@ -615,21 +615,25 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
              SELECT 1 FROM stage_runs r JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
              CROSS JOIN LATERAL jsonb_array_elements(v.definition->'stages') s
              WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.kind = 'work'
-               AND r.executor->>'type' IN ('agent','tool') AND s->>'id' = r.stage_id AND NOT (s ? 'judges'))",
+               AND r.executor->>'type' IN ('agent','tool') AND s->>'id' = r.stage_id AND NOT (s ? 'judges')
+               AND (i.released_at IS NULL OR NOT EXISTS (
+                   WITH RECURSIVE inputs(ref) AS (
+                       SELECT jsonb_array_elements(r.input->'refs')
+                       UNION
+                       SELECT jsonb_array_elements(p.input->'refs') FROM inputs
+                       JOIN stage_runs p ON p.id = (ref->>'run_id')::uuid
+                   )
+                   SELECT 1 FROM inputs WHERE ref->>'stage' = v.definition->>'release_after')))",
     )
     .bind(repo)
     .bind(open.item.uid)
     .fetch_all(conn)
     .await?;
     for Json(input) in occupied {
-        let other = items::target_files(&input)?;
-        let overlap = match (&files, &other) {
-            (None, None) => false,
-            (Some(a), Some(b)) => a.iter().any(|file| b.contains(file)),
-            _ => true,
-        };
-        if overlap {
-            return Ok(false);
+        match (&files, items::target_files(&input)?) {
+            (None, None) => continue,
+            (Some(a), Some(b)) if a.iter().all(|file| !b.contains(file)) => continue,
+            _ => return Ok(false),
         }
     }
     Ok(true)
