@@ -155,8 +155,8 @@ async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str, agent: &str) -> 
     let id = turn.origin.split(':').nth(1).unwrap();
     let channel = turn.channel.to_string();
     let turn_id = discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64);
-    let text =
-        json!({"run_id": id, "choice": choice, "reason": "기준 누락을 보완합니다"}).to_string();
+    let text = json!({"run_id": id, "choice": choice, "reason": "src/a.rs 기준 누락을 보완합니다"})
+        .to_string();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
                  VALUES ($1, $2, $3, $4, $5)",
