@@ -628,12 +628,10 @@ pub async fn unrecorded_launch_may_run(
     owns: impl Fn(&str) -> bool + Send + 'static,
     runs: impl Fn(&Path) -> bool + Send + 'static,
     no_server: impl Fn(&Path) -> bool + Send + 'static,
-) -> bool {
-    let Some(host) = registry().launch_host() else {
-        return false;
-    };
+) -> Option<bool> {
+    let host = registry().launch_host()?;
     let read = move || host.launch_may_run(owns, runs, no_server);
-    tokio::task::spawn_blocking(read).await.unwrap_or(true)
+    Some(tokio::task::spawn_blocking(read).await.unwrap_or(true))
 }
 
 #[cfg(any(test, feature = "test-support"))]

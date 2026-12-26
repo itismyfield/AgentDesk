@@ -59,6 +59,24 @@ This finite safety model deliberately does not prove liveness when quota or host
 
 ### CI retry and verification contract
 
+The small project delegates the retry to the registered tool. Its CI stage routes every settled failure to implementation. The tool requests a rerun of failed jobs and returns `pending`, keeping the same server run open. The server owns the retry only in definitions that route `common` back to CI and receive a complete failure report. In the table, `tools/` refers to the external registration at isolated revision `84fd01ae7d`.
+
+| Model action | Entry points and code coordinates | Effect |
+| --- | --- | --- |
+| `CiInit` | `tools/code-small-project.yaml:76–85`, `tests/fixtures/pipeline/code.yaml:91–102`, `src/services/project_engine/planner.rs:50–62,234`, `src/db/projects/runs.rs:658–746` | Select one retry owner for a fixed input. A coordinator can claim a stage through `src/server/routes/domains/admin.rs:109–112` and `src/server/routes/projects/items.rs:265`. |
+| `CiFail` | `src/services/project_engine/tool.rs:103–134,177–228,366–395`, `tools/ci_status.sh:15–74`, `src/server/routes/domains/runtime.rs:214–215`, `src/server/routes/projects/runs.rs:56–70`, `src/services/project_engine/work.rs:193–200` | Observe required checks, failed jobs and test names. A poll after waiting also samples the latest completed main run. |
+| `CiRetry` by tool | `tools/ci_status.sh:75–95`, `src/db/projects/runs.rs:1205–1219`, `src/domain/pipeline/settle.rs:43–45,119–136` | Filter other items by matching failed tests. Verify each candidate repository through run detail before combining tests with recent main failures. Only the first GitHub attempt can request a rerun. |
+| `CiRetry` by server | Tool result through `src/services/project_engine/tool.rs:398–415` and `src/services/project_engine/mod.rs:82–91`, or HTTP result through `src/server/routes/domains/runtime.rs:216` and `src/server/routes/projects/runs.rs:95–117`. Both reach `src/db/projects/runs.rs:936–998` and `src/domain/pipeline/verdict.rs:174–259`. | A settled common failure selects CI once per input digest. |
+| `CiMainWait` | `tools/ci_status.sh:68–74`, `src/domain/pipeline/settle.rs:119–136`, `src/db/projects/runs.rs:557–570,1070–1082` | Keep the same execution pending when main currently fails on all the same tests. No additional rerun is requested. |
+| `CiReturn` | `tools/ci_status.sh:62,73,93`, `src/domain/pipeline/verdict.rs:174–188,412–430`, `src/domain/pipeline/blame.rs:8–34,84–105`, `src/domain/pipeline/plan.rs:85–90`, `src/server/routes/domains/admin.rs:125` | An uncovered test, incomplete evidence or an exhausted retry without a main wait makes implementation eligible again. |
+| `CiPass` | `tools/ci_status.sh:7–18`, `src/domain/pipeline/settle.rs:73–84`, `src/domain/pipeline/verdict.rs:169–193` | Passing CI leaves the implementation intact. Other gates still apply. |
+
+`WithCiInit` and `WithCiNext` check the lane lifecycle and one independent CI input in the normal configuration. Two failed tests allow partial coverage by a peer and by main. The peer set represents eligible observations aggregated across items. Self, foreign and expired observations contribute nothing. `CiOneRetry` bounds the sum of tool and server retries and checks the owner, coverage and wait state. The model assumes GitHub reflects the new attempt on the next completed failure observation. It does not model network loss during a rerun request.
+
+TLC explored 3,900 distinct states from 8,645 generated, with an empty queue and exit 0. Two temporary mutations independently admitted a second retry and a foreign repository. Both violated `CiOneRetry` with exit 12.
+
+### Server evidence contract
+
 The registered `ci_status` tool reports failed test identities in `failures[].tests`. To enable a retry without returning to implementation, its `measures.ci_failure_evidence.complete` must be true only if those identities enumerate every test failure in the required CI checks; missing checks or other failed gates are not eligible. The server scopes evidence to the repository from the item and reads settled `ci_status` failures of other server-owned items in that repository, whether or not those items were themselves eligible for a retry. If the CI tool has verified main-branch failures, it can also provide `measures.ci_failure_evidence.observations` rows with `source: main`, `repo`, exact `test`, string `run_id`, and RFC3339 `failed_at`. Every submission path, including a coordinator report, discards supplied item observations in favor of the server's stored rows. The common route requires each failed test to have an observation in the inclusive last 24 hours and permits at most one retry on the same CI input digest. Missing or malformed evidence, uncovered tests and a repeated failed CI retry take the implementation route. If the history query fails, the submission fails and the run stays unsettled. The retry is not a pass and does not change the merge/deploy gates.
 
 The stage definition selects headless lane candidates for post-deploy verification. It passes the merge commit and rollout receipt to the existing lane reader. Deployment must have settled successfully before the verification starts; the lane must check the receipt before claiming acceptance. Neither real CI nor rollout observation is synthesized by the engine. The registered `ci_status.sh` and `deploy_release.sh` implementations are external to this repository, so their real evidence production must be verified separately before claiming live coverage.
@@ -96,3 +114,5 @@ The separate PauseInit/PauseNext configuration uses two unclaimed reservations i
 | PauseFinish | Existing durable stage result/settlement; no change to termination or receipt proof. |
 
 Normal run: 36 generated / 16 distinct states, 0 remaining, exit 0. The mutation removing the claim-time project limit violates PauseCapacity (39 generated / 17 distinct, exit 12). Lane resource locks, actual process liveness and per-provider execution are not simulated by this admission model.
+
+<!-- doc-path-refs: removed tools/ci_status.sh tools/code-small-project.yaml -->

@@ -3,7 +3,7 @@ use serde::Serialize;
 use sqlx::{PgPool, Row};
 
 use crate::db::session_status::{
-    AWAITING_BG, TURN_ACTIVE, normalize_session_status, presence_status,
+    AWAITING_BG, TURN_ACTIVE, is_terminal_status, normalize_session_status, presence_status,
 };
 
 pub const STALE_CHILD_WINDOW_SECS: i64 = 24 * 60 * 60;
@@ -73,7 +73,7 @@ pub fn derive_visual_status(
     {
         TURN_ACTIVE => VisualStatus::Active,
         AWAITING_BG => VisualStatus::IdleBgWait,
-        _ if active_children > 0 => VisualStatus::IdleBgWait,
+        status if active_children > 0 && !is_terminal_status(status) => VisualStatus::IdleBgWait,
         _ => VisualStatus::IdleNoPending,
     }
 }
@@ -131,4 +131,20 @@ fn child_item_is_stale_alive(item: &ChildInventoryItem, now: DateTime<Utc>) -> b
                 now.signed_duration_since(spawned).num_seconds() >= STALE_CHILD_WINDOW_SECS
             })
             .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_live_sessions_wait_for_children() {
+        use super::{VisualStatus, derive_visual_status};
+        for (status, expected) in [
+            ("disconnected", VisualStatus::IdleNoPending),
+            ("aborted", VisualStatus::IdleNoPending),
+            ("idle", VisualStatus::IdleBgWait),
+            ("awaiting_user", VisualStatus::IdleBgWait),
+        ] {
+            assert_eq!(derive_visual_status(Some(status), None, 3), expected);
+        }
+    }
 }

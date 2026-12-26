@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw } from "lucide-react";
 import { getSettingsChannelName } from "../../api/settingsRuntime";
 import { Select } from "../../kit/free/select-clean";
 import { FreshnessIndicator } from "../common/FreshnessIndicator";
-import { Cap, Desc, Num, RuleItem, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
+import { Cap, Desc, Num, RuleItem, StatusDot, cn, toneText } from "../common/KitPrimitives";
 import { STALE_AFTER_MS } from "../OpsPageModel";
 import { applyText, defaultText, formatSettingValue, rowNote, shortDescription, withRo, type CatalogItem } from "./SettingsModel";
 import { DetailItem, DetailList, SELECT_TOKEN_CLASS, SettingsAction, SettingsNotice, SettingsSwitch, SettingsTextField } from "./SettingsPrimitives";
@@ -51,18 +51,13 @@ export function resetLabel(item: CatalogItem, tr: Tr, short = false): string {
 
 export const currentValue = (item: CatalogItem) => item.draft ?? item.saved;
 
-const STATUS_DOT_TONE: Record<"ok" | "warn" | "unknown", DotTone> = {
-  ok: "ok",
-  warn: "warn",
-  unknown: "neutral",
-};
-
 export function ItemValue({ item, tr }: { item: CatalogItem; tr: Tr }) {
-  const status = item.input === "status" && item.status ? STATUS_DOT_TONE[item.status.tone] : null;
+  const status = item.input === "status" ? item.status : undefined;
+  const tone = status?.tone === "unknown" ? "neutral" : status?.tone;
   return (
-    <Num className="inline-flex min-w-0 items-center gap-2 text-left text-[13px] leading-5 break-keep text-[var(--fg-dim)]" style={{ color: status ? toneText(status) : undefined }}>
-      {status ? <StatusDot tone={status} /> : null}
-      {status === "warn" && tr("주의 · ", "Warning · ")}{formatSettingValue(item.saved, item, tr)}
+    <Num className="inline-flex min-w-0 items-center gap-2 text-left text-[13px] leading-5 break-keep text-[var(--fg-dim)]" style={{ color: tone ? toneText(tone) : undefined }}>
+      {tone ? <StatusDot tone={tone} /> : null}
+      {tone === "warn" && status?.prefixWarning && tr("주의 · ", "Warning · ")}{formatSettingValue(item.saved, item, tr)}
     </Num>
   );
 }

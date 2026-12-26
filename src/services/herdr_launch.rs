@@ -73,7 +73,7 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
 fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_ref().map(|never| match *never {})
 }
-const HOST_KIND_TEMP_EXT: &str = "host_kind";
+use runtime_marker::HOST_KIND_TEMP_EXT;
 pub const HERDR_PANE_ENV: [&str; 8] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",

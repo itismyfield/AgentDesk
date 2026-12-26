@@ -3,16 +3,21 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedObservation, HostedOwner, HostedRecord, HostedState,
     test_support::record,
 };
-use crate::services::discord::herdr_terminate::root_replaced;
 use crate::services::discord::recovery_engine::herdr_reader::{
     PASSES, reconnect_restarted_herdr_with_shared,
 };
 use crate::services::discord::turn_presence::activity::{activity_now, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use crate::services::discord::{self, herdr_terminate::root_replaced};
 use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
 use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
+use session_host::{
+    HostKind::{Herdr, HerdrCore, Rex},
+    registry::session_core_rig_tests::{FakeCore, boot_config},
+    thread_host::{begin_switch, end_switch, reattach_route},
+};
 
 struct RetiredCodex {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
@@ -24,6 +29,10 @@ struct RetiredCodex {
 
 impl RetiredCodex {
     async fn new(id: u64) -> Self {
+        Self::seed(id, true).await
+    }
+
+    async fn seed(id: u64, placed: bool) -> Self {
         let live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
@@ -80,6 +89,10 @@ impl RetiredCodex {
             named_session: endpoint.herdr_session,
             pane_id: "retired-codex-pane".into(),
         });
+        if !placed {
+            execution.location = None;
+            execution.expected = None;
+        }
         let key = adk_session::build_namespaced_session_key(
             &rig.shared.token_hash,
             &ProviderKind::Codex,
@@ -97,11 +110,10 @@ impl RetiredCodex {
         .execute(rig.shared.pg_pool.as_ref().unwrap())
         .await
         .unwrap();
-        for (extension, value) in [
-            ("host_kind", "herdr"),
-            ("spawn_nonce", nonce.as_str()),
-            (tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT, "codex_tui"),
-        ] {
+        for (extension, value) in [("host_kind", "herdr"), ("spawn_nonce", nonce.as_str())]
+            .into_iter()
+            .chain(placed.then_some((tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT, "codex_tui")))
+        {
             let path = marker_path(&owner.logical_key, extension);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, value).unwrap();
@@ -113,6 +125,13 @@ impl RetiredCodex {
             key,
             execution,
         }
+    }
+
+    fn cores(&self, cores: &[&FakeCore]) -> crate::config::session_hosts::ForcedSessionHosts {
+        let id = self.rig.channel.to_string();
+        let mut config = boot_config(("test-node", &id, &ProviderKind::Codex), Herdr, cores);
+        config.session_hosts.herdr = self.rig.config.session_hosts.herdr.clone();
+        crate::config::session_hosts::force_config_for_test(&config)
     }
 
     async fn current(&self) -> HostedRecord {
@@ -276,11 +295,6 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
 
 #[tokio::test(flavor = "current_thread")]
 async fn migrated_codex_channel_on_hc_needs_previous_host_end_evidence_pg() {
-    use crate::services::session_host::thread_host::{begin_switch, end_switch, reattach_route};
-    use crate::services::session_host::{
-        HostKind::HerdrCore, registry::session_core_rig_tests::FakeCore,
-    };
-
     let id = 69_186_903;
     let fixture = RetiredCodex::new(id).await;
     let rig = &fixture.rig;
@@ -291,12 +305,7 @@ async fn migrated_codex_channel_on_hc_needs_previous_host_end_evidence_pg() {
     let _registry =
         socket.registry_as_on_this_thread(&old.execution_node, &old.key, &old.herdr_session);
     let core = FakeCore::start(HerdrCore);
-    let mut config = rig.config.clone();
-    config.session_hosts.herdr_core = serde_json::from_value(serde_json::json!({"endpoints": {
-        "here": {"execution_node": "test-node", "socket_path": core.socket()}
-    }}))
-    .unwrap();
-    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _hosts = fixture.cores(&[&core]);
     let pool = rig.pool();
     let age = sqlx::query(
         "UPDATE sessions SET last_heartbeat=NOW()-INTERVAL '43 days', active_turn_nonce='finished'
@@ -404,4 +413,113 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
     supervisor.tick().await;
     assert_eq!(supervisor.woken_head(), Some(input.message_id.get()));
     assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unplaced_retired_first_discord_input_starts_on_hc_pg() {
+    use discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
+    use discord::router::{ROUTER_PORTS, boot_probe};
+    let id = 69_186_904;
+    let mut fixture = RetiredCodex::seed(id, false).await;
+    let core = FakeCore::start(HerdrCore);
+    let _ready = discord::health::HerdrReadyChannel::codex(id);
+    let _hosting = crate::services::provider_hosting::ForcedHosting::install(&fixture.rig.config);
+    let _hosts = fixture.cores(&[&core]);
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+    begin_switch(id, HerdrCore, None);
+    let rig = &mut fixture.rig;
+    let shared = Arc::get_mut(&mut rig.shared).unwrap();
+    shared.provider = ProviderKind::Codex;
+    shared.router_ports = ROUTER_PORTS;
+    shared.http.cached_bot_token.set("fixture".into()).unwrap();
+    let (_, _http) = discord::shared_state::test_rest::recording_mock(900, id).await;
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    shared
+        .core
+        .lock()
+        .await
+        .session_entry(rig.channel)
+        .current_path = Some(rig.root.path().display().to_string());
+    let (shared, channel) = (&rig.shared, rig.channel);
+    assert_eq!(shared.mailbox(channel).snapshot().await.queue_depth(), 0);
+    assert_eq!(
+        activity_now(shared, &shared.provider, channel)
+            .await
+            .activity,
+        Activity::Unknown
+    );
+    let mut input = request(id, 1_500_000_000_069_186_904);
+    input.prompt_origin = crate::services::cluster::intake_turn::IntakePromptOrigin::DiscordHuman;
+    let message = input.user_msg_id.get();
+    let mut starts = boot_probe::observe_turn_starts();
+    let transport = discord::queue_io::transport::QueueTransport::from_runtime(shared).unwrap();
+    let deps = transport.intake_deps(shared);
+    boot_probe::dispatch_boot_with_provider_for_tests(&deps, ProviderKind::Codex, input, || {})
+        .await
+        .unwrap();
+    let first = tokio::time::timeout(std::time::Duration::from_secs(10), starts.recv())
+        .await
+        .unwrap();
+    assert_eq!(first, Some((id, message, true)));
+    end_switch(id, false);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unplaced_retired_terminal_recovers_on_restart_pg() {
+    use discord::commands::switch_terminal_for_tests;
+    use session_host::herdr::pane_probe::test_support::{FakeOs, env_naming};
+    use session_host::terminal_switch::restore_choices;
+    for (id, destination) in [(69_186_905, HerdrCore), (69_186_906, Rex)] {
+        let fixture = RetiredCodex::seed(id, false).await;
+        let rig = &fixture.rig;
+        let [hc, rex] = [HerdrCore, Rex].map(FakeCore::start);
+        let _hosts = fixture.cores(&[&hc, &rex]);
+        let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
+        let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+        let data = discord::Data {
+            shared: rig.shared.clone(),
+            provider: ProviderKind::Codex,
+            token: "fixture".into(),
+        };
+        let ask = |engine, op| switch_terminal_for_tests(&data, rig.channel, engine, op);
+        let presence = || activity_now(&rig.shared, &data.provider, rig.channel);
+        let socket = &fixture.socket;
+        let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
+        let endpoint = session_host::HerdrEndpoint::new_for_test(
+            &at.execution_node,
+            &at.key,
+            socket.socket(),
+            &at.herdr_session,
+        )
+        .unwrap();
+        let nonce = &fixture.execution.execution_nonce;
+        let _registry = socket.policy_registry_on_this_thread(endpoint, |mut host| {
+            let os = FakeOs::launched(env_naming(&socket.context(nonce)));
+            host.set_process_os_for_test(Box::new(os), std::time::Duration::ZERO);
+            host
+        });
+        let rollout = marker_path(
+            &fixture.execution.owner.logical_key,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        );
+        std::fs::write(&rollout, "conversation").unwrap();
+        if destination == HerdrCore {
+            socket.show_launch(nonce, "1");
+            ask("hc", "7583905").await.unwrap();
+            assert_eq!(reattach_route(id).unwrap().endpoint.host, HerdrCore);
+            assert_eq!(presence().await.activity, Activity::Unknown);
+            socket.show_panes(&[]);
+            end_switch(id, false);
+            restore_choices(rig.pool()).await.unwrap();
+        } else {
+            socket.show_panes(&[]);
+            ask("rex", "7583906").await.unwrap();
+        }
+        assert_eq!(reattach_route(id).unwrap().endpoint.host, destination);
+        assert_eq!(presence().await, observed(Activity::Idle, "no_session"));
+        assert_eq!(std::fs::read_to_string(rollout).unwrap(), "conversation");
+        end_switch(id, false);
+    }
 }
