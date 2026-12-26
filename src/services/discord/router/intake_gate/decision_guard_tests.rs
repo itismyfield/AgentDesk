@@ -133,6 +133,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         let posts = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
         let recorded = posts.clone();
+        let notices = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ingress_posts = notices.clone();
         let history = Arc::new(std::sync::Mutex::new(Vec::<serenity::Message>::new()));
         let visible = history.clone();
         let expose = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -146,7 +148,17 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             "AGENTDESK_DISCORD_API_BASE_URL", std::ffi::OsStr::new(&proxy),
         );
         let (reply_a, reply_b) = (206, 207);
+        let second_read = Arc::new(AtomicBool::new(false));
         let app = axum::Router::new()
+            .route("/api/v10/channels/940632609000002", axum::routing::get(move |request: Request<Body>| {
+                let unavailable = second_read.swap(true, SeqCst);
+                async move {
+                    if unavailable {
+                        return (StatusCode::FORBIDDEN, axum::Json(json!({"message":"unavailable","code":0}))).into_response();
+                    }
+                    discord_http(request).await
+                }
+            }))
             .route("/api/v10/users/@me", axum::routing::get(move |headers: axum::http::HeaderMap| async move {
                 let id = match headers.get("authorization").and_then(|v| v.to_str().ok()) {
                     Some("Bot fixture-a") => reply_a,
@@ -158,11 +170,21 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             .route("/api/v10/channels/940632609000000/messages",
             axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<serde_json::Value>| {
                 let recorded=recorded.clone();
+                let ingress_posts = ingress_posts.clone();
                 let history=history.clone();
                 let refuse=refused.load(SeqCst);
                 let lose_ack=lost.clone();
                 async move {
-                    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bot fixture-a") {
+                    let sender = headers.get("authorization").and_then(|v| v.to_str().ok());
+                    if sender == Some("Bot test-token") {
+                        let mut reply = discord_mock::user_message(940_632_609_100_001, payload["content"].as_str().unwrap());
+                        reply.channel_id = serenity::ChannelId::new(940_632_609_000_000);
+                        reply.author.id = serenity::UserId::new(discord_mock::BOT_ID);
+                        reply.author.bot = true;
+                        ingress_posts.lock().unwrap().push(payload);
+                        return axum::Json(reply).into_response();
+                    }
+                    if sender != Some("Bot fixture-a") {
                         return StatusCode::FORBIDDEN.into_response();
                     }
                     if refuse {
@@ -294,10 +316,32 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             assert!(!mailbox::historical_message(Some(&pool), id + offset).await.unwrap(), "{text}");
         }
 
+        let mut ordinary = message.clone();
+        ordinary.channel_id = serenity::ChannelId::new(channel.get() + 1);
+        let agy = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Antigravity };
+        assert!(!super::remote_agent::consumes(&ctx, &agy, &ordinary, None).await.unwrap());
+
         let event = serenity::FullEvent::Message { new_message: message };
         sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false) NOT VALID")
             .execute(&pool).await.unwrap();
+        let mut peer = ctx.clone();
+        peer.cache = Arc::new(serenity::cache::Cache::new());
+        let mut ready: serenity::ReadyEvent = serde_json::from_value(json!({
+            "v": 10, "user": discord_mock::discord_user_json(bot + 1, "peer", true),
+            "guilds": [], "session_id": "peer", "resume_gateway_url": "wss://example.invalid",
+            "shard": [0, 1], "application": {"id": (bot + 1).to_string(), "flags": 0}
+        })).unwrap();
+        peer.cache.update(&mut ready);
+        let codex = Data { shared: shared.clone(), token: data.token.clone(), provider: ProviderKind::Codex };
+        router::handle_event(&peer, &event, &codex).await.unwrap();
+        assert!(notices.lock().unwrap().is_empty());
         assert!(router::handle_event(&ctx, &event, &data).await.is_err());
+        {
+            let replies = notices.lock().unwrap();
+            assert_eq!(replies.len(), 1, "a failed acceptance needs one ingress reply");
+            assert_eq!(replies[0]["message_reference"]["message_id"], id.to_string());
+            assert_eq!(replies[0]["content"], "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.");
+        }
         assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
         sqlx::query("ALTER TABLE remote_agent_requests DROP CONSTRAINT fixture_refuse")
             .execute(&pool).await.unwrap();
@@ -307,6 +351,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             "SELECT count(*), min(request_text), min(reply_bot_identity) FROM remote_agent_requests WHERE discord_message_id=$1",
         ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
         assert_eq!(stored, (1, Some("  original  ".into()), Some(reply_a.to_string())));
+        assert_eq!(notices.lock().unwrap().len(), 1, "successful deliveries must stay silent");
         assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
         assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
         assert!(mailbox::historical_message(None, id).await.is_err());
