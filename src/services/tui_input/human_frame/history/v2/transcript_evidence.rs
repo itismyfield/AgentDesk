@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime};
 use crate::services::tui_prompt_dedupe::{binding_events, try_peek_transcript_paths};
 
 pub const MAX_IDLE: Duration = Duration::from_secs(7 * 86_400);
-pub const AUTO_CLEAR_MAX_IDLE: Duration = Duration::from_secs(48 * 3600);
 
 pub fn expired_at(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified).is_ok_and(|age| age > MAX_IDLE)
@@ -16,7 +15,7 @@ pub fn expired_at(modified: SystemTime, now: SystemTime) -> bool {
 
 pub fn auto_clear_expired_at(modified: SystemTime, now: SystemTime) -> bool {
     now.duration_since(modified)
-        .is_ok_and(|age| age > AUTO_CLEAR_MAX_IDLE)
+        .is_ok_and(|age| age > crate::config::session_idle().new_session_after())
 }
 
 pub fn inspect(path: &Path, now: SystemTime) -> io::Result<Option<(Metadata, SystemTime, bool)>> {

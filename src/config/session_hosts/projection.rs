@@ -85,6 +85,12 @@ pub(super) fn decode(bytes: &[u8]) -> anyhow::Result<Decoded> {
         .and_then(serde_json::Value::as_object_mut)
     {
         hosts.remove("claude_guard_channels");
+        if let Some(herdr) = hosts
+            .get_mut("herdr")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            herdr.remove("idle_workspace_minutes");
+        }
     }
     let projection: Projection = serde_json::from_value(projection)?;
     Ok(Decoded::Known(projection.into_hosts()?))
