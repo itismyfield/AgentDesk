@@ -184,7 +184,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         assert!(cleanup::respond(&fx.pool,&row,Response::Ended).await.unwrap());
         assert!(cleanup::advance(&fx.pool,row.id).await.unwrap());
         use crate::services::tui_o::ownership::execution::{self,SessionRef};
-        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(false)).await.unwrap().unwrap();
+        let fresh=execution::read(&fx.pool,"claude",channel,"mac-b").await.unwrap().unwrap();
         assert_eq!(fresh.session_ref,SessionRef::Fresh);
         let delivery=crate::db::intake_outbox::claim_pending_for_target_except(&fx.pool,"mac-b","claude","fresh-proof",&[]).await.unwrap().unwrap();
         assert!(crate::db::intake_outbox::mark_accepted(&fx.pool,delivery.id,"fresh-proof").await.unwrap());

@@ -1097,7 +1097,6 @@ async fn assert_startup_custody(f: &mut Fixture, initial_read_timeout: bool) {
         "claude",
         f.channel,
         "mac-a",
-        || Ok(false),
     )
     .await;
     assert!(matches!(observed, Ok(Some(_))));
@@ -1541,7 +1540,6 @@ async fn foreign_o_input_recovers_once_after_handback_pg() {
                         provider.as_str(),
                         f.channel,
                         "mac-b",
-                        || Ok(false),
                     )
                     .await;
                     assert!(observed.is_err(), "the PG execution owner is mac-a");

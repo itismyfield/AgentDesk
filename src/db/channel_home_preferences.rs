@@ -1,4 +1,6 @@
-use sqlx::{PgPool, Postgres, Transaction};
+#[cfg(any(test, feature = "test-support"))]
+use sqlx::PgPool;
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::domain::cluster_policy::AgentExecutionNode;
@@ -29,8 +31,8 @@ pub enum WriteError {
     Storage(#[from] sqlx::Error),
 }
 
-pub async fn read(
-    pool: &PgPool,
+pub async fn read<'a>(
+    pool: impl sqlx::Executor<'a, Database = Postgres>,
     identity: &OwnerIdentity,
 ) -> Result<Option<Preference>, sqlx::Error> {
     sqlx::query_as("SELECT mode, home_instance_id, revision, operation_id FROM channel_home_preferences WHERE provider=$1 AND raw_channel_id=$2")
