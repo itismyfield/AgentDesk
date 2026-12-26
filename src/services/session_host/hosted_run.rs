@@ -11,6 +11,7 @@ use super::model::{
 };
 use super::registry::{CoreExecution, Execution, execution_host};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::host_input::{
     self, EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, StopCause, past_completion,
 };
@@ -20,7 +21,6 @@ use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::claude_tui::session::atomic_replace_preserving_permissions;
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readiness};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait HostedRun: CodexPane {

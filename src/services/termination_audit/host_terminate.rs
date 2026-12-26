@@ -129,12 +129,6 @@ pub mod herdr_terminate {
                 proof: HerdrCloseProof::Recorded(target, None),
             }
         }
-        pub fn issue_fenced(target: HerdrTarget, fence: &'a TerminationFence) -> Self {
-            Self {
-                proof: HerdrCloseProof::Recorded(target, Some(fence)),
-            }
-        }
-
         pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
             Self {
                 proof: HerdrCloseProof::Placed(Box::new(placed), fence),

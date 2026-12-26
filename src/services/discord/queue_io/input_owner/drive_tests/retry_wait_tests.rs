@@ -513,6 +513,37 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     assert_eq!(kept["disposition"], "known_not_sent", "capped: {after}");
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_front_behind_an_unreadable_screen_is_handed_on_again() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_841;
+    let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+    let attempts = AtomicUsize::new(0);
+    let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+    let answer = move |frame: &str| {
+        if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+            sent.send(frame.to_owned()).unwrap();
+            return Completion::Submitted;
+        }
+        held_watch::arm(channel, Box::new(|| Screen::Unknown));
+        Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
+    };
+    wake(Arc::new(Drive {
+        shutdown: None,
+        notice: None,
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+        settled: None,
+    }));
+    let resent = await_within(sends.recv(), Duration::from_secs(10)).await;
+    assert_eq!(resent.as_deref(), Some("input 0"));
+    let after = await_within(settled(&mailbox), WAIT_CAP).await;
+    assert_eq!(after["items"], json!([]), "{after}");
+}
+
 type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;
 
 fn recorded(

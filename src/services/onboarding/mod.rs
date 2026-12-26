@@ -30,6 +30,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use crate::app_state::AppState;
+use crate::db::postgres::shared_config;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::error::{AppError, AppResult};
 use crate::services::channel_roles::config_projection::role_projection_from_channel;
@@ -1524,6 +1525,7 @@ fn write_agentdesk_config(
     for mapping in resolved_channels {
         let workspace = tilde_display_path(&runtime_root.join("workspaces").join(&mapping.role_id));
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
+        agent.provider = provider.to_string();
         let mut channel =
             onboarding_channel(agent, provider, &mapping.channel_id, &mapping.channel_name);
         channel.workspace = Some(workspace);
@@ -1572,9 +1574,7 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to start postgres onboarding transaction: {error}"))?;
 
-    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
-        .bind(&ONBOARDING_PLAINTEXT_TOKEN_KEYS[..])
-        .execute(&mut *tx)
+    shared_config::delete_kv_meta(&mut *tx, &ONBOARDING_PLAINTEXT_TOKEN_KEYS)
         .await
         .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
 
@@ -1596,42 +1596,29 @@ async fn persist_onboarding_pg(
         ("onboarding_complete", Some("true".to_string())),
     ];
     let (keys, values): (Vec<_>, Vec<_>) = settings.into_iter().unzip();
-    sqlx::query(
-        "WITH desired AS (SELECT * FROM UNNEST($1::text[], $2::text[]) AS d(key, value)),
-              cleared AS (DELETE FROM kv_meta USING desired
-                          WHERE kv_meta.key = desired.key AND desired.value IS NULL)
-         INSERT INTO kv_meta (key, value)
-         SELECT key, value FROM desired WHERE value IS NOT NULL
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = NULL",
-    )
-    .bind(keys)
-    .bind(values)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
+    shared_config::replace_kv_meta(&mut *tx, keys, values)
+        .await
+        .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
     for mapping in resolved_channels {
-        sqlx::query(
-            "INSERT INTO agents (id, name, provider, discord_channel_id, description, system_prompt, status)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (id) DO UPDATE SET
-               name = COALESCE(EXCLUDED.name, agents.name),
-               provider = COALESCE(EXCLUDED.provider, agents.provider),
-               discord_channel_id = EXCLUDED.discord_channel_id,
-               description = COALESCE(EXCLUDED.description, agents.description),
-               system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
-               updated_at = NOW()",
+        crate::db::agents::store_onboarded_agent_pg(
+            &mut tx,
+            &crate::db::agents::OnboardedAgent {
+                id: &mapping.role_id,
+                provider,
+                channel_id: &mapping.channel_id,
+                description: mapping.description.as_deref(),
+                system_prompt: mapping.system_prompt.as_deref(),
+                new_status: ONBOARDING_NEW_AGENT_STATUS,
+            },
         )
-        .bind(&mapping.role_id)
-        .bind(&mapping.role_id)
-        .bind(provider)
-        .bind(&mapping.channel_id)
-        .bind(&mapping.description)
-        .bind(&mapping.system_prompt)
-        .bind(ONBOARDING_NEW_AGENT_STATUS)
-        .execute(&mut *tx)
         .await
-        .map_err(|error| format!("failed to upsert postgres agent {}: {error}", mapping.role_id))?;
+        .map_err(|error| {
+            format!(
+                "failed to upsert postgres agent {}: {error}",
+                mapping.role_id
+            )
+        })?;
     }
 
     tx.commit()

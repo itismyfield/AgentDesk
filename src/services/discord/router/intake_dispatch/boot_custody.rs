@@ -2,9 +2,9 @@ use super::{
     IntakeBlockedReason, IntakeDeps, IntakeRoute, IntakeSubmission, SourceDisposition,
     TransientIntake, intake_route,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::queue_io;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::{cutover, cutover::intake_route::check_hold, ownership, writer::host};
 
 mod retry {

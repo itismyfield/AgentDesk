@@ -246,22 +246,25 @@ impl Owner {
         Ok(())
     }
 
-    /// Keeps the front's wait clock through a start wait no live turn explains: a first wait
-    /// records the hold from its grant's start, a later one returns the stored hold.
-    #[cfg(unix)]
-    pub fn keep_episode(&mut self, front: &Front, now: u64) -> Result<(), String> {
-        let started = self.granted_start(&front.1).unwrap_or(now);
-        self.hold_readiness(front, START_UNPROVEN, started)
-            .map(drop)
-    }
-
-    /// A pre-reserve refusal keeps the clock opened by its grant, if the episode is still active.
     #[cfg(unix)]
     pub fn keep_pre_reserve_episode(&mut self, front: &Front) -> Result<(), String> {
+        self.keep_granted_episode(front, FIRST_ATTEMPT)
+    }
+
+    #[cfg(unix)]
+    pub fn hold_refused_start(&mut self, front: &Front) -> Result<(), String> {
+        if self.front_hold().is_none() {
+            self.keep_granted_episode(front, START_UNPROVEN)?;
+        }
+        self.hold_front(front)
+    }
+
+    #[cfg(unix)]
+    fn keep_granted_episode(&mut self, front: &Front, cause: &str) -> Result<(), String> {
         if let Some(started) = self.granted_start(&front.1)
             && (self.claimed(front.1.message_id, front) || self.grant_number_of(front).is_some())
         {
-            self.hold_readiness(front, FIRST_ATTEMPT, started)?;
+            self.hold_readiness(front, cause, started)?;
         }
         Ok(())
     }
@@ -325,12 +328,6 @@ impl Owner {
                     && member.fingerprint == hold.fingerprint
             })
         })
-    }
-
-    #[cfg(unix)]
-    pub fn front_awaits_boot_read(&self) -> bool {
-        self.front_hold()
-            .is_some_and(|hold| self.awaits_boot_read(hold))
     }
 
     pub(super) fn finish_boot_read(

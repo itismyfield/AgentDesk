@@ -334,15 +334,10 @@ fn build_agent_timeline(rows: Vec<AgentTimelineEvent>) -> Vec<AgentTimelineEvent
 }
 
 pub async fn mark_session_disconnected_pg(pool: &PgPool, session_key: &str) {
-    sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             claude_session_id = NULL,
-             raw_provider_session_id = NULL
-         WHERE session_key = $1",
+    crate::db::dispatched_sessions::termination::disconnect_and_forget_provider_pg(
+        pool,
+        session_key,
     )
-    .bind(session_key)
-    .execute(pool)
     .await
     .ok();
 }

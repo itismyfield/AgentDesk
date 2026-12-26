@@ -89,18 +89,9 @@ impl HookEventKind {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct HookBroadcastProbe {
-    #[cfg(any(test, feature = "test-support"))]
     pub primary_discarded: std::sync::atomic::AtomicBool,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) primary_discarded: std::sync::atomic::AtomicBool,
-    #[cfg(any(test, feature = "test-support"))]
     pub primary_sent: tokio::sync::Notify,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) primary_sent: tokio::sync::Notify,
-    #[cfg(any(test, feature = "test-support"))]
     pub release_alias: tokio::sync::Notify,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) release_alias: tokio::sync::Notify,
 }
 
 #[derive(Clone)]

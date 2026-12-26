@@ -6,6 +6,7 @@ use sqlx::PgPool;
 
 use super::{HealthRegistry, ProviderEntry};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
@@ -21,7 +22,6 @@ use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 

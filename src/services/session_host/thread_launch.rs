@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::host_observation::HostKind;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
 #[cfg(unix)]
 use crate::{

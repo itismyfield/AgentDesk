@@ -3,7 +3,7 @@ use std::{future::Future, num::NonZeroU64, path::PathBuf};
 use sqlx::PgPool;
 
 use crate::db::imsg_reply::Obligation;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::tui_o::store::agy_spool::ImessageSource;
 
 use super::{AdmissionInput, ReplyObligation, admission};

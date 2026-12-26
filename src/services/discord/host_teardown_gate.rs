@@ -4,7 +4,7 @@ use poise::serenity_prelude::ChannelId;
 
 use super::SharedData;
 use super::shared_state::health_ports::ChannelRuntimeLookup;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub async fn runtime_target_holds(
     shared: &SharedData,

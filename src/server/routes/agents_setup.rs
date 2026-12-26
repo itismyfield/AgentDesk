@@ -532,7 +532,7 @@ impl StepSpec {
                     RollbackAction::RemovePath(path.clone())
                 }
                 Operation::Db => {
-                    insert_db_agent(state, ctx)
+                    insert_db_agent(state, ctx, config)
                         .await
                         .map_err(|error| setup_error(name, error, "db"))?;
                     RollbackAction::DeleteAgent
@@ -630,9 +630,14 @@ impl RollbackAction {
             Self::Restore(path, None) => remove_file_if_exists(&path),
             Self::RemovePath(path) => remove_path_if_exists(&path),
             Self::DeleteAgent => match state.pg_pool_ref() {
-                Some(pool) => crate::db::agent_read::delete_agent_row(pool, &ctx.agent_id)
-                    .await
-                    .unwrap_or(false),
+                Some(pool) => match pool.acquire().await {
+                    Ok(mut connection) => {
+                        crate::db::agents::delete_agent_row_pg(&mut connection, &ctx.agent_id)
+                            .await
+                            .unwrap_or(false)
+                    }
+                    Err(_) => false,
+                },
                 None => false,
             },
         }
@@ -661,9 +666,27 @@ async fn db_planned_status(state: &AppState, ctx: &SetupContext) -> Result<Plann
     )
 }
 
-async fn insert_db_agent(state: &AppState, ctx: &SetupContext) -> Result<(), String> {
+async fn insert_db_agent(
+    state: &AppState,
+    ctx: &SetupContext,
+    config: &Config,
+) -> Result<(), String> {
     let pool = state.pg_pool_ref().ok_or(respond::POOL_UNAVAILABLE)?;
-    crate::db::agent_read::seed_agent_row(pool, &ctx.agent_id, &ctx.provider, &ctx.channel_id).await
+    let agent = config
+        .agents
+        .iter()
+        .find(|agent| agent.id == ctx.agent_id)
+        .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", ctx.agent_id))?;
+    let failed = |error: sqlx::Error| format!("insert agent: {error}");
+    let mut tx = pool.begin().await.map_err(failed)?;
+    if !crate::db::agents::insert_agent_row_pg(&mut tx, &agent.id, &agent.name)
+        .await
+        .map_err(failed)?
+    {
+        return Err(format!("insert agent: '{}' already exists", agent.id));
+    }
+    crate::db::postgres::upsert_agent_from_config_pg(&mut tx, agent).await?;
+    tx.commit().await.map_err(failed)
 }
 
 fn setup_error(step: &str, message: impl ToString, kind: &str) -> SetupError {

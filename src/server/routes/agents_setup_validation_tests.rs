@@ -1,7 +1,9 @@
+use super::super::agents_crud;
 use super::super::api_transport_tests::pg_route_state;
 use super::*;
 use crate::config::test_env::{TestEnvVarGuard, TestRuntimeRootGuard};
 use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+use crate::error::AppResult;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn body(path: &Path, id: &str) -> AgentSetupBody {
@@ -446,4 +448,229 @@ async fn agents_read_omits_retired_departments_pg() {
     }
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
+}
+
+struct Definitions {
+    root: TestRuntimeRootGuard,
+    db: DispatchPostgresTestDb,
+    pool: sqlx::PgPool,
+    state: AppState,
+}
+
+impl Definitions {
+    async fn open(label: &str) -> Self {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let db = DispatchPostgresTestDb::create("agent_definition", label);
+        let db = await_within(db, WAIT_CAP).await;
+        let pool = db.connect_and_migrate_with_max_connections(4);
+        let pool = await_within(pool, WAIT_CAP).await;
+        let state = pg_route_state(pool.clone(), None);
+        Self {
+            root,
+            db,
+            pool,
+            state,
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        crate::runtime_layout::config_file_path(self.root.path())
+    }
+
+    fn config(&self) -> Config {
+        crate::config::load_from_path(&self.path()).unwrap()
+    }
+
+    async fn create(&self, body: Value) -> AppResult<StatusCode> {
+        let body = Json(serde_json::from_value(body).unwrap());
+        let created = agents_crud::create_agent(State(self.state.clone()), body);
+        let (status, _) = await_within(created, WAIT_CAP).await?;
+        Ok(status)
+    }
+
+    async fn patch(&self, id: &str, body: Value) -> AppResult<StatusCode> {
+        let id = axum::extract::Path(id.to_owned());
+        let body = Json(serde_json::from_value(body).unwrap());
+        let updated = agents_crud::update_agent(State(self.state.clone()), id, body);
+        let (status, _) = await_within(updated, WAIT_CAP).await?;
+        Ok(status)
+    }
+
+    async fn delete(&self, id: &str) -> AppResult<StatusCode> {
+        let id = axum::extract::Path(id.to_owned());
+        let deleted = agents_crud::delete_agent(State(self.state.clone()), id);
+        let (status, _) = await_within(deleted, WAIT_CAP).await?;
+        Ok(status)
+    }
+
+    async fn boot(&self) {
+        let agents = self.config().agents;
+        let sync = crate::db::postgres::sync_agents_from_config_pg(&self.pool, &agents);
+        assert_eq!(await_within(sync, WAIT_CAP).await, Ok(agents.len()));
+    }
+
+    async fn rows(&self) -> Vec<Value> {
+        let rows = sqlx::query_scalar(
+            "SELECT jsonb_build_array(id, name, name_ko, provider, description, sprite_number, status)
+             FROM agents ORDER BY id",
+        );
+        await_within(rows.fetch_all(&self.pool), WAIT_CAP)
+            .await
+            .unwrap()
+    }
+
+    fn refuse_writes(&self) -> String {
+        let saved = std::fs::read_to_string(self.path()).unwrap();
+        let mut yaml: serde_yaml::Value = serde_yaml::from_str(&saved).unwrap();
+        let unsaved = "{id: unsaved, name: Unsaved, channels: {future: {model: only-in-the-file}}}";
+        let agents = yaml["agents"].as_sequence_mut().unwrap();
+        agents.push(serde_yaml::from_str(unsaved).unwrap());
+        let refused = serde_yaml::to_string(&yaml).unwrap();
+        std::fs::write(self.path(), &refused).unwrap();
+        refused
+    }
+
+    async fn close(self) {
+        await_within(self.pool.close(), WAIT_CAP).await;
+        await_within(self.db.drop(), WAIT_CAP).await;
+    }
+}
+
+#[tokio::test]
+async fn an_edited_agent_survives_restarts_and_a_failed_config_write_changes_nothing_pg() {
+    let agents = Definitions::open("agent edit").await;
+    let create = json!({"id": AGENT, "name": "Wizard", "discord_channel_id": CHANNEL});
+    agents.create(create).await.unwrap();
+    let edit = json!({"name": "Edited", "name_ko": "고친 이름", "provider": "codex", "description": "kept", "sprite_number": 7});
+    agents.patch(AGENT, edit).await.unwrap();
+    let expected = [json!([
+        AGENT,
+        "Edited",
+        "고친 이름",
+        "codex",
+        "kept",
+        7,
+        "idle"
+    ])];
+    assert_eq!(agents.rows().await, expected);
+    for _ in 0..2 {
+        agents.boot().await;
+        assert_eq!(agents.rows().await, expected);
+    }
+
+    let refused = agents.refuse_writes();
+    let lost = agents.patch(AGENT, json!({"name": "Lost"})).await;
+    let error = lost.unwrap_err();
+    assert!(error.message().contains("typed section agents"), "{error}");
+    assert_eq!(agents.rows().await, expected);
+    assert_eq!(std::fs::read_to_string(agents.path()).unwrap(), refused);
+    agents.close().await;
+}
+
+#[tokio::test]
+async fn a_deleted_agent_stays_deleted_after_a_restart_and_its_id_can_be_used_again_pg() {
+    let agents = Definitions::open("agent delete").await;
+    let create = json!({"id": AGENT, "name": "Wizard", "discord_channel_id": CHANNEL});
+    agents.create(create.clone()).await.unwrap();
+    agents.delete(AGENT).await.unwrap();
+    assert!(!agents.config().agents.iter().any(|a| a.id == AGENT));
+    agents.boot().await;
+    assert!(agents.rows().await.is_empty());
+    agents.create(create).await.unwrap();
+
+    let stored = agents.rows().await;
+    let refused = agents.refuse_writes();
+    let error = agents.delete(AGENT).await.unwrap_err();
+    assert!(error.message().contains("typed section agents"), "{error}");
+    assert_eq!(agents.rows().await, stored);
+    assert_eq!(std::fs::read_to_string(agents.path()).unwrap(), refused);
+    agents.close().await;
+}
+
+#[tokio::test]
+async fn an_agent_without_a_definition_refuses_definition_edits_pg() {
+    let agents = Definitions::open("agent without definition").await;
+    let row = sqlx::query("INSERT INTO agents (id, name) VALUES ('retired', 'Retired')");
+    await_within(row.execute(&agents.pool), WAIT_CAP)
+        .await
+        .unwrap();
+    let stored = agents.rows().await;
+    for edit in [
+        json!({"name": "Renamed", "description": "half"}),
+        json!({"provider": "no-such-provider"}),
+        json!({"discord_channel_cc": CHANNEL}),
+    ] {
+        let error = agents.patch("retired", edit).await.unwrap_err();
+        assert_eq!(error.status(), StatusCode::NOT_FOUND, "{error}");
+        assert_eq!(agents.rows().await, stored);
+    }
+    let note = json!({"description": "kept", "sprite_number": 7});
+    agents.patch("retired", note).await.unwrap();
+    let noted = json!(["retired", "Retired", null, "claude", "kept", 7, "idle"]);
+    assert_eq!(agents.rows().await, [noted]);
+    agents.close().await;
+}
+
+#[tokio::test]
+async fn a_provider_change_moves_the_only_channel_and_keeps_several_pg() {
+    use crate::services::channel_roles::config_projection::{
+        find_channel_binding, role_projection_from_channel,
+    };
+    let agents = Definitions::open("agent provider").await;
+    let single = json!({"id": AGENT, "name": "Single", "discord_channel_id": CHANNEL});
+    agents.create(single).await.unwrap();
+    let pair = json!({"id": "pair", "name": "Pair", "discord_channel_cc": "201", "discord_channel_cdx": "202"});
+    agents.create(pair).await.unwrap();
+    let mut config = agents.config();
+    let mut channel = config.agents[0].channels.get("claude").unwrap().clone();
+    channel.provider = Some("claude".into());
+    channel.model = Some("claude-only".into());
+    channel.workspace = Some("/srv/kept".into());
+    config.agents[0].channels.insert("claude", channel);
+    crate::config::save_to_path(&agents.path(), &config).unwrap();
+
+    for id in [AGENT, "pair"] {
+        let provider = json!({"name": "Codex", "cli_provider": "codex"});
+        agents.patch(id, provider).await.unwrap();
+    }
+    let config = agents.config();
+    let role = |channel: &str| {
+        let channel = poise::serenity_prelude::ChannelId::new(channel.parse().unwrap());
+        let (agent, key, channel) = find_channel_binding(&config, channel, None).unwrap();
+        let role = role_projection_from_channel(agent, key, channel);
+        (role.provider.unwrap(), role.model, channel.workspace())
+    };
+    let kept = Some("/srv/kept".to_owned());
+    assert_eq!(role(CHANNEL), (ProviderKind::Codex, None, kept));
+    assert_eq!(role("201"), (ProviderKind::Claude, None, None));
+    assert_eq!(role("202"), (ProviderKind::Codex, None, None));
+    let stored = crate::db::agents::load_agent_channel_bindings_pg(&agents.pool, AGENT);
+    let stored = await_within(stored, WAIT_CAP).await.unwrap().unwrap();
+    assert_eq!(
+        stored.provider_for_channel(|channel| channel == CHANNEL),
+        Some(ProviderKind::Codex)
+    );
+    agents.close().await;
+}
+
+#[tokio::test]
+async fn concurrent_edits_of_two_agents_are_both_kept_pg() {
+    let agents = Definitions::open("concurrent agent edits").await;
+    for id in ["first", "second"] {
+        agents.create(json!({"id": id, "name": id})).await.unwrap();
+    }
+    let (first, second) = tokio::join!(
+        agents.patch("first", json!({"name": "First edited"})),
+        agents.patch("second", json!({"name": "Second edited"})),
+    );
+    assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+    let expected = ["First edited", "Second edited"];
+    let config = agents.config().agents;
+    let names: Vec<_> = config.iter().map(|agent| agent.name.as_str()).collect();
+    assert_eq!(names, expected);
+    agents.boot().await;
+    let rows = agents.rows().await;
+    let names: Vec<_> = rows.iter().map(|row| row[1].as_str().unwrap()).collect();
+    assert_eq!(names, expected);
+    agents.close().await;
 }

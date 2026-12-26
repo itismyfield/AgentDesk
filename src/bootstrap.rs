@@ -57,8 +57,8 @@ pub(crate) fn install_boot_snapshots(
     if config.agy_acp.enabled
         && crate::services::tui_o::channel_policy::boot().is_some_and(|boot| boot.agy_home())
     {
+        use crate::domain::provider::ProviderKind;
         use crate::services::channel_roles::config_projection::binding_provider;
-        use crate::services::provider::ProviderKind;
         use crate::services::turn_host::recorded_endpoint;
 
         let mut missing = std::collections::BTreeSet::new();

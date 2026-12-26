@@ -29,10 +29,7 @@ mod refusal {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use refusal::NoticeRefusal;
-#[cfg(any(test, feature = "test-support"))]
-pub use refusal::NoticeRefusal;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {

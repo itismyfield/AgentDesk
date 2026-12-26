@@ -120,8 +120,9 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
 #[cfg(unix)]
 pub fn binding_read_root() -> Option<std::path::PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
-    return crate::services::tui_prompt_dedupe::binding_events::test_root();
-    #[cfg(not(any(test, feature = "test-support")))]
+    if let Some(root) = crate::services::tui_prompt_dedupe::binding_events::test_root() {
+        return Some(root);
+    }
     None
 }
 
