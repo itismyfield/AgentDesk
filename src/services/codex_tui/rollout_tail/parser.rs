@@ -6,6 +6,7 @@ use crate::services::agent_protocol::{
     CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id, same_codex_turn,
 };
 use crate::services::provider::ReadOutputResult;
+use crate::services::provider::cancel_token_claude_interrupt::skip_prior_codex_end;
 
 use super::RelaySuppressionSender;
 use std::path::Path;
@@ -114,6 +115,7 @@ pub(super) struct RolloutParseState {
     pub(super) last_emitted_text_ended_with_newline: Option<bool>,
     pub(super) last_message_start: usize,
     pub(super) started_turn: Option<Option<String>>,
+    pub(super) prior_turn: Option<String>,
     pub(super) turn_aborted_seen: bool,
     pub(super) own_turn_complete_seen: bool,
     pub(super) own_task_complete_fallback_text: Option<String>,
@@ -352,6 +354,9 @@ pub(super) fn tool_result_message(payload: &Value) -> Option<StreamMessage> {
 
 fn event_msg_message(json: &Value, state: &mut RolloutParseState) -> Option<StreamMessage> {
     let payload = json.get("payload")?;
+    if state.started_turn.is_none() && skip_prior_codex_end(&mut state.prior_turn, payload) {
+        return None;
+    }
     match payload.get("type").and_then(Value::as_str)? {
         "token_count" => token_count_status(payload),
         "agent_reasoning" => Some(StreamMessage::redacted_thinking()),
