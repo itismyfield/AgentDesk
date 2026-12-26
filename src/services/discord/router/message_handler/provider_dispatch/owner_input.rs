@@ -1033,7 +1033,12 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
     {
         Ok(owner) => owner,
-        Err(result) => return result.map_err(Failure::from),
+        Err(result) => {
+            result.map_err(Failure::from)?;
+            return answer
+                .await
+                .map_err(|_| Failure::before_key("turn_not_started"))?;
+        }
     };
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
