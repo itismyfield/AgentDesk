@@ -1,6 +1,8 @@
 mod enqueue_loss;
 mod intake_dispatch;
 mod intake_gate;
+#[cfg(unix)]
+pub(super) use intake_gate::busy_inject::acp_steer::offer_seat;
 mod intake_queue_transaction;
 pub(in crate::services::discord) mod message_handler;
 mod ports;
