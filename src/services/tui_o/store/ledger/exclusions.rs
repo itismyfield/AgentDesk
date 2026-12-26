@@ -105,6 +105,8 @@ impl LedgerState {
         }
         if let Some(piece) = self.pieces.get(&serial)
             && piece.next_send(serial).is_some()
+            && (!piece.needs_origin()
+                || (self.reply_to(serial).is_some() && self.output_origin(serial).is_none()))
             && self
                 .latest_piece(&piece.unit_key, piece.piece_index)
                 .is_some_and(|(latest, _)| latest == serial)
