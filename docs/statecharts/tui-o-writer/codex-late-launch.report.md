@@ -21,7 +21,7 @@ DESIGN_READY
 
 ### 새 불변식
 
-1. **단일 게시 권한**: initial baseline부터 commit까지 Legacy body send가 새로 시작하지 않아야 한다. fence 전·후 started가 같고, fence 동안 finished도 같아야 한다. in-flight body, queued body, 다른 delivery custody, relaying은 기존처럼 차단한다. Announced/native record와 Discord send는 다른 사건이다 (`codex.rs:255-286`, `:322-340`, `activation.rs:163-170`, `:206-217`, `channel_policy/adoption.rs:294-343`).
+1. **단일 게시 권한**: initial baseline부터 commit까지 Legacy body send가 새로 시작하지 않아야 한다. fence 전·후 started가 같고, fence 동안 finished도 같아야 한다. in-flight body, queued body, 다른 delivery custody, relaying은 기존처럼 차단한다. Announced/native record와 Discord send는 다른 사건이다 (`codex.rs:255-286`, `:322-340`, `activation.rs:163-170`, `:206-217`, `channel_policy/adoption.rs`).
 2. **하나의 실행·소스·입력**: 두 판정은 같은 현재 execution nonce/source authority, binding seq, canonical path+file identity, native session, first admitted prompt 및 그 turn을 가리켜야 한다. old source/restart/clear 경계가 발견되면 현재 시도를 폐기한다. cwd/mtime는 발견 힌트일 뿐 권한이 아니다.
 3. **첫 턴 보존**: 허용된 buffered 기록을 init의 delivery_start=0으로 보존한다. announced record는 봉인·게시 증거가 아니다. 기존 O derive가 matching sealing record와 native identity를 확인할 때까지 보류한다. ID 없는 output과 다른 턴/입력은 거절한다.
 4. **원자적 채택**: intake hold와 gateway epoch, adoption lock을 유지한 상태에서 final recheck와 durable init publication을 끝낸다. write가 오류를 반환해도 실제 init이 readable하면 기존 settled 판정으로 Committed를 복구한다. 실패를 이유로 새 init을 중복 발행하지 않는다 (`activation.rs:234-278`).
@@ -122,7 +122,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | output classification / emission | `tui_o/shadow/identity.rs:268-337`, `codex_tui/rollout_tail/parser.rs`(`rollout_messages`, `accept_next_record`, `emit_herdr_terminal`), `rollout_tail/following_source.rs`(`tail_with_clock`) | clean/announced/identified/unidentified/turnEnd/secondInput/otherTurn. native record와 send를 분리 |
 | first judge | `tui_o/writer/late_adopt/codex.rs:160-175`, `codex/prefix.rs` | waiting→checked/skipped |
 | fence / final recheck | `late_adopt/codex.rs:211-252`, `:301-325`, `writer/activation.rs:195-246` | checked 뒤 output 증가; 전송 0/1, unsafe commit 여부 |
-| body claim | `tui_o/channel_policy/adoption.rs:294-343` | Legacy sends 0/1. 1은 첫 send 시작 사실이며 무제한 운영 counter를 1로 제한했다는 뜻 아님 |
+| body claim | `tui_o/channel_policy/adoption.rs` | Legacy sends 0/1. 1은 첫 send 시작 사실이며 무제한 운영 counter를 1로 제한했다는 뜻 아님 |
 | lifecycle 경로 (전 행은 위 표) | `judged_stop.rs:174`, `native_stop.rs:58`, `control.rs:510`, `clear_teardown.rs:61`, [T3 이전 provider teardown](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/provider_teardown.rs#L75), `host/recover.rs:47` | live/restarted/cancelled/terminated/cleared/stopped. 환경이 한 번 무효화. current/old nonce를 문자열 숫자로 invent하지 않음 |
 | startup reason | `codex_tui/rollout_tail/legacy_selection.rs:14-31` (삭제됨), `codex_tui/input.rs` | waiting/timeout/reasonedFailure |
 
