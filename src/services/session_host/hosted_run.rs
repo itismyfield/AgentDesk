@@ -158,10 +158,7 @@ impl HostedRun for CoreExecution {
     }
 
     fn rests(&self) -> bool {
-        match self.host().observe_status(self.session()) {
-            HostStatusObservation::Reported(now) => now.rests(),
-            seen => seen == HostStatusObservation::Silent,
-        }
+        self.rests()
     }
 
     fn ended(&self) -> bool {

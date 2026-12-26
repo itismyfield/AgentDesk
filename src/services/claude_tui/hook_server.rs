@@ -13,6 +13,10 @@ use tokio::sync::broadcast;
 mod hook_event;
 pub use hook_event::HookEvent;
 pub use hook_event::HookFanout;
+pub use hook_event::{
+    CHOICE_REQUESTS, ChoiceRequest, choice_answer, choice_request, note_choice_hook,
+    settle_choice_request,
+};
 pub mod adoption_retry;
 pub mod observation_ingress;
 #[cfg(all(test, unix))]
@@ -40,6 +44,7 @@ pub enum HookEventKind {
     PreToolUse,
     PermissionRequest,
     PostToolUse,
+    PostToolUseFailure,
     PreCompact,
     PostCompact,
     Notification,
@@ -50,21 +55,9 @@ pub enum HookEventKind {
 
 impl HookEventKind {
     pub fn from_path(value: &str) -> Self {
-        match normalize_hook_event_name(value).as_str() {
-            "session_start" => Self::SessionStart,
-            "user_prompt_submit" => Self::UserPromptSubmit,
-            "stop" => Self::Stop,
-            "stop_failure" => Self::StopFailure,
-            "pre_tool_use" => Self::PreToolUse,
-            "permission_request" => Self::PermissionRequest,
-            "post_tool_use" => Self::PostToolUse,
-            "pre_compact" => Self::PreCompact,
-            "post_compact" => Self::PostCompact,
-            "notification" => Self::Notification,
-            "subagent_stop" => Self::SubagentStop,
-            "session_state" => Self::SessionState,
-            other => Self::Unknown(other.to_string()),
-        }
+        use serde::de::value::{Error, StrDeserializer};
+        let name = normalize_hook_event_name(value);
+        Self::deserialize(StrDeserializer::<Error>::new(&name)).unwrap_or(Self::Unknown(name))
     }
 
     pub fn as_str(&self) -> &str {
@@ -76,6 +69,7 @@ impl HookEventKind {
             Self::PreToolUse => "pre_tool_use",
             Self::PermissionRequest => "permission_request",
             Self::PostToolUse => "post_tool_use",
+            Self::PostToolUseFailure => "post_tool_use_failure",
             Self::PreCompact => "pre_compact",
             Self::PostCompact => "post_compact",
             Self::Notification => "notification",
@@ -216,6 +210,7 @@ pub(super) fn note_claude_activity(
     else {
         return;
     };
+    note_choice_hook(&ctx.execution_nonce, kind, payload);
     let (Some(native), Some(path), Some(channel)) = (
         payload["session_id"].as_str(),
         payload["transcript_path"]
@@ -626,26 +621,17 @@ fn non_empty_string(value: &str) -> Option<String> {
 }
 
 fn normalize_hook_event_name(value: &str) -> String {
-    value
-        .trim()
-        .chars()
-        .enumerate()
-        .flat_map(|(idx, ch)| {
-            if ch == '-' || ch == ' ' {
-                return vec!['_'];
-            }
-            if ch.is_ascii_uppercase() {
-                let lower = ch.to_ascii_lowercase();
-                if idx == 0 {
-                    vec![lower]
-                } else {
-                    vec!['_', lower]
-                }
-            } else {
-                vec![ch]
-            }
-        })
-        .collect::<String>()
+    let mut name = String::new();
+    for ch in value.trim().chars() {
+        if ch.is_ascii_uppercase() && !name.is_empty() {
+            name.push('_');
+        }
+        name.push(match ch {
+            '-' | ' ' => '_',
+            _ => ch.to_ascii_lowercase(),
+        });
+    }
+    name
 }
 
 #[cfg(any(test, feature = "test-support"))]

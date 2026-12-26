@@ -811,7 +811,7 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/session_host/hosted_run.rs:105,106` | `paste` | 입력 2 | I3 |
 | `src/services/session_host/hosted_run.rs:111` | `empty_composer` | 입력 1 | I5 |
 | `src/services/session_host/idle_cleanup.rs:44` | `idle_cleanup_support` | 관찰 1 | T5 |
-| `src/services/session_host/idle_cleanup.rs:236,239,240` | `agy_process_ended` | 관찰 2 대상 1 | T5 |
+| `src/services/session_host/idle_cleanup.rs:219,239,240` | `agy_process_ended` | 관찰 2 대상 1 | T5 |
 | `src/services/session_host/idle_workspaces.rs:33` | `sweep` | 관찰 1 | T9 |
 | `src/services/session_host/idle_workspaces.rs:94` | `sweep_channel` | 종료 1 | T9 |
 | `src/services/session_host/recover.rs:97` | `of` | 대상 1 | O4 |

@@ -614,7 +614,7 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
         };
         for (event, turns) in [(plan, 1), (settle, 0)] {
             store_event(&shared, running, event).await;
-            shared = stored.restart(shared);
+            shared = stored.restart(shared).await;
             let registry = HealthRegistry::new();
             registry
                 .register(provider.as_str().to_string(), shared.clone())
@@ -671,7 +671,7 @@ async fn a_global_stop_reaches_a_restarted_native_turn_beside_an_unreadable_chan
     let (_, plan) = planned_attempt(&previous.provider, &previous, unreadable);
     store_event(&previous, unreadable, plan).await;
     crate::db::global_stop::stop(&pool, None).await.unwrap();
-    let restarted = stored.restart(previous);
+    let restarted = stored.restart(previous).await;
     let namespace = format!("{}~{}", restarted.provider.as_str(), restarted.token_hash);
     let lost = root
         .path()

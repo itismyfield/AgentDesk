@@ -146,7 +146,11 @@ impl HostedIdlePort for HealthRegistry {
         Box::pin(async move {
             #[cfg(unix)]
             {
-                if guard.retry_deferred().await {
+                use crate::services::session_host::registry::end_reader;
+                if guard
+                    .retry_deferred(|record| end_reader(record).is_some_and(|read| !read().ended))
+                    .await
+                {
                     return Err("idle_retry_deferred");
                 }
                 match terminate_idle_herdr(pool, key, guard, |provider, channel| {

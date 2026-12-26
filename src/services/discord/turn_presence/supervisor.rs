@@ -361,6 +361,16 @@ pub struct Supervisor<E: Effects> {
     quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
+#[cfg(unix)]
+impl<E: Effects> Drop for Supervisor<E> {
+    fn drop(&mut self) {
+        for &channel in self.channels.keys() {
+            let scope = self.effects.notice_scope(channel);
+            super::activity::choice_window::forget(channel, &scope.token_hash, &scope.provider);
+        }
+    }
+}
+
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
@@ -424,10 +434,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn observe(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             let now = Instant::now();
             #[cfg(unix)]
             let wake = self.quiet_unbound.begin_tick();
@@ -440,10 +447,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn refresh_typing(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());

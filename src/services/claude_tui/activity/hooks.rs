@@ -126,13 +126,15 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
         .turn
         .as_ref()
         .is_some_and(|turn| prompt_id.is_some_and(|id| Some(id) != turn.prompt.as_deref()));
+    let tool = matches!(
+        kind,
+        HookEventKind::PreToolUse | HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure
+    );
     if !final_stop
+        && !tool
         && !matches!(
             kind,
-            HookEventKind::UserPromptSubmit
-                | HookEventKind::PreToolUse
-                | HookEventKind::PostToolUse
-                | HookEventKind::SubagentStop
+            HookEventKind::UserPromptSubmit | HookEventKind::SubagentStop
         )
         && frame.caught_up()
         && (stale || other_prompt)
@@ -182,11 +184,11 @@ pub(in crate::services::claude_tui) fn observe_hook<'a>(
                 }
             }
         }
-        if matches!(kind, HookEventKind::PreToolUse | HookEventKind::PostToolUse)
+        if tool
             && (!frame.caught_up() || frame.terminal == 0)
             && let Some(id) = payload["tool_use_id"].as_str()
         {
-            let finished = *kind == HookEventKind::PostToolUse;
+            let finished = *kind != HookEventKind::PreToolUse;
             entry.tools.record(&frame, id, at, finished, prompt_id);
         }
     }

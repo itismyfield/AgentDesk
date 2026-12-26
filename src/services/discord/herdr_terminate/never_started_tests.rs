@@ -506,27 +506,33 @@ fn late_start_on(kind: session_host::HostKind, name: &str) {
         let core = FakeCore::start(kind);
         let mut record = rig.record_as((&node.shared.token_hash, &node.key), Pending, "claude");
         let _hosts = core.take_over_stored(&node.pool, &mut record, &[]).await;
-        let live = || core.world().sessions[0].live;
+        let host = core.host();
+        let handle = &record.location.as_ref().unwrap().pane_id;
         for _ in 0..2 {
             recover(&node.shared, channel(), claim).await;
-            assert_eq!((live(), state(node).await), (true, Some(Pending)));
+            assert_eq!(host.sessions().unwrap(), std::slice::from_ref(handle));
+            assert_eq!(state(node).await, Some(Pending));
             assert_eq!(kept(node, claim).await, (true, true));
         }
-        core.world().sessions[0].live = false;
+        core.world().sessions[0].end(Some(0));
         let logged = log_start(&record.owner.logical_key);
         recover(&node.shared, channel(), claim).await;
         assert_eq!(state(node).await, Some(Pending));
+        assert_eq!(kept(node, claim).await, (true, true));
+        if kind == session_host::HostKind::Rex {
+            assert!(!core.world().rex_sessions().is_empty());
+        }
         std::fs::remove_file(logged).unwrap();
         events::forget_channel_for_tests(CHANNEL);
         for _ in 0..2 {
             recover(&node.shared, channel(), claim).await;
             assert_eq!(state(node).await, Some(Retired));
+            if kind == session_host::HostKind::Rex {
+                assert!(core.world().rex_sessions().is_empty());
+            }
+            assert!(!rig.pane_gone());
+            assert_eq!(kept(node, claim).await, (true, false));
         }
-        let ends = ["terminal.kill", "session.destroy"];
-        let calls = core.world().calls.clone();
-        let ended = calls.iter().filter(|call| ends.contains(&call.as_str()));
-        assert_eq!((ended.count(), closes(rig)), (0, 0), "{calls:?}");
-        assert_eq!(kept(node, claim).await, (true, false));
     });
 }
 

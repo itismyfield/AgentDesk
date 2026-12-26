@@ -10,6 +10,7 @@ use super::pane_probe::{
     current_conversation, process_cwd,
 };
 use super::policy::permit::LaunchAdmissionGrant;
+use super::transport::socket_witness;
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::config::session_hosts::boot::local_cores;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -21,9 +22,7 @@ use crate::domain::session_identity::naming::parse_provider_and_channel_from_tmu
 use crate::services::herdr_launch::{HerdrLaunchEndpoint, unplaced::other_launch_marker};
 use crate::services::session_host::herdr_gate::{pane_processes, residue::snapshot_on};
 use crate::services::session_host::herdr_registry::HerdrRegistry;
-use crate::services::session_host::registry::{
-    core_host, external_execution, names_session, socket_witness,
-};
+use crate::services::session_host::registry::{core_host, external_execution, names_session};
 use crate::services::session_host::{HostError, HostKind, HostLiveness, HostSessionRef};
 
 const PROBE_WINDOW: Duration = Duration::from_secs(2);
