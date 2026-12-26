@@ -6,11 +6,13 @@ vars == <<lane>>
 Accounts == {1, 2}
 Terminal == {"Fallback", "Passed", "Failed", "Errored", "Cancelled"}
 
-Init == \E review \in BOOLEAN :
-        lane = [review |-> review, changed |-> FALSE, phase |-> "Reserved", seat |-> FALSE, live |-> 0,
-                session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
-                turns |-> 0, asks |-> 0, quotaFailures |-> 0,
-                cancel |-> FALSE, cancelProof |-> FALSE, finish |-> FALSE, turnsAtFinish |-> 0]
+InitialLane(review, phase, ci) ==
+    [review |-> review, changed |-> FALSE, phase |-> phase, ci |-> ci, seat |-> FALSE, live |-> 0,
+     session |-> 0, node |-> 0, account |-> 0, blocked |-> {},
+     turns |-> 0, asks |-> 0, quotaFailures |-> 0,
+     cancel |-> FALSE, cancelProof |-> FALSE, finish |-> FALSE, turnsAtFinish |-> 0]
+
+Init == \E review \in BOOLEAN : lane = InitialLane(review, "Reserved", [owner |-> "none"])
 
 Refused == lane.review /\ lane.changed /\ Mutation # "accept-changed"
 
@@ -120,6 +122,54 @@ Done == lane.phase \in Terminal /\ UNCHANGED vars
 Next == ChangeTarget \/ RefuseChanged \/ Acquire \/ NoAccount \/ NoSeat \/ (\E account \in Accounts : Launch(account))
     \/ RepeatPoll \/ LostContact \/ RecoverContact \/ QuotaExit \/ QuotaReset
     \/ ProcessExit \/ Orphan \/ ValidReport \/ InvalidReport \/ FinishAssigned \/ FinishSettled \/ Cancel \/ StopExit \/ Wait \/ Done
+
+CiTests == {1, 2}
+CiInit ==
+    \E owner \in {"tool", "server"}, complete \in BOOLEAN,
+       source \in {"peer", "self", "foreign", "expired"}, item \in SUBSET CiTests, main \in SUBSET CiTests :
+        lane = InitialLane(FALSE, "CheckingCI",
+            [owner |-> owner, complete |-> complete, source |-> source, item |-> item, main |-> main,
+             toolRetries |-> 0, serverRetries |-> 0, mainRed |-> FALSE])
+
+CiRetries == lane.ci.toolRetries + lane.ci.serverRetries
+CiCovered == lane.ci.complete /\ CiTests \subseteq
+    (lane.ci.main \cup (IF lane.ci.source = "peer" THEN lane.ci.item ELSE {}))
+
+CiFail ==
+    /\ lane.phase \in {"CheckingCI", "MainWait"}
+    /\ \E red \in BOOLEAN : lane' = [lane EXCEPT !.phase = "CiFailed", !.ci.mainRed = red]
+
+CiPass == lane.phase = "CheckingCI" /\ lane' = [lane EXCEPT !.phase = "CiPassed"]
+
+CiRetry ==
+    /\ lane.phase = "CiFailed" /\ CiCovered /\ CiRetries = 0
+    /\ IF lane.ci.owner = "tool"
+       THEN lane' = [lane EXCEPT !.phase = "CheckingCI", !.ci.toolRetries = @ + 1]
+       ELSE lane' = [lane EXCEPT !.phase = "CheckingCI", !.ci.serverRetries = @ + 1]
+
+CiWaiting == lane.ci.toolRetries = 1 /\ lane.ci.mainRed
+CiMainWait ==
+    /\ lane.phase = "CiFailed" /\ CiWaiting
+    /\ lane' = [lane EXCEPT !.phase = "MainWait"]
+
+CiReturn ==
+    /\ lane.phase = "CiFailed" /\ ~CiWaiting /\ (~CiCovered \/ CiRetries > 0)
+    /\ lane' = [lane EXCEPT !.phase = "Implement"]
+
+CiNext == CiFail \/ CiPass \/ CiRetry \/ CiMainWait \/ CiReturn
+    \/ (lane.phase \in {"Implement", "CiPassed"} /\ UNCHANGED vars)
+
+WithCiInit == Init \/ CiInit
+WithCiNext == IF lane.ci.owner # "none" THEN CiNext ELSE Next
+CiOneRetry == IF lane.ci.owner # "none" THEN
+    /\ CiRetries <= 1
+    /\ (lane.ci.toolRetries = 1 => lane.ci.owner = "tool")
+    /\ (lane.ci.serverRetries = 1 => lane.ci.owner = "server")
+    /\ (lane.phase = "MainWait" => CiWaiting)
+    /\ (lane.phase = "Implement" => ~CiWaiting /\ (CiCovered => CiRetries = 1))
+    /\ (CiRetries > 0 => lane.ci.complete /\ \A t \in CiTests :
+        t \in lane.ci.main \/ (t \in lane.ci.item /\ lane.ci.source = "peer"))
+    ELSE TRUE
 
 OneLiveProcess == lane.live <= 1
 LiveOwnerHasSeat == lane.live > 0 => lane.seat /\ lane.session = 1 /\ lane.node = 1
