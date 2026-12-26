@@ -37,15 +37,22 @@ pub enum HostKey {
     Escape,
     CtrlS,
     CtrlU,
+    Digit(&'static str),
 }
 
 impl HostKey {
+    pub fn digit(number: usize) -> Option<Self> {
+        const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        DIGITS.get(number.checked_sub(1)?).copied().map(Self::Digit)
+    }
+
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Enter => "enter",
             Self::Escape => "esc",
             Self::CtrlS => "ctrl+s",
             Self::CtrlU => "ctrl+u",
+            Self::Digit(digit) => digit,
         }
     }
 }
@@ -120,15 +127,24 @@ pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
     pub kind: Option<BlockedKind>,
-    window: Option<u64>,
+    window: Option<(u64, u64)>,
 }
+
+#[cfg(unix)]
+static WINDOWS: std::sync::LazyLock<std::hash::RandomState> =
+    std::sync::LazyLock::new(std::hash::RandomState::new);
 
 impl Osc7501Record {
     #[cfg(unix)]
+    pub fn says(self, msg: &str) -> bool {
+        use std::hash::BuildHasher;
+        self.window
+            .is_some_and(|(_, message)| message == WINDOWS.hash_one(msg))
+    }
+
+    #[cfg(unix)]
     pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
-        use std::hash::{BuildHasher, RandomState};
-        use std::sync::LazyLock;
-        static WINDOWS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+        use std::hash::BuildHasher;
         if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
             return None;
         }
@@ -147,7 +163,10 @@ impl Osc7501Record {
                 _ => None,
             };
             let text = |field: &str| record[field].as_str().unwrap_or_default();
-            report.window = Some(WINDOWS.hash_one((text("title"), text("msg"))));
+            report.window = Some((
+                WINDOWS.hash_one(text("title")),
+                WINDOWS.hash_one(text("msg")),
+            ));
         }
         Some(report)
     }

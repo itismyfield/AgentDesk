@@ -1,3 +1,7 @@
+use crate::services::cluster::intake_worker_capabilities::{
+    node_supports_intake_provider, node_supports_intake_request,
+};
+use serde_json::Value;
 use sqlx::PgPool;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,41 +31,28 @@ pub async fn resolve_session_owner(
     pool: &PgPool,
     provider: &str,
     channel_id: &str,
-    local_instance_id: &str,
+    local: &str,
     worker_lease_ttl_secs: u64,
     preserve_on_cancel: bool,
 ) -> Result<SessionOwnerResolution, String> {
-    resolve(
-        pool,
-        provider,
-        channel_id,
-        local_instance_id,
-        preserve_on_cancel,
-        async {
-            crate::services::cluster::node_registry::list_worker_nodes(pool, worker_lease_ttl_secs)
-                .await
-        },
-    )
-    .await
+    let nodes =
+        crate::services::cluster::node_registry::list_worker_nodes(pool, worker_lease_ttl_secs);
+    resolve(pool, provider, channel_id, local, preserve_on_cancel, nodes).await
 }
 
 pub(super) async fn resolve(
     pool: &PgPool,
     provider: &str,
     channel_id: &str,
-    local_instance_id: &str,
+    local: &str,
     preserve_on_cancel: bool,
-    nodes: impl std::future::Future<Output = Result<Vec<serde_json::Value>, String>>,
+    nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
 ) -> Result<SessionOwnerResolution, String> {
-    let mut instance_ids: Vec<String> = sqlx::query_scalar(
-        r#"
-        SELECT DISTINCT NULLIF(BTRIM(instance_id), '') AS instance_id
-          FROM sessions
-         WHERE channel_id = $1
-           AND LOWER(BTRIM(provider)) = LOWER(BTRIM($2))
+    let instance_ids = sqlx::query_scalar(
+        "SELECT DISTINCT BTRIM(instance_id) FROM sessions
+         WHERE channel_id = $1 AND LOWER(BTRIM(provider)) = LOWER(BTRIM($2))
            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-           AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
-        "#,
+           AND BTRIM(instance_id) <> ''",
     )
     .bind(channel_id)
     .bind(provider)
@@ -69,83 +60,85 @@ pub(super) async fn resolve(
     .await
     .map_err(|error| format!("query session owner: {error}"))?;
 
-    instance_ids.sort();
-    instance_ids.dedup();
-    if instance_ids.is_empty() {
-        return Ok(SessionOwnerResolution::NoOwner);
-    }
+    let intake = Some((provider, preserve_on_cancel));
+    SessionOwnerResolution::from_candidates(instance_ids, local, nodes, intake).await
+}
 
-    let has_foreign_candidate = instance_ids
-        .iter()
-        .any(|instance_id| instance_id != local_instance_id);
-    let worker_nodes = if has_foreign_candidate {
-        nodes
-            .await
-            .map_err(|error| format!("classify session owner worker: {error}"))?
-    } else {
-        Vec::new()
-    };
-
-    let mut live_instance_ids = Vec::new();
-    let mut incompatible_instance_ids = Vec::new();
-    let mut stale_instance_ids = Vec::new();
-    for instance_id in &instance_ids {
-        let matching_node = (instance_id != local_instance_id)
-            .then(|| {
-                worker_nodes.iter().find(|node| {
-                    node.get("instance_id").and_then(serde_json::Value::as_str)
-                        == Some(instance_id.as_str())
-                        && node
-                            .get("status")
-                            .and_then(serde_json::Value::as_str)
-                            .is_some_and(|status| status.eq_ignore_ascii_case("online"))
-                })
-            })
-            .flatten();
-        let is_live = instance_id == local_instance_id
-            || matching_node.is_some_and(|node| {
-                crate::services::cluster::node_registry::node_supports_intake_provider(
-                    node, provider,
-                )
-            });
-        if is_live {
-            live_instance_ids.push(instance_id.clone());
-            if matching_node.is_some_and(|node| {
-                !crate::services::cluster::node_registry::node_supports_intake_request(
-                    node,
-                    provider,
-                    preserve_on_cancel,
-                )
-            }) {
-                incompatible_instance_ids.push(instance_id.clone());
+impl SessionOwnerResolution {
+    pub async fn for_handoff(
+        ids: Vec<String>,
+        local: &str,
+        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
+    ) -> Result<Option<String>, String> {
+        use SessionOwnerResolution::*;
+        match Self::from_candidates(ids, local, nodes, None).await? {
+            NoOwner => Ok(None),
+            LiveLocal { instance_id, .. } | LiveForeign { instance_id, .. } => {
+                Ok(Some(instance_id))
             }
-        } else {
-            stale_instance_ids.push(instance_id.clone());
+            _ => Err("handoff owner unavailable".into()),
         }
     }
 
-    match live_instance_ids.as_slice() {
-        [] => Ok(SessionOwnerResolution::StaleOwners {
-            instance_ids: stale_instance_ids,
-        }),
-        [instance_id] if instance_id == local_instance_id => {
-            Ok(SessionOwnerResolution::LiveLocal {
-                instance_id: instance_id.clone(),
+    async fn from_candidates(
+        mut ids: Vec<String>,
+        local: &str,
+        nodes: impl std::future::Future<Output = Result<Vec<Value>, String>>,
+        intake: Option<(&str, bool)>,
+    ) -> Result<Self, String> {
+        use SessionOwnerResolution::*;
+        if ids.is_empty() {
+            return Ok(NoOwner);
+        }
+        ids.sort();
+        ids.dedup();
+        let workers = if ids.iter().any(|id| id != local) {
+            nodes
+                .await
+                .map_err(|error| format!("classify session owner worker: {error}"))?
+        } else {
+            Vec::new()
+        };
+        let online = |id: &str| {
+            workers.iter().find(|node| {
+                node["instance_id"] == id
+                    && node["status"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("online"))
+            })
+        };
+        let (mut live, stale_instance_ids): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| {
+            id == local
+                || online(id).is_some_and(|node| {
+                    intake.is_none_or(|(provider, _)| node_supports_intake_provider(node, provider))
+                })
+        });
+        if live.len() > 1 {
+            return Ok(ConflictingLiveOwners { instance_ids: live });
+        }
+        let Some(instance_id) = live.pop() else {
+            return Ok(StaleOwners {
+                instance_ids: stale_instance_ids,
+            });
+        };
+        if instance_id == local {
+            Ok(LiveLocal {
+                instance_id,
+                stale_instance_ids,
+            })
+        } else if let Some((provider, preserve)) = intake
+            && online(&instance_id)
+                .is_some_and(|node| !node_supports_intake_request(node, provider, preserve))
+        {
+            Ok(LiveForeignIncompatible {
+                instance_id,
+                stale_instance_ids,
+            })
+        } else {
+            Ok(LiveForeign {
+                instance_id,
                 stale_instance_ids,
             })
         }
-        [instance_id] if incompatible_instance_ids.is_empty() => {
-            Ok(SessionOwnerResolution::LiveForeign {
-                instance_id: instance_id.clone(),
-                stale_instance_ids,
-            })
-        }
-        [instance_id] => Ok(SessionOwnerResolution::LiveForeignIncompatible {
-            instance_id: instance_id.clone(),
-            stale_instance_ids,
-        }),
-        _ => Ok(SessionOwnerResolution::ConflictingLiveOwners {
-            instance_ids: live_instance_ids,
-        }),
     }
 }

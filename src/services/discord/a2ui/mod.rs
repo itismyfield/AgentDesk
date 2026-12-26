@@ -235,10 +235,18 @@ impl Surface {
 
     pub fn render(
         &self,
+        custom_id: impl FnMut(&str) -> String,
+    ) -> Result<RenderedSurface, SurfaceError> {
+        self.render_as(custom_id, Phase::Live)
+    }
+
+    pub fn render_as(
+        &self,
         mut custom_id: impl FnMut(&str) -> String,
+        phase: Phase<'_>,
     ) -> Result<RenderedSurface, SurfaceError> {
         let id = |node: &Value, _| custom_id(node["id"].as_str().expect("indexed component"));
-        render::message(self, id, true, Phase::Live)
+        render::message(self, id, true, phase)
     }
 
     pub fn apply(&mut self, envelope: &Value) -> Result<(), SurfaceError> {

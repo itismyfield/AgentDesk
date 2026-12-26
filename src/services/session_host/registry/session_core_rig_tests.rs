@@ -66,6 +66,7 @@ pub struct CoreSession {
     pub live: bool,
     pub ended_in_open_block: bool,
     pub status: Option<&'static str>,
+    pub window: Option<(&'static str, String)>,
     pub turn: u64,
     pub typed: Vec<String>,
     pub keys: Vec<String>,
@@ -76,6 +77,7 @@ pub struct CoreSession {
 }
 
 type Program = Box<dyn FnMut(&mut CoreSession) + Send>;
+type KeyProgram = Box<dyn FnMut(&mut CoreSession, &str) + Send>;
 
 #[derive(Default)]
 pub struct World {
@@ -85,6 +87,8 @@ pub struct World {
     pub down: bool,
     pub restarts: usize,
     pub starting: usize,
+    pub after_status: Option<fn(&mut World)>,
+    pub status_unavailable: bool,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
@@ -94,10 +98,23 @@ pub struct World {
     pub refuse_destroy: bool,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
+    pub on_key: Option<KeyProgram>,
 }
 
 impl CoreSession {
+    pub fn ask(&mut self, kind: &'static str, msg: &str) {
+        self.report("blocked");
+        self.window = Some((kind, msg.to_owned()));
+    }
+
+    fn reported(&self) -> Option<Value> {
+        let state = self.status?;
+        let (kind, msg) = self.window.as_ref().map(|(kind, msg)| (kind, msg)).unzip();
+        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg}))
+    }
+
     pub fn report(&mut self, state: &'static str) {
+        self.window = None;
         self.events.push(Event::Status(state));
         if self.status.replace(state) == Some("working") && state != "working" {
             self.turn += 1;
@@ -138,6 +155,7 @@ impl World {
             live: true,
             ended_in_open_block: false,
             status: None,
+            window: None,
             turn: 0,
             typed: Vec::new(),
             keys: Vec::new(),
@@ -168,6 +186,8 @@ impl World {
             self.sessions[session].keys.push(key.clone());
             if key == "enter" {
                 self.enter(session);
+            } else if let Some(take) = &mut self.on_key {
+                take(&mut self.sessions[session], &key);
             }
         }
     }
@@ -190,7 +210,7 @@ impl World {
             "address": format!("t{index}"), "name": session.name, "labels": session.labels,
             "argv": session.argv, "cwd": session.cwd, "pid": self.pid(index),
             "state": if session.live { "live" } else { "finished" },
-            "status": session.status.map(|state| json!({"app": "tui", "state": state})),
+            "status": session.reported(),
             "reported": session.status.is_some(), "turn": session.turn,
             "foreground": self.foreground(index, &session.cwd),
         })
@@ -374,8 +394,14 @@ impl World {
             }
             "com.superlogical.terminal.program_status" => {
                 let index = block(field("block_id"))?;
-                let root = self.sessions[index].status;
-                let root = root.map(|state| json!({"id": "", "record": {"state": state}}));
+                if self.status_unavailable {
+                    return Err((4, "unavailable"));
+                }
+                let root = self.sessions[index].reported();
+                if let Some(after) = self.after_status.take() {
+                    after(self);
+                }
+                let root = root.map(|record| json!({"id": "", "record": record}));
                 if let Some(missed) = self.missed_status.take() {
                     self.sessions[index].status = Some(missed);
                 }

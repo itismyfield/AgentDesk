@@ -794,3 +794,883 @@ async fn modal_roundtrip(select: bool) {
     drop(data);
     f.finish().await;
 }
+
+#[cfg(unix)]
+struct Desk<'a> {
+    rig: super::super::turn_presence::activity::unbound::live::fixture_tests::Rig,
+    core: &'a crate::services::session_host::registry::session_core_rig_tests::FakeCore,
+    nonce: String,
+    http: Arc<Http>,
+    sent: Sent,
+    discord: Arc<Mutex<Mock>>,
+    keyed: Arc<Notify>,
+    serving: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(unix)]
+fn on_desk(
+    kind: crate::services::session_host::HostKind,
+    (id, parent): (u64, Option<u64>),
+    check: impl AsyncFnOnce(&mut Desk<'_>),
+) {
+    use super::super::turn_presence::activity::unbound::live::fixture_tests::Rig;
+    use crate::config::session_hosts::force_config_for_test;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedOwner, HostedState, test_support::record,
+    };
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::tui_prompt_dedupe::{binding_context, binding_events, herdr_listing};
+    use std::mem::forget;
+
+    let core = FakeCore::start(kind);
+    let provider = ProviderKind::Claude;
+    let bound = parent.unwrap_or(id).to_string();
+    let config = boot_config(("test-node", &bound, &provider), kind, &[&core]);
+    let install = move || {
+        let relation = parent.map(|parent| Relation::Child { parent });
+        let relation = relation.map(|relation| force_relation_for_test(id, relation));
+        (force_config_for_test(&config), relation)
+    };
+    let install = Arc::new(install);
+    let on_worker = install.clone();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            binding_events::set_test_root(crate::config::runtime_root().as_deref());
+            forget(on_worker());
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let make = super::super::make_shared_data_for_tests_with_storage;
+        let mut rig = Rig::new_on(make, id, true, false).await;
+        Arc::get_mut(&mut rig.shared)
+            .unwrap()
+            .set_token_hash_for_test(&format!("desk-{id}"));
+        let mut live = serde_yaml::to_value(&rig.config).unwrap();
+        let channel = &mut live["agents"][0]["channels"]["claude"];
+        channel["id"] = bound.clone().into();
+        channel["a2ui_enabled"] = true.into();
+        let live: crate::config::Config = serde_yaml::from_value(live).unwrap();
+        crate::config_live_reload::install(live);
+        if let Some(parent) = parent {
+            use super::super::session_runtime::remember_thread_parent_for_tests;
+            remember_thread_parent_for_tests(id.into(), parent.into());
+        }
+        let path = rig.root.path().join("parent.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"uuid\":\"a\",\"message\":{\"content\":\"turn\"}}\n",
+        )
+        .unwrap();
+        let _turn = rig.bind_transcript(&provider, &path).await;
+        let name = rig.name();
+        let (nonce, _) = herdr_listing(&name).unwrap();
+        let context = serde_json::from_value(json!({
+            "schema":1,"provider":"claude","created_at":chrono::Utc::now(),
+            "execution_nonce":nonce,"tmux_session":name,"channel_id":id,
+            "owner_runtime_root":"fixture","host":"desk","expected_native_session_id":"parent",
+            "launch_mode":"fresh","provider_root":null
+        }));
+        binding_context::PreparedIncarnation::create(context.unwrap()).unwrap();
+        let owner = HostedOwner {
+            provider: "claude".into(),
+            discord_token_hash: rig.shared.token_hash.clone(),
+            channel_id: id.to_string(),
+            logical_key: name,
+            owner_node: "test-node".into(),
+            runtime_root: rig.root.path().display().to_string(),
+        };
+        let mut execution = record(&owner, &nonce, HostedState::Bound);
+        drop(core.take_over_stored(rig.pool(), &mut execution, &[]).await);
+        let _hosts = install();
+        let keyed = Arc::new(Notify::new());
+        let pressed = keyed.clone();
+        core.world().on_key = Some(Box::new(move |session, key| {
+            match key {
+                "esc" | "escape" => session.report("idle"),
+                _ => session.report("working"),
+            }
+            pressed.notify_one();
+        }));
+        let discord = Arc::new(Mutex::new(Mock::default()));
+        let (sent, http, server) = desk_discord(id, discord.clone()).await;
+        let _rest = super::super::shared_state::test_rest::install(http.clone());
+        let mut desk = Desk {
+            serving: tokio::spawn(super::super::session_choice::follow(
+                Arc::downgrade(&rig.shared),
+                provider,
+            )),
+            rig,
+            core: &core,
+            nonce,
+            http,
+            sent,
+            discord,
+            keyed,
+        };
+        check(&mut desk).await;
+        desk.stop().await;
+        server.abort();
+        desk.rig.close().await;
+    });
+}
+
+#[cfg(unix)]
+type Sent = tokio::sync::watch::Sender<Vec<(Method, u64, Value)>>;
+
+#[cfg(unix)]
+async fn desk_discord(
+    channel: u64,
+    discord: Arc<Mutex<Mock>>,
+) -> (Sent, Arc<Http>, tokio::task::JoinHandle<()>) {
+    let sent = Sent::default();
+    let log = sent.clone();
+    let app =
+        axum::Router::new().fallback(move |method: Method, uri: Uri, bytes: axum::body::Bytes| {
+            let log = log.clone();
+            let discord = discord.clone();
+            async move {
+                if method == Method::PATCH
+                    && let Some(code) = discord.lock().unwrap().patch.take()
+                {
+                    let error = if code == Code::NOT_FOUND {
+                        10003
+                    } else {
+                        50013
+                    };
+                    return (code, Json(json!({"message":"edit failed","code":error})));
+                }
+                let hold = discord
+                    .lock()
+                    .unwrap()
+                    .hold
+                    .take_if(|_| method == Method::POST);
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                let mut reply = message();
+                log.send_modify(|log| {
+                    let posts = log.iter().filter(|(how, ..)| *how == Method::POST).count();
+                    let last = uri.path().rsplit('/').next().unwrap_or_default();
+                    let id = last.parse().unwrap_or(posts as u64 + 1);
+                    reply["id"] = json!(id.to_string());
+                    reply["channel_id"] = json!(channel.to_string());
+                    log.push((method, id, body));
+                });
+                if let Some((entered, release)) = hold {
+                    entered.notify_one();
+                    await_within(release.notified(), WAIT_CAP).await;
+                }
+                (Code::OK, Json(reply))
+            }
+        });
+    let app = app.route(
+        &format!("/api/v10/channels/{channel}/typing"),
+        axum::routing::post(|| async { Code::NO_CONTENT }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = poise::serenity_prelude::HttpBuilder::new("desk")
+        .proxy(format!("http://{}", listener.local_addr().unwrap()))
+        .ratelimiter_disabled(true)
+        .build();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (sent, Arc::new(http), server)
+}
+
+#[cfg(unix)]
+fn buttons(card: &Value) -> Vec<(String, String, bool)> {
+    match card {
+        Value::Array(items) => items.iter().flat_map(buttons).collect(),
+        Value::Object(fields) if fields.get("type") == Some(&json!(2)) => {
+            let text = |name: &str| card[name].as_str().unwrap_or_default().to_owned();
+            vec![(text("label"), text("custom_id"), card["disabled"] == true)]
+        }
+        Value::Object(fields) => fields.values().flat_map(buttons).collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(unix)]
+impl Desk<'_> {
+    async fn hook(&self, kind: &str, tool: &str, id: Option<&str>, more: Value) {
+        use crate::services::claude_tui::hook_server::{
+            HookServerState, hook_receiver_router_with_state, relay_receipts,
+        };
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BINDING_HEADER, CapturedContext, HookBindingEnvelope, execution_context,
+        };
+        use tower::ServiceExt;
+        let mut payload = json!({"prompt_id":"turn","tool_name":tool,"tool_use_id":id});
+        let fields = payload.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        let context = execution_context("claude", &self.nonce).unwrap();
+        let envelope = HookBindingEnvelope {
+            context: CapturedContext::Captured(context.into()),
+            observed: Default::default(),
+        };
+        let now = chrono::Utc::now();
+        let request = axum::http::Request::post(format!("/hooks/claude/{kind}?session_id=parent"))
+            .header("content-type", "application/json")
+            .header(BINDING_HEADER, envelope.encode().unwrap())
+            .header(
+                relay_receipts::RELAY_REQUEST_ID_HEADER,
+                uuid::Uuid::new_v4().to_string(),
+            )
+            .header(relay_receipts::RELAY_PUBLISHED_AT_HEADER, now.to_rfc3339())
+            .header(
+                relay_receipts::RELAY_DEADLINE_HEADER,
+                (now + chrono::Duration::minutes(1)).to_rfc3339(),
+            )
+            .body(axum::body::Body::from(payload.to_string()))
+            .unwrap();
+        let router = hook_receiver_router_with_state(HookServerState::new());
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), Code::ACCEPTED);
+    }
+
+    async fn bash(&self, id: &str, command: &str) {
+        let input = json!({"tool_input":{"command":command}});
+        self.hook("PreToolUse", "Bash", Some(id), input).await;
+        let asked = json!({"tool_input":{"command":command},"permission_suggestions":[
+            {"type":"addRules","behavior":"allow","destination":"localSettings"}]});
+        self.hook("PermissionRequest", "Bash", None, asked).await;
+    }
+
+    async fn tick(&self) {
+        let shared = &self.rig.shared;
+        let _ = super::super::turn_presence::activity::Reading::supervised_for_tests(
+            shared,
+            self.rig.channel,
+        )
+        .await
+        .publish_if_current(|| ())
+        .await;
+    }
+
+    async fn ask(&self, kind: &'static str, msg: &str) {
+        self.core.world().sessions[0].ask(kind, msg);
+        self.tick().await;
+    }
+
+    async fn card(&self, method: Method, id: u64, says: &str) -> Value {
+        let mut seen = self.sent.subscribe();
+        let found = |(how, at, body): &&(Method, u64, Value)| {
+            *how == method && *at == id && body.to_string().contains(says)
+        };
+        let log = seen.wait_for(|log| log.iter().any(|sent| found(&sent)));
+        let log = await_within(log, WAIT_CAP).await.unwrap();
+        log.iter().find(found).unwrap().2.clone()
+    }
+
+    async fn answerable(&self, id: u64) {
+        let stored = async {
+            loop {
+                let row = sqlx::query_scalar::<_, String>(
+                    "SELECT value FROM kv_meta WHERE key LIKE 'session_choice:%'",
+                );
+                let row = row.fetch_optional(self.rig.pool()).await.unwrap();
+                let card: Value =
+                    serde_json::from_str(&row.unwrap_or_default()).unwrap_or_default();
+                if card["message"] == id
+                    && card["state"] == "open"
+                    && card["shown"] == card["revision"]
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        await_within(stored, WAIT_CAP).await;
+    }
+
+    async fn shown(&self, id: u64) -> Value {
+        self.answerable(id).await;
+        self.sent
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(_, at, _)| *at == id)
+            .unwrap()
+            .2
+            .clone()
+    }
+
+    async fn disabled(&self, id: u64) -> Value {
+        let mut seen = self.sent.subscribe();
+        let closed = |(how, at, body): &&(Method, u64, Value)| {
+            *how == Method::PATCH && *at == id && buttons(body).iter().all(|button| button.2)
+        };
+        let log = seen.wait_for(|log| log.iter().any(|sent| closed(&sent)));
+        let log = await_within(log, WAIT_CAP).await.unwrap();
+        log.iter().find(closed).unwrap().2.clone()
+    }
+
+    async fn closed_with(&self, id: u64, result: &str) {
+        let card = self.disabled(id).await;
+        assert!(card.to_string().contains(result), "{card}");
+    }
+
+    async fn used_bash(&self, id: &str, command: &str) {
+        await_within(self.keyed.notified(), WAIT_CAP).await;
+        let used = json!({"tool_input":{"command":command},"tool_response":{"stdout":"ok"}});
+        self.hook("PostToolUse", "Bash", Some(id), used).await;
+    }
+
+    async fn press(&self, id: u64, card: &Value, index: usize) -> bool {
+        assert!(!buttons(card)[index].2);
+        let mut shown = message();
+        shown["id"] = json!(id.to_string());
+        let channel = self.rig.channel.to_string();
+        let click: ComponentInteraction = serde_json::from_value(json!({
+            "id":"9001","application_id":"99","type":3,"guild_id":"12",
+            "data":{"custom_id":buttons(card)[index].1,"component_type":2},
+            "channel_id":channel,"user":{"id":"77","username":"anyone","discriminator":null},
+            "token":"t","version":1,"locale":"ko","entitlements":[],
+            "authorizing_integration_owners":{},"attachment_size_limit":1,"message":shown
+        }))
+        .unwrap();
+        let claude = ProviderKind::Claude;
+        super::super::session_choice::click(self.rig.pool(), &self.http, &click, &claude)
+            .await
+            .unwrap()
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.core.world().sessions[0].keys.clone()
+    }
+
+    fn posts(&self) -> usize {
+        let sent = self.sent.borrow();
+        sent.iter().filter(|(how, ..)| *how == Method::POST).count()
+    }
+
+    fn order(&self, id: u64, says: &str, then: u64) -> bool {
+        let sent = self.sent.borrow();
+        let closed = sent.iter().position(|(how, at, body)| {
+            *how == Method::PATCH && *at == id && body.to_string().contains(says)
+        });
+        let next = sent
+            .iter()
+            .position(|(how, at, _)| *how == Method::POST && *at == then);
+        closed.is_some() && closed < next
+    }
+
+    async fn stop(&mut self) {
+        if !self.serving.is_finished() {
+            self.serving.abort();
+            let _ = await_within(&mut self.serving, WAIT_CAP).await;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
+    use crate::services::session_host::HostKind;
+    for (kind, id, escape) in [
+        (HostKind::HerdrCore, 86_030_001, "esc"),
+        (HostKind::Rex, 86_030_002, "escape"),
+    ] {
+        on_desk(kind, (id, None), async |desk| {
+            desk.ask("auth", "approve Bash: make").await;
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let first = desk.shown(1).await;
+            let labels: Vec<_> = buttons(&first).into_iter().map(|it| it.0).collect();
+            assert_eq!(labels, ["이번 한 번 허용", "거절"]);
+            desk.tick().await;
+            assert!(desk.press(1, &first, 0).await);
+            assert!(!desk.press(1, &first, 1).await);
+            desk.used_bash("t1", "make").await;
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+            assert_eq!(desk.keys(), ["1"]);
+
+            desk.tick().await;
+            desk.bash("t2", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let again = desk.shown(2).await;
+            assert!(!desk.press(1, &first, 0).await);
+            assert!(!desk.press(2, &first, 0).await);
+
+            desk.bash("t3", "make test").await;
+            desk.ask("permission", "approve Bash: make test").await;
+            let last = desk.shown(3).await;
+            assert!(desk.order(2, "창이 닫혔어요", 3));
+            assert!(!desk.press(2, &again, 0).await);
+            assert_eq!(desk.keys(), ["1"]);
+            assert!(desk.press(3, &last, 1).await);
+            let result = desk.disabled(3).await.to_string();
+            assert!(result.contains("거절") && result.contains("창이 닫혔어요"));
+            assert!(!result.contains("거절했어요"));
+            assert_eq!(desk.keys(), ["1", escape]);
+            assert_eq!(desk.posts(), 3);
+            let calls = desk.core.world().calls.clone();
+            let reads = |call: &String| call.contains("read") || call.contains("screen");
+            assert!(!calls.iter().any(reads), "{calls:?}");
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
+    let kind = crate::services::session_host::HostKind::Rex;
+    on_desk(kind, (86_030_003, None), async |desk| {
+        let tool = "AskUserQuestion";
+        let input = json!({"questions":[{"question":"Which color?","header":"Color",
+            "multiSelect":false,"options":[
+                {"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]});
+        let asked = json!({"tool_input":input});
+        desk.hook("PreToolUse", tool, Some("q1"), asked.clone())
+            .await;
+        desk.ask("question", "answer: Which color? (Red · Blue)")
+            .await;
+        let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
+        assert!(buttons(&bare).is_empty());
+        desk.answerable(1).await;
+        desk.hook("PermissionRequest", tool, None, asked.clone())
+            .await;
+        let full = desk.card(Method::PATCH, 1, "Which color?").await;
+        let labels: Vec<_> = buttons(&full).into_iter().map(|it| it.0).collect();
+        assert_eq!(labels, ["1. Red", "2. Blue"]);
+        desk.answerable(1).await;
+        assert!(desk.press(1, &full, 1).await);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        let mut answered = asked;
+        answered["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+        desk.hook("PostToolUse", tool, Some("q1"), answered).await;
+        desk.closed_with(1, "<@77>: 2. Blue").await;
+        assert_eq!(desk.keys(), ["2"]);
+
+        desk.tick().await;
+        desk.bash("t1", "make").await;
+        desk.bash("t2", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let twins = desk.card(Method::POST, 2, "터미널에서 답해").await;
+        assert!(buttons(&twins).is_empty());
+        assert_eq!(desk.posts(), 2);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_too_long_to_show_can_only_be_refused_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_004, None), async |desk| {
+        desk.bash("t1", &format!("echo {}", "a".repeat(1_200)))
+            .await;
+        desk.ask("permission", "permission prompt").await;
+        let card = desk.shown(1).await;
+        assert!(card.to_string().contains("거절만 누를 수 있어요"));
+        let labels: Vec<_> = buttons(&card).into_iter().map(|it| it.0).collect();
+        assert_eq!(labels, ["거절"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_005, None), async |desk| {
+        desk.core.world().on_key = None;
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let card = desk.shown(1).await;
+        assert!(desk.press(1, &card, 0).await);
+        desk.closed_with(1, "<@77>의 답을 보냈지만 결과를 확인하지 못했어요")
+            .await;
+        desk.tick().await;
+        desk.core.world().sessions[0].report("working");
+        desk.tick().await;
+        desk.bash("t2", "ls").await;
+        desk.ask("permission", "approve Bash: ls").await;
+        desk.card(Method::POST, 2, "ls").await;
+        assert_eq!((desk.keys(), desk.posts()), (vec!["1".to_owned()], 2));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_006, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let old = desk.shown(1).await;
+        desk.stop().await;
+        assert!(desk.press(1, &old, 0).await);
+        desk.serving = tokio::spawn(super::super::session_choice::follow(
+            Arc::downgrade(&desk.rig.shared),
+            ProviderKind::Claude,
+        ));
+        let new = desk.shown(2).await;
+        assert!(desk.order(1, "서버가 다시 시작돼", 2));
+        assert!(desk.keys().is_empty());
+        assert!(!desk.press(1, &old, 0).await);
+        assert!(desk.press(2, &new, 0).await);
+        desk.used_bash("t1", "make").await;
+        desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
+        assert_eq!(desk.keys(), ["1"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_thread_answer_is_not_sent_once_another_node_owns_its_execution_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_007, Some(86_030_008)), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let card = desk.shown(1).await;
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution =
+                 jsonb_set(hosted_execution, '{owner,owner_node}', '\"other-node\"')
+                 WHERE channel_id = $1",
+        )
+        .bind(desk.rig.channel.to_string())
+        .execute(desk.rig.pool())
+        .await
+        .unwrap();
+        assert!(desk.press(1, &card, 0).await);
+        desk.tick().await;
+        desk.card(Method::PATCH, 1, "더 확인할 수 없어").await;
+        assert!(desk.keys().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn only_one_root_call_with_the_displayed_command_can_be_answered_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_009, None), async |desk| {
+        let input = json!({"tool_input":{"command":"make","description":"ls"}});
+        desk.hook("PreToolUse", "Bash", Some("t1"), input.clone())
+            .await;
+        desk.hook("PermissionRequest", "Bash", None, input.clone())
+            .await;
+        desk.ask("permission", "approve Bash: ls").await;
+        assert!(buttons(&desk.shown(1).await).is_empty());
+        desk.hook("PreToolUse", "Bash", Some("t2"), input).await;
+        desk.ask("permission", "approve Bash: make").await;
+        assert!(buttons(&desk.shown(2).await).is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_wins_during_claim_pg() {
+    let kind = crate::services::session_host::HostKind::Rex;
+    on_desk(kind, (86_030_010, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let card = desk.shown(1).await;
+        desk.core.world().missed_status = Some("idle");
+        assert!(desk.press(1, &card, 0).await);
+        let result = desk.disabled(1).await;
+        assert!(desk.keys().is_empty());
+        assert!(result.to_string().contains("보내지 않았어요"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn working_is_not_tool_proof_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_011, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let card = desk.shown(1).await;
+        assert!(desk.press(1, &card, 0).await);
+        let result = desk.disabled(1).await;
+        assert_eq!(desk.keys(), ["1"]);
+        let text = result.to_string();
+        assert!(text.contains("창이 닫혔어요") && text.contains("결과를 확인하지 못했어요"));
+        assert!(!text.contains("허용했어요"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn forbidden_does_not_settle_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_012, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let old = desk.shown(1).await;
+        desk.discord.lock().unwrap().patch = Some(Code::FORBIDDEN);
+        desk.bash("t2", "ls").await;
+        desk.ask("permission", "approve Bash: ls").await;
+        let next = desk.shown(2).await;
+        assert!(desk.order(1, "창이 닫혔어요", 2));
+        assert!(
+            buttons(&desk.disabled(1).await)
+                .iter()
+                .all(|button| button.2)
+        );
+        assert!(!desk.press(1, &old, 0).await);
+        assert!(buttons(&next).iter().any(|button| !button.2));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn ended_block_retires_the_last_permission_pg() {
+    let kind = crate::services::session_host::HostKind::Rex;
+    on_desk(kind, (86_030_013, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let old = desk.shown(1).await;
+        desk.core.world().sessions[0].ended_in_open_block = true;
+        desk.tick().await;
+        desk.disabled(1).await;
+        assert!(!desk.press(1, &old, 0).await);
+        assert_eq!(desk.posts(), 1);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn edit_contents_are_not_public_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_014, None), async |desk| {
+        let private = "patient@example.invalid";
+        let input = json!({"tool_input":{"file_path":"contacts.txt","old_string":private,"new_string":"removed"}});
+        desk.hook("PreToolUse", "Edit", Some("edit"), input.clone())
+            .await;
+        desk.hook("PermissionRequest", "Edit", None, input).await;
+        desk.ask("permission", "approve Update: contacts.txt").await;
+        let card = desk.shown(1).await;
+        let stored: String =
+            sqlx::query_scalar("SELECT value FROM kv_meta WHERE key LIKE 'session_choice:%'")
+                .fetch_one(desk.rig.pool())
+                .await
+                .unwrap();
+        assert!(card.to_string().contains("contacts.txt"));
+        assert!(!stored.contains(private));
+        assert!(
+            desk.sent
+                .borrow()
+                .iter()
+                .all(|(_, _, body)| !body.to_string().contains(private))
+        );
+        let labels: Vec<_> = buttons(&card).into_iter().map(|button| button.0).collect();
+        assert_eq!(labels, ["거절"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn crash_after_post_leaves_no_active_buttons_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_015, None), async |desk| {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        desk.discord.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        await_within(entered.notified(), WAIT_CAP).await;
+        desk.stop().await;
+        let post = desk.card(Method::POST, 1, "make").await;
+        release.notify_one();
+        assert!(buttons(&post).iter().all(|button| button.2));
+        assert!(post.to_string().contains("터미널에서 답해 주세요"));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_channel_retires_its_choices_pg() {
+    use super::super::turn_presence::supervisor::tests::LiveSupervisor;
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_016, None), async |desk| {
+        let supervisor = LiveSupervisor::new(
+            desk.rig.shared.clone(),
+            ProviderKind::Claude,
+            desk.rig.channel.get(),
+        );
+        desk.bash("t1", "make").await;
+        desk.core.world().sessions[0].ask("permission", "approve Bash: make");
+        supervisor.tick().await;
+        let posted = desk.card(Method::POST, 1, "").await;
+        assert!(posted.to_string().contains("make"), "{posted}");
+        let old = desk.shown(1).await;
+        drop(supervisor);
+        desk.closed_with(1, "더 확인할 수 없어").await;
+        assert_eq!(desk.posts(), 1);
+        assert!(!desk.press(1, &old, 0).await);
+        assert!(desk.keys().is_empty());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_command_can_be_asked_again_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_017, None), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let first = desk.shown(1).await;
+        assert!(desk.press(1, &first, 0).await);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        let failed = json!({"tool_input":{"command":"make"},"error":"Exit code 1"});
+        desk.hook("PostToolUseFailure", "Bash", Some("t1"), failed)
+            .await;
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+        desk.tick().await;
+        desk.bash("t2", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let second = desk.shown(2).await;
+        let labels: Vec<_> = buttons(&second).into_iter().map(|b| b.0).collect();
+        assert_eq!(labels, ["이번 한 번 허용", "거절"]);
+
+        desk.core.world().sessions[0].report("idle");
+        desk.tick().await;
+        desk.disabled(2).await;
+        desk.bash("t3", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let third = desk.shown(3).await;
+        assert!(!desk.press(2, &second, 0).await);
+        assert!(desk.press(3, &third, 0).await);
+        desk.used_bash("t3", "make").await;
+        desk.closed_with(3, "<@77>: 이번 한 번 허용했어요").await;
+        assert_eq!(desk.keys(), ["1", "1"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_that_misses_the_last_check_reopens_the_card_pg() {
+    let kind = crate::services::session_host::HostKind::Rex;
+    for (id, disconnect) in [(86_030_018, true), (86_030_019, false)] {
+        on_desk(kind, (id, Some(86_030_020)), async |desk| {
+            desk.bash("t1", "make").await;
+            desk.ask("permission", "approve Bash: make").await;
+            let old = desk.shown(1).await;
+            desk.core.world().after_status = Some(if disconnect {
+                |host| host.down = true
+            } else {
+                |host| host.status_unavailable = true
+            });
+            assert!(desk.press(1, &old, 0).await);
+            let edit = desk.card(Method::PATCH, 1, "보내지").await;
+            assert!(desk.keys().is_empty());
+            assert!(edit.to_string().contains("다시 눌러 주세요"), "{edit}");
+            desk.core.reachable(true);
+            desk.core.world().status_unavailable = false;
+            let reopened = desk.shown(1).await;
+            assert!(!desk.press(1, &old, 0).await);
+            assert!(desk.press(1, &reopened, 0).await);
+            desk.used_bash("t1", "make").await;
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+            assert_eq!(desk.keys(), ["1"]);
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn partial_tool_details_allow_refusal_without_disclosing_inputs_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_021, None), async |desk| {
+        let private = "patient@example.invalid";
+        let url = format!("https://example.invalid/?q={private}");
+        for (id, tool, target, input) in [
+            (
+                1,
+                "Write",
+                "contacts.txt",
+                json!({"file_path":"contacts.txt","content":private}),
+            ),
+            (
+                2,
+                "WebFetch",
+                url.as_str(),
+                json!({"url":url,"prompt":private}),
+            ),
+            (3, "mcp__desk__lookup", private, json!({"query":private})),
+        ] {
+            let input = json!({"tool_input":input});
+            desk.hook("PreToolUse", tool, Some(tool), input.clone())
+                .await;
+            desk.hook("PermissionRequest", tool, None, input).await;
+            desk.ask("permission", &format!("approve {tool}: {target}"))
+                .await;
+            let card = desk.shown(id).await;
+            let labels: Vec<_> = buttons(&card).into_iter().map(|b| b.0).collect();
+            assert_eq!(labels, ["거절"]);
+            let stored: String =
+                sqlx::query_scalar("SELECT value FROM kv_meta WHERE key LIKE 'session_choice:%'")
+                    .fetch_one(desk.rig.pool())
+                    .await
+                    .unwrap();
+            assert!(!stored.contains(private));
+            assert!(
+                desk.sent
+                    .borrow()
+                    .iter()
+                    .all(|(_, _, body)| !body.to_string().contains(private))
+            );
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_thread_needs_no_further_card_edit_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_022, Some(86_030_023)), async |desk| {
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let old = desk.shown(1).await;
+        desk.discord.lock().unwrap().patch = Some(Code::NOT_FOUND);
+        desk.core.world().sessions[0].report("idle");
+        desk.tick().await;
+        let settled = async {
+            let query =
+                "SELECT NOT EXISTS(SELECT 1 FROM kv_meta WHERE key LIKE 'session_choice:%')";
+            while !sqlx::query_scalar::<_, bool>(query)
+                .fetch_one(desk.rig.pool())
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        await_within(settled, WAIT_CAP).await;
+        assert!(!desk.press(1, &old, 0).await);
+        assert!(
+            !desk
+                .sent
+                .borrow()
+                .iter()
+                .any(|(how, _, body)| *how == Method::PATCH
+                    && body.to_string().contains("창이 닫혔어요"))
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_recovers_the_original_permission_card_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_024, None), async |desk| {
+        sqlx::raw_sql(
+            "CREATE SEQUENCE card_save;
+            ALTER TABLE kv_meta ADD CONSTRAINT first_save_fails
+            CHECK (NOT starts_with(key, 'session_choice:') OR nextval('card_save') > 1) NOT VALID",
+        )
+        .execute(desk.rig.pool())
+        .await
+        .unwrap();
+        desk.bash("t1", "make").await;
+        desk.ask("permission", "approve Bash: make").await;
+        let posted = desk.card(Method::POST, 1, "make").await;
+        assert!(buttons(&posted).iter().all(|b| b.2));
+        let saved = desk.shown(1).await;
+        assert_eq!(desk.posts(), 1);
+        assert!(desk.press(1, &saved, 0).await);
+        desk.used_bash("t1", "make").await;
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
+        assert_eq!(desk.keys(), ["1"]);
+    });
+}
