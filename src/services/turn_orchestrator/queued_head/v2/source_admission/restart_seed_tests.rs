@@ -55,8 +55,6 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
     (front, owner.claim_number())
 }
 
-/// A successor record or stop settlement whose claim or greeting is gone changes nothing: the
-/// cancelled greeting stays gone and the next restart's greeting keeps only its own record.
 #[test]
 fn stale_successor_callback_does_not_revive_withdrawn_seed() {
     let _root = TestRuntimeRootGuard::new();

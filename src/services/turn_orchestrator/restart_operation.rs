@@ -1,4 +1,3 @@
-//! Stable restart identity is independent of the row a request happens to read.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Operation {
     namespace: String,
@@ -26,7 +25,6 @@ impl Operation {
         self.channel
     }
 
-    /// The greeting's source message and admission ticket, fixed by the operation alone.
     pub fn seed_identity(&self) -> (u64, String) {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();

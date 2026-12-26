@@ -1,5 +1,3 @@
-//! Scripted host gateway, binding logs and Claude pane the hosted writer tests share.
-
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::session_host;
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
@@ -29,7 +27,6 @@ pub struct Raised(
     pub(super) Option<Arc<crate::services::tui_o::alarm::AlarmRouter>>,
 );
 
-/// The host's resume reports, in order: `pending`, `settled` (no longer pending) and `cleared`.
 pub(super) type Resumes = Arc<Mutex<Vec<(u64, &'static str)>>>;
 
 impl AlarmSink for Raised {
@@ -85,7 +82,6 @@ impl Raised {
     }
 }
 
-/// The gateway side as the host sees it; records which channel asked for what.
 pub struct TestIo {
     pub(super) port: Arc<FakePort>,
     pub(super) lease: Arc<FakeLease>,
@@ -97,20 +93,14 @@ pub struct TestIo {
     pub(super) queued_bodies: std::sync::atomic::AtomicI64,
     pub(super) intake_pool: Mutex<Option<sqlx::PgPool>>,
     pub(super) fence_error: Mutex<Option<String>>,
-    /// Runs once while the next facts are read.
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
     pub(super) busy: std::sync::atomic::AtomicBool,
     pub(super) late_enabled: std::sync::atomic::AtomicBool,
-    /// Each lease handed to a new writer: when, how many writers still held one, and how many
-    /// piece leases were back by then.
     pub(super) leases: Mutex<Vec<(tokio::time::Instant, usize, usize)>>,
-    /// Turns the hosted actors ran of the host's re-post hook.
     pub(super) repost_turns: Arc<AtomicUsize>,
 }
 
-/// A re-post hook that only counts its turns; every original still goes.
 pub(super) struct CountedTurn(pub(super) Arc<AtomicUsize>);
 
 impl<W> RepostHook<W> for CountedTurn {
@@ -189,7 +179,6 @@ impl HostIo for TestIo {
 
     fn lease(&self) -> Arc<FakeLease> {
         self.calls.lock().unwrap().push(("lease", 0));
-        // This handle and the harness's own are the two that outlive every writer.
         let writers = Arc::strong_count(&self.lease) - 2;
         let (at, back) = (
             tokio::time::Instant::now(),
@@ -293,7 +282,6 @@ impl HostIo for TestIo {
     }
 }
 
-/// This thread's adoption of a selected channel.
 pub fn adoption(channel: u64) -> Adoption {
     let candidate = |boot: Option<&BootChannels>| boot.unwrap().candidate(channel).unwrap().peek();
     test_override::with_channels(candidate)
@@ -353,8 +341,6 @@ pub(super) fn p5_event(channel: u64, provider: &str, new: p5::BindingTarget) -> 
     line
 }
 
-/// A selected channel before its first activation: no era or init, and a binding log holding
-/// `event` for an empty transcript.
 pub(super) fn fresh(event: impl FnOnce(SourceId) -> Vec<u8>) -> (Harness, PathBuf) {
     let harness = Harness::before_adoption(CHANNEL);
     let path = harness._runtime.path().join("t.jsonl");
@@ -384,7 +370,6 @@ pub fn start_host(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readiness>) -
     hosted(harness, io, true, ready)
 }
 
-/// A Claude pane logging channel `CHANNEL` through the real hook judgment, launched on `a_path`.
 #[cfg(unix)]
 pub struct ProducerPane {
     pub tmux: &'static str,
@@ -399,7 +384,6 @@ pub struct ProducerPane {
 
 #[cfg(unix)]
 impl ProducerPane {
-    /// Sends hook `event` through the receiver's binding judgment, published `secs` after launch.
     pub fn http(
         &self,
         event: &str,
@@ -435,7 +419,6 @@ impl ProducerPane {
         let env = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();
         let rotations = dedupe::lock_claude_session_rotations_for_tests();
         dedupe::reset_state_for_tests();
-        // An earlier pane's hooks may still wait in the adoption queue this pane shares by name.
         crate::services::claude_tui::hook_server::adoption_retry::reset_deferred_adoptions_for_tests();
         let root = tempfile::tempdir().unwrap();
         p5::set_test_root(Some(root.path()));
@@ -467,7 +450,6 @@ impl ProducerPane {
         }
     }
 
-    /// Sends hook `event` naming `session`'s transcript, published `secs` after the launch.
     pub fn send(&self, event: &str, source: Option<&str>, session: &str, path: &Path, secs: i64) {
         use crate::services::claude_tui::hook_server::adoption_retry::adopt_from_hook;
         let payload = serde_json::json!({ "source": source, "transcript_path": path });
@@ -475,7 +457,6 @@ impl ProducerPane {
             published_at: Some(self.base + TimeDelta::seconds(secs)),
             ..p5::HookSignal::from_payload_for_test(event, &payload)
         };
-        // Delivery drains each rotation before the next hook, as a settled pane does.
         crate::services::tui_prompt_dedupe::clear_claude_session_rotation(self.tmux);
         adopt_from_hook(&self.a, session, &hook);
     }

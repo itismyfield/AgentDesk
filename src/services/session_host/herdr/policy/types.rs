@@ -1,7 +1,6 @@
 use super::super::contract::ServerWitness;
 use super::{PeerSource, Unverified, file::FileToken, peer::PeerSnapshot};
 
-/// Current whole-config validation, bound to the peer and both file identities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NextRestartProof {
     pub(super) peer: PeerSnapshot,
@@ -21,7 +20,6 @@ impl NextRestartProof {
         self.peer.image.fast_unchanged()
     }
 
-    /// A final fence rechecks evidence without granting authority to a different peer.
     pub(crate) fn revalidate(&self, source: &dyn PeerSource) -> Result<(), Unverified> {
         if source.snapshot()? != self.peer {
             return Err(Unverified::Changed);
@@ -35,7 +33,6 @@ impl NextRestartProof {
     }
 }
 
-/// Historical evidence; later config edits do not erase how this peer started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupProof {
     pub(super) evidence: NextRestartProof,

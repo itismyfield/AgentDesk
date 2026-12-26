@@ -1,6 +1,3 @@
-//! Which registered inputs each native run holds, read off the evidence reduction's own
-//! ticket-to-run membership so reply anchors bind exactly where receipts and evidence do.
-
 use super::*;
 use crate::services::tui_o::writer::reply_anchor::{PieceOwner, RunAnchor, anchor_of};
 
@@ -38,8 +35,6 @@ fn codex_runs(
 }
 
 impl Projection {
-    /// Every run so far with its opener and joined anchors, as the reduction's uniqueness rules
-    /// place them; a member needs exact evidence, and a repeated body binds nothing.
     pub(crate) fn memberships(
         &self,
         registrations: &[Registration],
@@ -59,7 +54,6 @@ impl Projection {
             .collect();
         let mut members: Vec<(String, Ticket, Option<u64>)> = Vec::new();
         let mut ticketed = std::collections::HashSet::new();
-        // A membership without a row id is evidence only when its record is the absorption.
         let absorptions: std::collections::HashSet<(u64, u64)> = self
             .facts
             .iter()
@@ -77,11 +71,9 @@ impl Projection {
                 let known = members.iter().any(|(namespace, ticket, _)| {
                     *namespace == registration.namespace && *ticket == registration.ticket
                 });
-                // Only exact evidence names an anchor; a trimmed class-hash match is a guess.
                 let evidence = row.is_some() || absorbed(range);
                 if !known && evidence && super::super::receipt::exact(&receipts, registration, row)
                 {
-                    // The same exact body twice after the offset is no single row.
                     let at = (!super::super::receipt::repeated(&receipts, registration))
                         .then_some(range.0);
                     let key = (registration.namespace.clone(), registration.ticket.clone());
@@ -189,7 +181,6 @@ impl Projection {
             let (Some(at), Some(anchor)) = (at, anchor_of(ticket)) else {
                 continue;
             };
-            // A record that opens a run is its opener; a later record inside an open run joined it.
             let place = match runs.iter().position(|run| run.start == *at) {
                 Some(index) => Some((index, true)),
                 None => match runs
@@ -212,7 +203,6 @@ impl Projection {
             if opener && run.opener.is_none() && !run.contested {
                 run.opener = Some(anchor);
             } else if opener {
-                // Two openers for one run leave it without one rather than guess.
                 run.contested = true;
                 run.opener = None;
             } else if !run.joined.iter().any(|(j, _)| *j == anchor) {

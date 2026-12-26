@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::tui_o::{channel_policy, cutover::test_override};
 
-// Cleanup reach is O only where O owns the channel or its transcript turns, unknown where ownership
-// is undecided, and Legacy for every released, deferred, pending or unselected channel.
 #[test]
 fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -60,9 +58,6 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     let _transcript = crate::services::tui_o::turn_mode::TestConfirmation::new(8_480_021);
     both(8_480_021, O);
 }
-
-// A routine process result goes out through Legacy on a child whose store O is retiring, and the
-// retirement goes on as it was.
 
 fn policy_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) {
     let log = tempfile::NamedTempFile::new().unwrap();

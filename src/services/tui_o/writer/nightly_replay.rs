@@ -1,5 +1,3 @@
-//! Offline replay of Claude transcripts through the writer's parser and seals.
-
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -17,7 +15,6 @@ const MAX_BLOCKED_LOCATIONS: usize = 10;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NightlyReplaySummary {
-    /// Transcripts with a usable replay verdict, including blocked transcripts.
     pub scanned: usize,
     pub blocked: usize,
     pub read_failed: usize,
@@ -34,8 +31,6 @@ impl fmt::Display for NightlyReplaySummary {
     }
 }
 
-/// Scans transcript files updated within seven days of `as_of` (or after it, mid-scan), skipping
-/// non-files and dangling symlinks; candidates of unknown age that cannot be read count as read failures.
 pub fn scan_claude_transcripts(
     candidates: impl IntoIterator<Item = impl AsRef<Path>>,
     as_of: SystemTime,
@@ -61,7 +56,6 @@ pub fn scan_claude_transcripts(
     summary
 }
 
-/// `None` means the candidate was skipped. A verdict requires a stable source.
 fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<ReplayVerdict>> {
     let meta = match stat::path(path) {
         Ok(meta) => meta,
@@ -86,7 +80,6 @@ fn replay_candidate(path: &Path, as_of: SystemTime) -> io::Result<Option<ReplayV
     };
     let mut options = File::options();
     options.read(true);
-    // A replacement FIFO must fail the regular-file check without waiting for a writer.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let file = options.open(path)?;
@@ -120,7 +113,6 @@ pub(super) fn replay_snapshot(mut capture: SourceCapture, end: u64) -> io::Resul
                 .any(|item| matches!(item, Derived::Blocked { .. }))
         });
     }
-    // Recheck the path and tail guard after derivation, including when it ended early on Blocked.
     if capture.file_len()? < end || matches!(capture.poll(0), CaptureOutcome::Anomaly(_)) {
         return Err(io::ErrorKind::InvalidData.into());
     }

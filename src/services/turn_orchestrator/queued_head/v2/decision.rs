@@ -1,25 +1,16 @@
-//! What the owner holds of one Decision event's original, read by the event's settlement, and
-//! its removal once PG closed the event: the original never runs and no notice asks for a resend.
 use super::*;
 
-/// Where the owner holds an original, most advanced record first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// Queued and unattempted: it waits for its turn under its ticket.
     Waiting,
-    /// An attempt carries it and has not settled.
     InFlight,
-    /// Its attempt settled as submitted.
     Delivered,
-    /// Kept or refused on a proof that no key was sent, with the owner's reason.
     NotSent(String),
-    /// Kept after an attempt whose write was never confirmed.
     Unconfirmed,
     Gone,
 }
 
 impl Owner {
-    /// `message` is the event's stable id; an original queued under another id names `origin`.
     pub fn decision_held(&self, message: u64, origin: &str) -> Held {
         let s = &self.snapshot;
         let names = |item: &PendingQueueItem| named(item, message, origin);
@@ -50,8 +41,6 @@ impl Owner {
         }
     }
 
-    /// The Decision tickets whose originals this owner still holds queued, attempted or kept:
-    /// what a settlement checks against the events PG already closed.
     pub fn decision_tickets(&self) -> Vec<String> {
         let tag = format!("{}-", crate::db::decisions::TICKET_TAG);
         let held = (self.snapshot.binds())
@@ -64,8 +53,6 @@ impl Owner {
         tickets
     }
 
-    /// Ends the event's original unrun: its queued or kept copy leaves with its body and no record
-    /// of it owes a notice. An attempted head and a unit carrying another input are not touched.
     pub fn discard_decision(&mut self, message: u64, origin: &str) -> Result<(), String> {
         let queued = (self.snapshot.items.iter())
             .chain(
@@ -96,7 +83,6 @@ impl Owner {
             .map(|entry| entry.input.clone())
             .collect();
         next.retained_inputs.retain(|entry| !own(entry));
-        // The tickets of a removed original end with it; their receipts keep a retry a duplicate.
         let digests: Vec<String> = (gone.iter())
             .map(|input| source_admission::digest(&source_admission::canonical(&input.original)))
             .collect();

@@ -1,15 +1,12 @@
-//! Strict terminal rows close their run; they never read as a prompt, receipt or foreign barrier.
 use super::*;
 pub(crate) use crate::services::tui_input::human_frame::history::v2::native::barrier::Supersession;
 pub use crate::services::tui_input::human_frame::history::v2::native::proof::{RawWitness, Tail};
 use crate::services::tui_o::shadow::identity::{self, RecordFact};
 
-/// The canonical classifier answers a strict terminator with one unnamed Idle and nothing else.
 pub(super) fn strict(facts: &[RecordFact]) -> bool {
     matches!(facts, [RecordFact::Idle(None)])
 }
 
-/// The hashes the earlier Prompt reading stored as a barrier's foreign row.
 pub(super) fn interrupt_hashes(value: &Value) -> Option<Vec<String>> {
     match classify(value)? {
         QueueRecord::Prompt(body) => Some(frame_hashes(&body)),
@@ -29,7 +26,6 @@ pub(super) fn superseding(registration: &Registration, rows: &[SupersedingRow<'_
     })
 }
 
-/// A superseding registration yields only the Cancelled result its stored barrier names.
 pub(super) fn seal(
     registration: &Registration,
     captured: Option<&Barrier>,
@@ -57,7 +53,6 @@ pub(super) fn seal(
     Some(evidence)
 }
 
-// Receipt identities outlive execution candidacy; unresolved ownership blocks a final decision.
 pub(super) fn foreign_prompt(
     registrations: &[Registration],
     binding: &SourceBinding,
@@ -100,7 +95,6 @@ pub(super) fn foreign_prompt(
     }))
 }
 
-/// Checks the bound source and tells whether this row belongs to its root conversation.
 pub(super) fn parent_row(binding: &SourceBinding, value: &Value) -> Result<bool, String> {
     let path = &binding.source.path;
     if path.components().any(|p| p.as_os_str() == "subagents") {
@@ -115,7 +109,6 @@ pub(super) fn parent_row(binding: &SourceBinding, value: &Value) -> Result<bool,
     ))
 }
 
-/// Whether an unterminated tail is one whole strict closer of this source: `Ok(aborted)`.
 pub fn raw_closer(binding: &SourceBinding, bytes: &[u8]) -> Result<bool, String> {
     let whole = binding.provider == ShadowProvider::Claude
         && bytes.first() == Some(&b'{')
@@ -134,7 +127,6 @@ pub fn raw_closer(binding: &SourceBinding, bytes: &[u8]) -> Result<bool, String>
     Ok(value["type"] == "user")
 }
 
-/// Whether the evidence ends inside what the observation authenticated.
 pub fn within(observed: &Observation, evidence: &Evidence) -> bool {
     match &evidence.raw {
         None => evidence.range.1 <= observed.through,
@@ -147,7 +139,6 @@ pub fn within(observed: &Observation, evidence: &Evidence) -> bool {
     }
 }
 
-/// Marks the results the raw closer ended.
 pub(super) fn attach(evidence: &mut [Evidence], raw: &RawWitness) {
     for closed in evidence {
         if closed.closer_range == Some(raw.range()) {

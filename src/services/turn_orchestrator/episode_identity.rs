@@ -15,7 +15,6 @@ impl TurnNonceGuard {
         Self::Exact(turn_nonce.filter(|nonce| !nonce.is_empty()))
     }
 
-    /// The one episode a matching finish provably took; `Ignore` names none.
     pub(super) fn named_nonce(&self) -> Option<&str> {
         match self {
             Self::Exact(Some(nonce)) => Some(nonce),
@@ -110,11 +109,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// #3016 — identity-guarded finish. Finalizes the active turn ONLY when
-    /// the mailbox's current `active_user_message_id` matches
-    /// `expected_user_message_id`; otherwise it is a no-op that returns
-    /// `removed_token = None` (so the caller's counter decrement is skipped)
-    /// and leaves the possibly-newer live turn untouched.
     pub async fn finish_turn_if_matches(
         &self,
         expected_user_message_id: MessageId,
@@ -173,8 +167,6 @@ pub(super) fn finish_turn_if_matches(
         turn_nonce_guard,
         persistence,
     } = request;
-    // A mismatch means the caller's turn already finalized and a newer one may own the mailbox:
-    // take nothing, and report the live backlog as an idempotent second finish would.
     let matches = finish_turn_identity_matches(
         state,
         expected_user_message_id,
@@ -186,7 +178,6 @@ pub(super) fn finish_turn_if_matches(
         let _ = reply.send(state.finish_status());
         return;
     }
-    // Commit only after the actor owns the exact match. No other message can run before token removal.
     #[cfg(unix)]
     let preserve_v1 = matches!(&commit, Some(ReleaseCommit::Native(_)));
     #[cfg(not(unix))]
@@ -284,7 +275,6 @@ pub(super) fn persist_queue_or_restore(
     }
 }
 
-/// Match an execution token; restoring the same nonce still creates a different Arc.
 pub(super) fn matching_cancel_token(
     state: &ChannelMailboxState,
     expected: &Arc<CancelToken>,
@@ -295,17 +285,11 @@ pub(super) fn matching_cancel_token(
         .filter(|token| Arc::ptr_eq(token, expected))
 }
 
-/// A finish keyed to a judged turn: its token, or `None` for a judged empty slot.
 pub enum TokenFinish {
-    /// The judged turn was the channel's and is finished.
     Finished(FinishTurnResult),
-    /// No turn held the channel; the channel finish ran as it does with none.
     NoActiveTurn(FinishTurnResult),
-    /// Another turn holds the channel; nothing was written.
     TokenMismatch { has_pending: bool },
-    /// The actor did not answer.
     Unavailable,
-    /// The runtime registers no actor for the channel.
     NoMailbox,
 }
 
@@ -326,8 +310,6 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// Finishes as `FinishTurn` does only while `expected` still keys the slot; a mismatch returns
-/// before any write, so the successor's queue, latches and marker stay as they are.
 pub(super) fn finish_turn_if_token(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,

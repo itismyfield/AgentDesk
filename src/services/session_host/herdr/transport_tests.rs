@@ -1,5 +1,3 @@
-//! Real Unix-socket round trips against an in-process scripted server that, like Herdr,
-//! answers the one request a connection carries and closes it.
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -22,26 +20,17 @@ use crate::services::session_host::traits::InteractiveSessionHost;
 
 const PANE: &str = "w1-1";
 
-/// What the server does with the one request its connection carries.
 #[derive(Clone)]
 enum Turn {
-    /// Answers with this result, echoing the request id.
     Result(Value),
-    /// Answers with a schema error body.
     Remote(&'static str),
-    /// Writes these bytes verbatim, whatever the request.
     Raw(String),
-    /// Reads the request and closes without answering.
     Close,
-    /// Reads the request, waits, then answers `ok`.
     Late(Duration),
-    /// Never reads, so the client's writes back up.
     Stall(Duration),
-    /// Reads the request, waits, notes whether another request was in flight, answers `ok`.
     Peek(Duration),
 }
 
-/// One accepted connection: the request it carried, if any, and every byte it sent.
 #[derive(Debug, Clone, Default)]
 struct Seen {
     request: Option<Value>,
@@ -75,7 +64,6 @@ fn socket_path() -> PathBuf {
     dir.join(format!("adk-hd-{}-{n}.sock", std::process::id()))
 }
 
-/// Serves connection `n` with `turns[n]`, the last turn repeating, each on its own thread.
 fn serve(turns: Vec<Turn>) -> Server {
     let path = socket_path();
     let _ = std::fs::remove_file(&path);
@@ -111,7 +99,6 @@ fn serve(turns: Vec<Turn>) -> Server {
 }
 
 fn run_conn(stream: UnixStream, index: usize, turn: Turn, shared: &Shared) {
-    // Fails with EINVAL once the client has already hung up; the read then sees EOF.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     if let Turn::Stall(pause) = turn {
@@ -160,7 +147,6 @@ fn run_conn(stream: UnixStream, index: usize, turn: Turn, shared: &Shared) {
         }
         Turn::Stall(_) => unreachable!(),
     }
-    // Like Herdr: one reply, then the server's side is closed; later bytes are only counted.
     let _ = writer.shutdown(Shutdown::Write);
     let mut rest = Vec::new();
     let _ = reader.read_to_end(&mut rest);
@@ -178,7 +164,6 @@ impl Server {
             .collect()
     }
 
-    /// Requests in accept order, with the connection that carried each.
     fn requests(&self) -> Vec<(usize, Value)> {
         let conns = self.conns().into_iter().enumerate();
         conns
@@ -226,7 +211,6 @@ fn start(seconds: u64) -> ProcessStart {
 
 type Peer = Result<(u32, ProcessStart), RestoreUnverified>;
 
-/// The server each dial reaches, in dial order; the last one repeats.
 fn peers(peers: Vec<Peer>) -> PeerReader {
     let peers = Mutex::new(peers);
     Box::new(move |_stream| {
@@ -415,7 +399,6 @@ fn herdr_socket_reply_must_match_id_and_type() {
     ));
 }
 
-// Execution evidence joins a snapshot only when both connections named the same server.
 #[test]
 fn herdr_socket_observation_joins_only_replies_from_one_known_server() {
     let other_pid = Ok((8, start(1_000)));
@@ -444,7 +427,6 @@ fn herdr_socket_observation_joins_only_replies_from_one_known_server() {
     }
 }
 
-/// Runs `between` right after a snapshot exchange returns, before the caller resumes.
 struct PauseAfterSnapshot<'a> {
     inner: HerdrSocketTransport,
     between: &'a (dyn Fn() + Sync),
@@ -464,7 +446,6 @@ impl HerdrTransport for PauseAfterSnapshot<'_> {
     }
 }
 
-// A mutation is written only on a connection whose server is the verified one.
 #[test]
 fn herdr_socket_writes_a_mutation_only_to_the_verified_server() {
     let verified = |server: &Server| witness(server, 7, 1_000);

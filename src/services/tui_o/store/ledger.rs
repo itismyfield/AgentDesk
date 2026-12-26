@@ -1,6 +1,3 @@
-//! Delivery ledger: every piece O prepares and what became of it, appended and fsynced per entry.
-//! Replay rebuilds the anchor and outcomes; an ownership-invariant break is kept as a violation.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -28,7 +25,6 @@ mod replay;
 mod reply_to;
 pub(in crate::services::tui_o) mod settlement;
 pub(in crate::services::tui_o) use settlement::SettledCoord;
-// Test seams for the ledger notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
 #[cfg(any(test, feature = "test-support"))]
@@ -38,7 +34,6 @@ mod tool_images;
 #[cfg(test)]
 mod tool_images_tests;
 
-/// Discord ids minted on different API nodes can trail creation order by about a second.
 const POST_ORDER_SKEW_MS: u64 = 30_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,12 +64,10 @@ pub enum LedgerEntry {
         reason: String,
         at: DateTime<Utc>,
     },
-    /// Written before the POST; `epoch` is the gateway ownership the POST was admitted under.
     OutputOrigin {
         serial: u64,
         artifact: crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
     },
-    /// Written for older readers beside `Prepared.reply_to`: the next serial replies to `anchor`.
     ReplyTo {
         serial: u64,
         anchor: u64,
@@ -94,7 +87,6 @@ pub enum LedgerEntry {
         local_retry: Option<LocalRetryMark>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         notice_origin: Option<Box<NoticeOrigin>>,
-        /// The serial's own reply, `Some(None)` for none; `None` when written before the field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[serde(deserialize_with = "reply_to::present")]
         reply_to: Option<Option<u64>>,
@@ -116,7 +108,6 @@ pub enum LedgerEntry {
     NotFound {
         serial: u64,
     },
-    /// Re-post was certainly not sent; closes Prepared without any history finding.
     NotSent {
         serial: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,14 +127,11 @@ pub enum LedgerEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         settled_coord: Option<SettledCoord>,
     },
-    /// Logged before a spool segment is deleted; `through` is the new retained start.
     SpoolGc {
         source: SourceId,
         segment_start: u64,
         through: u64,
     },
-    /// An operator's start for a pending source; `excluded_range` is never posted. The writer
-    /// moves the boundary to `Owed { from }` only once this entry is durable.
     BoundaryResolved {
         source: SourceId,
         from: u64,
@@ -155,7 +143,6 @@ pub enum LedgerEntry {
     },
 }
 
-/// A matching POST response, bound to the Prepared piece in the same durable Posted line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PostConfirmation {
     version: u8,
@@ -207,7 +194,6 @@ pub enum PieceOutcome {
     Unresolved(String),
 }
 
-/// The UUID follows the approval across homes; `(channel, rejected_serial)` is local audit identity.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResumeApproval {
     pub rejected_serial: u64,
@@ -229,17 +215,13 @@ pub enum PieceDisposition {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// `piece` lookups on this thread, for the retry-selection cost test.
     pub static PIECE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// `UnitKey` copies made to look up a latest piece, for the hot-path lookup test.
     static LATEST_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Replayed ledger. `anchor` moves only on Posted; the first invariant break pauses the channel.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LedgerState {
     anchor: u64,
-    /// The initial anchor: no post of this writer can precede it.
     floor: u64,
     posted: HashSet<u64>,
     next_serial: u64,
@@ -251,7 +233,6 @@ pub struct LedgerState {
         BTreeMap<u64, crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     reply_tos: BTreeMap<u64, u64>,
     latest: HashMap<(UnitKey, u32), u64>,
-    /// `latest` by key fingerprint, so a hot-path lookup copies no `UnitKey`.
     latest_probe: HashMap<u64, u64>,
     excluded: Exclusions,
     settled_replay: HashMap<SourceId, Box<settlement::SettledReplayProof>>,
@@ -361,7 +342,6 @@ impl LedgerState {
         &self.input_notices
     }
 
-    /// The piece prepared without a recorded result; at most one exists while the invariant holds.
     pub fn unresolved(&self) -> Option<(u64, &PieceRecord)> {
         let serial = self.open_serial?;
         self.pieces.get(&serial).map(|piece| (serial, piece))
@@ -377,7 +357,6 @@ impl LedgerState {
         self.budget_roots.range(from..).copied()
     }
 
-    /// Latest attempt for one piece of a unit.
     pub fn latest_piece(
         &self,
         unit_key: &UnitKey,
@@ -392,7 +371,6 @@ impl LedgerState {
         {
             return Some((serial, piece));
         }
-        // A fingerprint collision: the exact map still answers.
         #[cfg(any(test, feature = "test-support"))]
         LATEST_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
         let serial = *self.latest.get(&(unit_key.clone(), piece_index))?;
@@ -504,12 +482,10 @@ impl LedgerState {
         self.gc_segments(source).last().map(|&(_, through)| through)
     }
 
-    /// Logged GC spans `(segment_start, through)` in order; each starts where the previous ended.
     pub fn gc_segments(&self, source: &SourceId) -> &[(u64, u64)] {
         self.gc.get(source).map_or(&[], Vec::as_slice)
     }
 
-    /// The start an operator resolved for a pending source; the first entry stands.
     pub fn boundary_resolved(&self, source: &SourceId) -> Option<u64> {
         self.resolved.get(source).map(|(from, _)| *from)
     }
@@ -523,8 +499,6 @@ impl LedgerState {
         self.resolved.get(source)?.1.as_deref()
     }
 
-    /// Ownership evidence that pauses the channel: a serial out of order, two open pieces,
-    /// anchor regression, or a result after Posted.
     pub fn violation(&self) -> Option<&str> {
         self.violation.as_deref()
     }
@@ -533,7 +507,6 @@ impl LedgerState {
         self.violation.get_or_insert(detail);
     }
 
-    /// A new post whose id Discord minted slightly behind the latest one.
     fn reordered_post(&self, msg_id: u64) -> bool {
         msg_id > self.floor
             && !self.posted.contains(&msg_id)
@@ -784,7 +757,6 @@ impl LedgerState {
     }
 }
 
-/// Fixed-key hash of one piece's identity; the newest Prepared under it wins its slot.
 fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
@@ -792,7 +764,6 @@ fn latest_fingerprint(unit_key: &UnitKey, piece_index: u32) -> u64 {
     hasher.finish()
 }
 
-/// Creates the empty ledger before `init`; an existing one must still be empty then.
 pub(super) fn create_empty(path: &Path) -> Result<(), StoreError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(file) => file.sync_all()?,
@@ -826,7 +797,6 @@ pub(super) fn append_to(
 }
 
 fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
-    // Same JSON as `LedgerLine`, serialized by reference instead of cloning the entry.
     #[derive(Serialize)]
     struct LineRef<'a> {
         at: DateTime<Utc>,
@@ -837,7 +807,6 @@ fn line(at: DateTime<Utc>, entry: &LedgerEntry) -> Result<Vec<u8>, StoreError> {
     Ok(line)
 }
 
-/// Operator snapshots use the same reducer without sweeping, cutting a tail or withdrawing a POST.
 pub(super) fn read_only(file: &mut File, initial_anchor: u64) -> Result<LedgerState, StoreError> {
     let mut state = LedgerState::starting_at(initial_anchor);
     let mut reader = BufReader::new(file);
@@ -865,8 +834,6 @@ pub(super) fn read_only(file: &mut File, initial_anchor: u64) -> Result<LedgerSt
 #[path = "operator_resume_ledger_tests.rs"]
 mod operator_resume_tests;
 
-/// The `from` of a durable `BoundaryResolved` for `source`, read without recovering the ledger.
-/// An unfinished last line is refused: a line appended after it would become mid-file damage.
 pub(super) fn resolution(file: &mut File, source: &SourceId) -> Result<Option<u64>, StoreError> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
@@ -889,7 +856,6 @@ pub(super) fn resolution(file: &mut File, source: &SourceId) -> Result<Option<u6
     Ok(None)
 }
 
-/// A `Prepared` whose append returned an error before its POST was created, so nothing posted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsent {
     serial: u64,
@@ -897,7 +863,6 @@ pub struct Unsent {
 }
 
 impl Unsent {
-    /// Only a `Prepared` can be unsent.
     pub(crate) fn new(entry: LedgerEntry) -> Option<Self> {
         match entry {
             LedgerEntry::Prepared { serial, .. } => Some(Self { serial, entry }),
@@ -910,13 +875,10 @@ impl Unsent {
     }
 }
 
-/// Replays the ledger from `initial_anchor`; an unfinished last line is cut, any other bad line is damage.
 pub fn recover(path: &Path, initial_anchor: u64) -> Result<LedgerState, StoreError> {
     recover_with_tail(path, initial_anchor, || {})
 }
 
-/// Recovers as `recover` does, and also cuts `unsent` when it is the whole last line and the
-/// next piece to prepare; returns whether it was cut.
 pub(super) fn recover_withdrawing(
     path: &Path,
     initial_anchor: u64,
@@ -925,7 +887,6 @@ pub(super) fn recover_withdrawing(
     replay::run(path, initial_anchor, unsent, || {})
 }
 
-/// The last complete line is the one `unsent` names and nothing it follows is still open.
 fn withdrawable(state: &LedgerState, entry: &LedgerEntry, unsent: Option<&Unsent>) -> bool {
     let next =
         matches!(entry, LedgerEntry::Prepared { serial, .. } if *serial == state.next_serial);
@@ -1117,7 +1078,6 @@ mod tests {
         }
     }
 
-    /// Discord minted the second post's id 0.4 s behind the first one's (10-26, live channel).
     #[test]
     fn a_post_minted_slightly_behind_the_anchor_is_kept_without_a_violation() {
         use LedgerEntry::Posted;
@@ -1174,8 +1134,6 @@ mod tests {
         }
     }
 
-    /// The writer rescans every piece's exclusion and latest attempt each tick; over a
-    /// large ledger those lookups must copy no key and answer as the replayed history does.
     #[test]
     fn i8385_large_ledger_lookups_copy_no_key_and_match_replay() {
         use LedgerEntry::{Excluded, NotFound, NotSent, Posted, Rejected};
@@ -1260,7 +1218,6 @@ mod tests {
         );
     }
 
-    /// A ledger file holding `entries`, and its length then.
     fn written(dir: &Path, name: &str, entries: &[LedgerEntry]) -> (std::path::PathBuf, u64) {
         let path = dir.join(name);
         create_empty(&path).unwrap();

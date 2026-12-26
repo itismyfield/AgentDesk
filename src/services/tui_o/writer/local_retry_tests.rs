@@ -92,8 +92,6 @@ async fn a_retry_debt_below_the_migration_floor_is_excluded_and_never_posted() {
         "past input",
         false,
     );
-    // The released build froze after binding that source, left it out, and its first POST of the
-    // past input settled NotFound with the retry budget, as `old_not_found` plants it.
     let mut store = harness.channel();
     let anchor = store.init().initial_anchor;
     let snapshot = MigrationSnapshot {

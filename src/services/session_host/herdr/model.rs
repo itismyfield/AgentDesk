@@ -1,5 +1,3 @@
-//! Typed Herdr socket API subset (schema protocol 22 / schema_version 1) and
-//! the observation model the adapter projects into host results.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::BTreeMap;
@@ -12,12 +10,8 @@ use crate::services::session_host::model::{HostError, HostKind, HostLiveness, Ho
 pub const HERDR_PROTOCOL: u32 = 22;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 pub(crate) const LAUNCH_TOKEN: &str = "adk_launch";
-/// Oldest release whose restore-on-start behavior was measured; protocol 22 alone cannot tell
-/// 0.9.0 from 0.9.3, so older releases of the same protocol stay refused.
 pub(crate) const MIN_HERDR_VERSION: [u64; 3] = [0, 9, 3];
 
-/// The one server gate for the user-default peer and E7: our protocol and a stable
-/// `MAJOR.MINOR.PATCH` release at or above the minimum. Pre-release or unreadable versions fail.
 pub fn supported_herdr_server(version: &str, protocol: u32) -> bool {
     protocol == HERDR_PROTOCOL && stable_release(version).is_some_and(|v| v >= MIN_HERDR_VERSION)
 }
@@ -39,7 +33,6 @@ fn endpoint_missing() -> HostError {
     HostError::Unsupported(HostKind::Herdr, ENDPOINT_MISSING)
 }
 
-/// Where Herdr panes live. Every field is explicit; there is no default socket.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrEndpoint {
     execution_node: String,
@@ -139,8 +132,6 @@ pub(crate) enum ExecutionState {
     Unknown,
 }
 
-/// Independent control-plane / pane / execution axes. Herdr has no server epoch:
-/// `revision` and `shell_pid` are raw evidence for the identity owner, not a verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HerdrObservation {
     pub control_plane: ControlPlane,
@@ -224,15 +215,12 @@ pub enum HerdrRequest {
     PaneSendText { pane_id: String, text: String },
     #[serde(rename = "pane.send_keys")]
     PaneSendKeys { pane_id: String, keys: Vec<String> },
-    /// Text then keys as one input; an invalid key makes the server write neither.
     #[serde(rename = "pane.send_input")]
     PaneSendInput {
         pane_id: String,
         text: String,
         keys: Vec<String>,
     },
-    /// No command field: the command follows as input on its own connection, sent only to
-    /// the same verified server.
     #[serde(rename = "workspace.create")]
     WorkspaceCreate {
         cwd: String,
@@ -262,8 +250,6 @@ impl HerdrRequest {
         self.is_read_only()
     }
 
-    /// Only these may be resent: a retry cannot deliver input twice. Anything not
-    /// listed, including a request added later, counts as a mutation.
     pub(crate) fn is_read_only(&self) -> bool {
         matches!(
             self,
@@ -299,7 +285,6 @@ pub struct HerdrSnapshot {
     pub version: String,
     pub protocol: u32,
     pub panes: Vec<HerdrPane>,
-    /// Absent in a reply that omits it; a reader that needs labels treats that as incomplete.
     #[serde(default)]
     pub workspaces: Option<Vec<HerdrWorkspace>>,
     #[serde(default)]
@@ -399,7 +384,6 @@ pub struct HerdrProcessInfo {
     pub shell_pid: Option<u32>,
     pub tty: Option<String>,
     pub foreground_process_group_id: Option<u32>,
-    /// `None` when the server sent no list, which is not the same as an empty one.
     #[serde(default)]
     pub foreground_processes: Option<Vec<HerdrForegroundProcess>>,
 }
@@ -466,7 +450,6 @@ struct RawReply {
     error: Option<HerdrErrorBody>,
 }
 
-/// One correlated reply: exactly one of `result` / `error`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "RawReply")]
 pub struct HerdrReply {

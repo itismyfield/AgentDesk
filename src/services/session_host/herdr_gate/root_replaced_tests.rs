@@ -37,7 +37,6 @@ impl ProofOs {
         })
     }
 
-    /// As `new` on a host that booted at `boot` seconds (`None`: boot time unread).
     fn booted(rig: &Rig, original: [OriginalProcess; 2], boot: Option<u64>) -> Arc<Self> {
         let mut os = Arc::into_inner(Self::new(rig, original)).unwrap();
         os.boot = boot.map(|seconds| StartIdentity::Darwin { seconds, micros: 0 });
@@ -95,7 +94,6 @@ impl ProcessOs for ProofOs {
     }
 }
 
-/// Keeps the socket and witnessed reply path while simulating a complete missing-pane snapshot.
 struct MissingPane(Arc<dyn HerdrTransport>);
 
 impl HerdrTransport for MissingPane {
@@ -414,8 +412,6 @@ fn replaced_root_end_second_proof_requires_the_first_execution_and_server() {
     assert!(rig.server.mutations().is_empty());
 }
 
-/// A user_default target whose nonce's grant admitted server `granted`; the server answering now
-/// is `SERVER`, with startup proof.
 fn granted_target(rig: &Rig, os: Arc<ProofOs>, granted: u32, missing: bool) -> HerdrTarget {
     use crate::services::session_host::herdr_for_test::policy::permit::{
         ExistingMutationEvidence, grant_for_test, startup_for_test,
@@ -448,7 +444,6 @@ fn granted_target(rig: &Rig, os: Arc<ProofOs>, granted: u32, missing: bool) -> H
         .with_reads(os)
 }
 
-/// The lone shell a restored pane shows in place of the recorded root.
 fn restored_shell() -> PaneReading {
     PaneReading::Present {
         root: ProcessStamp {
@@ -460,7 +455,6 @@ fn restored_shell() -> PaneReading {
 }
 
 const OLD_SERVER: u32 = 99;
-/// A boot after both recorded starts (1_001 and 1_002).
 const BOOTED_AFTER: u64 = 5_000;
 
 #[test]
@@ -476,7 +470,6 @@ fn a_replaced_server_takes_an_original_pid_reused_since_the_boot_as_gone() {
             let first = target.replaced_root_end(&row, None);
             let first = first.unwrap_or_else(|e| panic!("{original:?} missing={missing}: {e}"));
             assert!(target.replaced_root_end(&row, Some(&first)).is_ok());
-            // The row-end read of the same execution reaches the same answer.
             assert!(
                 target.ended_reading(&row, &restored_shell()),
                 "{original:?}"
@@ -530,7 +523,6 @@ fn a_reused_original_pid_is_alive_unless_the_server_was_replaced_and_it_predates
             "{case}: {error}"
         );
         assert!(!target.ended_reading(&row, &restored_shell()), "{case}");
-        // A pane that is gone needs no process read, on any server.
         assert!(target.ended_reading(&row, &PaneReading::Missing), "{case}");
     }
     assert!(rig.server.mutations().is_empty());

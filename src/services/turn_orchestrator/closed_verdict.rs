@@ -1,6 +1,3 @@
-//! For these arms an empty answer reads as "nothing to do", so a [`VerdictReply`] lets callers tell
-//! a purge-closed (or dead) actor's refusal apart and stop before any follow-up.
-
 use poise::serenity_prelude::MessageId;
 use tokio::sync::oneshot;
 
@@ -11,17 +8,12 @@ use super::{
     TakeNextSoftResult,
 };
 
-/// Why the actor did not carry out a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailboxRefusal {
-    /// A registry purge closed the actor; the registry serves the channel
-    /// with a fresh one.
     Closed,
-    /// The actor task is gone.
     Unreachable,
 }
 
-/// Reply of a verdict arm: `send` is its answer; only the closed gate refuses.
 pub(super) struct VerdictReply<T>(oneshot::Sender<Result<T, MailboxRefusal>>);
 
 impl<T> VerdictReply<T> {
@@ -29,7 +21,6 @@ impl<T> VerdictReply<T> {
         self.0.send(Ok(value))
     }
 
-    /// The closed gate's answer; returns `arm` for its log line.
     pub(super) fn refuse(self, arm: &'static str) -> &'static str {
         let _ = self.0.send(Err(MailboxRefusal::Closed));
         arm

@@ -1,6 +1,3 @@
-//! Settling a POST whose result is unknown: read history after the anchor and match the exact
-//! payload from this bot. Nothing here posts, and "not seen" never licenses a repost.
-
 use std::future::Future;
 use std::time::Duration;
 
@@ -12,9 +9,7 @@ use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, Not
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
-/// Bounds a whole settlement, so it ends inside the delivery lease held over the POST.
 pub const SETTLE_DEADLINE: Duration = Duration::from_secs(110);
-/// How many of this bot's latest posts an empty history may be checked against.
 pub(crate) const PROOF_IDS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,8 +20,6 @@ pub enum Verdict {
     Unresolved(String),
 }
 
-/// One exact match settles; several, or one while an earlier unsettled piece had the same
-/// payload, stay ambiguous. `None` means no candidate yet.
 pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> {
     match candidates {
         [] => None,
@@ -35,7 +28,6 @@ pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> 
     }
 }
 
-/// A read that fails or outlasts `READ_TIMEOUT` is an error, never an empty answer.
 pub async fn bounded<T>(read: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     crate::services::discord_http::within(READ_TIMEOUT, read)
         .await
@@ -46,8 +38,6 @@ pub(super) async fn same_post<P: DiscordPort>(port: &P, channel: u64, id: u64, b
     matches!(bounded(port.message(channel,id)).await, Ok(Some(m)) if m.id == id && m.author_id == port.bot_id() && echo_text(&m.content) == echo_text(body))
 }
 
-/// Reads known messages by id in order until `proves` takes one: a 404 or a message that proves
-/// nothing tries the next, a failed or late read stops. `Ok(None)` means none proved anything.
 pub(crate) async fn first_proof<M, T, R>(
     ids: &[u64],
     read: impl Fn(u64) -> R,
@@ -64,14 +54,10 @@ where
     Ok(None)
 }
 
-/// What one bounded scan after the anchor saw.
 #[derive(Default)]
 struct Seen {
-    /// This bot's messages whose content equals the payload, oldest first.
     exact: Vec<u64>,
-    /// This bot's messages with other content: Discord may have changed the payload's text.
     altered: bool,
-    /// Any message at all was listed, which only a readable history returns.
     listed: bool,
 }
 
@@ -122,8 +108,6 @@ pub(crate) async fn scan_once<P: DiscordPort>(
     }
 }
 
-/// The last look found no exact candidate. An empty listing is also what Discord returns without
-/// history permission, so it counts as absence only after one of `proof_ids` reads back by id.
 async fn absent<P: DiscordPort>(port: &P, channel: u64, seen: &Seen, proof_ids: &[u64]) -> Verdict {
     if seen.altered {
         return Verdict::Unresolved("same-author non-exact message observed".into());
@@ -140,8 +124,6 @@ async fn absent<P: DiscordPort>(port: &P, channel: u64, seen: &Seen, proof_ids: 
     }
 }
 
-/// Looks at `FIRST_LOOK` and again at `LAST_LOOK`, all within `SETTLE_DEADLINE`. A failed first
-/// read waits for the last look, whose own failure is `Unresolved`.
 pub async fn settle<P: DiscordPort>(
     port: &P,
     channel: u64,
@@ -162,7 +144,6 @@ pub async fn settle<P: DiscordPort>(
     .await
 }
 
-/// `excluded` identifies same-bot messages already attributed to another delivery.
 pub(crate) async fn settle_filtered<P: DiscordPort>(
     port: &P,
     channel: u64,

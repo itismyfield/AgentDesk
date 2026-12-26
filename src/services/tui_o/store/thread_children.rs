@@ -1,5 +1,3 @@
-//! Child init ordering, prepared behind the compiled capability until complete activation.
-
 use super::{InitOrigin, Initialized, OStore, StoreError, durable};
 use crate::services::session_host::surface_policy::InitScope;
 use crate::services::session_host::surface_policy::VerifiedSurface;
@@ -135,7 +133,6 @@ impl OStore {
     }
 }
 
-// Test seam for the child init tests mounted in the root test host.
 #[cfg(any(test, feature = "test-support"))]
 impl OStore {
     pub fn init_channel_checked_for_test(

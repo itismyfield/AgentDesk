@@ -1,4 +1,3 @@
-//! Persistence preserves historical server identity without minting a live proof.
 use super::super::{contract::ServerWitness, provenance::StartIdentity};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;

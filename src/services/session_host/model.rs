@@ -30,7 +30,6 @@ impl From<SessionPresence> for HostPresence {
     }
 }
 
-/// Keys the input executor may send; each host adapter owns its own key names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKey {
     Enter,
@@ -65,8 +64,6 @@ pub enum HostRefusal {
     Precondition(String),
 }
 
-/// Outcome of a mutating call. `Indeterminate` means some input may have been
-/// delivered; multi-step callers and socket hosts after a write produce it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostMutation {
     Confirmed,
@@ -79,12 +76,7 @@ pub enum HostError {
     Transport(String),
     Timeout,
     Unsupported(HostKind, &'static str),
-    /// Error body returned by a socket host; no exit status is invented.
-    Remote {
-        code: String,
-        message: String,
-    },
-    /// Reply that breaks the typed contract (wrong id, tag, target, truncation).
+    Remote { code: String, message: String },
     Protocol(String),
 }
 
@@ -307,8 +299,6 @@ pub enum TerminateOutcome {
     Indeterminate(String),
 }
 
-/// Where a session is hosted. It carries no execution or provider-source identity
-/// (nonce, generation, provider session); those stay with their own owners.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedRuntimeLocator {
     pub execution_node: Option<String>,

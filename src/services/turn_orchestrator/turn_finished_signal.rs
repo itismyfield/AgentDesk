@@ -4,12 +4,6 @@ use std::sync::{Arc, LazyLock};
 use poise::serenity_prelude::ChannelId;
 use tokio::sync::Notify;
 
-/// #2424 — generic "active turn finished" signal per channel.
-///
-/// Same latch shape as `RecoveryDoneSignal`: a terminal mailbox transition
-/// can happen before a deferred monitor auto-turn subscribes, so late
-/// subscribers must observe the already-finished state without falling back
-/// to mailbox-state polling.
 pub struct TurnFinishedSignal {
     notify: Notify,
     latched: std::sync::atomic::AtomicBool,

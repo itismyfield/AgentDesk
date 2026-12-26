@@ -123,7 +123,6 @@ fn thread_children_floor_precedes_init_and_survives_init_failure() {
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, dir.path())
         .unwrap()
         .unwrap();
-    // Fail the first attempt to lay out the child: the floor must already be durable.
     let child = dir.path().join("o_store/43");
     std::fs::write(&child, b"blocked").unwrap();
     assert!(init_child(&store, true, true, true).is_err());
@@ -221,6 +220,5 @@ fn thread_children_store_admission_and_build_info_switch_together() {
         .begin_era_as_for_test(&init, InitOrigin::Fresh, &scope, Some(&verified))
         .is_ok();
     let reported = crate::cli::build_info::build_info_json()["o_store_thread_children"] == true;
-    // The deploy guard trusts build-info, so it must say exactly what the store admits.
     assert_eq!(admitted, reported);
 }

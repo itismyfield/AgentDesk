@@ -1,5 +1,3 @@
-//! One local Herdr endpoint in-process for executor tests: a socket that, like Herdr, answers the
-//! one request a connection carries, registered on a thread with E7 off and a scripted process OS.
 #![cfg(unix)]
 
 use std::collections::{HashMap, VecDeque};
@@ -47,11 +45,8 @@ pub const KEY: &str = "mini";
 pub const SESSION: &str = "agentdesk";
 pub const SHELL: u32 = 10;
 pub const PROVIDER: u32 = 20;
-/// The root shell a restarted server gives the pane in place of the launch's.
 pub const NEW_SHELL: u32 = 11;
 
-/// The process reads the gate sees; empty until a test names the running provider. A pid a test
-/// set answers whether it exists as set, any other as the named OS does; every such read is counted.
 #[derive(Default)]
 struct LateOs {
     os: Mutex<Option<Arc<dyn ProcessOs>>>,
@@ -96,15 +91,11 @@ impl ProcessOs for LateOs {
     }
 }
 
-/// Results a test put in place of the default reply, by method.
 type Answers = Arc<Mutex<HashMap<String, VecDeque<Value>>>>;
 
-/// What a pane write's params do to the pane before the server answers it.
 type OnSend = Arc<Mutex<Option<Box<dyn FnMut(&Value) + Send>>>>;
 
-/// Prefixes an answer that takes its method's place once a pane write arrives.
 const AFTER_SEND: &str = "after-send:";
-/// Prefixes an answer that takes its method's place once a write sends its key.
 const AFTER_KEY: &str = "after-key:";
 
 type ReplyHook = Arc<dyn Fn(&HerdrCall) + Send + Sync>;
@@ -144,8 +135,6 @@ impl HerdrTransport for RecordingTransport {
     }
 }
 
-/// A launched pane's processes that also answer whether each exists: the provider as `alive`
-/// says, every other one present.
 struct Seen(FakeOs, bool);
 
 impl ProcessOs for Seen {
@@ -199,10 +188,8 @@ pub struct HerdrRig {
     path: PathBuf,
     requests: Arc<Mutex<Vec<Value>>>,
     answers: Answers,
-    /// Server pids the next dials reach, the last one repeating.
     servers: Arc<Mutex<VecDeque<u32>>>,
     unanswered_sends: Arc<AtomicBool>,
-    /// Pane writes still answered before the rest go unanswered; `usize::MAX` answers them all.
     answered_sends: Arc<AtomicUsize>,
     on_send: OnSend,
     on_reply: OnReply,
@@ -253,8 +240,6 @@ fn reply(request: &Value, answers: &Answers) -> Value {
     };
     json!({"id": request["id"], "result": result})
 }
-
-/// E7 reads `Off` for whatever server a fresh connection reaches.
 
 impl HerdrRig {
     pub fn start() -> Self {
@@ -346,7 +331,6 @@ impl HerdrRig {
         &self.path
     }
 
-    /// This node's registry over the rig, installed on the calling thread until dropped.
     pub fn registry_on_this_thread(&self) -> ForcedRegistry {
         self.registry_as_on_this_thread(NODE, KEY, SESSION)
     }
@@ -360,7 +344,6 @@ impl HerdrRig {
         herdr_registry::force_for_test(self.registry_builder(node, key, session)())
     }
 
-    /// Installs the same fake endpoint on each async worker and blocking executor thread.
     pub fn thread_installer(
         &self,
         node: &str,
@@ -416,13 +399,10 @@ impl HerdrRig {
         }
     }
 
-    /// Writes launch context `nonce`'s file, as a launch does, and returns its path.
     pub fn context(&self, nonce: &str) -> PathBuf {
         context(nonce)
     }
 
-    /// The pane runs the provider of the execution whose launch context is `context`;
-    /// `replaced` restarts that provider after the launch recorded it.
     pub fn run_provider(&self, context: &Path, replaced: bool) {
         let os = FakeOs::launched(env_naming(context));
         let os = if replaced {
@@ -433,7 +413,6 @@ impl HerdrRig {
         self.os.set(os);
     }
 
-    /// The pane runs the launch at `context`, and its provider process is seen to exist or not.
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
@@ -451,13 +430,11 @@ impl HerdrRig {
         *self.os.os.lock().unwrap() = Some(os);
     }
 
-    /// The pane's root shell was restarted after the launch recorded it; the provider is the same.
     pub fn restart_shell(&self, context: &Path) {
         self.os
             .set(FakeOs::launched(env_naming(context)).starting(SHELL, &[start(1_009)]));
     }
 
-    /// A restarted server restored the pane as shell `NEW_SHELL` alone.
     pub fn restore_as_new_shell(&self, context: &Path) {
         let os = FakeOs::launched(env_naming(context));
         self.os.set(os.starting(NEW_SHELL, &[start(1_100)]));
@@ -468,44 +445,36 @@ impl HerdrRig {
         self.answer("pane.process_info", info);
     }
 
-    /// Every later read of whether `pid` exists answers `exists`.
     pub fn exists(&self, pid: u32, exists: bool) {
         self.os.exists.lock().unwrap().insert(pid, exists);
     }
 
-    /// How many reads of whether a pid exists the gate has made.
     pub fn exists_reads(&self) -> usize {
         self.os.exists_reads.load(Ordering::SeqCst)
     }
 
-    /// Replies with `result` to every later `method` request.
     pub fn answer(&self, method: &str, result: Value) {
         self.answer_sequence(method, [result]);
     }
 
-    /// Replies in order, then repeats the last response for every later request.
     pub fn answer_sequence(&self, method: &str, results: impl IntoIterator<Item = Value>) {
         let results: VecDeque<_> = results.into_iter().collect();
         assert!(!results.is_empty(), "a scripted response must not be empty");
         self.answers.lock().unwrap().insert(method.into(), results);
     }
 
-    /// Replies with `result` to every `method` request after the next pane write.
     pub fn answer_after_send(&self, method: &str, result: Value) {
         self.answer(&format!("{AFTER_SEND}{method}"), result);
     }
 
-    /// Replies with `result` to every `method` request after a pane write sends `key`.
     pub fn answer_after_key(&self, key: &str, method: &str, result: Value) {
         self.answer(&format!("{AFTER_KEY}{key}:{method}"), result);
     }
 
-    /// Runs `hook` on the params of every later pane write before the server answers it.
     pub fn on_send(&self, hook: impl FnMut(&Value) + Send + 'static) {
         *self.on_send.lock().unwrap() = Some(Box::new(hook));
     }
 
-    /// Pauses a caller after a real socket reply, while the server can serve another writer.
     pub fn on_reply(&self, hook: impl Fn(&HerdrCall) + Send + Sync + 'static) {
         *self.on_reply.lock().unwrap() = Some(Arc::new(hook));
     }
@@ -527,7 +496,6 @@ impl HerdrRig {
         self.answer_sequence("pane.get", titles.iter().copied().map(pane_titled));
     }
 
-    /// Every later snapshot is complete and lists exactly `panes`.
     pub fn show_panes(&self, panes: &[&str]) {
         let panes: Vec<Value> = panes
             .iter()
@@ -544,7 +512,6 @@ impl HerdrRig {
         );
     }
 
-    /// Every later process read of the pane names `foreground` under its root shell.
     pub fn foreground(&self, foreground: &[u32]) {
         let listed: Vec<Value> = foreground.iter().map(|pid| json!({"pid": pid})).collect();
         let info = json!({"pane_id": PANE, "shell_pid": SHELL,
@@ -555,7 +522,6 @@ impl HerdrRig {
         );
     }
 
-    /// The next pane read lists `first` in the foreground, every later one `then`.
     pub fn foreground_then(&self, first: &[u32], then: &[u32]) {
         let info = |listed: &[u32]| {
             let pids: Vec<Value> = listed.iter().map(|pid| json!({"pid": pid})).collect();
@@ -566,12 +532,10 @@ impl HerdrRig {
         self.answer_sequence("pane.process_info", [info(first), info(then)]);
     }
 
-    /// The server pid each later dial reaches, in order; the last one repeats.
     pub fn serve_as(&self, pids: &[u32]) {
         *self.servers.lock().unwrap() = pids.iter().copied().collect();
     }
 
-    /// The launch evidence of the pane's root shell and provider, for `nonce`.
     pub fn expected(&self, nonce: &str) -> ExpectedExecution {
         let stamp = |pid, seconds| ProcessStamp {
             pid,
@@ -586,14 +550,11 @@ impl HerdrRig {
         }
     }
 
-    /// Pane writes leave without a reply while `unanswered`: the client cannot tell whether
-    /// they landed.
     pub fn leave_sends_unanswered(&self, unanswered: bool) {
         self.unanswered_sends.store(unanswered, Ordering::SeqCst);
         self.answered_sends.store(usize::MAX, Ordering::SeqCst);
     }
 
-    /// The next `answered` pane writes are answered and every later one is left unanswered.
     pub fn answer_sends_then_leave_unanswered(&self, answered: usize) {
         self.answered_sends.store(answered, Ordering::SeqCst);
     }
@@ -602,7 +563,6 @@ impl HerdrRig {
         self.requests.lock().unwrap().clone()
     }
 
-    /// The params of every pane write that reached the server, in order.
     pub fn sends(&self) -> Vec<Value> {
         let sends = self.requests().into_iter().filter(|r| {
             r["method"]
@@ -623,7 +583,6 @@ impl Drop for HerdrRig {
     }
 }
 
-/// A separate process keeps Linux peer provenance tied to its exec-time environment.
 pub struct NativeHerdrRig {
     root: tempfile::TempDir,
     child: std::process::Child,
@@ -697,7 +656,6 @@ impl Drop for NativeHerdrRig {
         let _ = std::fs::write(self.root.path().join("stop"), b"stop");
         for _ in 0..1000 {
             if let Some(status) = self.child.try_wait().unwrap() {
-                // The server child's own panic would otherwise vanish with the temp dir.
                 if !status.success() {
                     let log = std::fs::read_to_string(self.root.path().join("server.log"))
                         .unwrap_or_default();
@@ -717,7 +675,6 @@ impl Drop for NativeHerdrRig {
     }
 }
 
-/// Installs the ordinary boot-built registry, including its production launch host.
 pub fn native_registry_on_this_thread(
     boot: &crate::config::session_hosts::BootSessionHosts,
 ) -> impl Drop + use<> {
@@ -740,9 +697,7 @@ pub fn native_server_child() -> bool {
             thread::sleep(Duration::from_millis(2));
             continue;
         };
-        // BSD hands accepted sockets the listener's O_NONBLOCK; reads must wait for the client.
         stream.set_nonblocking(false).unwrap();
-        // macOS refuses socket options once the peer closed, as its request-less peer-token dial does.
         match stream.set_read_timeout(Some(Duration::from_secs(2))) {
             Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => continue,
             other => other.unwrap(),
@@ -776,7 +731,6 @@ pub fn native_server_child() -> bool {
     true
 }
 
-/// Shared scripted OS observations for the gate and the production socket launch adapter.
 struct SharedRigOs(Arc<LateOs>);
 impl ProcessOs for SharedRigOs {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
@@ -803,7 +757,6 @@ impl ProcessOs for SharedRigOs {
     }
 }
 impl HerdrRig {
-    /// Keeps one policy cache across reader passes, with only peer/process I/O scripted.
     pub fn policy_registry_on_this_thread(
         &self,
         endpoint: HerdrEndpoint,
@@ -835,7 +788,6 @@ impl HerdrRig {
         )
     }
 
-    /// As thread_installer, retaining the production launch/create/evidence adapter over this socket.
     pub fn thread_installer_with_launch(
         &self,
         node: &str,
@@ -955,7 +907,6 @@ impl HerdrRig {
 #[path = "herdr_t14_client_tests.rs"]
 pub mod t14_client;
 
-/// Installs on this thread the registry `boot` builds for its node, production launch host included.
 #[cfg(unix)]
 pub fn boot_registry_on_this_thread(
     boot: &crate::config::session_hosts::BootSessionHosts,

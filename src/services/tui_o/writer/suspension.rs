@@ -1,5 +1,3 @@
-//! A proven selection survives same-incarnation restarts and is shared with strong consumers.
-
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::spool::source_key;
 use std::collections::HashSet;
@@ -61,7 +59,6 @@ impl Suspension {
         let mut scope = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let mut keys = scope.keys.clone();
         keys.extend(sources.iter().map(source_key));
-        // Publish the proven selection before exposing it to this actor or its ports.
         store.write_fresh_selection(nonce.clone(), keys.iter().cloned().collect())?;
         scope.keys = keys;
         scope.nonce = Some(nonce);

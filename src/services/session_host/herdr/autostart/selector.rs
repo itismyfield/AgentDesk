@@ -1,31 +1,20 @@
-//! The socket a herdr process serves or would start, resolved as herdr 0.9.5 does: explicit session
-//! (last wins) before `HERDR_SOCKET_PATH`, before `HERDR_SESSION`, before the default.
-
 use std::path::{Path, PathBuf};
 
-/// What the process does with its selected socket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    /// `herdr server`: binds the socket.
     Server,
-    /// The TUI client or `session attach`: starts a server on the socket when none answers.
     Launcher,
-    /// Any other command; it never binds a local server.
     Other,
-    /// An option this reader does not know; the role cannot be ruled out.
     Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Selection {
     pub role: Role,
-    /// `None` when the environment cannot resolve one socket.
     pub socket: Option<PathBuf>,
 }
 
-/// Options that take a value and are not a session.
 const VALUED: [&str; 3] = ["--remote", "--machine", "--remote-keybindings"];
-/// Options after which herdr prints and exits.
 const EXITING: [&str; 6] = [
     "--version",
     "-V",
@@ -78,7 +67,6 @@ pub(crate) fn select(argv: &[String], environ: &[String]) -> Selection {
     }
 }
 
-/// The one value of `key`, `Some(None)` when unset, `None` when set more than once.
 fn single<'a>(environ: &'a [String], key: &str) -> Option<Option<&'a str>> {
     let prefix = format!("{key}=");
     let mut values = environ

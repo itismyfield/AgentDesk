@@ -1,4 +1,3 @@
-//! A boot snapshot authorizes a local channel host; every raw effect still checks PG.
 use super::OwnershipGate;
 use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedRecord};
 use crate::services::tui_o::channel_policy::Candidate;
@@ -164,7 +163,6 @@ impl ReadError {
     }
 }
 
-/// None denotes an unmanaged channel; errors must install a held view, never Legacy.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn read(
     pool: &PgPool,
@@ -279,7 +277,6 @@ pub async fn read_observation(
     read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
 }
 
-/// An observation can use a reserved connection; fenced effects borrow from `runtime_pool`.
 pub async fn read_observation_on(
     conn: &mut PgConnection,
     runtime_pool: &PgPool,
@@ -289,7 +286,6 @@ pub async fn read_observation_on(
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
-    // Read all authority rows from one snapshot without waiting for effect custody.
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await

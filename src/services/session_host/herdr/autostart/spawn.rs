@@ -1,6 +1,3 @@
-//! Starts the user's absent default herdr for an input: judge, lock the socket dir, judge again,
-//! then `herdr server` in its own session; it never stops or unlinks anything, nor grants authority.
-
 use crate::services::process::reaping::CommandReapExt;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,21 +15,17 @@ pub enum Ensured {
     Present,
     Started(u32),
     Refused(Refusal),
-    /// This host starts no server; the caller goes on with whatever answers the socket.
     Unmanaged,
 }
 
-/// Where one start reads and writes; production derives it from this process.
 #[derive(Debug, Clone)]
 pub struct Context {
     pub env: Environment,
     pub local_node: Option<String>,
-    /// The start records and the started server's output; `None` refuses every start.
     pub records: Option<PathBuf>,
     pub grace_rounds: usize,
     pub lock_wait: Duration,
     pub ready_wait: Duration,
-    /// This host may start a server at all (macOS); production reads the build target.
     pub supported: bool,
 }
 
@@ -52,8 +45,6 @@ impl Context {
     }
 }
 
-/// Ensures `launch`'s server is up when it is the local default user server and absent; every
-/// other case returns without IO beyond reading the socket.
 pub async fn ensure(launch: &HerdrLaunchEndpoint) -> Ensured {
     if crate::config::test_instance::requested() {
         return Ensured::Refused("test_instance_manual_daemon_required");
@@ -68,8 +59,6 @@ pub async fn ensure(launch: &HerdrLaunchEndpoint) -> Ensured {
     ensure_at(&socket, &context).await
 }
 
-/// `ensure` in its own task, for a caller that must not wait; skipped while a start for the
-/// socket is already being judged.
 pub fn demand(launch: &HerdrLaunchEndpoint) {
     if crate::config::test_instance::requested() {
         return;
@@ -227,8 +216,6 @@ pub(super) fn socket_gate(socket: &Path) -> Gate {
     gates.entry(socket.into()).or_default().clone()
 }
 
-/// An exclusive `flock` on the socket dir, shared by every AgentDesk on this host; the kernel
-/// releases it with the descriptor, so no file is created or left behind.
 fn lock_dir(dir: &Path, wait: Duration) -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let dir = std::fs::File::open(dir)?;
@@ -245,7 +232,6 @@ fn lock_dir(dir: &Path, wait: Duration) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// The started server, whose exit a reaper thread records; nothing ever kills it.
 struct Child {
     pid: u32,
     exited: Arc<Mutex<Option<std::process::ExitStatus>>>,
@@ -295,7 +281,6 @@ fn spawn_server(binary: &Path, home: &Path, records: &Path) -> std::io::Result<C
     Ok(Child { pid, exited })
 }
 
-/// The environment the server and its panes inherit: identity, a fixed PATH and locale only.
 pub(crate) fn server_env(home: &Path) -> Vec<(String, String)> {
     let mut env = vec![
         ("HOME".to_owned(), home.display().to_string()),
@@ -324,8 +309,6 @@ pub(crate) fn server_env(home: &Path) -> Vec<(String, String)> {
     env
 }
 
-/// Waits for the started server to answer: its own pid is a start, another accepting server
-/// means another starter won, and an early exit or the deadline is a refusal.
 async fn ready(socket: &Path, child: Child, wait: Duration, value: &mut Value) -> Ensured {
     value["spawned"] = child.pid.into();
     let deadline = Instant::now() + wait;
@@ -357,7 +340,6 @@ thread_local! {
     static ENSURED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many times this thread entered `ensure`; entry points are tested by this count.
 #[cfg(any(test, feature = "test-support"))]
 pub fn ensured_on_this_thread() -> usize {
     ENSURED.with(std::cell::Cell::get)
@@ -372,7 +354,6 @@ fn test_contexts() -> std::sync::MutexGuard<'static, SocketContexts> {
     TEST_CONTEXTS.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Whether this host may start `socket`'s server, as `ensure` would judge it.
 pub fn supported(socket: &Path) -> bool {
     select_context(socket, || PLATFORM_SUPPORTED, |context| context.supported)
 }
@@ -397,7 +378,6 @@ fn scoped(_socket: &Path) -> Option<Arc<Context>> {
     None
 }
 
-/// Makes `ensure` use `context` for `socket` until the guard drops; sockets keep tests apart.
 #[cfg(any(test, feature = "test-support"))]
 pub fn scoped_context(socket: &Path, context: Context) -> impl Drop + use<> {
     struct Scoped {

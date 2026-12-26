@@ -1,6 +1,3 @@
-//! Whether AgentDesk may start the execution user's own herdr for a user_default socket: a dry-run
-//! `assess` for the probe, and `spawn::ensure` for an input that needs the server.
-
 #[path = "autostart/candidate.rs"]
 pub(crate) mod candidate;
 #[path = "autostart/presence.rs"]
@@ -19,8 +16,6 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
-/// What one assessment reads from this process: the execution user's HOME, its PATH, and the
-/// binaries it must never start.
 #[derive(Debug, Clone, Default)]
 pub struct Environment {
     pub home: Option<PathBuf>,
@@ -29,8 +24,6 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// The execution user's `home` with this process's PATH; AgentDesk's own `~/.adk` copies are
-    /// excluded.
     pub fn for_home(home: Option<PathBuf>) -> Self {
         let excluded = home.iter().map(|home| home.join(".adk")).collect();
         Self {
@@ -41,7 +34,6 @@ impl Environment {
     }
 }
 
-/// One dry-run assessment as JSON; `eligible` never authorizes a start.
 pub(crate) async fn assess(socket: &Path, env: Environment) -> Value {
     let owned = socket.to_path_buf();
     let presence =
@@ -70,10 +62,8 @@ pub(crate) async fn assess(socket: &Path, env: Environment) -> Value {
     value
 }
 
-/// Why a start is refused, as the stable word health and the probe show.
 pub(crate) type Refusal = &'static str;
 
-/// The checks that need no IO: HOME and that `socket` is its default socket.
 pub(crate) fn target<'a>(socket: &Path, env: &'a Environment) -> Result<&'a Path, Refusal> {
     let home = env
         .home
@@ -86,7 +76,6 @@ pub(crate) fn target<'a>(socket: &Path, env: &'a Environment) -> Result<&'a Path
     Ok(home)
 }
 
-/// The socket dir, the config and the binary a start of `home`'s default server would use.
 pub(crate) async fn prepare(
     socket: &Path,
     home: &Path,
@@ -133,7 +122,6 @@ pub(crate) async fn prepare(
     Ok(found)
 }
 
-/// One line of what to do for each refusal; `None` where nothing needs doing.
 pub(crate) fn action(reason: &str) -> Option<&'static str> {
     Some(match reason {
         "eligible" | "not_needed_present" | "started" => return None,
@@ -177,7 +165,6 @@ fn owned_private_dir(dir: &Path, euid: u32) -> bool {
 
 static LAST: Mutex<BTreeMap<PathBuf, Value>> = Mutex::new(BTreeMap::new());
 
-/// The last start decision for `socket` in this process, for health.
 pub(crate) fn last(socket: &Path) -> Option<Value> {
     LAST.lock().ok()?.get(socket).cloned()
 }

@@ -16,14 +16,12 @@ thread_local! {
     static ENUMERATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Counts a whole-registry read, so a test can tell how often one pass enumerated actors.
 fn count_enumeration() {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     ENUMERATIONS.with(|count| count.set(count.get() + 1));
 }
 
 impl ChannelMailboxRegistry {
-    /// Whole-registry reads this thread has made through `snapshot_all` or the health read.
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn enumerations_for_tests() -> usize {
         ENUMERATIONS.with(std::cell::Cell::get)
@@ -43,8 +41,6 @@ impl ChannelMailboxRegistry {
         snapshots
     }
 
-    /// `/api/health`'s read: every existing actor at once, each cut at `deadline`, without
-    /// creating actors or defaulting failures.
     pub async fn try_snapshot_all_for_health(
         &self,
         required_channels: impl IntoIterator<Item = ChannelId>,

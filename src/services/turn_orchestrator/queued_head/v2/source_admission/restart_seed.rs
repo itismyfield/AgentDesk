@@ -1,21 +1,15 @@
-//! A restart's greeting waits behind the unit already in flight and ahead of every other input.
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
 pub const SOURCE: &str = "agentdesk_restart_seed";
 
-/// Where a restart's greeting stands, read from its ticket's receipt and binds alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedStatus {
-    /// The owner has no receipt or other evidence for this ticket, which can also happen after an
-    /// older committed greeting loses its cache entry and bind.
     Absent,
     Queued,
     Attempt,
     Settled,
-    /// Its start failed or its delivery is uncertain; the owner's notice says so.
     Retained,
-    /// Committed once and no longer held: withdrawn, cleared or expired. Not evidence of a clear.
     Gone,
 }
 
@@ -35,7 +29,6 @@ impl SnapshotV2 {
         })
     }
 
-    /// The queued greeting, if one waits: at most one is ever queued.
     pub(in super::super) fn queued_seed(&self) -> Option<usize> {
         (0..self.items.len()).find(|index| self.seed_bind(*index).is_some())
     }
@@ -58,12 +51,10 @@ impl Owner {
             .is_some_and(|c| c["metadata"]["restart_seed"]["target_nonce"] == nonce)
     }
 
-    /// Whether the unattempted front is a restart's greeting, which nothing may overtake.
     pub(in super::super) fn seed_front(&self) -> bool {
         self.snapshot.seed_bind(0).is_some()
     }
 
-    /// The members the owner already sends or a turn already claimed; the greeting follows them.
     pub(in super::super) fn protected_unit(&self) -> usize {
         match &self.snapshot.head_injection {
             Some(head) => head.members().count(),
@@ -72,8 +63,6 @@ impl Owner {
         }
     }
 
-    /// A second restart uses the greeting already queued: its ticket gets a receipt and a bind on
-    /// that slot in one commit, and no second greeting is admitted.
     pub(super) fn join_seed(&mut self, ticket: &Ticket) -> Result<Option<Admitted>, AdmitError> {
         if self.effort_blocks(None) {
             return Err(AdmitError::NotCommitted("effort restart pending".into()));
@@ -101,7 +90,6 @@ impl Owner {
         Ok(Some(Admitted::Duplicate))
     }
 
-    /// Moves the greeting just pushed at the tail behind the protected unit, with every bind.
     pub(super) fn place_seed(&self, next: &mut SnapshotV2) -> usize {
         let at = self.protected_unit().min(next.items.len() - 1);
         Self::place_tail(next, at);
@@ -143,7 +131,6 @@ impl Owner {
         next.items[at..].rotate_right(1);
     }
 
-    /// The front right changes hands only when the greeting became the front itself.
     pub(super) fn seed_placed(&mut self, at: usize) {
         if at == 0 {
             self.revoke_front();
@@ -175,7 +162,6 @@ impl Owner {
         }
     }
 
-    /// Takes the still queued greeting out with a cancelled receipt; a started one stays.
     pub(crate) fn withdraw_seed(&mut self, ticket: &Ticket) -> Result<bool, String> {
         if self.pending.is_some() && self.recover().is_err() && self.pending.is_some() {
             return Err("restart greeting withdrawal commit is unconfirmed".into());
@@ -197,7 +183,6 @@ impl Owner {
         Ok(true)
     }
 
-    /// Whether the current claim `number` still holds `front`, an unreserved greeting.
     fn seed_claimed(&self, front: &Front, number: u64) -> bool {
         number == self.claim_number
             && self.claimed(front.1.message_id, front)
@@ -205,7 +190,6 @@ impl Owner {
             && self.seed_front()
     }
 
-    /// Whether `key` is the live attempt of a restart greeting.
     pub fn seed_attempt(&self, key: &AttemptRef) -> bool {
         let head = self.snapshot.head_injection.as_ref();
         head.is_some_and(|head| key.matches(head))
@@ -217,8 +201,6 @@ impl Owner {
             })
     }
 
-    /// Records `nonce` on the greeting the claim launches, before its execution exists, so its
-    /// permit knows that execution as its own; a replaced claim or taken greeting records nothing.
     pub fn record_seed_successor(
         &mut self,
         (front, number): (&Front, u64),
@@ -239,8 +221,6 @@ impl Owner {
         self.commit(next)
     }
 
-    /// Ends the greeting a Herdr user stop closed before any key: its item, binds and claim go
-    /// with a cancelled receipt in one commit. Any other authority changes nothing.
     pub fn cancel_seed_not_sent(&mut self, authority: SeedStopAuthority) -> Result<(), String> {
         let mut next = self.snapshot.clone();
         match authority {
@@ -275,8 +255,6 @@ fn of_attempt(bind: &AdmissionBind, key: &AttemptRef) -> bool {
     matches!(&bind.at, BindAt::Attempt { attempt, .. } if *attempt == key.attempt)
 }
 
-/// What lets a Herdr user stop end a greeting: the exact claim before its reserve, or the exact
-/// attempt with its not-sent proof after.
 pub enum SeedStopAuthority {
     Claimed {
         front: Front,
