@@ -298,7 +298,7 @@ impl Rig {
             (HostedState::Pending, true),
             "{stopped:?}"
         );
-        assert_eq!(taken(&self.core(kind).world()), [(true, 0)]);
+        assert_eq!(taken(&self.core(kind).world()).last(), Some(&(true, 0)));
         left
     }
 
@@ -1011,6 +1011,28 @@ async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_i
             (HostedState::Bound, left.execution_nonce)
         );
         assert_eq!(taken(&rig.core(kind).world()), [(true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_thread_whose_start_came_late_takes_its_first_prompt_once() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_171..) {
+        let rig = Rig::open(kind, ProviderKind::Claude, channel, Some(7_583_100)).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        let late = rig.stop_before_the_prompt(kind);
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}: its start is logged now");
+        let now = rig.record();
+        assert_eq!(
+            (now.state, now.execution_nonce),
+            (HostedState::Bound, late.execution_nonce),
+            "{kind:?}"
+        );
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let world = rig.core(kind).world();
+        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{kind:?}");
     }
 }
 
