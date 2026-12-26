@@ -1,11 +1,15 @@
 use super::world::{Turn, World, headless, transcript};
 use super::*;
-use crate::db::decisions::discussion::{Admission, Source, admit};
 use crate::db::decisions::requests::{
     PublicationOutcome, begin_publication, load, settle_publication,
 };
 use crate::db::projects::{events, pipelines};
 use crate::db::turns::TerminalOutcome;
+use crate::db::user_sessions::{self, Secret};
+use crate::server::routes::{
+    decision_inbox,
+    request_actor::{DashboardState, OriginRule},
+};
 use crate::services::discord::decisions::ask_for_run;
 use uuid::Uuid;
 
@@ -228,13 +232,23 @@ async fn self_rule_save_rejects_stale_revision_and_preserves_pins_pg() {
         reply(
             &world,
             &turn,
-            json!([{"path":GATE,"value":2,"reason":"반려 차단"}]),
+            json!([{"path":GATE,"value":4,"reason":"정상 통과도 차단"},
+                {"path":"/stages/2","value":null,"reason":"승인 삭제"},
+                {"path":GATE,"value":2,"reason":"반려 차단"}]),
         )
         .await;
         let after = world.site.get(PIPE).await["pipeline"].take();
         assert_eq!(after["revision"], 2);
         assert!(after["reason"].as_str().unwrap().contains("반려 차단"));
         assert_eq!(after["definition"].pointer(GATE), Some(&json!(2)));
+        assert_eq!(
+            after["definition"]["stages"][2],
+            before["definition"]["stages"][2]
+        );
+        let saves = events::list(&world.site.pool, "code", Some("pipeline_saved"), 0)
+            .await
+            .unwrap();
+        assert_eq!(saves.last().unwrap().payload["reason"], after["reason"]);
         assert_eq!(
             item_runs(&world, "code", "bad").await[0]["pipeline_revision_id"],
             before["id"]
@@ -293,21 +307,61 @@ async fn self_rule_unsaved_proposals_ask_once_per_review_pg() {
         assert!(shown.contains(evidence), "{shown}");
     }
     assert_eq!(request.options.len(), 4);
+    let answers = events::list(pool, "code", Some("rule_answer"), 0)
+        .await
+        .unwrap();
+    let changes = answers[0].payload["proposals"].as_array().unwrap();
+    let kinds: Vec<_> = changes
+        .iter()
+        .map(|edit| edit["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["pass", "name", "limit"]);
     assert!(begin_publication(pool, id, 1, 1, 1, &[]).await.unwrap());
     let posted = PublicationOutcome::Disabled {
         thread_id: 2,
         message_id: 3,
     };
     assert!(settle_publication(pool, id, posted).await.unwrap());
-    let source = Source::Dashboard {
-        idempotency_key: None,
+    let dashboard = DashboardState::new(Some(pool.clone()), Some(1));
+    let choose = Router::new()
+        .route("/{id}", axum::routing::post(decision_inbox::select))
+        .with_state(dashboard)
+        .layer(axum::Extension(OriginRule::new(|_| {
+            Some("https://example.test".into())
+        })));
+    let select = async |name: &str, value: &str| {
+        let req = Request::post(format!("/{id}"))
+            .header(name, value)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"option_ordinal":2}).to_string()))
+            .unwrap();
+        choose.clone().oneshot(req).await.unwrap().status()
     };
-    assert!(matches!(
-        admit(pool, &request, (1, source), Some(&[2]), "")
-            .await
-            .unwrap(),
-        Admission::Recorded(_)
-    ));
+    assert_eq!(
+        select("x-agent-id", "lab-agent").await,
+        StatusCode::FORBIDDEN
+    );
+    let [browser, button, session] = std::array::from_fn(|_| Secret::generate());
+    user_sessions::open_pairing(pool, 1, None, None, &browser.hash, "review")
+        .await
+        .unwrap();
+    let pairing = user_sessions::claim_dm(pool, 1, &button.hash)
+        .await
+        .unwrap()
+        .unwrap();
+    user_sessions::press(pool, &button.hash, 1, true)
+        .await
+        .unwrap();
+    user_sessions::redeem(
+        pool,
+        (pairing.pairing_id, &browser.hash),
+        1,
+        (&session.hash, true),
+    )
+    .await
+    .unwrap();
+    let cookie = format!("adk_user_session={}", session.token);
+    assert_eq!(select("cookie", &cookie).await, StatusCode::CREATED);
     tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
     assert_eq!(saved["definition"]["stages"][1]["name"], "새 검사");

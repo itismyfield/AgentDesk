@@ -100,7 +100,8 @@ impl Engine {
         else {
             return Ok(());
         };
-        let origin = format!("project-rule:{}", Uuid::new_v4());
+        let batch = digest(&(&project.id, rev, who, &route, &review["previous"]));
+        let origin = format!("project-rule:{batch}");
         review["review"] = json!(origin);
         review["route"] = json!(route);
         let base = pipelines::get(&mut tx, &project.id, rev).await?;
@@ -141,10 +142,7 @@ impl Engine {
         let base = pipelines::get(tx, &p.id, rev).await?;
         let mut options = Vec::new();
         let mut choices = Vec::new();
-        let Some(props) = review["proposals"].as_array() else {
-            return Ok(());
-        };
-        let edits = pipelines::proposals(tx, &base, &json!(props)).await?;
+        let edits = pipelines::proposals(tx, &base, &review["proposals"]).await?;
         let workspace = config
             .workspaces
             .get(&p.workspace_id)
@@ -161,7 +159,10 @@ impl Engine {
                 let result = proof.map_or("사용자 선택".to_owned(), |n| {
                     format!("잘못된 통과 {n}건 차단, 정상 통과 손실 0건")
                 });
-                let why = format!("{} {path} {result} — {reason}", review["review"]);
+                let why = format!(
+                    "{} {path} {} → {} · {result} — {reason}",
+                    review["review"], proposal["before"], proposal["value"]
+                );
                 let actor = review["actor"].as_str().context("actor")?;
                 pipelines::save_locked(tx, p.clone(), (rev, false), &definition, actor, &why, true)
                     .await?;
@@ -178,13 +179,18 @@ impl Engine {
         options.push(json!({"label":"유지"}));
         let options: Vec<AskOption> = serde_json::from_value(json!(options))?;
         let title = format!("{} 단계 정의 수정", p.name);
-        let context = review["groups"].to_string();
+        let groups = &review["groups"];
+        let mut context = groups.to_string();
         let who = asker(config, p);
         let key = review["review"].as_str().context("review")?;
-        anyhow::ensure!(
-            decision_options::fits([&title, &context, who, key], &options),
-            "decision too long"
-        );
+        let fits = |text: &str| decision_options::fits([&title, text, who, key], &options);
+        if !fits(&context) {
+            context = format!(
+                "{} · {} · {}",
+                groups[0]["stage"], groups[0]["criterion"], groups[0]["runs"][0]
+            );
+        }
+        anyhow::ensure!(fits(&context), "decision too long");
         let ask = NewRequest {
             agent_id: who,
             logical_channel_id: channel,

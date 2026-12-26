@@ -333,6 +333,7 @@ pub async fn review(
             AND seq > coalesce((SELECT max(seq) FROM history),0)),
         attempts AS (
             SELECT r.id, r.stage_id AS stage, i.id AS item, r.verdict->'report' AS report, s, signal.kind,
+                   r.input->'ask'->'question' AS question, r.verdict->'choice' AS choice,
                    CASE WHEN s->>'criteria'='acceptance' THEN i.pinned_spec->'acceptance' END AS pinned
             FROM project_items i JOIN stage_runs r ON i.uid=r.item_uid
             JOIN project_pipeline_revisions v ON v.id=r.pipeline_revision_id
@@ -342,7 +343,7 @@ pub async fn review(
                 UNION ALL SELECT 'overruled' WHERE r.id IN (SELECT id FROM reversed UNION SELECT id FROM later)
                 UNION ALL SELECT 'question' WHERE EXISTS (
                     SELECT 1 FROM decision_requests q JOIN decision_publications p USING(request_id)
-                    WHERE q.stage_run_id=r.id AND p.state='disabled' AND p.forum_message_id IS NOT NULL)
+                    WHERE q.stage_run_id=r.id AND p.state='disabled' AND nullif(p.forum_message_id,'') IS NOT NULL)
             ) signal
             WHERE i.project_id=$1 AND i.eval IS NULL AND v.project_id=$1 AND v.revision=$2
                 AND coalesce(r.outcome,'') NOT IN ('not_started','cancelled','superseded')
@@ -354,7 +355,7 @@ pub async fn review(
                 SELECT f->>'id' AS criterion FROM (
                     SELECT jsonb_array_elements(report->'criteria') AS f
                     UNION ALL SELECT jsonb_path_query(report,'$.candidates.*.criteria[*]')) marks
-                    WHERE f->>'pass'='false' OR kind='overruled'
+                    WHERE f->>'pass'='false' OR kind='overruled' AND a.report->>'status'='ok'
                 UNION SELECT g->>'measure' FROM jsonb_array_elements(s->'pass') g
                     CROSS JOIN LATERAL (SELECT report->'measures'->(g->>'measure') AS val) m
                     WHERE kind='failed' AND val IS NOT NULL AND CASE g->>'op'
@@ -363,11 +364,12 @@ pub async fn review(
             ) c ON true LEFT JOIN jsonb_array_elements(pinned) pin ON pin->>'id'=c.criterion
         ), grouped AS (
             SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object(
-                'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures','reason',report->'reason'))) AS runs
+                'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures',
+                'reason',report->'reason','question',question,'choice',choice,'candidates',report->'candidates'))) AS runs
             FROM findings GROUP BY stage,kind,criterion,sentence
             HAVING count(DISTINCT id)>=2 OR (SELECT done FROM finished) IS NOT NULL
         )
-        SELECT jsonb_build_object('done',done,'revision',$2,'groups',coalesce(groups,'[]'))
+        SELECT jsonb_build_object('previous',(SELECT max(seq) FROM history),'done',done,'revision',$2,'groups',coalesce(groups,'[]'))
         FROM finished CROSS JOIN LATERAL (
             SELECT jsonb_agg(g) AS groups FROM grouped g WHERE NOT EXISTS (
                 SELECT 1 FROM history h, jsonb_array_elements(h.payload->'groups') past

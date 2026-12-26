@@ -115,12 +115,14 @@ pub async fn save_locked(
          FROM project_items WHERE project_id = $1 AND eval IS NULL",
     ).bind(&project.id).fetch_one(&mut *tx).await?;
     if !dry_run {
-        let pending = sqlx::query_scalar::<_,bool>("SELECT EXISTS (
-            SELECT 1 FROM project_events e WHERE project_id=$1 AND actor=$2 AND kind='rule_review'
-                AND payload->'revision'=to_jsonb($3::bigint) AND NOT EXISTS (
-                    SELECT 1 FROM project_events a WHERE a.project_id=e.project_id AND a.kind='rule_answer'
-                    AND a.payload->>'review'=e.payload->>'review' AND a.payload->>'request' IS NULL))")
-            .bind(&project.id).bind(actor).bind(expected);
+        let pending = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+            SELECT 1 FROM project_events WHERE project_id=$1 AND actor=$2 AND kind='rule_answer'
+                AND payload->'revision'=to_jsonb($3::bigint) AND payload->>'request' IS NOT NULL)",
+        )
+        .bind(&project.id)
+        .bind(actor)
+        .bind(expected);
         if !reviewed && pending.fetch_one(&mut *tx).await? {
             let rule = "검토 수정안은 사용자가 선택해야 합니다.";
             return Err(conflict("rule_approval_required", rule));
@@ -148,9 +150,9 @@ pub async fn proposals(
         "WITH changes AS (
             SELECT edit, pos, path, $1::jsonb #> path AS before, edit->'value' AS val,
                 $1 #> path[1:2] AS stage, $1 #> path[1:4] AS gate
-            FROM jsonb_array_elements($2) WITH ORDINALITY p(edit,pos)
+            FROM jsonb_array_elements(CASE WHEN jsonb_typeof($2::jsonb)='array' THEN $2 ELSE '[]' END) WITH ORDINALITY p(edit,pos)
             CROSS JOIN LATERAL (SELECT string_to_array(substr(edit->>'path',2),'/') AS path) k
-            WHERE pos<=4 AND edit ? 'value' AND length(trim(edit->>'reason'))>0
+            WHERE pos<=4 AND edit ? 'value' AND jsonb_typeof(edit->'reason')='string' AND length(trim(edit->>'reason'))>0
               AND edit->>'path' ~ '^(/[a-zA-Z0-9_-]+)+$'
               AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
         )
@@ -172,8 +174,8 @@ pub async fn proposals(
                       JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
                       JOIN jsonb_array_elements($1->'stages') s ON s->>'id'=d.stage_id
                       WHERE d.item_uid=r.item_uid AND d.pipeline_revision_id=$3 AND d.kind='work'
-                        AND d.outcome='failed' AND s->>'judges'=stage->>'judges'
-                        AND d.input->'refs'=r.input->'refs'))
+                        AND s->>'judges'=stage->>'judges' AND d.outcome IN ('passed','failed')
+                        AND d.input->'refs'=r.input->'refs' HAVING bool_and(d.outcome='failed')))
                ) END FROM changes ORDER BY pos")
         .bind(&base.definition).bind(proposals).bind(base.id).bind(&base.project_id).fetch_all(conn).await?)
 }
