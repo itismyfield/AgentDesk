@@ -207,19 +207,6 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn upsert_kv_meta_pg_ignore(pg_pool: &PgPool, key: &str, value: &str) {
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pg_pool)
-    .await
-    .ok();
-}
-
 async fn record_periodic_job_execution_pg(
     pg_pool: &PgPool,
     label: &str,
@@ -232,9 +219,13 @@ async fn record_periodic_job_execution_pg(
     let key_status = format!("last_tick_{}_status", label);
     let key_duration = format!("last_tick_{}_duration_ms", label);
 
-    upsert_kv_meta_pg_ignore(pg_pool, &key_ms, &now_ms).await;
-    upsert_kv_meta_pg_ignore(pg_pool, &key_status, status).await;
-    upsert_kv_meta_pg_ignore(pg_pool, &key_duration, &elapsed_ms).await;
+    for (key, value) in [
+        (key_ms, now_ms.as_str()),
+        (key_status, status),
+        (key_duration, elapsed_ms.as_str()),
+    ] {
+        let _ = crate::db::postgres::shared_config::put_kv_meta(pg_pool, &key, value).await;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

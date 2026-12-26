@@ -194,15 +194,11 @@ async fn persist_report(pool: Option<&sqlx::PgPool>, report: &ConfigAuditReport)
         return;
     };
     let warning = match pool {
-        Some(pool) => match sqlx::query(
-            "INSERT INTO kv_meta (key, value)
-             VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE
-                 SET value = EXCLUDED.value",
+        Some(pool) => match crate::db::postgres::shared_config::put_kv_meta(
+            pool,
+            CONFIG_AUDIT_KV_KEY,
+            &rendered,
         )
-        .bind(CONFIG_AUDIT_KV_KEY)
-        .bind(rendered)
-        .execute(pool)
         .await
         {
             Ok(_) => return,

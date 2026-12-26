@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 pub(crate) async fn shared_config_initialized(pool: &PgPool) -> Result<bool, String> {
     sqlx::query_scalar(
@@ -9,7 +9,11 @@ pub(crate) async fn shared_config_initialized(pool: &PgPool) -> Result<bool, Str
     .map_err(|error| format!("check hub-owned shared configuration: {error}"))
 }
 
-pub(crate) async fn upsert_kv_meta(pool: &PgPool, key: &str, value: &str) -> Result<(), String> {
+pub async fn put_kv_meta(
+    db: impl PgExecutor<'_>,
+    key: &str,
+    value: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO kv_meta (key, value)
          VALUES ($1, $2)
@@ -18,10 +22,34 @@ pub(crate) async fn upsert_kv_meta(pool: &PgPool, key: &str, value: &str) -> Res
     )
     .bind(key)
     .bind(value)
-    .execute(pool)
+    .execute(db)
     .await
-    .map_err(|error| format!("upsert kv_meta {key}: {error}"))?;
-    Ok(())
+    .map(drop)
+}
+
+pub(crate) async fn upsert_kv_meta(pool: &PgPool, key: &str, value: &str) -> Result<(), String> {
+    put_kv_meta(pool, key, value)
+        .await
+        .map_err(|error| format!("upsert kv_meta {key}: {error}"))
+}
+
+pub async fn put_permanent_kv_meta(
+    db: impl PgExecutor<'_>,
+    key: &str,
+    value: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, $2, NULL)
+         ON CONFLICT (key) DO UPDATE
+         SET value = EXCLUDED.value,
+             expires_at = EXCLUDED.expires_at",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(db)
+    .await
+    .map(drop)
 }
 
 pub(crate) async fn put_kv_meta_if_absent(
@@ -42,13 +70,154 @@ pub(crate) async fn put_kv_meta_if_absent(
     Ok(())
 }
 
-pub(crate) async fn delete_kv_meta(pool: &PgPool, keys: &[&str]) -> Result<(), String> {
-    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
-        .bind(keys)
+pub(crate) async fn replace_kv_meta(
+    db: impl PgExecutor<'_>,
+    keys: Vec<&str>,
+    values: Vec<Option<String>>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH desired AS (SELECT * FROM UNNEST($1::text[], $2::text[]) AS d(key, value)),
+              cleared AS (DELETE FROM kv_meta USING desired
+                          WHERE kv_meta.key = desired.key AND desired.value IS NULL)
+         INSERT INTO kv_meta (key, value)
+         SELECT key, value FROM desired WHERE value IS NOT NULL
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = NULL",
+    )
+    .bind(keys)
+    .bind(values)
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn record_maintenance_kv_meta(
+    pool: &PgPool,
+    keys: Vec<&str>,
+    values: Vec<&str>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         SELECT * FROM UNNEST($1::text[], $2::text[])
+         ON CONFLICT (key) DO UPDATE SET value = CASE
+             WHEN EXCLUDED.key ~ ':(run|failure)_count$' THEN
+                 CASE WHEN substring(kv_meta.value FROM '^[+-]?[0-9]{1,19}$')::numeric
+                           BETWEEN -9223372036854775808 AND 9223372036854775807
+                      THEN LEAST(kv_meta.value::numeric + 1, 9223372036854775807)::text
+                      ELSE '1' END
+             ELSE EXCLUDED.value END",
+    )
+    .bind(keys)
+    .bind(values)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub async fn advance_kv_meta_time(
+    db: impl PgExecutor<'_>,
+    key: &str,
+    value: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+         WHERE kv_meta.value::TIMESTAMPTZ < EXCLUDED.value::TIMESTAMPTZ",
+    )
+    .bind(key)
+    .bind(value)
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() > 0)
+}
+
+pub async fn put_or_merge_kv_meta(
+    pool: &PgPool,
+    key: &str,
+    value: &str,
+    fields: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = (kv_meta.value::jsonb || $3::jsonb)::text",
+    )
+    .bind(key)
+    .bind(value)
+    .bind(fields)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub async fn merge_kv_meta(
+    pool: &PgPool,
+    key: &str,
+    fields: serde_json::Value,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE kv_meta SET value = (value::jsonb || $2::jsonb)::text WHERE key = $1")
+        .bind(key)
+        .bind(fields)
         .execute(pool)
         .await
-        .map_err(|error| format!("delete retired kv_meta {keys:?}: {error}"))?;
+        .map(|updated| updated.rows_affected() == 1)
+}
+
+pub(crate) async fn merge_absent_kv_meta_field(
+    pool: &PgPool,
+    key: &str,
+    field: &str,
+    text: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE kv_meta SET value = (value::jsonb || jsonb_build_object($2::text, $3::text))::text
+          WHERE key = $1 AND NOT (value::jsonb ? $2::text)",
+    )
+    .bind(key)
+    .bind(field)
+    .bind(text)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub(crate) async fn bind_delegation_route(
+    db: impl PgExecutor<'_>,
+    reference: &str,
+    route: serde_json::Value,
+) -> Result<Option<serde_json::Value>, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO kv_meta (key, value) VALUES ($1, $2::JSONB::TEXT)
+         ON CONFLICT (key) DO UPDATE SET value = kv_meta.value
+          WHERE kv_meta.value::JSONB->>'origin_id' = $2::JSONB->>'origin_id'
+            AND kv_meta.value::JSONB->>'requester_agent' = $2::JSONB->>'requester_agent'
+            AND kv_meta.value::JSONB->>'worker_agent' = $2::JSONB->>'worker_agent'
+         RETURNING value::JSONB",
+    )
+    .bind(reference)
+    .bind(route)
+    .fetch_optional(db)
+    .await
+}
+
+pub async fn delete_kv_meta(db: impl PgExecutor<'_>, keys: &[&str]) -> Result<(), String> {
+    sqlx::query("DELETE FROM kv_meta WHERE key = ANY($1)")
+        .bind(keys)
+        .execute(db)
+        .await
+        .map_err(|error| format!("delete kv_meta {keys:?}: {error}"))?;
     Ok(())
+}
+
+pub async fn delete_kv_meta_value(
+    pool: &PgPool,
+    key: &str,
+    value: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM kv_meta WHERE key = $1 AND value = $2")
+        .bind(key)
+        .bind(value)
+        .execute(pool)
+        .await
+        .map(drop)
 }
 
 pub(crate) async fn delete_kv_meta_prefix(pool: &PgPool, prefix: &str) -> Result<(), String> {
@@ -58,6 +227,73 @@ pub(crate) async fn delete_kv_meta_prefix(pool: &PgPool, prefix: &str) -> Result
         .await
         .map_err(|error| format!("delete retired kv_meta prefix {prefix}: {error}"))?;
     Ok(())
+}
+
+pub(crate) async fn delete_waiting_rotations(
+    db: impl PgExecutor<'_>,
+    prefix: &str,
+    max_attempts: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM kv_meta
+         WHERE CASE WHEN starts_with(key, $1)
+                    THEN (value::jsonb->>'attempts')::int < $2 ELSE FALSE END",
+    )
+    .bind(prefix)
+    .bind(max_attempts)
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub(crate) async fn delete_fresh_deadlock_checks(
+    pool: &PgPool,
+    minutes: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM kv_meta
+         WHERE key IN (
+            SELECT 'deadlock_check:' || session_key
+            FROM sessions
+            WHERE status IN ('turn_active', 'working')
+              AND last_heartbeat >= NOW() - ($1::int * INTERVAL '1 minute')
+         )",
+    )
+    .bind(minutes)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub(crate) async fn delete_inactive_deadlock_checks(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM kv_meta
+         WHERE key LIKE 'deadlock_check:%'
+           AND REPLACE(key, 'deadlock_check:', '') NOT IN (
+              SELECT session_key
+              FROM sessions
+              WHERE status IN ('turn_active', 'working')
+           )",
+    )
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+pub(crate) async fn delete_deadlock_history_before(
+    pool: &PgPool,
+    cutoff_ms: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM kv_meta
+         WHERE key LIKE 'deadlock_history:%'
+           AND regexp_replace(key, '^.*:', '') ~ '^[0-9]+$'
+           AND regexp_replace(key, '^.*:', '')::bigint < $1",
+    )
+    .bind(cutoff_ms)
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 #[cfg(test)]
