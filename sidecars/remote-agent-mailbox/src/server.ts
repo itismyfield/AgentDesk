@@ -101,8 +101,8 @@ async function mcp(
       return answer(JSON.stringify({ service: b.service, text: mail.s.open(b.id, b.body) }))
     }
     const token = mail.s.cfg.publishToken
-    const text = z.string().max(maxLength).refine((x) =>
-      x.isWellFormed() && !x.includes('\0') && x.trim().length > 0 && !(token && x.includes(token)),
+    const text = z.string().refine((x) =>
+      x.length <= maxLength && x.isWellFormed() && !x.includes('\0') && x.trim().length > 0 && !(token && x.includes(token)),
     )
     if (name === 'publish_message') {
       const arg = z.object({ publication_id: z.uuid(), text }).strict().safeParse(params)
