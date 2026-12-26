@@ -890,6 +890,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let script_ref = loader.load_script(root, &path).unwrap();
             let routine = store
                 .attach_routine(NewRoutine {
+                    description: None,
+                    is_test: false,
                     agent_id: Some("handoff-agent".into()),
                     fallback_agent_id: None,
                     max_retries: None,

@@ -101,6 +101,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
+    #[command(about = "루틴을 등록합니다")]
+    Routine {
+        #[command(subcommand)]
+        action: RoutineAction,
+    },
     /// Call any API endpoint (curl replacement)
     Api(ApiArgs),
     /// Environment diagnostics
@@ -946,6 +951,48 @@ mod tests {
     }
 
     #[test]
+    fn routine_add_accepts_complete_options_and_never_posts_missing_text() {
+        run_isolated_cli_child();
+        let (_server, base, requests) = isolated_api("full");
+        let mut args = vec![
+            "agentdesk",
+            "routine",
+            "add",
+            "--script-ref",
+            "daily.js",
+            "--test",
+        ];
+        for (flag, text) in [
+            ("--name", "용어 정리"),
+            ("--description", "매일 아침 용어를 정리해요."),
+        ] {
+            let error = cli_error(isolated_cli(&base, &args));
+            assert!(error.contains(flag), "{error}");
+            assert!(requests.try_recv().is_err());
+            args.extend([flag, text]);
+        }
+        args.extend([
+            "--schedule",
+            "0 9 * * *",
+            "--agent-id",
+            "writer",
+            "--execution-mode",
+            "channel",
+        ]);
+        assert_cli_success(isolated_cli(&base, &args));
+        let posted: Vec<_> = requests.try_iter().collect();
+        assert_eq!(posted.len(), 1);
+        assert_eq!(posted[0]["path"], "/api/routines");
+        assert_eq!(
+            posted[0]["body"],
+            serde_json::json!({
+                "name":"용어 정리", "description":"매일 아침 용어를 정리해요.", "is_test":true,
+                "script_ref":"daily.js","schedule":"0 9 * * *","agent_id":"writer","execution_mode":"channel"
+            })
+        );
+    }
+
+    #[test]
     fn send_loopback_preserves_source_bot_output_and_delivery_identity() {
         let (_server, base, requests) = isolated_api("full");
         let error = cli_error(invoke(
@@ -1125,6 +1172,7 @@ mod tests {
             "agents",
             "diag",
             "config",
+            "routine",
             "api",
             "doctor",
             "release-migrate-postgres",
