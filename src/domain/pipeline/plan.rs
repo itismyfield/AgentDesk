@@ -233,14 +233,7 @@ impl Case {
             }
             text + link
         };
-        let every = reasons.len();
-        let whole = fits(&text(asked, true, every)) || fits(&text(asked, true, 0));
-        let mut kept = (0..=every).rev().map(|kept| text(asked, whole, kept));
-        kept.find(|text| fits(text)).or_else(|| {
-            let cuts = asked.char_indices().rev();
-            let mut cut = cuts.map(|(end, _)| text(&asked[..end], whole, 0));
-            cut.find(|text| fits(text))
-        })
+        crate::domain::decision_options::shorten(asked, reasons.len(), text, fits)
     }
 
     pub(super) fn stale(&self, board: &Board, run: &Run) -> bool {

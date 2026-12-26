@@ -172,8 +172,7 @@ impl Room {
         Ok(())
     }
 
-    fn admit_review(&mut self, name: &str, run: &Run) -> bool {
-        let needed = usize::from(!reviewing(run));
+    fn admit_review(&mut self, name: &str, needed: usize) -> bool {
         if self.slots < needed || self.provider(name, false, false).is_err() {
             return false;
         }
@@ -259,6 +258,13 @@ impl Engine {
         for project in &projects {
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
+            }
+            let admit = |name: &str| room.admit_review(name, 1);
+            if project.live()
+                && self.bots.is_some()
+                && let Err(error) = self.rules(config, project, admit).await
+            {
+                tracing::warn!(project=%project.id,%error,"rule review deferred");
             }
         }
         self.close_sessions(&opened, &projects).await?;
@@ -352,7 +358,7 @@ impl Engine {
                 let why = "표본은 사람에게 묻지 않습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            let admit = |provider: &str| room.admit_review(provider, run);
+            let admit = |provider: &str| room.admit_review(provider, usize::from(!reviewing(run)));
             return self.tend_decision(config, open, run, admit).await;
         }
         let stopping = open.project.control == Control::Stopping;

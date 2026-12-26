@@ -133,6 +133,27 @@ fn limit_reasons(open: &Open, run: &Run) -> Vec<String> {
 }
 
 impl Engine {
+    pub(super) async fn contact(
+        &self,
+        (provider, channel): &(String, u64),
+        origin: &str,
+        prompt: String,
+        admission: RoutineInputClaim,
+    ) -> Result<()> {
+        let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
+        let target = bots.input_target(provider, *channel, false).await?;
+        let request = RoutineTurnStartRequest {
+            admission,
+            interrupt_policy: Some(InterruptPolicy::NextTurn),
+            provider: provider.clone(),
+            parent_channel_id: *channel,
+            channel_id: *channel,
+            prompt,
+            origin_id: origin.to_owned(),
+        };
+        bots.start_agent_turn(&target, request).await.map(drop)
+    }
+
     fn limit_claim(&self, project: &Project, pending: Run) -> RoutineInputClaim {
         let claim = (self.pool.clone(), project.id.clone(), pending);
         RoutineInputClaim::new(move || {
@@ -258,20 +279,8 @@ impl Engine {
                 "reasons": reasons,
             })
         );
-        let request = RoutineTurnStartRequest {
-            admission: self.limit_claim(&open.project, pending),
-            interrupt_policy: Some(InterruptPolicy::NextTurn),
-            provider: provider.clone(),
-            parent_channel_id: channel,
-            channel_id: channel,
-            prompt,
-            origin_id: origin.clone(),
-        };
-        let started = async {
-            let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
-            let target = bots.input_target(provider, channel, false).await?;
-            bots.start_agent_turn(&target, request).await
-        };
+        let claim = self.limit_claim(&open.project, pending);
+        let started = self.contact(route, &origin, prompt, claim);
         if let Err(error) = started.await {
             self.refused(config, run, error).await?;
             return Ok(false);

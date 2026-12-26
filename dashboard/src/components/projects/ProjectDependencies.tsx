@@ -187,7 +187,7 @@ function Dependencies(props: Props & { storage: string }) {
   };
   const state = (item?: ProjectItem) => item && itemState(item, tr);
   const tieName = (id: number) => tr(`타이 ${id}`, `Tie ${id}`);
-  return <section aria-label={tr("의존선", "Dependencies")} className="grid min-w-0 gap-2 rounded-[var(--r-lg)] border border-[var(--line)] p-3"
+  return <section aria-label={tr("의존선", "Dependencies")} className="grid min-w-0 grid-cols-1 gap-2 rounded-[var(--r-lg)] border border-[var(--line)] p-3"
     onKeyDown={(event) => { if (event.key === "Escape") cancel(); }}>
     <div className={row}>
       {draft ? <>

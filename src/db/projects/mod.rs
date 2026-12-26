@@ -215,7 +215,7 @@ impl Project {
         self.status == ProjectStatus::Active && self.control == Control::Running
     }
 
-    fn at(&self) -> Place<'_> {
+    pub fn at(&self) -> Place<'_> {
         Place {
             project: &self.id,
             item: None,

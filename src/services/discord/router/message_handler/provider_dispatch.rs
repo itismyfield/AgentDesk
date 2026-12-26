@@ -292,6 +292,7 @@ mod herdr {
         };
         if *turn.provider == ProviderKind::Codex {
             let codex = CodexHerdrTurn {
+                session_id: turn.session_id.filter(|_| !turn.force_fresh),
                 pool,
                 owner: owner(turn.provider, turn.channel_id)?,
                 channel_id: turn.channel_id,

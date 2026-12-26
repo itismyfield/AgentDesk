@@ -103,7 +103,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   };
   return <>
     <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
-      <div className="grid min-w-0 gap-2 text-[13px] [overflow-wrap:anywhere]">
+      <div className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <select className={inputClass + " w-full sm:w-72"} aria-label={tr("일감 편집", "Edit item")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
             <option value="">{tr("일감 선택", "Select item")}</option>

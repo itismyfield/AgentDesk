@@ -330,7 +330,7 @@ pub(crate) async fn send(
     .fetch_optional(pool)
     .await;
     let deferred = |error: String| ("409 Conflict".to_string(), error);
-    let (request, followup, reference, pings, reminds) = match found {
+    let row @ (request, ..) = match found {
         Ok(Some(found)) => found,
         Ok(None) => {
             return (
@@ -344,14 +344,7 @@ pub(crate) async fn send(
         Ok(lock) => lock,
         Err(error) => return deferred(error.to_string()),
     };
-    let sent = post(
-        registry,
-        pool,
-        (request, followup),
-        (reference, pings, reminds),
-        body,
-    )
-    .await;
+    let sent = post(registry, pool, row, body).await;
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
@@ -390,8 +383,7 @@ impl<E: Into<Error>> From<E> for Post {
 async fn post(
     registry: &dyn DecisionRuntime,
     pool: &PgPool,
-    (request, followup): (Uuid, Uuid),
-    (reference, pings, reminds): (Option<String>, bool, bool),
+    (request, followup, reference, pings, reminds): FollowupRow,
     body: &str,
 ) -> Result<discord::Message, Post> {
     let request = requests::load(pool, request)
@@ -402,15 +394,14 @@ async fn post(
     }
     let (logical, provider) = runtime::binding(pool, &request).await?;
     let shared = registry.bound(logical, &provider).await?;
-    let ctx = shared
-        .http
-        .cached_serenity_ctx
-        .get()
-        .ok_or("decision bot unavailable")?;
-    let recipient = (publication::Audience::of(&shared, &request).await)
-        .ok_or("decision owner unavailable")?
-        .recipient;
+    let ctx = shared.http.cached_serenity_ctx.get();
+    let ctx = ctx.ok_or("decision bot unavailable")?;
+    let audience = publication::Audience::of(&shared, &request)
+        .await
+        .ok_or("decision owner unavailable")?;
     let current = publication::read_thread(&ctx.http, &request).await?;
+    let pinged = ((pings || reminds) && publication::can_ping(&ctx.http, &request).await)
+        .then_some(audience.recipient);
     let mut reservation;
     if reminds {
         reservation = pool.begin().await?;
@@ -421,15 +412,9 @@ async fn post(
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
     let thread = publication::open_thread(registry, current).await?;
-    let footer = footer(followup);
-    let reply_to = match reference {
-        Some(_) => Some(publication::parsed(&reference)?),
-        None => None,
-    };
-    let (text, pinged) = match pings {
-        true => (format!("<@{recipient}> {body}\n{footer}"), Some(recipient)),
-        false => (format!("{body}\n{footer}"), None),
-    };
+    let reply_to = reference.as_deref().map(str::parse).transpose()?;
+    let prefix = publication::mention(pinged);
+    let text = format!("{prefix}{body}\n{}", footer(followup));
     crate::services::discord::http::send_channel_message_pinging_only(
         &ctx.http, thread, &text, reply_to, pinged,
     )
