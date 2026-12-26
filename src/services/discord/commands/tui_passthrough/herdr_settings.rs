@@ -16,7 +16,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
-    LiveSetting, SettingApplied, SettingRequest, hosted_run, registry,
+    LiveSetting, SettingApplied, SettingError, SettingRequest, hosted_run, registry,
 };
 
 tokio::task_local! {
@@ -241,7 +241,7 @@ impl<'a> Command<'a> {
         token: &str,
         (setting, model): (LiveSetting, Option<String>),
         save: impl FnOnce(LiveSetting, &mut crate::services::discord::DiscordBotSettings),
-    ) -> Result<SettingApplied, String> {
+    ) -> Result<SettingApplied, SettingError> {
         let (shared, channel) = (self.shared, self.channel);
         let transition = shared.session_transition_locks.lock(channel);
         let reader = shared.clone();
@@ -250,7 +250,7 @@ impl<'a> Command<'a> {
             let handle = tokio::runtime::Handle::current();
             let original = handle.block_on(target(&reader, channel))?;
             let (record, logical, native) = &original;
-            let run = hosted_run::of(record).ok_or("pane endpoint 미확인")?;
+            let run = hosted_run::of(record).ok_or_else(|| "pane endpoint 미확인".to_owned())?;
             let request = SettingRequest {
                 setting,
                 channel_model: model.as_deref(),
@@ -270,11 +270,11 @@ impl<'a> Command<'a> {
                 idle.then_some(held)
             })?;
             let held = transition.blocking_lock_owned();
-            (request.current)().map_err(|why| format!("적용 미확인: {why}"))?;
-            Ok::<_, String>((applied, held))
+            (request.current)().map_err(SettingError::Unconfirmed)?;
+            Ok::<_, SettingError>((applied, held))
         })
         .await
-        .map_err(|e| e.to_string())??;
+        .map_err(|e| SettingError::Unconfirmed(e.to_string()))??;
         if applied.relaunch.is_some() {
             return Ok(applied);
         }
@@ -283,12 +283,17 @@ impl<'a> Command<'a> {
         save(applied.setting, &mut candidate);
         candidate
             .try_save_bot_settings(token)
-            .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))?;
+            .map_err(|e| format!("pane에는 적용했지만 채널 설정 저장 실패: {e}"))
+            .map_err(SettingError::Unconfirmed)?;
         *settings = candidate;
         Ok(applied)
     }
 
-    pub(super) async fn effort(&self, token: &str, level: &'static str) -> Result<String, String> {
+    pub(super) async fn effort(
+        &self,
+        token: &str,
+        level: &'static str,
+    ) -> Result<String, SettingError> {
         let key = self.channel.get().to_string();
         let setting = LiveSetting::Effort(level);
         let applied = self.apply(token, (setting, None), |_, settings| {
@@ -296,7 +301,7 @@ impl<'a> Command<'a> {
                 .channel_effort_levels
                 .insert(key, level.to_string());
         });
-        Ok(applied.await.map_err(with_next_step)?.note)
+        Ok(applied.await?.note)
     }
 
     pub(in crate::services::discord::commands) async fn fast(
@@ -320,13 +325,13 @@ impl<'a> Command<'a> {
                 mirror.remove(&store);
             }
         });
-        let unconfirmed = |e: String| with_next_step(format!("적용 미확인: {e}"));
+        let unconfirmed = |e| format!("적용 미확인: {}", with_next_step(e));
         let applied = applied.await.map_err(unconfirmed)?;
         Ok((enabled, applied))
     }
 }
 
-fn with_next_step(error: String) -> String {
+pub(super) fn with_next_step(error: SettingError) -> String {
     format!(
         "{error}. 채널의 Claude 화면에 뜬 안내를 확인하고 입력을 받을 수 있게 되면 같은 명령을 다시 실행해 주세요."
     )

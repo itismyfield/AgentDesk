@@ -89,7 +89,7 @@ impl Snapshot {
             };
             let ended_marker = trace.marker == HostKindMarker::Absent
                 || absent == Scope::HistoricalInventory && trace.marker.names_a_session_host();
-            if trace.process.is_some() || !runtime_matches || !ended_marker {
+            if !runtime_matches || !ended_marker {
                 return Scope::Hold("foreign_candidate_trace");
             }
             let nonce = self
@@ -194,9 +194,7 @@ impl Snapshot {
             if trace.runtime.is_err() || matches!(trace.marker, HostKindMarker::ReadFailed(_)) {
                 return hold("probe_failed");
             }
-            if trace.process.is_some()
-                || !(trace.marker == HostKindMarker::Absent || trace.marker.names_a_session_host())
-            {
+            if !(trace.marker == HostKindMarker::Absent || trace.marker.names_a_session_host()) {
                 return hold("foreign_candidate_trace");
             }
         }
@@ -224,6 +222,7 @@ impl Snapshot {
             channel: self.channel.get(),
             registration,
             policy_host: &self.policy_host,
+            ended_at: self.ended_at.as_ref(),
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
@@ -239,7 +238,6 @@ impl Snapshot {
                 &self.exact,
                 trace.marker.clone(),
                 runtime,
-                trace.process.is_some(),
             )),
             marker: trace.marker.clone(),
         })

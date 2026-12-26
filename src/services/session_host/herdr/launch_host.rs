@@ -873,6 +873,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         };
         let request = ProbeRequest {
             external: false,
+            root_may_run_it: false,
             provider: &probe.provider,
             nonce: &probe.execution_nonce,
             launched_at: probe.launched_at,

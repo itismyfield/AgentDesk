@@ -119,6 +119,14 @@ pub(crate) fn recorded_process(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Reco
     }
 }
 
+pub(crate) fn process_ended(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Result<bool, String> {
+    match recorded_process(os, stamp) {
+        RecordedProcess::ExactAlive => Ok(false),
+        RecordedProcess::ProvenAbsent | RecordedProcess::Replaced => Ok(true),
+        RecordedProcess::Unreadable => Err("provider unreadable".into()),
+    }
+}
+
 /// `stamp`'s process is gone: proven absent, or its pid runs another process and it started
 /// before `rebooted`. Else the reading that kept it.
 pub(crate) fn original_gone(
@@ -389,6 +397,7 @@ pub(crate) struct ProbeRequest<'a> {
     pub provider: &'a str,
     pub nonce: &'a str,
     pub external: bool,
+    pub root_may_run_it: bool,
     /// No process that started before this can be the launch's provider.
     pub launched_at: SystemTime,
     /// The server the launch was sent to; every pane reading must come from it.
@@ -531,7 +540,7 @@ fn attempt(
     os: &dyn ProcessOs,
     request: &ProbeRequest,
 ) -> Result<ExpectedExecution, EvidenceGap> {
-    let (root, provider) = candidate(read(), os, request.witness)?;
+    let (root, provider) = candidate(read(), os, request)?;
     let (root_start, provider_start) = still_running(read, os, request.witness, root, provider)?;
     if provider_start.wall_clock + START_SLACK < request.launched_at {
         return Err(EvidenceGap::StartedBeforeLaunch);
@@ -563,20 +572,23 @@ fn attempt(
 fn candidate(
     reading: PaneProcesses,
     os: &dyn ProcessOs,
-    witness: &ServerWitness,
+    request: &ProbeRequest,
 ) -> Result<(u32, u32), EvidenceGap> {
-    let (root, listed) = from_server(reading, witness)?;
+    let (root, listed) = from_server(reading, request.witness)?;
+    if request.root_may_run_it && listed == [root] {
+        return Ok((root, root));
+    }
     root_child(root, listed, os).map(|provider| (root, provider))
 }
 
 /// The one foreground process whose OS parent is `root`.
 fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, EvidenceGap> {
-    let mut children = Vec::new();
+    let (mut children, mut deeper) = (Vec::new(), Vec::new());
     let mut unreadable = None;
     for pid in listed.into_iter().filter(|pid| *pid != root) {
         match os.parent(pid) {
             Ok(parent) if parent == root => children.push(pid),
-            Ok(_) => {}
+            Ok(_) => deeper.push(pid),
             Err(_) if os.exists(pid) == Ok(false) => {}
             Err(_) => unreadable = unreadable.or(Some(pid)),
         }
@@ -585,7 +597,8 @@ fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, Ev
         ([_, _, ..], _) => Err(EvidenceGap::Ambiguous(children)),
         ([provider], None) => Ok(*provider),
         (_, Some(pid)) => Err(EvidenceGap::ProcessUnreadable(pid)),
-        ([], None) => Err(EvidenceGap::NoneYet),
+        ([], None) if deeper.is_empty() => Err(EvidenceGap::NoneYet),
+        ([], None) => Err(EvidenceGap::Ambiguous(deeper)),
     }
 }
 
