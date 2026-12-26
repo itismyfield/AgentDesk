@@ -167,14 +167,14 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
 
 #[cfg(unix)]
 #[test]
-fn a_lock_left_by_a_killed_process_does_not_block_config_updates() {
+fn a_claude_lock_left_by_a_killed_process_does_not_block_config_updates() {
     let temp = tempfile::tempdir().unwrap();
-    let config = temp.path().join("config.toml");
+    let config = temp.path().join(".claude.json");
     let update = || {
         let next = |_: &str| Ok(Some("saved".to_string()));
         crate::utils::secret_file::update_private_config(&config, Duration::from_millis(200), next)
     };
-    let lock = temp.path().join("config.toml.lock");
+    let lock = temp.path().join(".claude.json.lock");
     std::fs::create_dir(&lock).unwrap();
     assert!(update().is_err());
     let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
