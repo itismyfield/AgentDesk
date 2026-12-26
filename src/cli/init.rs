@@ -983,6 +983,31 @@ mod tests {
     }
 
     #[test]
+    fn cli_init_can_finish_without_installing_any_recommendation() {
+        let programs = ["gh", "cua-driver", "ego-browser", "tailscale"]
+            .map(|id| onboarding::dependencies::program(id).unwrap());
+        let choice = offer_programs(programs.to_vec(), |_, options| {
+            options
+                .iter()
+                .position(|label| *label == "모두 건너뛰기")
+                .unwrap()
+        });
+        assert!(choice.is_none());
+    }
+
+    #[test]
+    fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
+        let password = "private fixture";
+        let error = crate::db::postgres::PgConnectFailure::other(format!(
+            "authentication failed for {password} via postgres://user:other@localhost/db"
+        ));
+        let shown = postgres_setup_error(&error, Some(password));
+        assert!(shown.contains("authentication failed"));
+        assert!(!shown.contains(password));
+        assert!(!shown.contains("other"));
+    }
+
+    #[test]
     fn cli_init_provider_indices_resolve_to_canonical_provider_ids() {
         for index in 0..ProviderKind::cli_init_labels().len() {
             let expected = ProviderKind::provider_for_cli_init_index(index).unwrap();
