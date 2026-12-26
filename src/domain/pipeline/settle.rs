@@ -229,6 +229,16 @@ impl Case {
         self.runs[index].verdict.get_or_insert_default().restarts = restarts;
     }
 
+    pub fn withdraw(&mut self, run: &Run, until: chrono::DateTime<chrono::Utc>) {
+        if let Some(index) = self.runs.iter().position(|r| r == run && r.open()) {
+            let run = &mut self.runs[index];
+            run.check_after = Some(until);
+            let report = json!({"status":"pending","started":false,"limited":true});
+            run.verdict.get_or_insert_default().report = report;
+            self.close(index, Outcome::NotStarted);
+        }
+    }
+
     pub fn end(&mut self, id: Uuid, outcome: Outcome, reason: &str) -> Result<bool, Refusal> {
         let index = self.index(id)?;
         let run = &mut self.runs[index];
