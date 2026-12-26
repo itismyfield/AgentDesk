@@ -29,6 +29,19 @@ const HUMAN_ID: u64 = 9_002;
 const UNAUTHORIZED_HUMAN_ID: u64 = 9_003;
 const OWNER_ID: u64 = 9_006;
 
+#[cfg(not(unix))]
+pub(super) async fn open_recovery_queue(
+    shared: &super::SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    shared
+        .mailbox(channel)
+        .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
+        .await
+        .expect("open the recovery queue");
+}
+
 fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> CatchUpMessageView {
     CatchUpMessageView {
         message_id: 1_509_118_344_830_000_000,
@@ -253,6 +266,8 @@ async fn finished_notice_is_not_recovered_by_the_sweep() {
         let channel = ChannelId::new(8_714_001 + u64::from(phase2));
         #[cfg(unix)]
         let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+        #[cfg(not(unix))]
+        open_recovery_queue(&shared, &provider, channel).await;
         let anchor = message_id_with_age(1, Duration::from_secs(3_700));
         let stale = message_id_with_age(2, Duration::from_secs(3_600));
         let fresh = message_id_with_age(3, Duration::from_secs(60));
@@ -558,6 +573,8 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     let channel_id = ChannelId::new(4_453_007);
     #[cfg(unix)]
     let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    #[cfg(not(unix))]
+    open_recovery_queue(&shared, &provider, channel_id).await;
     let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
     let initial_checkpoint = announce_message_id.get() - 1;
     write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
@@ -633,6 +650,8 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let channel_id = ChannelId::new(4_453_010);
     #[cfg(unix)]
     let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    #[cfg(not(unix))]
+    open_recovery_queue(&shared, &provider, channel_id).await;
     write_role_map(root.path(), &provider, channel_id);
     {
         let mut settings = shared.settings.write().await;
@@ -937,6 +956,8 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     let channel = ChannelId::new(8_776_001 + u64::from(phase2));
     #[cfg(unix)]
     let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
+    #[cfg(not(unix))]
+    open_recovery_queue(&shared, &provider, channel).await;
     let bot_anchor = message_id_with_age(1, Duration::from_secs(720));
     let aged_id = message_id_with_age(1, Duration::from_secs(660));
     let mention_id = message_id_with_age(1, Duration::from_secs(30));
@@ -1143,6 +1164,8 @@ async fn phase1_owner_gate_sweep(
     let provider = ProviderKind::Claude;
     #[cfg(unix)]
     let _ready = super::ready_for_recovery_tests(channel_id);
+    #[cfg(not(unix))]
+    open_recovery_queue(&shared, &provider, channel_id).await;
     let human_message_id = message_id_with_age(1, Duration::from_secs(30));
     write_checkpoint(
         root.path(),

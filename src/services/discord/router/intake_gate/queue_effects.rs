@@ -315,53 +315,19 @@ mod duplicate_repair_interleaving_tests {
             input.admit(&mailbox).await,
             crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
         ));
-        #[cfg(unix)]
-        {
-            let duplicate = mailbox_enqueue_intervention(
-                &shared,
-                &provider,
-                channel_id,
-                queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
-            )
-            .await;
-            assert_eq!(
-                duplicate.refusal_reason,
-                Some(
-                    crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                ),
-                "the G+1 delivery must take the duplicate-repair path for merged non-head M"
-            );
-        }
-        #[cfg(not(unix))]
-        {
-            let input = crate::services::discord::queue_io::input_owner::ingress::original(
-                &provider,
-                channel_id,
-                None,
-                &queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
-            )
-            .unwrap();
-            use crate::services::turn_orchestrator::queued_head::{
-                v2::source_admission::Admitted, v2_types::InputLocation,
-            };
-            assert!(matches!(
-                mailbox
-                    .v2_admit_ticket(input.item, input.ticket.as_str().to_string())
-                    .await,
-                Ok(Admitted::Duplicate)
-            ));
-            assert!(matches!(
-                mailbox.v2_input_location(message_id.get()).await.unwrap(),
-                InputLocation::Queued
-            ));
-            assert_eq!(
-                mailbox
-                    .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
-                    .await
-                    .unwrap(),
-                1
-            );
-        }
+        let duplicate = mailbox_enqueue_intervention(
+            &shared,
+            &provider,
+            channel_id,
+            queued_intervention(message_id, vec![message_id], RESTARTED_GENERATION),
+        )
+        .await;
+        assert_eq!(
+            duplicate.refusal_reason,
+            Some(crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued),
+            "the G+1 delivery must take the duplicate-repair path for merged non-head M"
+        );
+        assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
         crate::services::discord::turn_view_reconciler::note_intake_queue_marker_added(
             &shared,
             &http,

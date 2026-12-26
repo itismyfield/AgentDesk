@@ -122,6 +122,8 @@ async fn no_actor_observation_refuses_across_a_purge() {
     );
     discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
     purge(&fx.shared, channel_id).await;
+    #[cfg(not(unix))]
+    open_recovery_queue(&fx.shared, &fx.provider, channel_id).await;
 
     assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);
     let fresh = observed(&fx, channel_id).await;
