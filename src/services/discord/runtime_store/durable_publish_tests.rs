@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+use poise::serenity_prelude::ChannelId;
 
 use crate::services::discord::runtime_store::durable_publish::flush_probe::{
     Gate, Plan, Step, Watch,
@@ -14,7 +14,8 @@ use crate::services::discord::runtime_store::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+    ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
+    v2_queue,
 };
 
 const TOKEN: &str = "durable-token";
@@ -77,23 +78,17 @@ fn persistence() -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Codex, TOKEN, None)
 }
 
-fn intervention(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(1),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("msg-{id}"),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+fn intervention(channel: ChannelId, id: u64) -> PendingQueueItem {
+    serde_json::from_value(serde_json::json!({
+        "author_id": 1, "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
+        "queued_generation": 5, "text": format!("msg-{id}"),
+    }))
+    .unwrap()
+}
+
+async fn adopt(handle: &ChannelMailboxHandle, channel: ChannelId) {
+    let (path, namespace) = v2_queue(&persistence(), channel).unwrap();
+    handle.v2_adopt(path, namespace).await.unwrap();
 }
 
 fn flushes_of(watch: &Watch, target: &Path, step: Step) -> Vec<(bool, Option<String>)> {
@@ -251,61 +246,43 @@ fn b6_sync_only_after_successful_rename() {
         return;
     }
     let env = RootEnv::new();
-    let watch = Watch::new(env.root(), Plan::default());
     let channel = ChannelId::new(7_190_001);
     let queue = env.queue(channel.get());
     runtime(2).block_on(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(
-            handle
-                .enqueue(intervention(1), persistence())
-                .await
-                .enqueued
-        );
+        adopt(&handle, channel).await;
+        let watch = Watch::new(env.root(), Plan::default());
+        handle
+            .v2_admit_ticket(intervention(channel, 1), "one".into())
+            .await
+            .unwrap();
         let flushes = flushes_of(&watch, &queue, Step::ParentSync);
         assert_eq!(flushes.len(), 1);
         assert!(flushes[0].1.as_deref().is_some_and(|b| b.contains("msg-1")));
-
         let fault = rename_fault::Armed::new(&queue);
-        let refused = handle.enqueue(intervention(2), persistence()).await;
-        assert!(refused.persistence_error.unwrap().contains("rename"));
-        assert_eq!(fault.evidence().1.len(), 1, "the OS refused a real rename");
-        assert_eq!(flushes_of(&watch, &queue, Step::ParentOpen).len(), 0);
+        assert!(
+            handle
+                .v2_admit_ticket(intervention(channel, 2), "two".into())
+                .await
+                .is_err()
+        );
+        assert_eq!(fault.evidence().1.len(), 1);
         assert_eq!(flushes_of(&watch, &queue, Step::ParentSync).len(), 1);
         drop(fault);
-
-        crate::services::turn_orchestrator::save_channel_pending_dispatch_marker(
-            &ProviderKind::Codex,
-            TOKEN,
-            channel,
-            &intervention(3),
-            None,
-        )
-        .unwrap();
+        let before = fs::read(&queue).unwrap();
+        let marker = queue.with_extension("dispatch");
+        fs::write(&marker, b"unsupported").unwrap();
+        let refused = handle.clear(persistence()).await;
+        assert_eq!(refused.persistence.failed, ["queue_read_only"]);
+        assert_eq!(fs::read(&queue).unwrap(), before);
+        assert_eq!(fs::read(&marker).unwrap(), b"unsupported");
+        fs::remove_file(&marker).unwrap();
         let cleared = handle.clear(persistence()).await;
-        assert!(
-            cleared.persistence.failed.is_empty(),
-            "{:?}",
-            cleared.persistence.failed
-        );
+        assert!(cleared.persistence.failed.is_empty());
+        let flushes = flushes_of(&watch, &queue, Step::ParentSync);
+        assert_eq!(flushes.len(), 2);
+        assert_eq!(flushes[1].1, fs::read_to_string(&queue).ok());
     });
-    let flushes = flushes_of(&watch, &queue, Step::ParentSync);
-    assert_eq!(flushes.len(), 2, "the clear snapshot flushed once");
-    assert_eq!(flushes[1].1, fs::read_to_string(&queue).ok());
-    let marker = queue.with_extension("dispatch");
-    let marker_flushes = flushes_of(&watch, &marker, Step::ParentSync);
-    assert!(
-        marker_flushes[0]
-            .1
-            .as_deref()
-            .is_some_and(|b| b.contains("msg-3"))
-    );
-    assert_eq!(
-        marker_flushes.len(),
-        2,
-        "published, then removed by the clear"
-    );
-    assert_eq!(marker_flushes[1].1, None);
 }
 
 #[test]
@@ -314,36 +291,48 @@ fn b6_parent_failure_keeps_published_outcome() {
         return;
     }
     let env = RootEnv::new();
-    let plan = Plan {
-        fail: vec![Step::ParentSync],
-        ..Plan::default()
-    };
-    let watch = Watch::new(env.root(), plan);
     let channel = ChannelId::new(7_190_002);
     let queue = env.queue(channel.get());
     runtime(2).block_on(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        let result = handle.enqueue(intervention(11), persistence()).await;
-        assert!(result.enqueued);
-        assert!(result.persistence_error.is_none());
-        assert!(result.refusal_reason.is_none());
-        let snapshot = handle.snapshot().await;
-        assert_eq!(snapshot.intervention_queue.len(), 1, "no rollback");
+        adopt(&handle, channel).await;
+        let watch = Watch::new(
+            env.root(),
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Default::default()
+            },
+        );
+        let result = handle
+            .v2_admit_ticket(intervention(channel, 11), "eleven".into())
+            .await;
+        assert!(result.is_err());
+        assert!(fs::read_to_string(&queue).unwrap().contains("msg-11"));
+        assert_eq!(
+            watch
+                .events()
+                .into_iter()
+                .filter(|e| e.target == queue && e.step == Step::Write)
+                .count(),
+            1
+        );
+        assert_eq!(
+            flushes_of(&watch, &queue, Step::ParentSync),
+            vec![(false, fs::read_to_string(&queue).ok())]
+        );
+        drop(watch);
+        handle
+            .v2_admit_ticket(intervention(channel, 11), "eleven".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                .await
+                .unwrap(),
+            1
+        );
     });
-    assert!(fs::read_to_string(&queue).unwrap().contains("msg-11"));
-    let writes = watch
-        .events()
-        .into_iter()
-        .filter(|e| e.target == queue && e.step == Step::Write);
-    assert_eq!(
-        writes.count(),
-        1,
-        "the visible snapshot is never written again"
-    );
-    assert_eq!(
-        flushes_of(&watch, &queue, Step::ParentSync),
-        vec![(false, fs::read_to_string(&queue).ok())]
-    );
 }
 
 #[test]
@@ -352,54 +341,45 @@ fn retirement_syncs_without_resurrecting_memory() {
         return;
     }
     let env = RootEnv::new();
-    let plan = Plan {
-        fail: vec![Step::ParentSync],
-        ..Plan::default()
-    };
-    let watch = Watch::new(env.root(), plan);
     let channel = ChannelId::new(7_190_003);
     let queue = env.queue(channel.get());
-    let taken = runtime(2).block_on(async {
+    runtime(2).block_on(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        assert!(
-            handle
-                .enqueue(intervention(21), persistence())
-                .await
-                .enqueued
+        adopt(&handle, channel).await;
+        handle
+            .v2_admit_ticket(intervention(channel, 21), "twenty-one".into())
+            .await
+            .unwrap();
+        let watch = Watch::new(
+            env.root(),
+            Plan {
+                fail: vec![Step::ParentSync],
+                ..Default::default()
+            },
         );
-        let taken = handle.take_next_soft(persistence()).await;
-        assert!(handle.snapshot().await.intervention_queue.is_empty());
-        taken
+        let result = handle.clear(persistence()).await;
+        let raw = fs::read_to_string(&queue).unwrap();
+        assert_eq!(
+            flushes_of(&watch, &queue, Step::ParentSync).first(),
+            Some(&(false, Some(raw.clone())))
+        );
+        assert!(queue.exists());
+        assert!(!queue.with_extension("dispatch").exists());
+        drop(watch);
+        let result = if result.persistence.failed.is_empty() {
+            result
+        } else {
+            handle.clear(persistence()).await
+        };
+        assert!(result.persistence.failed.is_empty());
+        assert_eq!(
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                .await
+                .unwrap(),
+            0
+        );
     });
-    let message = taken.intervention.unwrap().message_id;
-    assert_eq!(message, MessageId::new(21));
-    assert!(taken.persistence_error.is_none());
-    assert!(!queue.exists());
-    let removals = flushes_of(&watch, &queue, Step::ParentSync);
-    assert_eq!(
-        removals.last(),
-        Some(&(false, None)),
-        "flushed after the unlink"
-    );
-
-    let (pending, _) = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-        &ProviderKind::Codex,
-        TOKEN,
-        channel,
-    )
-    .unwrap();
-    assert_eq!(pending.message_id, message);
-    let marker = queue.with_extension("dispatch");
-    let purged = crate::services::turn_orchestrator::remove_channel_pending_queue_files_all_tokens(
-        &ProviderKind::Codex,
-        channel,
-    );
-    assert_eq!(purged, 1);
-    assert!(!marker.exists());
-    assert_eq!(
-        flushes_of(&watch, &marker, Step::ParentSync).last(),
-        Some(&(false, None))
-    );
 }
 
 #[test]
@@ -408,35 +388,39 @@ fn blocked_sync_other_channel_keeps_progress() {
         return;
     }
     let env = RootEnv::new();
-    let _all = Watch::new(env.root(), Plan::default());
     let (a, b) = (ChannelId::new(7_190_004), ChannelId::new(7_190_005));
     let gate = Arc::new(Gate::default());
-    let plan = Plan {
-        block: Some(gate.clone()),
-        ..Plan::default()
-    };
-    let _blocked = Watch::new(&env.queue(a.get()), plan);
-    let _release = Release(gate.clone());
     let registry = Arc::new(ChannelMailboxRegistry::default());
     runtime(4).block_on(async {
-        let blocked = tokio::spawn({
-            let registry = registry.clone();
-            async move {
-                registry
-                    .handle(a)
-                    .enqueue(intervention(31), persistence())
-                    .await
-            }
-        });
+        let first = registry.handle(a);
+        let other = registry.handle(b);
+        adopt(&first, a).await;
+        adopt(&other, b).await;
+        let _blocked = Watch::new(
+            &env.queue(a.get()),
+            Plan {
+                block: Some(gate.clone()),
+                ..Default::default()
+            },
+        );
+        let _release = Release(gate.clone());
+        let blocked =
+            tokio::spawn(
+                async move { first.v2_admit_ticket(intervention(a, 31), "a".into()).await },
+            );
         let entered = gate.clone();
-        let entered =
-            tokio::task::spawn_blocking(move || entered.wait_entered(Duration::from_secs(10)));
-        assert!(entered.await.unwrap(), "channel A reached its parent flush");
-
-        let other_handle = registry.handle(b);
-        let other = other_handle.enqueue(intervention(32), persistence());
-        let other = tokio::time::timeout(Duration::from_secs(10), other).await;
-        assert!(other.expect("channel B is not held by A's flush").enqueued);
+        assert!(
+            tokio::task::spawn_blocking(move || entered.wait_entered(Duration::from_secs(10)))
+                .await
+                .unwrap()
+        );
+        let other = other.v2_admit_ticket(intervention(b, 32), "b".into());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(10), other)
+                .await
+                .unwrap()
+                .is_ok()
+        );
         let appended = tokio::task::spawn_blocking(move || {
             crate::services::discord::outbound::completed_turn_ledger::settle_without_turn(
                 &ProviderKind::Claude,
@@ -444,15 +428,14 @@ fn blocked_sync_other_channel_keeps_progress() {
                 std::iter::once(32),
             )
         });
-        let appended = tokio::time::timeout(Duration::from_secs(10), appended).await;
-        appended
-            .expect("ledger cancellation is not held")
+        tokio::time::timeout(Duration::from_secs(10), appended)
+            .await
+            .unwrap()
             .unwrap()
             .unwrap();
-        assert!(!blocked.is_finished(), "A is still inside its flush");
-
+        assert!(!blocked.is_finished());
         gate.release();
-        assert!(blocked.await.unwrap().enqueued);
+        assert!(blocked.await.unwrap().is_ok());
     });
 }
 

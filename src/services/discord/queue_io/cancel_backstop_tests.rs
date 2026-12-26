@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -17,9 +16,7 @@ mod waiting_input_cancel {
     use crate::services::discord::health::waiting_inputs::WaitingCancelReport;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;
-    use crate::services::turn_orchestrator::{
-        ActiveTurnKind, TurnAdmissionOrder, pending_queue_item_to_intervention, v2_queue,
-    };
+    use crate::services::turn_orchestrator::{ActiveTurnKind, TurnAdmissionOrder, v2_queue};
     use axum::http::StatusCode;
 
     async fn database() -> (crate::db::test_postgres_db::TestPostgresDb, sqlx::PgPool) {
@@ -225,11 +222,11 @@ mod waiting_input_cancel {
 
     const MERGED: [u64; 2] = [1_000_000_000_000_849_711, 1_000_000_000_000_849_712];
 
-    async fn legacy_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
-        legacy_rig_in(Arc::new(HealthRegistry::new()), channel, pool).await
+    async fn two_originals_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
+        two_originals_rig_in(Arc::new(HealthRegistry::new()), channel, pool).await
     }
 
-    async fn legacy_rig_in(
+    async fn two_originals_rig_in(
         registry: Arc<HealthRegistry>,
         channel: u64,
         pool: Option<sqlx::PgPool>,
@@ -241,14 +238,21 @@ mod waiting_input_cancel {
         let token = Arc::new(CancelToken::new());
         let started = handle.try_start_turn(token.clone(), UserId::new(7), MessageId::new(ACTIVE));
         assert!(started.await);
+        handle
+            .v2_ensure_channel(
+                &shared.queue_persistence_context(&ProviderKind::Claude),
+                channel,
+            )
+            .await
+            .unwrap();
         for id in MERGED {
             let item = serde_json::from_value(serde_json::json!({"author_id": 7,
                 "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
                 "queued_generation": 5, "merge_consecutive": true, "text": format!("part {id}")}));
-            let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
-            let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
-            let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
-            assert!(handle.enqueue(input, persistence).await.enqueued);
+            handle
+                .v2_admit_ticket(item.unwrap(), format!("part-{id}"))
+                .await
+                .unwrap();
         }
         let rig = Rig {
             registry,
@@ -256,17 +260,30 @@ mod waiting_input_cancel {
             channel,
             token,
         };
-        assert_eq!(rig.queued().await, [MERGED.to_vec()], "fixture must merge");
+        assert_eq!(
+            rig.queued().await,
+            MERGED.map(|id| vec![id]),
+            "both originals remain distinct"
+        );
         rig
     }
 
     impl Rig {
         async fn queued(&self) -> Vec<Vec<u64>> {
-            let snapshot = self.shared.mailbox(self.channel).snapshot().await;
-            let queue = snapshot.intervention_queue.iter();
-            queue
-                .map(|i| i.source_message_ids.iter().map(|id| id.get()).collect())
-                .collect()
+            self.shared
+                .mailbox(self.channel)
+                .v2_request(|slot| {
+                    Ok(slot
+                        .as_ref()
+                        .unwrap()
+                        .snapshot
+                        .items
+                        .iter()
+                        .map(|item| item.source_message_ids.clone())
+                        .collect())
+                })
+                .await
+                .unwrap()
         }
 
         async fn post(&self, pool: &sqlx::PgPool, body: &str) -> (StatusCode, serde_json::Value) {
@@ -372,7 +389,7 @@ mod waiting_input_cancel {
             (7_849_792, "{}", Some("application/json")),
         ];
         for (channel, body, content_type) in cases {
-            let rig = legacy_rig(channel, Some(pool.clone())).await;
+            let rig = two_originals_rig(channel, Some(pool.clone())).await;
             let reply = rig.post_as(&pool, body, content_type).await;
             assert_cleared(&rig, &pool, reply).await;
         }
@@ -609,14 +626,14 @@ mod waiting_input_cancel {
         });
         emptied.await.unwrap();
         assert!(path.exists(), "fixture must leave an empty V2 file");
-        let claude = legacy_rig_in(registry, channel, Some(pool.clone())).await;
+        let claude = two_originals_rig_in(registry, channel, Some(pool.clone())).await;
         let (status, listed) = claude.get(&pool).await;
         assert_eq!(
             (status, &listed["provider"], &listed["count"]),
             (
                 StatusCode::OK,
                 &serde_json::json!("claude"),
-                &serde_json::json!(1)
+                &serde_json::json!(MERGED.len())
             ),
             "{listed}"
         );
@@ -675,7 +692,7 @@ mod waiting_input_cancel {
     async fn waiting_input_owner_conflict_is_visible_on_get_and_post_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
-        let rig = legacy_rig(7_849_841, Some(pool.clone())).await;
+        let rig = two_originals_rig(7_849_841, Some(pool.clone())).await;
         let _other =
             register_inject_runtime(&rig.registry, &[rig.channel.get()], Some(pool.clone())).await;
         let path = format!(
@@ -684,7 +701,7 @@ mod waiting_input_cancel {
         );
         let (get_status, get_body) = rig.call(&pool, "GET", path, "", None).await;
         let (post_status, post_body) = rig.post(&pool, r#"{"provider":"claude"}"#).await;
-        assert_eq!(rig.queued().await, [MERGED.to_vec()]);
+        assert_eq!(rig.queued().await, MERGED.map(|id| vec![id]));
         assert_eq!(
             (get_status, post_status),
             (StatusCode::CONFLICT, StatusCode::CONFLICT),
@@ -728,23 +745,22 @@ mod waiting_input_cancel {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn waiting_input_slash_clear_can_replace_corrupt_v1_queue() {
+    async fn waiting_input_slash_clear_refuses_corrupt_v1_queue() {
         use crate::services::turn_orchestrator::pending_queue_file_path;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let rig = legacy_rig(7_849_843, None).await;
+        let rig = raw_rig(7_849_843, None).await;
         let path =
-            pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel);
-        let path = path.unwrap();
+            pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
+                .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"[{").unwrap();
         let cleared =
             mailbox_cancel_all_waiting(&rig.shared, &rig.shared.provider, rig.channel).await;
-        assert!(cleared.error.is_none(), "{:?}", cleared.error);
+        assert!(cleared.error.is_some());
         assert!(cleared.count_unknown);
-        assert!(rig.queued().await.is_empty());
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(disk, serde_json::json!([]));
+        assert!(cleared.queued.is_empty() && cleared.retained.is_empty());
+        assert_eq!(std::fs::read(path).unwrap(), b"[{");
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -753,7 +769,7 @@ mod waiting_input_cancel {
         let (db, pool) = database().await;
         let registry = Arc::new(HealthRegistry::new());
         let other = register_inject_runtime(&registry, &[7_849_811], Some(pool.clone())).await;
-        let rig = legacy_rig_in(registry, 7_849_810, Some(pool.clone())).await;
+        let rig = two_originals_rig_in(registry, 7_849_810, Some(pool.clone())).await;
         let probe = other.mailbox(rig.channel);
         let held = other.mailboxes.peek(rig.channel);
         assert!(held.is_some_and(|held| held.same_actor(&probe)));
@@ -884,39 +900,19 @@ mod waiting_input_cancel {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn waiting_input_clear_takes_v1_marker_during_restore_grace_pg() {
+    async fn waiting_input_clear_refuses_residual_v1_marker_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
-        let (rig, lease) = reserved_rig(7_849_844, Some(pool.clone())).await;
+        let rig = raw_rig(7_849_844, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
-        assert!(marker.is_file());
-        let mailbox = rig.shared.mailbox(rig.channel);
-        let persistence =
-            queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel);
-        let claim = || {
-            mailbox.try_start_turn_kinded_with_persistence(
-                rig.token.clone(),
-                UserId::new(7),
-                MessageId::new(ACTIVE),
-                ActiveTurnKind::UserOrAgent,
-                TurnAdmissionOrder::BehindQueue,
-                persistence.clone(),
-            )
-        };
-        assert!(!claim().await.started, "the reserved input goes first");
-        mailbox
-            .age_inbound_waits_for_test(Duration::from_secs(4 * 60))
-            .await;
-        assert!(claim().await.started, "a stalled reservation yields");
-        assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
-        assert!(marker.is_file());
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        let raw = br#"{"message_id":849731,"text":"residual input"}"#;
+        std::fs::write(&marker, raw).unwrap();
         let (status, body) = rig.post(&pool, "{}").await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(removed_ids(&body), [RESERVED]);
-        assert!(!marker.exists());
-        assert_eq!(rig.discarded_rows(&pool).await, [RESERVED]);
-        rig.assert_turn_runs().await;
-        drop(lease);
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(body["outcome"], "unconfirmed");
+        assert!(rig.discarded_rows(&pool).await.is_empty());
+        assert_eq!(std::fs::read(marker).unwrap(), raw);
         pool.close().await;
         db.drop().await;
     }
@@ -925,71 +921,81 @@ mod waiting_input_cancel {
     async fn waiting_input_clear_reports_unreadable_v1_marker_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
-        let (mut rig, lease) = reserved_rig(7_849_845, Some(pool.clone())).await;
+        let rig = raw_rig(7_849_845, Some(pool.clone())).await;
         let marker = dispatch_marker_path(&rig);
-        assert!(marker.is_file());
-        drop(lease);
-        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(marker.file_name().unwrap(), &marker).unwrap();
-        let restarted = Arc::new(HealthRegistry::new());
-        rig.shared =
-            register_inject_runtime(&restarted, &[rig.channel.get()], Some(pool.clone())).await;
-        rig.registry = restarted;
-        assert_eq!(dispatch_marker_path(&rig), marker);
-        assert!(rig.shared.mailboxes.peek(rig.channel).is_none());
         let (status, body) = rig.post(&pool, "{}").await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(body["outcome"], "unconfirmed", "{body}");
-        assert!(std::fs::symlink_metadata(marker).is_err());
+        assert!(
+            std::fs::symlink_metadata(marker)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         pool.close().await;
         db.drop().await;
     }
 
     fn dispatch_marker_path(rig: &Rig) -> std::path::PathBuf {
-        use crate::services::turn_orchestrator::pending_queue_file_path;
-        pending_queue_file_path(&rig.shared.provider, &rig.shared.token_hash, rig.channel)
-            .unwrap()
-            .with_extension("dispatch")
+        crate::services::turn_orchestrator::pending_queue_file_path(
+            &rig.shared.provider,
+            &rig.shared.token_hash,
+            rig.channel,
+        )
+        .unwrap()
+        .with_extension("dispatch")
+    }
+
+    async fn raw_rig(channel: u64, pool: Option<sqlx::PgPool>) -> Rig {
+        let registry = Arc::new(HealthRegistry::new());
+        let shared = register_inject_runtime(&registry, &[channel], pool).await;
+        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
+        Rig {
+            registry,
+            shared,
+            channel: ChannelId::new(channel),
+            token: Arc::new(CancelToken::new()),
+        }
     }
 
     async fn reserved_rig(
         channel: u64,
         pool: Option<sqlx::PgPool>,
-    ) -> (Rig, Arc<crate::services::turn_orchestrator::DispatchLease>) {
-        let registry = Arc::new(HealthRegistry::new());
-        let shared = register_inject_runtime(&registry, &[channel], pool).await;
-        let _ = shared.http.cached_bot_token.set("Bot test-token".into());
-        let channel = ChannelId::new(channel);
-        let handle = shared.mailbox(channel);
+    ) -> (
+        Rig,
+        crate::services::discord::queue_io::input_owner::drive::Front,
+    ) {
+        let rig = raw_rig(channel, pool).await;
+        let handle = rig.shared.mailbox(rig.channel);
+        handle
+            .v2_ensure_channel(
+                &rig.shared.queue_persistence_context(&ProviderKind::Claude),
+                rig.channel,
+            )
+            .await
+            .unwrap();
         let item = serde_json::from_value(serde_json::json!({"author_id": 7,
-            "message_id": RESERVED, "source_message_ids": [RESERVED], "channel_id": channel.get(),
-            "queued_generation": 5, "text": "reserved input"}));
-        let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
-        let input = pending_queue_item_to_intervention(item.unwrap(), now, instant);
-        let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, channel);
-        assert!(handle.enqueue(input, persistence.clone()).await.enqueued);
-        let taken = handle.take_next_soft(persistence).await;
-        let id = taken
-            .intervention
-            .as_ref()
-            .map(|item| item.message_id.get());
-        assert_eq!(id, Some(RESERVED), "fixture must dequeue the input");
-        let snapshot = handle.snapshot().await;
-        assert!(snapshot.intervention_queue.is_empty());
-        assert_eq!(
-            snapshot.pending_user_dispatch,
-            Some(MessageId::new(RESERVED))
-        );
-        let rig = Rig {
-            registry,
-            shared,
-            channel,
-            token: Arc::new(CancelToken::new()),
-        };
-        let lease = taken
-            .dispatch_lease
-            .expect("a dequeue hands out its dispatch lease");
-        (rig, lease)
+            "message_id": RESERVED, "source_message_ids": [RESERVED], "channel_id": channel,
+            "queued_generation": 5, "text": "reserved input"}))
+        .unwrap();
+        handle
+            .v2_admit_ticket(item, "reserved-original".into())
+            .await
+            .unwrap();
+        let front = handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let front = owner.front().unwrap();
+                assert!(owner.grant_front(&front)?);
+                assert!(owner.front_outstanding());
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        assert_eq!(front.1.message_id, RESERVED);
+        (rig, front)
     }
 
     const RESERVED: u64 = 1_000_000_000_000_849_731;
@@ -998,23 +1004,30 @@ mod waiting_input_cancel {
     async fn http_clear_takes_a_dequeued_unclaimed_input_like_the_slash_clear_pg() {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let (db, pool) = database().await;
-        let (api, api_lease) = reserved_rig(7_849_825, Some(pool.clone())).await;
-        let (slash, slash_lease) = reserved_rig(7_849_826, Some(pool.clone())).await;
-        clear_like_the_slash_command_v1(&api, &slash, &pool).await;
-        for rig in [&api, &slash] {
-            let snapshot = rig.shared.mailbox(rig.channel).snapshot().await;
-            assert_eq!(
-                snapshot.pending_user_dispatch, None,
-                "the reservation is released"
-            );
-            assert!(snapshot.intervention_queue.is_empty());
+        let (api, api_front) = reserved_rig(7_849_825, Some(pool.clone())).await;
+        let (slash, slash_front) = reserved_rig(7_849_826, Some(pool.clone())).await;
+        clear_like_the_slash_command_grant(&api, &slash, &pool).await;
+        for (rig, front) in [(&api, api_front), (&slash, slash_front)] {
+            let mailbox = rig.shared.mailbox(rig.channel);
+            mailbox
+                .v2_request(move |slot| {
+                    let owner = slot.as_mut().unwrap();
+                    assert!(owner.front().is_none() && !owner.front_outstanding());
+                    assert!(
+                        owner.claim_turn(RESERVED, &front).is_none(),
+                        "the old grant cannot be spent"
+                    );
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
         }
-        drop((api_lease, slash_lease));
         pool.close().await;
         db.drop().await;
     }
 
-    async fn clear_like_the_slash_command_v1(api: &Rig, slash: &Rig, pool: &sqlx::PgPool) {
+    async fn clear_like_the_slash_command_grant(api: &Rig, slash: &Rig, pool: &sqlx::PgPool) {
         assert_cancelled(api.post(pool, "{}").await, &[RESERVED]);
         let cleared =
             mailbox_cancel_all_waiting(&slash.shared, &ProviderKind::Claude, slash.channel);
@@ -1048,10 +1061,10 @@ mod waiting_input_cancel {
             (7_849_824, r#"{"messageId":"42"}"#),
             (7_849_780, r#"{"message_id":null}"#),
         ] {
-            let rig = legacy_rig(channel, Some(pool.clone())).await;
+            let rig = two_originals_rig(channel, Some(pool.clone())).await;
             let (status, refused) = rig.post(&pool, request).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {refused}");
-            assert_eq!(rig.queued().await, [MERGED.to_vec()]);
+            assert_eq!(rig.queued().await, MERGED.map(|id| vec![id]));
             assert!(rig.banned().is_empty());
             assert!(rig.discarded_rows(&pool).await.is_empty());
             rig.assert_turn_runs().await;

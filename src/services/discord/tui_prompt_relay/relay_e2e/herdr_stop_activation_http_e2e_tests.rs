@@ -43,6 +43,9 @@ impl BusyPane {
                 let _ = client.set_nonblocking(false);
                 let mut request = String::new();
                 let _ = std::io::BufReader::new(&client).read_line(&mut request);
+                if request.is_empty() {
+                    continue;
+                }
                 let parsed: Value = serde_json::from_str(&request).unwrap_or(Value::Null);
                 let mut reply = String::new();
                 if parsed["method"] == "pane.read" {
@@ -138,6 +141,7 @@ async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Valu
 
 async fn scenario(rig: herdr::P11TerminationRig) {
     use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::RunningTurn;
     use crate::services::claude_tui::hook_server::{
         HookEventKind::UserPromptSubmit,
         observation_ingress::tests::{claude, uuid},
@@ -155,6 +159,14 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let shared = harness.shared.clone();
     register_channel(&harness);
     harness.cache_relay_transport();
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        &shared,
+        harness.root.path(),
+    );
+    crate::services::discord::spawn_turn_completion_idle_queue_listener(
+        shared.clone(),
+        ProviderKind::Claude,
+    );
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;
     let _tmux = fake_tmux(harness.root.path());
     let o_store = crate::services::herdr_launch::o_store_for_test;
@@ -171,6 +183,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
     config.runtime.herdr_cancel_enabled = Some(true);
+    config.runtime.queue_owner_pre_key_hold_enabled = Some(true);
     crate::config_live_reload::install(config);
     assert_eq!(HERDR_CANCEL_OVERRIDE.with(std::cell::Cell::get), None);
     assert!(herdr_cancel_enabled(), "the configured switch alone");
@@ -198,6 +211,13 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let stamped = |mut line: Value| {
         line["timestamp"] = json!(chrono::Utc::now().to_rfc3339());
         line["sessionId"] = json!(session);
+        if line["uuid"].is_null() {
+            line["uuid"] = json!(uuid());
+        }
+        if line["type"] == "assistant" {
+            line["apiBlockIndex"] = json!(0);
+            line["message"]["id"] = line["uuid"].clone();
+        }
         line
     };
     let done = json!({"type": "system", "subtype": "turn_duration"});
@@ -255,6 +275,11 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     })
     .await;
     assert!(prompted, "no Herdr prompt: {:?}", rig.writes());
+    let typed = sends()[0].1["text"].as_str().unwrap().to_owned();
+    let typed = typed
+        .strip_prefix("\u{1b}[200~")
+        .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+        .expect("the prompt is one bracketed paste");
 
     let sentinel_id = first + 1;
     harness
@@ -271,9 +296,8 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         })
     };
     let queued: Vec<_> = harness
-        .mailbox()
+        .queue_items()
         .await
-        .intervention_queue
         .iter()
         .map(|i| i.text.clone())
         .collect();
@@ -290,13 +314,13 @@ async fn scenario(rig: herdr::P11TerminationRig) {
             "session_id": session,
             "transcript_path": transcript,
             "prompt_id": prompt_id,
-            "prompt": FIRST,
+            "prompt": typed,
         }),
         false,
     );
     append(&[stamped(json!({
         "type": "user", "uuid": uuid(), "promptId": prompt_id,
-        "message": {"role": "user", "content": FIRST},
+        "message": {"role": "user", "content": typed},
     }))]);
     assert_eq!(
         activity::observe_for_stop(&tmux).foreground,
@@ -304,8 +328,10 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "the bound submit hook proves foreground before any assistant output"
     );
     append(&[stamped(json!({
-        "type": "assistant", "message": {"role": "assistant", "content": []},
+        "type": "assistant", "message": {"role": "assistant",
+            "content": [{"type": "text", "text": "working"}]},
     }))]);
+    let running = RunningTurn::adopt(&shared, harness.root.path(), CHANNEL_ID).await;
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
     let root = live
@@ -336,7 +362,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         "outcome": "herdr", "intent": "recorded", "delivery": "sent", "turn_status": "stopping",
         "turn_completed_at": null, "inflight_cleared": false, "dispatch_cancelled": null,
     });
-    assert_eq!(claims, stopping);
+    assert_eq!(claims, stopping, "{answer}");
 
     tokio::time::sleep(Duration::from_secs(3)).await;
     let current = harness.mailbox().await.cancel_token;
@@ -349,6 +375,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let interrupt = json!({"type": "user", "message": {"role": "user",
         "content": [{"type": "text", "text": "[Request interrupted by user]"}]}});
     append(&[stamped(interrupt), stamped(done)]);
+    running.cancelled(&shared).await;
     let next = wait_until(Duration::from_secs(30), || {
         let pane_sends: Vec<_> = sends()
             .into_iter()

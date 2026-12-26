@@ -1,24 +1,15 @@
-use super::Ticket;
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
     CancelQueuedMessageResult, ChannelMailboxMsg as M, ChannelMailboxState,
-    EnqueueInterventionResult, EnqueueRefusalReason, HasPendingSoftQueueResult,
-    HydratePendingQueueResult, Intervention, QueuedCancelTarget, RequeueInterventionResult,
-    RestartDrainResult, TakeNextSoftResult,
-    pending_queue_persistence::{
-        pending_queue_item_from_intervention, pending_queue_item_to_intervention,
-    },
+    HasPendingSoftQueueResult, QueuedCancelTarget, RestartDrainResult,
+    pending_queue_persistence::pending_queue_item_to_intervention,
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
-use source_admission::{AdmitError, Admitted, Custody};
+use poise::serenity_prelude::MessageId;
 use std::time::{Instant, SystemTime};
-
-const HELD: &str = "the V2 owner holds this queue; the legacy queue path is refused";
 
 pub(in crate::services::turn_orchestrator) fn route(
     state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
     msg: M,
 ) -> Option<M> {
     let Some(owner) = state.queued_head.v2.as_mut() else {
@@ -44,40 +35,14 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::PurgeQueue { .. }
         | M::Clear { .. } => return Some(msg),
         #[cfg(unix)]
-        M::PurgeQueueIfUnchanged(request) => request.run_v2(state, channel_id),
-        #[cfg(unix)]
-        M::CaptureOwnQueue(request) => request.refuse_v2(),
+        M::PurgeQueueIfUnchanged(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
-        M::HardStop { .. } | M::TurnFixture(_) => return Some(msg),
-        #[cfg(any(test, feature = "test-support"))]
-        M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
-        #[cfg(any(test, feature = "test-support"))]
-        M::AgeValveClearedDispatchForTest { .. } => return Some(msg),
-        M::Enqueue {
-            intervention,
-            persistence,
-            reply,
-            ..
-        } => {
-            let role = persistence.dispatch_role_override;
-            let _ = reply.send(enqueue(owner, &intervention, channel_id, role));
+        M::HardStop { .. } | M::TurnFixture(_) | M::AgeActiveTurnForTest { .. } => {
+            return Some(msg);
         }
-        M::DispatchDropped(..) => {}
         M::HasPendingSoftQueue { reply, .. } => {
             let _ = reply.send(HasPendingSoftQueueResult {
                 has_pending: !owner.snapshot.items.is_empty(),
-                queue_exit_events: Vec::new(),
-                persistence_error: None,
-            });
-        }
-        M::TakeNextSoft { reply, .. } => {
-            let queue_len_after = owner.snapshot.items.len();
-            let _ = reply.send(TakeNextSoftResult {
-                selection_stale: false,
-                intervention: None,
-                dispatch_lease: None,
-                has_more: queue_len_after > 0,
-                queue_len_after,
                 queue_exit_events: Vec::new(),
                 persistence_error: None,
             });
@@ -91,68 +56,8 @@ pub(in crate::services::turn_orchestrator) fn route(
                 persistence_error: None,
             });
         }
-        M::RequeueFront { reply, .. } => {
-            let _ = reply.send(RequeueInterventionResult {
-                enqueued: false,
-                refusal_reason: None,
-                queue_exit_events: Vec::new(),
-                persistence_error: Some(HELD.into()),
-            });
-        }
-        M::AbandonPendingDispatch { reply, .. } => {
-            let _ = reply.send(false);
-        }
-        M::HydratePendingQueueFromDisk { reply, .. }
-        | M::MergeRestoredQueueItems { reply, .. }
-        | M::MergeRestoredDispatchMarker { reply, .. } => {
-            let _ = reply.send(HydratePendingQueueResult {
-                queue_len_after: owner.waiting(),
-                persistence_error: Some(HELD.into()),
-                ..Default::default()
-            });
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        M::ReplaceQueue { .. } => {}
     }
     None
-}
-
-fn enqueue(
-    owner: &mut Owner,
-    intervention: &Intervention,
-    channel_id: ChannelId,
-    role: Option<u64>,
-) -> EnqueueInterventionResult {
-    let (now, instant) = (SystemTime::now(), Instant::now());
-    let item = pending_queue_item_from_intervention(intervention, channel_id, role, now, instant);
-    let result = |enqueued, refusal_reason, persistence_error| EnqueueInterventionResult {
-        enqueued,
-        merged: false,
-        refusal_reason,
-        queue_exit_events: Vec::new(),
-        persistence_error,
-    };
-    let real = (sources::identity(&item).sources.iter())
-        .all(|s| crate::services::tui_input::input_key::is_discord_key(s.message_id));
-    let mut custody = match real {
-        true => Custody::with_ticket(&item, Ticket::of_sources(&item)),
-        false => Custody::new(&item),
-    };
-    match custody.advance(owner) {
-        Ok(Admitted::Queued | Admitted::RetainedOpaque) => result(true, None, None),
-        Ok(Admitted::Duplicate) | Err(AdmitError::Conflict(_) | AdmitError::SourceAlreadyKnown) => {
-            result(
-                false,
-                Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
-                None,
-            )
-        }
-        Err(error) => result(
-            false,
-            None,
-            Some(format!("V2 admission refused: {error:?}")),
-        ),
-    }
 }
 
 pub(super) fn untried(owner: &Owner) -> usize {

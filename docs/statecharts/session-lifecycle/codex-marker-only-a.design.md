@@ -124,11 +124,11 @@ V2 struct의 unknown 필드 무시를 이용해 v2에 journal 필드만 덧붙�
 | `discord/runtime_bootstrap.rs:39` | active reconcile 뒤의 owner wake도 v3 채널 포함. 기존 wrapper가 공통 discovery를 부르므로 별도 알고리즘 없음 | AWake |
 | `discord/queue_io/input_owner/recovery.rs:16,39` | adopt/tick/notice에 A intent/receipt/outbox 재관찰을 연결. 미정산 상태를 먼저 drop하지 않음 | ARecover/ANotice/AAck |
 | `turn_orchestrator/queued_head/v2/sources.rs:13,48` | restore·namespace·original identity 확인. journal/outbox가 참조한 ids도 fenced. debt 정산 전 참조 history prune 금지 | ANoDuplicateEffects |
-| `discord/recovery_known_ids.rs:166`, `discord/catch_up/phase1_sweep.rs:132`, `phase2_sweep.rs:134` | v3에서도 owed/delivered projection 유지. **wake debt만으로 delivered id를 다시 owed로 만들지 않음** | source-fence·cursor 시험 |
+| `discord/queue_io/held_sources.rs`의 `merge_v2_held_sources`, `discord/catch_up/phase1_sweep.rs:132`, `phase2_sweep.rs:134` | v3에서도 owed/delivered projection 유지. **wake debt만으로 delivered id를 다시 owed로 만들지 않음** | source-fence·cursor 시험 |
 | `turn_orchestrator/queued_head/v2/origin.rs:127` | 원문이 없고 notice/outbox만 남아도 owed 상태를 발견, 새 admission으로 재발행하지 않음 | outbox-only/NoSilentLoss |
 | `turn_orchestrator/queued_head.rs:108` | legacy reservation reader가 v3도 owned로 거절 | legacy reader 음성 대조 |
-| `turn_orchestrator/dispatch_reservation.rs:459` | shutdown restart_drain이 v3를 legacy empty/save로 덮지 않음 | v3 boot 보존 시험 |
-| `turn_orchestrator/queued_head.rs`의 `parse_snapshot`, `pending_queue_persistence/snapshot_io.rs:101` | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
+| `turn_orchestrator/dispatch_reservation.rs:459` (삭제됨, #9307) | shutdown restart_drain이 v3를 legacy empty/save로 덮지 않음 | v3 boot 보존 시험 |
+| `turn_orchestrator/queued_head.rs`의 `parse_snapshot`, `pending_queue_persistence/snapshot_io.rs:101` (삭제됨, #9307) | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
 | `turn_orchestrator/checked_purge.rs` | actor-owned v3는 기존 owner capture 경로. actorless legacy parse는 오류로 보존. 새 purge 권한 없음 | cancel/purge 대조 |
 | `turn_orchestrator/queued_head/v2/projection.rs:162,220`, `discord/runtime_bootstrap/o_writer_host.rs:352` | 공통 holds_input은 outbox debt까지 true, ack 뒤 false. boot/host-ready와 순환 hold가 생기지 않는 통합 시험 | outbox-only boot→ack; 실제 boot 시험 필요 |
 | `turn_orchestrator/queued_head/compat.rs:49,62,69` | legacy clear/save guard는 non-v1 거절 유지. version3를 downgrade하지 않음 | clear/stop 읽기 실패·취소 회귀 |
@@ -221,7 +221,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | A-admission | `src/services/turn_orchestrator/queued_head/v2/origin.rs` | 8 | outbox-only origin debt 조회 |
 | A-admission | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs` | 16 | prune_binds/expire_binds의 A debt 참조 pin |
 | A-admission | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs` | 35 | v3 boot discovery·owed/delivered catch-up fence |
-| A-admission | `src/services/turn_orchestrator/dispatch_reservation.rs` | 4 | shutdown legacy drain의 v3 보호 |
+| A-admission | `src/services/turn_orchestrator/dispatch_reservation.rs` (삭제됨, #9307) | 4 | shutdown legacy drain의 v3 보호 |
 | A-admission | `src/services/discord/queue_io/input_owner/recovery.rs` | 23 | boot adopt/tick 실패도 동일 retained controller로 반환·결과 전달 |
 | A-admission | `src/services/codex/herdr_turn.rs` | 8 | A start의 fence guard를 fresh launch로 전달만 |
 | A-admission | `src/services/herdr_launch.rs` | 5 | A guard 보유 중 Pending/host/spawn 게시 후 해제 |
@@ -336,7 +336,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L293) | execute_observed | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/clear_teardown/execution_cleanup.rs` | normal_end(삭제됨) | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/managed_reset.rs,119` | end_process | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `discord/recovery_known_ids.rs:166` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `discord/queue_io/held_sources.rs:3` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/router/message_handler/provider_isolation.rs` | reconcile_managed_tmux_runtime_kind_for_config | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/runtime_bootstrap.rs:39` | complete_active_reconcile | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/runtime_bootstrap/o_writer_host.rs:352` | legacy_busy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
@@ -347,10 +347,10 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L220) | commit | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_lifecycle.rs:505` | stop_turn_with_policy | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_orchestrator/checked_purge.rs:128,582` | queue_file / try_purge_queue | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `turn_orchestrator/dispatch_reservation.rs:459,460` | restart_drain_legacy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `turn_orchestrator/dispatch_reservation.rs:459` (삭제됨, #9307; 당시 459·460행) | restart_drain_legacy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/pending_queue_persistence.rs:8,20,21` | (module) | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:53,54,59,87,90,104,111,112,187` | load_pending_queues_checked / read_catalog / v2_channels / v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `turn_orchestrator/pending_queue_persistence/snapshot_io.rs:101` | load_channel_pending_queue_checked | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `turn_orchestrator/pending_queue_persistence/snapshot_io.rs:101` (삭제됨, #9307) | load_channel_pending_queue_checked | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/policy_close.rs:285,341,362` | close / fence / reconcile | AChange(epoch); 기존 release fence 별도 |
 | `turn_orchestrator/queued_head.rs:84,108,112` | is_set / read_snapshot_meta | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/compat.rs:7,12,13,20,38,42,44` | (module) / holds_input / inspect / v2_holds_input | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |

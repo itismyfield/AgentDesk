@@ -1,13 +1,18 @@
 #![cfg(unix)]
 
+use super::source_admission::{AdmitError, Admitted};
 use super::*;
 use crate::config::TestRuntimeRootGuard;
+use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
+    ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
+    TurnAdmissionOrder,
 };
+use poise::serenity_prelude::{ChannelId, UserId};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 fn ctx() -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, "v2-control", None)
@@ -19,14 +24,10 @@ fn item(id: u64) -> PendingQueueItem {
     .unwrap()
 }
 
-fn intervention(id: u64) -> Intervention {
-    pending_queue_item_to_intervention(item(id), SystemTime::now(), Instant::now())
-}
-
 fn attempt(id: u64) -> AttemptIdentity {
     AttemptIdentity {
         nonce: format!("nonce-{id}"),
-        provider: "codex".into(),
+        provider: "claude".into(),
         target: TargetIdentity {
             host: "tmux".into(),
             owner: "control-pane".into(),
@@ -62,7 +63,7 @@ async fn seeded(
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let handle = registry.handle(channel);
     handle
-        .v2_adopt(path.clone(), "control".into())
+        .v2_adopt(path.clone(), "claude/v2-control".into())
         .await
         .unwrap();
     let rest = rest.to_vec();
@@ -105,10 +106,6 @@ fn ids(snapshot: &Value) -> Vec<u64> {
 }
 
 async fn single_writer(handle: &ChannelMailboxHandle, path: &Path, step: &str) -> Value {
-    assert!(
-        handle.snapshot().await.intervention_queue.is_empty(),
-        "{step}: V1 queue stays empty"
-    );
     let owner = v2(handle).await;
     let disk: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(disk, owner, "{step}: disk is the owner's commit");
@@ -122,12 +119,8 @@ fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
         let registry = ChannelMailboxRegistry::default();
         let rest: Vec<u64> = (201..230).collect();
         let (handle, path) = seeded(&registry, 7_272_402, &rest).await;
-        let refused = handle.enqueue(intervention(999), ctx()).await;
-        assert!(
-            !refused.enqueued,
-            "a full queue is never reported as queued"
-        );
-        assert!(refused.persistence_error.is_some());
+        let refused = handle.v2_admit_ticket(item(999), "full-input".into()).await;
+        assert_eq!(refused, Err(AdmitError::Full));
         let after = single_writer(&handle, &path, "full").await;
         assert_eq!(ids(&after).len(), 30);
         assert_eq!(ids(&after)[0], 100);
@@ -151,7 +144,7 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let handle = registry.handle(channel);
         handle
-            .v2_adopt(path.clone(), "control".into())
+            .v2_adopt(path.clone(), "claude/v2-control".into())
             .await
             .unwrap();
         let watch = Watch::new(
@@ -161,18 +154,19 @@ fn enqueue_keeps_one_custody_across_pending_retries() {
                 ..Default::default()
             },
         );
-        let first = handle.enqueue(intervention(500), ctx()).await;
-        assert!(!first.enqueued && first.persistence_error.is_some());
+        let first = handle
+            .v2_admit_ticket(item(500), "pending-input".into())
+            .await;
+        assert_eq!(first, Err(AdmitError::Pending));
         drop(watch);
-        let retry = handle.enqueue(intervention(500), ctx()).await;
-        assert!(
-            retry.enqueued && retry.persistence_error.is_none(),
-            "{:?} {:?}",
-            retry.refusal_reason,
-            retry.persistence_error
-        );
-        let again = handle.enqueue(intervention(500), ctx()).await;
-        assert!(!again.enqueued && again.refusal_reason.is_some());
+        let retry = handle
+            .v2_admit_ticket(item(500), "pending-input".into())
+            .await;
+        assert_eq!(retry, Ok(Admitted::Queued));
+        let again = handle
+            .v2_admit_ticket(item(500), "pending-input".into())
+            .await;
+        assert_eq!(again, Ok(Admitted::Duplicate));
         let snapshot = v2(&handle).await;
         assert_eq!(ids(&snapshot), [500]);
         assert_eq!(
@@ -331,7 +325,10 @@ async fn queued(channel: ChannelId, items: Vec<PendingQueueItem>) -> ChannelMail
             .unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let handle = ChannelMailboxRegistry::default().handle(channel);
-    handle.v2_adopt(path, "control".into()).await.unwrap();
+    handle
+        .v2_adopt(path, "claude/v2-control".into())
+        .await
+        .unwrap();
     let enqueue = handle.v2_request(move |slot| {
         let owner = slot.as_mut().ok_or("no owner")?;
         for item in &items {
@@ -366,7 +363,7 @@ fn a_clear_removes_the_reservation_it_captured_or_met_and_refuses_its_replay_for
                     ("released", Some(key)) => assert!(owner.release_reserved(&key)?),
                     ("late", _) => drop(owner.reserve(attempt(300), unit())?),
                     ("restarted", _) => {
-                        *owner = Owner::adopt(owner.path.clone(), "control".into())?
+                        *owner = Owner::adopt(owner.path.clone(), "claude/v2-control".into())?
                     }
                     _ => {}
                 }
@@ -496,43 +493,181 @@ fn a_cleared_input_owes_nothing_and_frees_its_number_a_day_later() {
 
 #[test]
 fn a_clear_refuses_the_replay_of_a_number_its_dispatch_marker_held() {
-    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-    use crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
     let _root = TestRuntimeRootGuard::new();
-    let automatic = SYNTHETIC_KEY_BASE + 9_056;
-    let cases = ["marker", "queued", "delivered", "answered"];
     run(async {
-        let mut left = Vec::new();
-        for (n, case) in cases.into_iter().enumerate() {
-            let channel = ChannelId::new(7_272_840 + n as u64);
-            let handle = queued(channel, vec![item(automatic); n.min(1)]).await;
-            let (at, marker) = (ctx(), intervention(automatic));
-            let (provider, token) = (&at.provider, &at.token_hash);
-            save_channel_pending_dispatch_marker(provider, token, channel, &marker, None).unwrap();
-            let cleared = handle.v2_request(move |slot| {
+        let channel = ChannelId::new(7_272_840);
+        let handle = queued(channel, vec![item(9_056)]).await;
+        let (path, _) = super::super::super::v2_queue(&ctx(), channel).unwrap();
+        let marker = path.with_extension("dispatch");
+        let raw = br#"{"legacy_marker":"unconfirmed"}"#;
+        std::fs::write(&marker, raw).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let result = handle.clear(ctx()).await;
+        assert!(result.persistence.count_unknown || !result.persistence.failed.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&marker).unwrap(), raw);
+        assert_eq!(ids(&v2(&handle).await), [9_056]);
+    });
+}
+
+#[test]
+fn a_reserved_source_cannot_be_admitted_twice_across_end_and_cancel() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let channel = ChannelId::new(7_272_841);
+        let handle = registry.handle(channel);
+        let token = Arc::new(CancelToken::new());
+        assert!(
+            handle
+                .try_start_turn(token.clone(), UserId::new(7), MessageId::new(99))
+                .await
+        );
+        handle.v2_ensure_channel(&ctx(), channel).await.unwrap();
+        let first = item(100);
+        assert_eq!(
+            handle.v2_admit_ticket(first.clone(), "first".into()).await,
+            Ok(Admitted::Queued)
+        );
+        let key = handle
+            .v2_request(|slot| {
                 let owner = slot.as_mut().ok_or("no owner")?;
-                let now = super::super::origin::now_ms();
-                if case == "delivered" {
-                    let key = owner.reserve(attempt(300), unit())?;
-                    drop(owner.arm(&key, now)?);
-                    owner.settle(&key, true, now)?;
-                } else if case == "answered" {
-                    let key = owner.reserve(attempt(300), unit())?;
-                    owner.retain_settled(&key, &[(automatic, "BelowFloor".into())], now)?;
-                    owner.clear_waiting()?;
-                }
-                let (fence, settled) = owner.capture_native_clear(&at, channel, |_| false)?;
-                let request = uuid::Uuid::new_v4();
-                owner.remove_native_clear(&at, channel, request, &fence, &settled)?;
-                let refused = owner.snapshot.closed.refusals();
-                let records = refused.filter(|r| r.names(automatic)).count();
-                let today = owner.replay_evidence(now)?.held.contains(&automatic);
-                let later = owner.replay_evidence(now + 86_460_000)?.held;
-                Ok((records, today, later.contains(&automatic)))
-            });
-            left.push((case, cleared.await.unwrap()));
-        }
-        let records = |case| usize::from(case != "delivered");
-        assert_eq!(left, cases.map(|case| (case, (records(case), true, false))));
+                let key = owner.reserve(attempt(100), unit())?;
+                drop(owner.arm(&key, 1)?);
+                Ok(key)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.v2_admit_ticket(first.clone(), "first".into()).await,
+            Ok(Admitted::Duplicate)
+        );
+        assert_eq!(
+            handle.v2_admit_ticket(item(101), "next".into()).await,
+            Ok(Admitted::Queued)
+        );
+        let (finished, cancelled) = tokio::join!(
+            handle.finish_turn(ctx()),
+            handle.cancel_queued_primary_message(MessageId::new(100), ctx()),
+        );
+        assert!(
+            finished
+                .removed_token
+                .as_ref()
+                .is_some_and(|old| Arc::ptr_eq(old, &token))
+        );
+        assert!(cancelled.removed.is_none());
+        assert_eq!(ids(&v2(&handle).await), [100, 101]);
+        handle
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                assert!(owner.front().is_none());
+                owner.settle(&key, true, 2)?;
+                assert_eq!(owner.front().unwrap().1.message_id, 101);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let again = handle.v2_admit_ticket(first, "first".into()).await;
+        assert_eq!(again, Ok(Admitted::Duplicate));
+        assert_eq!(ids(&v2(&handle).await), [101]);
+        assert!(
+            !handle
+                .try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(7),
+                    MessageId::new(102),
+                    ActiveTurnKind::Background,
+                    TurnAdmissionOrder::Immediate,
+                    ctx()
+                )
+                .await
+                .started
+        );
+        let (path, _) = super::super::super::v2_queue(&ctx(), channel).unwrap();
+        single_writer(&handle, &path, "end/cancel").await;
+    });
+}
+
+#[test]
+fn restart_drain_all_leaves_unowned_v2_items_uncounted_and_unchanged() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let registry = ChannelMailboxRegistry::default();
+        let channel = ChannelId::new(7_884_002);
+        let (path, namespace) = super::super::super::v2_queue(&ctx(), channel).unwrap();
+        let mut owner = Owner::adopt(path.clone(), namespace).unwrap();
+        assert!(owner.enqueue_fixture(&item(78_842)).unwrap());
+        let before = std::fs::read(&path).unwrap();
+        drop(owner);
+        let handle = registry.handle(channel);
+        let drain = registry
+            .restart_drain_all(&ctx().provider, &ctx().token_hash)
+            .await;
+        assert_eq!(drain.queued_count, 0);
+        assert!(drain.persistence_errors.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(handle.snapshot().await.v2_queue.is_none());
+        handle.v2_ensure_channel(&ctx(), channel).await.unwrap();
+        let drain = registry
+            .restart_drain_all(&ctx().provider, &ctx().token_hash)
+            .await;
+        assert_eq!(drain.queued_count, 1);
+        assert!(drain.persistence_errors.is_empty());
+        assert_eq!(ids(&v2(&handle).await), [78_842]);
+    });
+}
+
+#[test]
+fn a_hydrate_over_a_torn_queue_file_keeps_the_file_and_its_dispatch_marker() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let channel = ChannelId::new(62_590_100);
+        let handle = ChannelMailboxRegistry::default().handle(channel);
+        let (path, _) = super::super::super::v2_queue(&ctx(), channel).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let marker = path.with_extension("dispatch");
+        let before = br#"{"version":2,"items":["#;
+        let marker_before = br#"{"head":"retired_marker"}"#;
+        std::fs::write(&path, before).unwrap();
+        std::fs::write(&marker, marker_before).unwrap();
+        assert!(handle.v2_ensure_channel(&ctx(), channel).await.is_err());
+        assert!(
+            handle
+                .restart_drain(ctx())
+                .await
+                .persistence_error
+                .is_some()
+        );
+        assert!(handle.clear(ctx()).await.persistence.count_unknown);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&marker).unwrap(), marker_before);
+        assert!(handle.snapshot().await.v2_queue.is_none());
+    });
+}
+
+#[test]
+fn a_boot_item_cleared_before_the_merge_stays_cleared() {
+    let _root = TestRuntimeRootGuard::new();
+    run(async {
+        let channel = ChannelId::new(6_258_001);
+        let registry = ChannelMailboxRegistry::default();
+        let handle = registry.handle(channel);
+        handle.v2_ensure_channel(&ctx(), channel).await.unwrap();
+        let first = item(6_258_011);
+        assert_eq!(
+            handle
+                .v2_admit_ticket(first.clone(), "boot-original".into())
+                .await,
+            Ok(Admitted::Queued)
+        );
+        let cleared = handle.clear(ctx()).await;
+        assert_eq!(cleared.removed_inputs.len(), 1);
+        let retry = handle.v2_admit_ticket(first, "boot-original".into()).await;
+        assert!(matches!(
+            retry,
+            Ok(Admitted::Duplicate) | Err(AdmitError::SourceAlreadyKnown)
+        ));
+        assert!(ids(&v2(&handle).await).is_empty());
     });
 }

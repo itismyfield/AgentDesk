@@ -633,9 +633,10 @@ mod tests {
 
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::health::{
-            hold_busy_channel, queue_texts, register_inject_runtime, start_without_gateway,
-            test_support::gateway_ready_for_tests,
+            HerdrReadyChannel, hold_busy_channel, queue_texts, register_inject_runtime,
+            start_without_gateway, test_support::gateway_ready_for_tests,
         };
+        use crate::services::discord::host_defer_gate::tests::map_channel;
         use crate::services::provider::ProviderKind;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -657,8 +658,10 @@ mod tests {
         }
         let _gateway = gateway_ready_for_tests(&runtimes[0], &[agents[0].1]).await;
         start_without_gateway(agents[0].1);
+        map_channel(&runtimes[0], agents[0].1.into(), agents[0].0).await;
         let _deferred = hold_busy_channel(&runtimes[1], agents[1].1).await;
         let _queued = hold_busy_channel(&runtimes[2], agents[2].1).await;
+        let _herdr = HerdrReadyChannel::claude_many(&agents.map(|(_, channel)| channel));
         let token_hash = &runtimes[0].token_hash;
         let session_key =
             build_namespaced_session_key(token_hash, &ProviderKind::Claude, "audit-started");
@@ -738,8 +741,8 @@ mod tests {
             observed,
             [
                 ("started".into(), None, 0),
-                ("queued".into(), Some("turn_active".into()), 1),
-                ("queued".into(), Some("turn_active".into()), 1),
+                ("queued".into(), Some("accepted".into()), 1),
+                ("queued".into(), Some("accepted".into()), 1),
             ]
         );
 

@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 27
-- Commands including nested subcommands: 58
+- Top-level commands: 29
+- Commands including nested subcommands: 60
 
 ## Global options
 
@@ -30,10 +30,9 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dev-instance`](#agentdesk-dev-instance) | Write an isolated instance credential from stdin | hidden from `--help` |
 | [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
-| [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk onboarding`](#agentdesk-onboarding) | Inspect or apply setup as JSON without a running server |  |
 | [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
 | [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
-| [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer | hidden from `--help` |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Send a file to a Discord channel |  |
@@ -69,6 +68,9 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr unbind`](#agentdesk-herdr-unbind) | Release an adopted pane; its process keeps running |  |
 | [`agentdesk herdr list-adopted`](#agentdesk-herdr-list-adopted) | List adopted panes and their threads |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
+| [`agentdesk bind`](#agentdesk-bind) | Continue this Claude or Codex conversation in a new thread after exit |  |
+| [`agentdesk unbind`](#agentdesk-unbind) | Detach this conversation or a thread after its reply |  |
+| [`agentdesk bindings`](#agentdesk-bindings) |  |  |
 | [`agentdesk decision`](#agentdesk-decision) | Ask the operator to decide, and read a Decision request |  |
 | [`agentdesk decision ask`](#agentdesk-decision-ask) | Post a Decision request from a JSON body in its category's Decision forum; with `record_only: true` the answer is only recorded for `get` and never sent to a session |  |
 | [`agentdesk decision get`](#agentdesk-decision-get) | Read one Decision request |  |
@@ -125,11 +127,15 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 | `--root <ROOT>` (required) | `PathBuf` |  |  |
 | `--name <NAME>` (required) | `String` |  |  |
 
-## `agentdesk init`
+## `agentdesk onboarding`
 
-Run the initial setup wizard
+Inspect or apply setup as JSON without a running server
 
-Usage: `agentdesk init`
+Usage: `agentdesk onboarding [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--input <INPUT>` | `PathBuf` |  | Read JSON from a private file or - for stdin |
 
 ## `agentdesk cluster`
 
@@ -156,12 +162,6 @@ Usage: `agentdesk cluster join [OPTIONS]`
 | `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
 | `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
 | `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
-
-## `agentdesk reconfigure`
-
-Re-run the configuration wizard
-
-Usage: `agentdesk reconfigure`
 
 ## `agentdesk emit-launchd-plist`
 
@@ -265,6 +265,15 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 | `--expect-reply <EXPECT_REPLY>` (required) | `true`, `false` |  | Required: `true` → 회신 필수, `false` → 회신 불필요. |
 | `--start-turn` | flag |  | #3556 — reserve a headless turn on the target mailbox instead of posting a command-bot message. Authoritative wake-up: exits non-zero on 409 (mailbox busy). Mutually exclusive with the default message-post behavior. |
 | `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same command-bot message (not with --start-turn) (conflicts with `start_turn`) |
+
+> Use this command for ordinary agent-to-agent messages, without --start-turn. Both reply modes use /api/agents/{id}/message.
+
+Examples (reply required, then reply not required):
+
+    agentdesk send-to-agent --from a --to b --message review --expect-reply true
+    agentdesk send-to-agent --from b --to a --message done --expect-reply false
+
+Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/handoff), not just because a reply is needed. Reuse --delivery-id only to retry the same send; omit it or use a new ID for a new send.
 
 ## `agentdesk ask-external`
 
@@ -590,6 +599,30 @@ Usage: `agentdesk herdr probe-user-default [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--socket <SOCKET>` | `std::path::PathBuf` |  | Absolute socket path; defaults to $HOME/.config/herdr/herdr.sock |
+
+## `agentdesk bind`
+
+Continue this Claude or Codex conversation in a new thread after exit
+
+Usage: `agentdesk bind [CHANNEL]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `[CHANNEL]` | `String` |  |  |
+
+## `agentdesk unbind`
+
+Detach this conversation or a thread after its reply
+
+Usage: `agentdesk unbind [THREAD]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `[THREAD]` | `u64` |  |  |
+
+## `agentdesk bindings`
+
+Usage: `agentdesk bindings`
 
 ## `agentdesk decision`
 

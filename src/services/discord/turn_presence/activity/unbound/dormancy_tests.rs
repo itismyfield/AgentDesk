@@ -4,8 +4,7 @@ use crate::services::discord::turn_presence::activity::unbound::dormancy_hook_te
 };
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
 use crate::services::discord::{
-    health::{self as turn_deliver, HealthRegistry},
-    queue_io::human_input::HumanInputRequest,
+    health::turn_deliver::external_turn_hold,
     turn_presence::{activity, supervisor},
 };
 use crate::services::provider::ProviderKind;
@@ -29,39 +28,7 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     for site in [Site::Collect, Site::Scope, Site::Verdict] {
         assert!(observer.calls(site) > 0, "actual adapter missed {site:?}");
     }
-    assert!(
-        crate::services::discord::mailbox_take_next_automatic_intervention(
-            &shared, &provider, channel
-        )
-        .await
-        .intervention
-        .is_none()
-    );
-    let registry = HealthRegistry::new();
-    turn_deliver::set_human_input_auth_for_tests(&shared, Some(1), vec![], false).await;
-    shared.settings.write().await.allowed_channel_ids = vec![CHANNEL];
-    registry.register("claude".into(), shared.clone()).await;
-    let delivered = turn_deliver::deliver_human_input(
-        &registry,
-        HumanInputRequest {
-            channel_id: channel,
-            provider: provider.clone(),
-            text: "active fixture".into(),
-            author_id: 1,
-            source: "test".into(),
-            metadata: None,
-            channel_name_hint: None,
-        },
-    )
-    .await;
-    assert!(
-        matches!(delivered, Err(turn_deliver::HumanInputError::RuntimeUnavailable(ref detail)) if detail == "provider runtime is not ready"),
-        "{delivered:?}"
-    );
-    assert_eq!(
-        turn_deliver::turn_deliver::external_turn_hold(&shared, &provider, channel).await,
-        None
-    );
+    assert_eq!(external_turn_hold(&shared, &provider, channel).await, None);
     let before = observer.calls(Site::Verdict);
     supervisor::register(&provider, &[CHANNEL]);
     supervisor::spawn(shared.clone(), provider.clone());

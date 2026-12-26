@@ -30,9 +30,9 @@ fn query(limit: usize, before: Option<u64>, after: Option<u64>) -> HistoryQuery 
 }
 
 async fn queued_message_ids(harness: &RelayE2eHarness) -> Vec<u64> {
-    let mailbox = harness.mailbox().await;
-    mailbox
-        .intervention_queue
+    harness
+        .queue_items()
+        .await
         .iter()
         .map(|intervention| intervention.message_id.get())
         .collect()

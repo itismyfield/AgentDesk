@@ -186,11 +186,11 @@ INSTALL_COMMITTED=1
         self.assertIn('cat > "$CONFIG_PATH" << YAML', text)
         self.assertNotIn('cat > "$INSTALL_DIR/agentdesk.yaml" << YAML', text)
 
-    def test_native_runtime_help_uses_current_init_subcommand(self):
+    def test_native_runtime_help_uses_current_onboarding_subcommand(self):
         text = self.read_script()
 
-        self.assertIn("./target/release/agentdesk init", text)
-        self.assertIn(".\\\\target\\\\release\\\\agentdesk.exe init", text)
+        self.assertIn("./target/release/agentdesk onboarding", text)
+        self.assertIn(".\\\\target\\\\release\\\\agentdesk.exe onboarding", text)
         self.assertNotIn("agentdesk --init", text)
         self.assertNotIn("agentdesk.exe --init", text)
 

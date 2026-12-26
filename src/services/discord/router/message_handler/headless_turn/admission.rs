@@ -57,6 +57,9 @@ pub(super) async fn owner_start(
     Some(match intake {
         Intake::Accepted => Ok(HeadlessTurnStartOutcome::accepted(turn_id)),
         Intake::Pending(pending) => Err(HeadlessTurnStartError::Conflict(pending.to_string())),
-        Intake::Rejected(reason) => Err(HeadlessTurnStartError::Conflict(reason)),
+        Intake::Rejected(reason) | Intake::Unpublished(reason) => {
+            Err(HeadlessTurnStartError::Conflict(reason))
+        }
+        Intake::Refused(reason) => Err(HeadlessTurnStartError::Conflict(reason.as_str().into())),
     })
 }

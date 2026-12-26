@@ -66,6 +66,7 @@ impl ChildEntries {
         };
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = entries.get_mut(&channel) {
+            entry.awaiting_first_wake = life.phase == Phase::Retired;
             entry.life = life;
         }
     }
@@ -86,12 +87,14 @@ impl ChildEntry {
 
 impl BootChannels {
     fn with_life<R>(&self, channel: u64, change: impl FnOnce(&mut Lifecycle) -> R) -> Option<R> {
-        let mut entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Some(change(&mut entries.get_mut(&channel)?.life))
+        self.with_entry(channel, |entry| change(&mut entry.life))
+    }
+
+    pub(crate) fn take_first_wake(&self, channel: u64) -> bool {
+        self.with_entry(channel, |entry| {
+            entry.life.phase == Phase::Active && std::mem::take(&mut entry.awaiting_first_wake)
+        })
+        .unwrap_or(false)
     }
 
     pub(crate) fn child_dormant(&self, channel: u64) -> bool {
@@ -106,12 +109,7 @@ impl BootChannels {
     }
 
     pub(crate) fn child_retirement_ticket(&self, channel: u64) -> Option<RetirementTicket> {
-        let entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.retirement_ticket(channel)
+        self.with_entry(channel, |entry| entry.retirement_ticket(channel))?
     }
 
     pub(crate) fn unused_child_tickets(&self) -> Vec<RetirementTicket> {

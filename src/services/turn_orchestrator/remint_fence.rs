@@ -1,35 +1,15 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use super::{ChannelMailboxRegistry, QueuePersistenceContext};
-use crate::services::provider::{CancelToken, ProviderKind};
+use super::ChannelMailboxRegistry;
+use crate::services::provider::CancelToken;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct RemintFence {
     raised: bool,
     latest_started: Option<(Option<MessageId>, Option<String>)>,
-    clear: ClearTrust,
     discarded: BTreeSet<MessageId>,
-}
-
-pub(super) type Namespace = (ProviderKind, String);
-
-pub(super) fn namespace(persistence: &QueuePersistenceContext) -> Namespace {
-    (persistence.provider.clone(), persistence.token_hash.clone())
-}
-
-#[derive(Clone, Debug, Default)]
-struct ClearTrust {
-    epoch: u64,
-    queue: Option<(Namespace, u64)>,
-    marker: Option<(Namespace, u64)>,
-}
-
-impl ClearTrust {
-    fn trusts(&self, slot: &Option<(Namespace, u64)>, namespace: &Namespace) -> bool {
-        self.epoch == 0 || slot.as_ref() == Some(&(namespace.clone(), self.epoch))
-    }
 }
 
 impl RemintFence {
@@ -112,26 +92,6 @@ impl FenceCell {
 
     pub(super) fn refuses(&self, user_message_id: MessageId, turn_nonce: Option<&str>) -> bool {
         self.with(|fence| fence.refuses(user_message_id, turn_nonce))
-    }
-
-    pub(super) fn begin_clear(&self) {
-        self.with(|fence| fence.clear.epoch += 1);
-    }
-
-    pub(super) fn trust_queue(&self, namespace: &Namespace) {
-        self.with(|fence| fence.clear.queue = Some((namespace.clone(), fence.clear.epoch)));
-    }
-
-    pub(super) fn trust_marker(&self, namespace: &Namespace) {
-        self.with(|fence| fence.clear.marker = Some((namespace.clone(), fence.clear.epoch)));
-    }
-
-    pub(super) fn trusts_queue(&self, namespace: &Namespace) -> bool {
-        self.with(|fence| fence.clear.trusts(&fence.clear.queue, namespace))
-    }
-
-    pub(super) fn trusts_marker(&self, namespace: &Namespace) -> bool {
-        self.with(|fence| fence.clear.trusts(&fence.clear.marker, namespace))
     }
 }
 

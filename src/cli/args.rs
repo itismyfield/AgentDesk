@@ -24,15 +24,16 @@ pub(crate) enum Commands {
     /// Write an isolated instance credential from stdin
     #[command(hide = true)]
     DevInstance(super::dev_instance::DevInstanceArgs),
-    /// Run the initial setup wizard
-    Init,
+    #[command(about = "Inspect or apply setup as JSON without a running server")]
+    Onboarding {
+        #[arg(long, help = "Read JSON from a private file or - for stdin")]
+        input: Option<PathBuf>,
+    },
     #[command(about = "Configure a runner on an existing cluster")]
     Cluster {
         #[command(subcommand)]
         action: super::cluster_join::ClusterAction,
     },
-    /// Re-run the configuration wizard
-    Reconfigure,
     /// Emit a launchd plist using the canonical Rust renderer
     #[command(hide = true)]
     EmitLaunchdPlist(EmitLaunchdPlistArgs),
@@ -56,7 +57,17 @@ pub(crate) enum Commands {
         after_help = "If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response."
     )]
     Send(SendArgs),
-    #[command(about = "Send an agent message or start a turn through the loopback Full server")]
+    #[command(
+        about = "Send an agent message or start a turn through the loopback Full server",
+        after_help = "Use this command for ordinary agent-to-agent messages, without --start-turn. Both reply modes use /api/agents/{id}/message.
+
+Examples (reply required, then reply not required):
+
+    agentdesk send-to-agent --from a --to b --message review --expect-reply true
+    agentdesk send-to-agent --from b --to a --message done --expect-reply false
+
+Reserve --start-turn for an explicit new-turn work handoff (/api/agents/{id}/handoff), not just because a reply is needed. Reuse --delivery-id only to retry the same send; omit it or use a new ID for a new send."
+    )]
     SendToAgent(SendToAgentArgs),
     #[command(
         about = "Ask an allowed external agent a question and wait for its answer on stdout",
@@ -270,8 +281,8 @@ fn root_command() -> clap::Command {
     let mut groups = [String::new(), String::new()];
     for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
         let group = match sub.get_name() {
-            "dcserver" | "init" | "cluster" | "reconfigure" | "restart-dcserver" | "dashboard"
-            | "doctor" | "guide" | "config" | "herdr" => 0,
+            "dcserver" | "onboarding" | "cluster" | "restart-dcserver" | "dashboard" | "doctor"
+            | "guide" | "config" | "herdr" => 0,
             _ => 1,
         };
         use std::fmt::Write;
@@ -290,6 +301,18 @@ Options:
 {{options}}",
         groups[0], groups[1]
     ))
+}
+
+pub(super) fn reject_input() -> ! {
+    finish(crate::services::onboarding::steps::invalid(
+        "input",
+        "Use --input - or a private 0600 JSON file",
+    ))
+}
+
+pub(super) fn finish((code, reply): crate::services::onboarding::steps::Reply) -> ! {
+    println!("{reply}");
+    std::process::exit(code)
 }
 
 pub(crate) fn parse() -> ParseOutcome {
@@ -313,6 +336,13 @@ pub(crate) fn parse() -> ParseOutcome {
             }
             let has_args = std::env::args().count() > 1;
             if has_args {
+                if std::env::args_os()
+                    .skip(1)
+                    .find(|v| v != "--json")
+                    .is_some_and(|v| v == "onboarding")
+                {
+                    reject_input();
+                }
                 super::dev_instance::reject_argument_error();
                 error.print().ok();
                 std::process::exit(1);
@@ -1116,9 +1146,8 @@ mod tests {
         let expected = vec![
             "dcserver",
             "dev-instance",
-            "init",
+            "onboarding",
             "cluster",
-            "reconfigure",
             "emit-launchd-plist",
             "restart-dcserver",
             "discord-sendfile",
@@ -1434,6 +1463,30 @@ mod tests {
                 ])
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn send_to_agent_help_examples_are_ordinary_messages_with_both_reply_modes() {
+        let Err(error) = Cli::try_parse_from(["agentdesk", "send-to-agent", "--help"]) else {
+            panic!("send-to-agent --help must render help");
+        };
+        assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+        let help = error.to_string();
+        let examples: Vec<_> = help
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("agentdesk send-to-agent "))
+            .collect();
+        assert_eq!(examples.len(), 2, "{help}");
+        for (example, reply) in examples.into_iter().zip([true, false]) {
+            let cli = Cli::try_parse_from(example.split_whitespace())
+                .unwrap_or_else(|err| panic!("{example}: {err}"));
+            let Some(Commands::SendToAgent(args)) = cli.command else {
+                panic!("{example} must parse as send-to-agent");
+            };
+            assert_eq!(args.expect_reply, reply, "{example}");
+            assert!(!args.start_turn, "{example}");
         }
     }
 

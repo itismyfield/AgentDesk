@@ -120,6 +120,12 @@ fn assistant_input(destination: u64) -> Value {
 }
 
 #[cfg(unix)]
+fn accepted_message(answer: &Value) -> u64 {
+    let turn = answer["turn_id"].as_str().unwrap();
+    turn.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_pg() {
     let fixture = Fixture::new(7_896_450).await;
@@ -160,7 +166,7 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
     assert_eq!(racing.1["error"], "admission_pending");
     assert_eq!(first.0, StatusCode::OK, "{}", first.1);
     assert_eq!(first.1["delivery"], "queued", "{}", first.1);
-    assert_eq!(first.1["reason"], "turn_active");
+    assert_eq!(first.1["reason"], "accepted");
     assert_eq!(
         fixture
             .request_with_gate(input.clone(), WriterGate::unready(fixture.destination))
@@ -178,37 +184,32 @@ async fn s1b_activated_legacy_watcher_start_409_delivers_the_same_original_once_
         .unwrap()
         .unwrap();
     assert_eq!(row.source, "external");
-    let message = row.queued_message_id.as_deref().unwrap().parse().unwrap();
+    let message = accepted_message(&first.1);
     let bound = agy_input::bound_row(
         Some(&fixture.pool),
         &ProviderKind::Antigravity,
         fixture.destination,
         message,
-        false,
+        true,
     )
     .await
     .unwrap()
     .unwrap();
     assert_eq!(bound.origin_id, GUID);
-    let stored = crate::services::turn_orchestrator::load_pending_queues(
+    let stored = crate::services::turn_orchestrator::read_channel_queue(
         &ProviderKind::Antigravity,
         fixture.shared.queue_fixture_parts().1,
-    );
-    let channel = poise::serenity_prelude::ChannelId::new(fixture.destination);
-    let entry = &stored[&channel][0];
-    assert_eq!(entry.message_id.get(), message);
-    assert_eq!(
-        entry.source_message_queued_generations[0]
-            .origin_id
-            .as_deref(),
-        Some(GUID)
-    );
+        poise::serenity_prelude::ChannelId::new(fixture.destination),
+    )
+    .unwrap()
+    .unwrap()
+    .into_items();
+    assert_eq!(stored[0].message_id, message);
     let restore = |channel, author, text| {
-        agy_input::restore_queued(
+        agy_input::restore_bound(
             &row,
             &ProviderKind::Antigravity,
-            channel,
-            message,
+            (channel, message),
             author,
             text,
         )
@@ -334,29 +335,19 @@ async fn agy_card_origin_delivers_once_pg() {
             .unwrap()
             .unwrap();
         assert_eq!(row.source, "external");
-        assert!(
-            agy_input::restore_queued(
+        let restore = || {
+            agy_input::restore_bound(
                 &row,
                 &ProviderKind::Antigravity,
-                fixture.destination,
-                row.queued_message_id.as_ref().unwrap().parse().unwrap(),
+                (fixture.destination, accepted_message(&first.1)),
                 200,
-                "status?"
+                "status?",
             )
-            .is_none()
-        );
+        };
+        assert!(restore().is_none());
         SELECTED_WRITER
             .scope(fixture.selection(), async {
-                let claimed = agy_input::restore_queued(
-                    &row,
-                    &ProviderKind::Antigravity,
-                    fixture.destination,
-                    row.queued_message_id.as_ref().unwrap().parse().unwrap(),
-                    200,
-                    "status?",
-                )
-                .unwrap();
-                assert_eq!(claimed.guid, origin);
+                assert_eq!(restore().unwrap().guid, origin);
                 assert_eq!(
                     sqlx::query_scalar::<_, i64>(
                         "SELECT COUNT(*) FROM imsg_reply_obligations WHERE source='imessage'"

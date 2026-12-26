@@ -212,9 +212,7 @@ impl HttpStart {
     pub(crate) async fn hold(&self) -> Option<crate::domain::human_input::ExternalHold> {
         let channel = self.reservation.channel_id;
         let snapshot = self.shared.mailbox(channel).try_snapshot().await;
-        if snapshot.map_or(true, |s| {
-            s.holds_input() || s.pending_user_dispatch.is_some()
-        }) {
+        if snapshot.map_or(true, |s| s.holds_input()) {
             return Some(crate::domain::human_input::ExternalHold::Busy);
         }
         self.reservation.inner.hold(&self.shared, channel).await
@@ -249,29 +247,25 @@ impl HttpStart {
                 admission::AdmissionState::Absent => {}
             }
         }
-        if snapshot.pending_user_dispatch == Some(message)
-            || snapshot.pending_user_dispatch_source_ids.contains(&message)
-            || snapshot
-                .intervention_queue
-                .iter()
-                .any(|item| item.source_message_ids.contains(&message))
-        {
-            return Ok(Some((turn, "queued")));
+        if snapshot.v2_queue.is_some() {
+            use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
+            match mailbox.v2_input_location(message.get()).await? {
+                InputLocation::Queued | InputLocation::Held => return Ok(Some((turn, "queued"))),
+                InputLocation::Unobserved | InputLocation::Left => {}
+            }
         }
         if snapshot.active_user_message_id == Some(message)
             || snapshot.active_absorbed_source_ids.contains(&message)
         {
             return Ok(Some((turn, "started")));
         }
-        let marker =
-            crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
-                provider,
-                &self.shared.token_hash,
-                channel,
-            )?;
-        if marker.is_some_and(|(item, _)| {
-            item.message_id == message || item.source_message_ids.contains(&message)
-        }) {
+        if crate::services::turn_orchestrator::read_channel_queue(
+            provider,
+            &self.shared.token_hash,
+            channel,
+        )?
+        .is_some_and(|snapshot| snapshot.held_sources().owed.contains(&message.get()))
+        {
             return Ok(Some((turn, "queued")));
         }
         let target = OriginChannel {

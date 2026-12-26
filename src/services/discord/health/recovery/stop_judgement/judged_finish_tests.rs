@@ -67,10 +67,14 @@ impl Channel {
             .await;
         let queued = ChannelMailboxRegistry::queued_for_test(channel.get() + QUEUED);
         let persistence = discord::queue_persistence_context(&shared, &claude(), channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![queued], persistence)
-            .await;
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &shared.mailbox(channel),
+            channel,
+            queued,
+            &persistence,
+        )
+        .await
+        .unwrap();
         Self {
             shared,
             registry,
@@ -106,11 +110,21 @@ impl Channel {
             !next.token.cancelled.load(Ordering::SeqCst),
             "{case}: Y not cancelled"
         );
-        let queued = snapshot
-            .intervention_queue
-            .iter()
-            .map(|item| item.message_id);
-        let queued: Vec<_> = queued.map(MessageId::get).collect();
+        let queued = self
+            .shared
+            .mailbox(self.channel)
+            .v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap();
         assert_eq!(queued, [self.channel.get() + QUEUED], "{case}: Y's queue");
         self.assert_runtime_kept(case).await;
     }
@@ -246,7 +260,7 @@ fn a_stop_leaves_a_turn_admitted_after_the_judged_one_ended() {
 
 #[test]
 fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
-    use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
+    use crate::services::turn_orchestrator::PendingQueueItem;
     let _root = crate::config::TestRuntimeRootGuard::new();
     run(async {
         let fx = Channel::new(5_340_134_000).await;
@@ -256,10 +270,10 @@ fn a_superseded_stop_reports_the_owner_queue_waiting_depth() {
         let race = async {
             let next = fx.admit_successor_after_cancel().await;
             let (handle, channel) = (fx.shared.mailbox(fx.channel), fx.channel);
-            let persistence = discord::queue_persistence_context(&fx.shared, &claude(), channel);
-            handle.replace_queue(Vec::new(), persistence.clone()).await;
-            let (path, namespace) = v2_queue(&persistence, channel).unwrap();
-            handle.v2_adopt(path, namespace).await.unwrap();
+            handle
+                .v2_request(|slot| slot.as_mut().unwrap().clear_waiting().map(drop))
+                .await
+                .unwrap();
             let item = |id: u64| -> PendingQueueItem {
                 serde_json::from_value(serde_json::json!({"author_id": 7, "message_id": id,
                     "channel_id": channel.get(), "source_message_ids": [id],

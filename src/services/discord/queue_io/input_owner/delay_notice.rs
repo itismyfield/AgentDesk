@@ -27,8 +27,14 @@ pub(crate) enum Request {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SendFailure {
+    ConfirmedMissing,
+    Other,
+}
+
 pub(crate) type Sender = Arc<
-    dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>
+    dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Option<MessageId>, SendFailure>> + Send>>
         + Send
         + Sync,
 >;
@@ -54,10 +60,12 @@ impl DelayNotice {
     }
 }
 
-async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<MessageId>, String> {
+async fn discord(
+    shared: Arc<SharedData>,
+    request: Request,
+) -> Result<Option<MessageId>, SendFailure> {
     use crate::services::discord::outbound::serenity_reference as notice;
-    let http =
-        (shared.serenity_http_or_token_fallback()).ok_or("delay notice runtime unavailable")?;
+    let http = (shared.serenity_http_or_token_fallback()).ok_or(SendFailure::Other)?;
     match request {
         Request::Post {
             channel,
@@ -78,7 +86,7 @@ async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<Mes
                         correlation_id,
                         semantic_id,
                     );
-                    sent.await
+                    sent.await.map_err(|_| SendFailure::Other)
                 }
                 None => {
                     let sent = notice::send_unreferenced_lifecycle_notice(
@@ -89,7 +97,7 @@ async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<Mes
                         correlation_id,
                         semantic_id,
                     );
-                    sent.await
+                    sent.await.map_err(|_| SendFailure::Other)
                 }
             }
         }
@@ -105,10 +113,13 @@ async fn discord(shared: Arc<SharedData>, request: Request) -> Result<Option<Mes
                 MessageId::new(message),
                 &content,
             );
-            edited
-                .await
-                .map(|edited| Some(edited.id))
-                .map_err(|e| e.to_string())
+            edited.await.map(|edited| Some(edited.id)).map_err(|error| {
+                if crate::services::discord::http::is_unknown_message(&error) {
+                    SendFailure::ConfirmedMissing
+                } else {
+                    SendFailure::Other
+                }
+            })
         }
     }
 }
@@ -171,7 +182,13 @@ async fn send_notice(
             semantic_id: claimed.semantic_id(),
         },
     };
-    let posted = (notice.send)(request).await.ok()?.map(MessageId::get);
+    let posted = match (notice.send)(request).await {
+        Ok(posted) => posted.map(MessageId::get),
+        Err(SendFailure::ConfirmedMissing) if claimed.edit.is_some() => {
+            return Some(HoldNoticeAnswer::ConfirmedMissing);
+        }
+        Err(_) => return None,
+    };
     (claimed.edit.is_some() || posted.is_some()).then_some(HoldNoticeAnswer::Sent(posted))
 }
 

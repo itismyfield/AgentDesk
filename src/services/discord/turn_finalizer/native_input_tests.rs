@@ -150,7 +150,7 @@ async fn native_8148_b2b2_registered_scope_defers_host_termination() {
 fn review_soft_input(id: u64) -> crate::services::turn_orchestrator::Intervention {
     crate::services::turn_orchestrator::pending_queue_item_to_intervention(
         serde_json::from_value(serde_json::json!({"author_id":7,"message_id":id,
-            "source_message_ids":[id],"queued_generation":1,"text":"retained V1 input"}))
+            "source_message_ids":[id],"queued_generation":1,"text":"retained V2 input"}))
         .unwrap(),
         std::time::SystemTime::now(),
         std::time::Instant::now(),
@@ -158,9 +158,9 @@ fn review_soft_input(id: u64) -> crate::services::turn_orchestrator::Interventio
 }
 
 #[tokio::test]
-async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
+async fn native_8148_review_v2_release_keeps_terminal_accounting() {
     use crate::services::discord::turn_completion_events;
-    use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
+    use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::sync::atomic::Ordering;
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -181,20 +181,20 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
         )
         .await
     );
-    crate::services::discord::increment_global_active(&shared, "v1 settlement regression");
+    crate::services::discord::increment_global_active(&shared, "v2 settlement regression");
     let first = capture_turn(&shared, &provider, channel).await.unwrap();
     let duplicate = capture_turn(&shared, &provider, channel).await.unwrap();
     let context = crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-    assert!(
-        shared
-            .mailbox(channel)
-            .enqueue(review_soft_input(channel.get() + 2), context)
-            .await
-            .enqueued
-    );
-    assert!(shared.mailbox(channel).snapshot().await.v2_queue.is_none());
+    admit_v2_fixture(
+        &shared.mailbox(channel),
+        channel,
+        review_soft_input(channel.get() + 2),
+        &context,
+    )
+    .await
+    .unwrap();
+    assert_eq!(shared.mailbox(channel).snapshot().await.queue_depth(), 1);
     let mut events = turn_completion_events::subscribe_turn_completion_events(&shared);
-    fail_queue_saves(channel, 1);
     for (captured, expected) in [(first, (1, 1)), (duplicate, (0, 0))] {
         let outcome = await_within(settle_captured(&shared, &provider, captured), WAIT_CAP).await;
         assert_eq!(outcome, TerminationResult::Retired);
@@ -209,10 +209,9 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
         assert_eq!((released, eligible), expected);
         assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     }
-    assert_eq!(queue_save_faults(channel, true), 0);
     let snapshot = shared.mailbox(channel).snapshot().await;
     assert!(snapshot.cancel_token.is_none());
-    assert_eq!(snapshot.intervention_queue.len(), 1);
+    assert_eq!(snapshot.queue_depth(), 1);
 }
 
 struct SupplyBindings {

@@ -61,7 +61,6 @@ pub(super) async fn run_bot_framework_setup(
     super::recovery_flush::run_bot_spawn_recovery_and_flush_restart_reports(
         ctx,
         &shared_for_tmux,
-        &token_owned,
         &provider_for_setup,
         &reconcile,
     );

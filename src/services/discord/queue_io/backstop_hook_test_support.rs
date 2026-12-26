@@ -6,7 +6,10 @@ pub type OwnerAnsweredHook = Arc<
 static OWNER_ANSWERED_HOOKS: std::sync::LazyLock<dashmap::DashMap<ChannelId, OwnerAnsweredHook>> =
     std::sync::LazyLock::new(Default::default);
 
-pub(super) async fn owner_answered_for_tests(channel_id: ChannelId, owned: bool) {
+pub(in crate::services::discord) async fn owner_answered_for_tests(
+    channel_id: ChannelId,
+    owned: bool,
+) {
     let hook = OWNER_ANSWERED_HOOKS
         .get(&channel_id)
         .map(|hook| hook.clone());

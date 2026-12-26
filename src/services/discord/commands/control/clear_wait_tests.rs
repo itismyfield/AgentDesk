@@ -55,7 +55,7 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
             HeadPhase::MayHaveSent,
             &[],
         );
-        hydrate(&mailbox, persistence).await;
+        hydrate(&mailbox, persistence, channel_id).await;
         let effect = shared
             .session_transition_locks
             .lock(channel_id)
@@ -72,10 +72,7 @@ fn a_clear_overtakes_a_held_pane_effect_and_discards_the_live_head() {
 
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         let restart = ChannelMailboxRegistry::default().handle(channel_id);
-        let hydrated = restart
-            .hydrate_pending_queue_from_disk(context(&shared, &provider))
-            .await;
-        assert_eq!(hydrated.persistence_error, None);
-        assert!(restart.snapshot().await.intervention_queue.is_empty());
+        hydrate(&restart, context(&shared, &provider), channel_id).await;
+        assert!(!restart.snapshot().await.holds_input());
     });
 }

@@ -30,7 +30,7 @@
 ## 받는 사람 (#10260)
 
 - 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
-- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다. `quiet_categories`에 속한 채널·스레드의 첫 게시에는 멘션 알림을 보내지 않지만 본문과 답할 권한은 그대로다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다. 결정 글과 답글, 결론, 미응답 다시 알림을 보낼 때마다 요청 채널의 분류를 `quiet_categories`에서 확인한다. 스레드에서 요청했다면 부모 채널의 분류를 쓴다. 목록에 있는 분류에서는 수신자 멘션과 알림을 빼고 글을 올린다. 답글과 선택 권한은 그대로다.
 - 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
 - 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
 
@@ -57,7 +57,7 @@
 
 ### 2. 설정·category→forum·멱등 생성 (조각 1)
 
-- 설정 타입은 `src/config/decisions.rs`의 `discord.decisions`다. 조각 1은 `forums_by_category`(category ID→forum ID 덮어쓰기)만 뒀다. `quiet_categories`는 첫 게시 멘션 알림을 생략할 category ID 문자열 목록이며 기본값은 빈 목록이다. ask가 쓰는 `forum_name`(기본 `decision`), tag 필수 포럼용 `required_tag_ids_by_category`, 스캔 주기 `reply_scan_interval_secs`(기본 15초)는 그 값을 읽는 조각에서 더한다. CLI는 `--name`으로 이름을 받는다. 운영자와 멘션 원천은 기존 `discord.owner_id` 하나다. 실제 운영 ID는 설계·코드·시험에 넣지 않는다.
+- 설정 타입은 `src/config/decisions.rs`의 `discord.decisions`다. 조각 1은 `forums_by_category`(category ID→forum ID 덮어쓰기)만 뒀다. `quiet_categories`는 결정 포럼에서 수신자 멘션을 생략할 요청 채널의 분류 ID 문자열 목록이며 기본값은 빈 목록이다. ask가 쓰는 `forum_name`(기본 `decision`), tag 필수 포럼용 `required_tag_ids_by_category`, 스캔 주기 `reply_scan_interval_secs`(기본 15초)는 그 값을 읽는 조각에서 더한다. CLI는 `--name`으로 이름을 받는다. 운영자와 멘션 원천은 기존 `discord.owner_id` 하나다. 실제 운영 ID는 설계·코드·시험에 넣지 않는다.
 - 요청 target의 실제 channel에서 category를 구한다. thread는 thread→parent→category다. category가 없거나 부모 조회가 실패하면 `target_category_unavailable`로 돌려주며 임의 공용 forum으로 보내지 않는다. 세션 부재는 요청 거부 사유가 아니다. 세션 교체만으로 다른 category에 다시 게시하지 않는다.
 - 해석 순서: 설정 덮어쓰기를 먼저 검증한다(guild·category·Forum 종류). 그다음 PG `decision_forums` cache, 그다음 REST 목록이다. cache는 PK(guild_id, category_id), UNIQUE(forum_id)이고 행에 포럼 이름을 기록한다. 같은 category의 다른 이름 요청은 `forum_name_mismatch`다.
 - cache 적중은 그 forum을 다시 조회해 같은 guild·category·Forum 종류일 때만 쓴다. 지워졌거나(404) 다른 category로 옮겨졌으면 cache를 버리고 다시 해석한다. 조회 권한 오류는 cache로 가리지 않고 오류로 돌려준다.
@@ -102,7 +102,7 @@
 - CLI: `agentdesk decision ask --json-file <path|->`, `get <id>`, `reply <ref> "<답>" [--request-id]`, `close <ref> "<결론>" [--request-id]`. ref는 현재 requester scope에서만 해석하고 모호하면 `ambiguous_ref`다.
 - ask 응답: 201=해당 interface 활성까지 확인, 202=저장·게시·비활성 준비 중, 4xx=검증·권한, 502/503=확정 외부 실패·미준비. 같은 key/hash/cap은 같은 request, 다른 payload/cap은 409다. 초기 게시 확정 실패는 자동 재POST하지 않는다.
 - reply는 Open/Selecting/Closed 모두 허용하고 논리 상태를 바꾸지 않는다. close는 Open/Selecting을 Closed로 만든다. 같은 close key/body는 같은 결과, 다른 결론의 같은 key는 409, 이미 결론이 있으면 `already_concluded`다. 공개 choose/retry/force/reopen API는 없다.
-- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·owner 멘션·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Helper는 % 없이 요청하고 서버의 decision_gate가 추천 %를 계산한다. 일시 오류는 재시도하며 게시 시점 미확보면 "추천 확인 불가"로 먼저 게시한 뒤 같은 글에 후속 판정을 반영한다.
+- 글은 제목·배경·결정 이유·선택별 결과/비용/위험·Gemini 추천 %·agent/ref·상태로 그 글만 읽어도 이해되게 쓴다. 제목·맥락·선택지·agent/ref 합이 1,400 UTF-16 unit을 넘으면 422로 돌린다(Components V2 글 한도 4,000 안). 맥락, 선택지별 Section(제목 줄·설명·accessory 버튼), 작은 글씨 상태 줄을 Separator로 나눈다. Helper는 % 없이 요청하고 서버의 decision_gate가 추천 %를 계산한다. 일시 오류는 재시도하며 게시 시점 미확보면 "추천 확인 불가"로 먼저 게시한 뒤 같은 글에 후속 판정을 반영한다.
 
 ### 6. 게시·버튼·물리 lifecycle
 
@@ -150,7 +150,7 @@
 
 ### 12. 요청자 reply/close·출력 순서
 
-- reply: cap/idempotency/길이/scope 검증 → reply 사실 저장 → 필요하면 announce로 editable → provider가 owner 멘션 답글 POST → 결과 정산, 최신 lifecycle의 archive/lock을 finally 복원. 논리 gate는 그대로다.
+- reply: cap/idempotency/길이/scope 검증 → reply 사실 저장 → 필요하면 announce로 editable → provider가 분류별 멘션 설정에 따라 답글 POST → 결과 정산, 최신 lifecycle의 archive/lock을 finally 복원. 논리 gate는 그대로다.
 - close: 검증 → 결론·Closed gate·실행 fence를 먼저 commit하고 미시도 event 종결 → provider가 결론 답글 게시·starter PATCH → announce가 archived+locked로 만들고 read-back. 게시가 실패해도 Closed를 되돌리지 않고 `conclusion_post_failed`를 표시한다.
 - close admission fence는 느린 reply HTTP 뒤로 미루지 않는다. reply의 finally가 Closed를 Open으로 바꾸지 못한다.
 
@@ -269,11 +269,11 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
 | E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
-| E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
+| E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116 (삭제됨, #9307; 당시 116·272·280행) | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
 | E42 | 기존 src/services/discord/router/intake_dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
-| E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337, :46; src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
+| E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337 (삭제됨, #9307; 당시 46·337행); src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 (삭제됨, #9307) | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
 | E44 | 기존 src/services/discord/queue_io/queued_head_inject.rs:122 | 현재 source=queued/metadata=None. decision origin 감지 후 검증 context 복원과 closed 검사 |
-| E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380, src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
+| E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380 (삭제됨, #9307), src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
 | E46 | 기존 `agent_handoff` (`src/server/routes/agents.rs`) | handoff HTTP source 전달. decision source 명시 거절 |
 | E47 | 기존 src/services/discord/agent_handoff.rs:529, :564, src/services/discord/health/headless_turn.rs:100 | handoff 내부 source ingress→공통 headless. HTTP 우회 호출도 앞에서 decision 거절; HandoffDecision 대조 |
 | E48 | 기존 src/services/discord/router/thread_binding.rs:80, :89, :95; src/services/discord/http.rs:306 | 기존 helper는 locked 거부/unarchive만, edit helper는 message PATCH만. 새 transport가 Unlock→Unarchive→Render 수행 |
@@ -329,7 +329,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E62 | 기존 src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:179 owner_drive | writer_boot_held면 held_watch/hold_start. 저장 context 읽기보다 앞선다. P2-1 종결 child 연결 |
 | E63 | 기존 src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:127, :209 | 시작 실패를 handoff_start_failed로 넘기고 retry_start/owner wake. decision은 P2-1 세 갈래 |
 | E64 | 기존 src/services/turn_orchestrator/queued_head/v2/start_failure.rs:100 start_failed | opaque 실패는 원본 유지, 그 밖은 KnownNotSent retained와 retained_retry_required 안내. decision은 종결 |
-| E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
+| E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 (삭제됨, #9307) settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
 | E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |
