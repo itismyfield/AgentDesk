@@ -1,88 +1,88 @@
 use super::{Check, CheckGroup, CheckTemplate};
 use serde_json::json;
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 const DISK_WARN_BYTES: u64 = 30 * 1024 * 1024 * 1024;
 const DISK_FAIL_BYTES: u64 = 80 * 1024 * 1024 * 1024;
 const DISK_USAGE_EXCLUDED_ROOT_CHILDREN: &[&str] = &["workspaces", "worktrees"];
-
-#[cfg(test)]
-thread_local! {
-    static DISK_DIRECTORY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-fn disk_read_dir(path: &Path) -> std::io::Result<fs::ReadDir> {
-    #[cfg(test)]
-    DISK_DIRECTORY_VISITS.with(|visits| visits.set(visits.get() + 1));
-    fs::read_dir(path)
-}
+const DISK_SCAN_WORKERS: usize = 8;
 
 #[cfg(test)]
 #[test]
-fn runtime_hygiene_doctor_visits_each_directory_once() {
+fn disk_usage_counts_nested_operational_files_without_excluded_children() {
     let temp = tempfile::tempdir().unwrap();
-    let guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-    for (dir, size) in [("runtime/nested", 3), ("workspaces", 7)] {
+    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    for (dir, size) in [("runtime", 1), ("runtime/a/b", 3), ("workspaces", 7)] {
         let path = temp.path().join(dir);
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("data"), vec![0; size]).unwrap();
     }
-    DISK_DIRECTORY_VISITS.with(|visits| visits.set(0));
 
     let evidence = check_disk_usage().evidence.unwrap();
 
-    assert_eq!(evidence["total_bytes"], 3);
-    assert_eq!(evidence["raw_total_bytes"], 10);
-    assert_eq!(evidence["top_children"][0]["name"], "workspaces");
-    assert_eq!(evidence["top_children"][0]["excluded_from_threshold"], true);
-    assert_eq!(DISK_DIRECTORY_VISITS.with(|visits| visits.get()), 4);
-    drop(guard);
+    assert_eq!(evidence["total_bytes"], 4);
+    assert_eq!(evidence["top_children"].as_array().unwrap().len(), 1);
+    assert_eq!(evidence["top_children"][0]["name"], "runtime");
 }
 
-fn recursive_dir_size(path: &Path) -> std::io::Result<u64> {
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.is_file() {
-        return Ok(metadata.len());
-    }
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Ok(0);
-    }
-
-    let mut total = 0u64;
-    for entry in disk_read_dir(path)? {
+fn list_dir(path: &Path) -> io::Result<(u64, Vec<PathBuf>)> {
+    let (mut bytes, mut dirs) = (0u64, Vec::new());
+    for entry in fs::read_dir(path)? {
         let entry = entry?;
-        total = total.saturating_add(recursive_dir_size(&entry.path()).unwrap_or(0));
-    }
-    Ok(total)
-}
-
-fn scan_root(path: &Path) -> io::Result<(u64, Vec<(String, u64)>)> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() {
-        return Ok((
-            if metadata.is_file() {
-                metadata.len()
-            } else {
-                0
-            },
-            Vec::new(),
-        ));
-    }
-
-    let mut total = 0u64;
-    let mut children = Vec::new();
-    for entry in disk_read_dir(path)? {
-        let entry = entry?;
-        if let Ok(size) = recursive_dir_size(&entry.path()) {
-            let name = entry
-                .file_name()
-                .into_string()
-                .unwrap_or_else(|_| "unknown".into());
-            total = total.saturating_add(size);
-            children.push((name, size));
+        match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => dirs.push(entry.path()),
+            Ok(metadata) if metadata.is_file() => bytes += metadata.len(),
+            _ => {}
         }
     }
-    Ok((total, children))
+    Ok((bytes, dirs))
+}
+
+fn scan_root(path: &Path) -> io::Result<Vec<(String, u64)>> {
+    let (mut children, mut pending) = (Vec::new(), Vec::new());
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return Ok(children);
+    }
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str()) {
+            continue;
+        }
+        match entry.metadata() {
+            Ok(metadata) if metadata.is_dir() => {
+                pending.push((children.len(), entry.path()));
+                children.push((name, 0));
+            }
+            Ok(metadata) if metadata.is_file() => children.push((name, metadata.len())),
+            _ => {}
+        }
+    }
+    while !pending.is_empty() {
+        let next = AtomicUsize::new(0);
+        let scan = || {
+            let mut found = Vec::new();
+            while let Some((child, dir)) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let (bytes, dirs) = list_dir(dir).unwrap_or_default();
+                found.push((*child, bytes, dirs));
+            }
+            found
+        };
+        let found = std::thread::scope(|scope| {
+            let workers = [(); DISK_SCAN_WORKERS].map(|()| scope.spawn(scan));
+            workers.map(|worker| worker.join().expect("disk scan worker"))
+        });
+        pending = Vec::new();
+        for (child, bytes, dirs) in found.into_iter().flatten() {
+            children[child].1 += bytes;
+            pending.extend(dirs.into_iter().map(|dir| (child, dir)));
+        }
+    }
+    Ok(children)
 }
 
 pub(super) fn check_disk_usage() -> Check {
@@ -102,14 +102,8 @@ pub(super) fn check_disk_usage() -> Check {
         Some(path) => {
             let tmpl = base.with_path(path.display().to_string());
             match scan_root(&path) {
-                Ok((raw_total, mut children)) => {
-                    let mut excluded_total = 0u64;
-                    for (name, size) in &children {
-                        if DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str()) {
-                            excluded_total = excluded_total.saturating_add(*size);
-                        }
-                    }
-                    let total = raw_total.saturating_sub(excluded_total);
+                Ok(mut children) => {
+                    let total = children.iter().map(|(_, size)| size).sum::<u64>();
                     let mb = total as f64 / 1_048_576.0;
                     children.sort_by(|left, right| right.1.cmp(&left.1));
                     let top_children = children
@@ -118,57 +112,40 @@ pub(super) fn check_disk_usage() -> Check {
                         .map(|(name, size)| {
                             json!({
                                 "name": name,
-                                "mb": (size as f64 / 1_048_576.0),
-                                "excluded_from_threshold": DISK_USAGE_EXCLUDED_ROOT_CHILDREN.contains(&name.as_str())
+                                "mb": (size as f64 / 1_048_576.0)
                             })
                         })
                         .collect::<Vec<_>>();
                     let measured = tmpl.with_evidence(json!({
                         "runtime_root": path.display().to_string(),
                         "total_bytes": total,
-                        "raw_total_bytes": raw_total,
                         "excluded_root_children": DISK_USAGE_EXCLUDED_ROOT_CHILDREN,
-                        "excluded_bytes": excluded_total,
                         "warn_threshold_bytes": DISK_WARN_BYTES,
                         "fail_threshold_bytes": DISK_FAIL_BYTES,
                         "top_children": top_children
                     }));
-                    let detail = if excluded_total > 0 {
-                        format!(
-                            "{:.1} MB operational usage in {} ({:.1} MB excluded: workspaces/worktrees)",
-                            mb,
-                            path.display(),
-                            excluded_total as f64 / 1_048_576.0
-                        )
-                    } else {
-                        format!("{:.1} MB recursively in {}", mb, path.display())
+                    let detail = format!(
+                        "{mb:.1} MB operational usage in {} (workspaces/worktrees excluded)",
+                        path.display()
+                    );
+                    let over_limit = |check: Check, limit: u64| {
+                        check
+                            .with_expected_actual(
+                                format!("< {:.1} MB", limit as f64 / 1_048_576.0),
+                                format!("{mb:.1} MB"),
+                            )
+                            .with_next_steps(vec![format!("du -sh {}/*", path.display())])
                     };
                     if total >= DISK_FAIL_BYTES {
-                        measured
-                            .fail(
-                                detail,
-                                "runtime root disk usage exceeded failure threshold; inspect large child directories before deleting anything.",
-                            )
-                            .with_expected_actual(
-                                format!("< {:.1} MB", DISK_FAIL_BYTES as f64 / 1_048_576.0),
-                                format!("{:.1} MB", mb),
-                            )
-                            .with_next_steps(vec![format!("du -sh {}/*", path.display())])
+                        let guidance = "runtime root disk usage exceeded failure threshold; inspect large child directories before deleting anything.";
+                        over_limit(measured.fail(detail, guidance), DISK_FAIL_BYTES)
                     } else if total >= DISK_WARN_BYTES {
-                        measured
-                            .warn(
-                                detail,
-                                "runtime root disk usage is above warning threshold; review generated logs/artifacts.",
-                            )
-                            .with_expected_actual(
-                                format!("< {:.1} MB", DISK_WARN_BYTES as f64 / 1_048_576.0),
-                                format!("{:.1} MB", mb),
-                            )
-                            .with_next_steps(vec![format!("du -sh {}/*", path.display())])
+                        let guidance = "runtime root disk usage is above warning threshold; review generated logs/artifacts.";
+                        over_limit(measured.warn(detail, guidance), DISK_WARN_BYTES)
                     } else {
                         measured.ok(detail).with_expected_actual(
                             "disk usage below threshold",
-                            format!("{:.1} MB", mb),
+                            format!("{mb:.1} MB"),
                         )
                     }
                 }
