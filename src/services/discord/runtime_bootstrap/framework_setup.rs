@@ -21,7 +21,7 @@ pub(super) async fn run_bot_framework_setup(
     sync_slash_commands(
         crate::config::test_instance::requested(),
         commands,
-        async |commands| {
+        |commands| async move {
             for guild in &ready.guilds {
                 if let Err(e) =
                     admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
@@ -120,10 +120,10 @@ pub(in crate::services::discord) fn run_bot_build_slash_commands()
     slash_commands
 }
 
-async fn sync_slash_commands(
+async fn sync_slash_commands<'a, F: Future<Output = ()>>(
     test_instance: bool,
-    commands: &[poise::Command<Data, Error>],
-    register: impl AsyncFnOnce(&[poise::Command<Data, Error>]),
+    commands: &'a [poise::Command<Data, Error>],
+    register: impl FnOnce(&'a [poise::Command<Data, Error>]) -> F,
 ) {
     if !test_instance {
         register(commands).await;
@@ -194,8 +194,9 @@ mod slash_command_registration_tests {
         let commands = run_bot_build_slash_commands();
         let mut registered = Vec::new();
         for test_instance in [false, true] {
-            sync_slash_commands(test_instance, &commands, async |sent| {
+            sync_slash_commands(test_instance, &commands, |sent| {
                 registered.push(sent.iter().map(|cmd| cmd.name.clone()).collect::<Vec<_>>());
+                std::future::ready(())
             })
             .await;
             assert_eq!(
