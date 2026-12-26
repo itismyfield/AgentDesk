@@ -132,13 +132,12 @@ function applyKitFixes(relPath, source) {
   return next;
 }
 
-export function transformKitSource(rawSource, relPath, shortSha) {
-  const withoutOldHeader = rawSource.replace(/^\/\/ Kit provenance: [^\r\n]*\r?\n/, "");
-  let transformed = stripDemoSection(withoutOldHeader);
+export function transformKitSource(rawSource, relPath) {
+  let transformed = stripDemoSection(rawSource);
   transformed = wrapStyleVariablesInKitLayer(transformed);
   transformed = applyKitFixes(relPath, transformed);
   transformed = pruneUnusedNamedImports(transformed);
-  return `// Kit provenance: itismyfield/agentdesk-ui-kit@${shortSha}\n${transformed.trimEnd()}\n`;
+  return `${transformed.trimEnd()}\n`;
 }
 
 function main() {
@@ -146,7 +145,7 @@ function main() {
   const shortSha = gitShow(kitRepo, ["rev-parse", "--short=7", ref]).trim();
   for (const relPath of files) {
     const raw = gitShow(kitRepo, ["show", `${ref}:src/kit/${relPath}`]);
-    const output = transformKitSource(raw, relPath, shortSha);
+    const output = transformKitSource(raw, relPath);
     const outPath = resolve(DEST_KIT_DIR, relPath);
     mkdirSync(dirname(outPath), { recursive: true });
     writeFileSync(outPath, output, "utf8");

@@ -93,7 +93,7 @@ describe("classifyTranscriptStop & parseQuotaResetMs", () => {
       now,
     );
     expect(zoned?.kind).toBe("quota");
-    expect(zoned?.resetKstLabel).toBe("11/27 17:00 KST 복구");
+    expect(zoned?.resetKstLabel).toBe("11/27 17:00 복구");
   });
 
   it("does not misclassify work summaries about rate limits or context-length errors as quota stops", () => {
