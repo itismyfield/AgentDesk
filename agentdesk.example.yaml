@@ -382,6 +382,7 @@ config_hot_reload: true
 remote_agents:
   bindings: []
   mailbox: null
+  publication: null
   callers: {}
 
 projects:

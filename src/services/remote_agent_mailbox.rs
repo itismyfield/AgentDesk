@@ -93,6 +93,14 @@ enum WakeResult {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Callback {
+    Reply(Reply),
+    Publish { publication_id: Uuid, text: String },
+    Capabilities {},
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
     request_id: Uuid,

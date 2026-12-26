@@ -8,7 +8,7 @@ use super::{
 const CARD_NONCE_RETRY_TTL_SECONDS: i64 = 120;
 const CARD_NONCE_CLOCK_SKEW_SECONDS: i64 = 5;
 
-fn nonce_retry_allowed(
+pub(crate) fn nonce_retry_allowed(
     started_at: chrono::DateTime<chrono::Utc>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
