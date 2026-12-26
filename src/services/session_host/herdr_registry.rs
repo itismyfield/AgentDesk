@@ -348,25 +348,6 @@ impl HerdrRegistry {
         cwd.ok().flatten()
     }
 
-    pub(super) fn idle_cleanup_support(
-        &self,
-        stored: Option<&HostedExecution>,
-    ) -> Result<(), &'static str> {
-        stored
-            .filter(|record| {
-                record.state == HostedState::Bound
-                    && record.expected.is_some()
-                    && record
-                        .location
-                        .as_ref()
-                        .is_some_and(|location| location.execution_node == record.owner.owner_node)
-            })
-            .and_then(|stored| self.host_for_execution(stored))
-            .filter(|_| cfg!(unix))
-            .map(|_| ())
-            .ok_or("herdr_idle_cleanup_requires_core")
-    }
-
     #[cfg(unix)]
     pub(crate) fn sweep_idle_channel(
         &self,

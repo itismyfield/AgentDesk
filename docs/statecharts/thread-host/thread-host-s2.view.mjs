@@ -42,7 +42,7 @@ const steps = {
   ParentMoves: "/terminal moves the parent to a session core",
   JudgedByParent: "the running thread is judged by its parent's new host",
   Restart2: "AgentDesk restarts",
-  Idle: "the turn ends and the thread stays idle past an hour",
+  Idle: "the turn ends and the thread reaches its idle threshold",
   ReleaseIdle: "idle cleanup ends the session",
   Gc: "thread_gc deletes the row",
   SlotReset: "auto-queue resets the slot thread",

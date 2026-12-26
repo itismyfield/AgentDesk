@@ -53,6 +53,10 @@ fn block_ids<'a>(view: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
+fn ours(block: &Value, target: Terminal<'_>, key: &str) -> bool {
+    block["block_id"] == target.block && block["label"] == key
+}
+
 impl RexHost {
     pub fn new(binary: PathBuf, socket: PathBuf) -> Self {
         Self {
@@ -61,6 +65,12 @@ impl RexHost {
                 url: format!("unix://{}", socket.display()),
             },
         }
+    }
+
+    fn blocks(&self, session: &str) -> Result<Option<Vec<Value>>, HostError> {
+        let params = json!({"session_id": session});
+        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
+        Ok(listed.and_then(|it| it["blocks"].as_array().cloned()))
     }
 
     fn process(&self, handle: &str) -> Result<Option<Value>, HostError> {
@@ -226,14 +236,34 @@ impl InteractiveSessionHost for RexHost {
             .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
     }
 
+    fn terminate_idle(
+        &self,
+        session: HostSessionRef<'_>,
+        key: &str,
+    ) -> Result<TerminateOutcome, HostError> {
+        let target = Terminal::of(session.name)?;
+        let blocks = self.blocks(target.session)?;
+        if !blocks.is_some_and(|all| all.iter().any(|block| ours(block, target, key))) {
+            return Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing));
+        }
+        let params = json!({"session_id": target.session, "block_id": target.block});
+        let closed = self.cli.api("block.close", &params, MUTATION_WAIT);
+        match closed.map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))? {
+            TerminateOutcome::Closed | TerminateOutcome::AlreadyGone => {}
+            unclosed => return Ok(unclosed),
+        }
+        match self.blocks(target.session)? {
+            Some(left) if left.is_empty() => self.terminate(session),
+            _ => Ok(TerminateOutcome::Closed),
+        }
+    }
+
     fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
         let target = Terminal::of(session.name)?;
-        let params = json!({"session_id": target.session});
-        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
-        let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
-        let blocks = listed.as_ref().and_then(|it| it["blocks"].as_array());
-        if !blocks.is_some_and(|all| matches!(&all[..], [only] if ours(only))) {
-            return Ok(false);
+        match self.blocks(target.session)?.as_deref() {
+            Some([]) => return Ok(true),
+            Some([only]) if ours(only, target, key) => {}
+            _ => return Ok(false),
         }
         let now = self.processes(session)?;
         let Some(idle) = now.filter(|now| now.foreground == Some(now.root)) else {

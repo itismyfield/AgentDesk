@@ -7,12 +7,12 @@ use sqlx::PgPool;
 
 use super::adopted::{self, AdoptedPane, AdoptedStanding};
 #[cfg(unix)]
-use super::herdr::contract::{ForegroundProcesses, Witnessed};
-#[cfg(unix)]
-use super::herdr::observe::RestoreUnverified;
+use super::herdr::contract::ForegroundProcesses;
 #[cfg(unix)]
 use super::herdr::pane_probe::{self, EvidenceGap, ProbeRequest};
 use super::herdr::pane_probe::{HostOs, ProcessOs, process_ended, start_text};
+#[cfg(unix)]
+use super::herdr::transport::socket_witness;
 #[cfg(unix)]
 use super::herdr_gate::adopted_marker_absent;
 use super::herdr_gate::{
@@ -24,7 +24,7 @@ use super::herdr_registry::recorded_view;
 use super::herdr_registry::{self, HerdrExecution, recorded_target, serves_herdr};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
-    HostSessionRef, InterruptOutcome, SubmitAck, TerminateOutcome,
+    HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
 #[cfg(unix)]
 use super::traits::SessionProcesses;
@@ -487,18 +487,6 @@ pub fn live_process(
 }
 
 #[cfg(unix)]
-pub(super) fn socket_witness(socket: &Path) -> Witnessed {
-    let stream =
-        std::os::unix::net::UnixStream::connect(socket).map_err(|_| RestoreUnverified::NoPeer)?;
-    let (pid, start) = super::herdr::provenance::socket_peer(&stream)?;
-    Ok(ServerWitness {
-        socket: socket.to_owned(),
-        pid,
-        start: start.identity,
-    })
-}
-
-#[cfg(unix)]
 pub(super) fn external_execution(
     host: &dyn InteractiveSessionHost,
     handle: &str,
@@ -570,6 +558,7 @@ pub fn end_session(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
     key: &str,
+    idle: bool,
     liveness: &dyn Fn() -> HostLiveness,
 ) -> Result<(), NotEnded> {
     let left = || match liveness() {
@@ -578,14 +567,23 @@ pub fn end_session(
             .map_or(HostLiveness::ProbeError, HostLiveness::from),
         seen => seen,
     };
-    match left() {
+    let seen = if idle { liveness() } else { left() };
+    match seen {
+        HostLiveness::DeadOrAbsent if idle => {
+            return Err(NotEnded::Refused("idle execution changed".into()));
+        }
         HostLiveness::DeadOrAbsent => return Ok(()),
         HostLiveness::ProbeError => {
             return Err(NotEnded::Refused("session host did not answer".into()));
         }
         HostLiveness::Live => {}
     }
-    match host.terminate(session) {
+    let sent = if idle {
+        host.terminate_idle(session, key)
+    } else {
+        host.terminate(session)
+    };
+    match sent {
         Ok(TerminateOutcome::Refused(why)) => {
             return Err(NotEnded::Refused(format!("{why:?}")));
         }
@@ -750,20 +748,35 @@ impl CoreExecution {
         })
     }
 
+    pub(super) fn rests(&self) -> bool {
+        match self.host().observe_status(self.session()) {
+            HostStatusObservation::Reported(now) => now.rests(),
+            seen => seen == HostStatusObservation::Silent,
+        }
+    }
+
     pub fn end(&self) -> Result<(), NotEnded> {
+        self.end_scoped(false)
+    }
+
+    pub fn end_scoped(&self, idle: bool) -> Result<(), NotEnded> {
         self.closable()
             .map_err(|why| NotEnded::Refused(format!("{why:?}")))?;
-        end_session(self.host(), self.session(), &self.nonce, &|| {
+        if idle && !self.rests() {
+            return Err(NotEnded::Refused("host did not confirm idle".into()));
+        }
+        end_session(self.host(), self.session(), &self.nonce, idle, &|| {
             self.liveness()
         })
     }
 
     #[cfg(unix)]
-    fn end_left(&self) -> Result<(), NotEnded> {
+    pub fn end_left(&self) -> Result<(), NotEnded> {
         end_session(
             self.host(),
             self.session(),
             &self.nonce,
+            false,
             &|| match self.liveness() {
                 HostLiveness::Live => HostLiveness::ProbeError,
                 seen => seen,

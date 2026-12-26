@@ -99,6 +99,17 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "terminate"))
     }
 
+    fn terminate_idle(
+        &self,
+        session: HostSessionRef<'_>,
+        key: &str,
+    ) -> Result<TerminateOutcome, HostError> {
+        match self.find_by_idempotency_key(key)? {
+            Some(found) if found.handle == session.name => self.terminate(session),
+            _ => Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing)),
+        }
+    }
+
     fn left_idle(&self, _session: HostSessionRef<'_>, _key: &str) -> Result<bool, HostError> {
         Ok(false)
     }
