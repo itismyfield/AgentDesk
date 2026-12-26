@@ -2,7 +2,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
-use crate::services::session_host::{self, HostKind};
+use crate::domain::host_observation::session_host_name;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use tc::runtime_hint_fence::RuntimeHintFence;
 
@@ -43,14 +44,14 @@ pub async fn release(record: &HostedExecution, phase: Release) -> Result<bool, S
     if record.state != HostedState::Retired {
         return Err("host marker release requires a retired execution".into());
     }
-    let host = record.host_kind().ok_or("unknown execution host")?;
+    let host = session_host_name(record.persisted_host()).ok_or("unknown execution host")?;
     clean(&record.owner, &record.execution_nonce, Some((host, phase))).await
 }
 
 async fn clean(
     owner: &HostedOwner,
     nonce: &str,
-    release: Option<(HostKind, Release)>,
+    release: Option<(&'static str, Release)>,
 ) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
@@ -84,7 +85,7 @@ fn clear_owned(
     nonce: &str,
     fence: &RuntimeHintFence,
     runtime: &str,
-    release: Option<(HostKind, Release)>,
+    release: Option<(&'static str, Release)>,
 ) -> Result<bool, String> {
     fence.validate(logical)?;
     let path = |ext| PathBuf::from(session_host::session_temp_path(logical, ext));
@@ -94,7 +95,7 @@ fn clear_owned(
     paths.dedup();
     let spawn = path("spawn_nonce");
     if let Some((host, phase)) = release {
-        paths.push((path(HOST_KIND_TEMP_EXT), host.as_str()));
+        paths.push((path(HOST_KIND_TEMP_EXT), host));
         if matches!(phase, Release::Detaching) {
             paths.push((spawn.clone(), nonce));
         }

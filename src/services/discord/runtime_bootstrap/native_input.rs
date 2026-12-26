@@ -68,11 +68,6 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
                 Err(error) => return NativeBoot::Refused(error.to_string()),
             };
-            if let Some(pool) = &shared.pg_pool
-                && matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
-            {
-                active.restore_detached(pool).await;
-            }
             if shared.restart.native_channel_owners.set(active).is_err() {
                 return NativeBoot::Refused("native channel owner already started".into());
             }
@@ -92,8 +87,12 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
 
 #[cfg(unix)]
 async fn reconnect(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
-    if shared.pg_pool.is_none() || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    let (Some(pool), ProviderKind::Claude | ProviderKind::Codex) = (&shared.pg_pool, provider)
+    else {
         return true;
+    };
+    if let Some(owners) = shared.restart.native_channel_owners.get() {
+        owners.restore_detached(pool).await;
     }
     let shared = shared.clone();
     let provider = provider.clone();

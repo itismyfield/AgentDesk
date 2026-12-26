@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::config::session_hosts::ChannelEndpoint;
-use crate::domain::host_observation::{HostKind, hosts_sessions};
+use crate::domain::host_observation::hosts_sessions;
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 pub const HERDR_HOST: &str = "herdr";
@@ -207,10 +207,12 @@ impl HostedExecution {
         }
     }
 
-    pub fn host_kind(&self) -> Option<HostKind> {
-        let at = self.location.as_ref().map(|at| &at.host);
-        let host = at.or(self.launch.as_ref().map(|launch| &launch.host));
-        host.map_or(Some(HostKind::Herdr), |host| HostKind::from_persisted(host))
+    pub fn persisted_host(&self) -> &str {
+        self.location
+            .as_ref()
+            .map(|at| at.host.as_str())
+            .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
+            .unwrap_or(HERDR_HOST)
     }
 
     pub fn ended_on_another_host(&self, host: &str) -> bool {

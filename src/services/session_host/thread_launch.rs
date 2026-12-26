@@ -74,7 +74,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         let live = match record {
             None | Some(HostedRecord::Legacy) => None,
             Some(HostedRecord::Known(record)) if record.state == HostedState::Retired => None,
-            Some(HostedRecord::Known(record)) => match record.host_kind() {
+            Some(HostedRecord::Known(record)) => match host_of(record) {
                 Some(host) => Some(host),
                 None => return,
             },
@@ -164,6 +164,10 @@ impl<'a> ThreadLaunchFacts<'a> {
             is_live_thread_endpoint(self.channel, provider, self.session_key, row, endpoint)
         })
     }
+}
+
+pub(super) fn host_of(record: &HostedExecution) -> Option<HostKind> {
+    HostKind::from_persisted(record.persisted_host())
 }
 
 fn observe_bound(endpoint: &ChannelEndpoint, record: &HostedExecution) -> ThreadLaunch {

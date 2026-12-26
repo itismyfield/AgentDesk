@@ -11,6 +11,7 @@ use super::thread_host::{
     PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
     switch_resume, switching,
 };
+use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -85,7 +86,7 @@ async fn live_sessions(
     let mut live = Vec::new();
     for row in rows {
         if let HostedRecord::Known(record) = row.record
-            && let Some(host) = record.host_kind()
+            && let Some(host) = host_of(&record)
             && let Ok(channel) = record.owner.channel_id.parse()
         {
             note_live(channel, Some(host));
