@@ -1063,6 +1063,25 @@ mod postgres_tests {
     }
 
     #[tokio::test]
+    async fn uncleared_block_does_not_repeat_after_restart_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_blocked_replay",
+            "uncleared writer rejection",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        for _ in 0..2 {
+            let health = Arc::new(AlarmHealth::default());
+            pg_router(&pool, health.clone()).raise(42, WriterAlarm::Blocked { status: 403 });
+            settled(&health).await;
+        }
+        let actual = row_count(&pool).await;
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(actual, 1);
+    }
+
+    #[tokio::test]
     async fn distinct_channels_and_kinds_enqueue_once_pg() {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_o_alarm_identity",

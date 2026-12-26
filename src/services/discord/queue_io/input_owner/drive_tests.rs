@@ -402,6 +402,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     let registry = ChannelMailboxRegistry::default();
     let channel = 7_272_709;
     let mailbox = owner(&registry, channel, 2).await;
+    test_clock::pin(channel, NOTICE_START);
     let (ready, handed) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(Mutex::new(Vec::new())),
@@ -458,7 +459,26 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
         None,
     );
     let first = poise::serenity_prelude::MessageId::new(original(channel, 0).message_id);
-    drop(mailbox.cancel_queued_primary_message(first, ctx).await);
+    tokio::time::resume();
+    crate::test_support::wait::poll_within(
+        async || {
+            (!running_for_test(channel))
+                .then_some(())
+                .ok_or_else(|| "first input is being reserved".into())
+        },
+        wait,
+        "first input can be cancelled",
+    )
+    .await
+    .unwrap();
+    tokio::time::pause();
+    assert!(
+        mailbox
+            .cancel_queued_primary_message(first, ctx)
+            .await
+            .removed
+            .is_some()
+    );
     wake(drive);
     await_within(async { while !passes.recv().await.unwrap() {} }, wait).await;
     assert_eq!(
@@ -479,6 +499,7 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
     .await;
     let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "the new hold was woken: {after}");
+    assert_eq!(after["retained_inputs"], json!([]));
     assert_eq!(*submitted.lock().unwrap(), ["input 1"]);
 }
 

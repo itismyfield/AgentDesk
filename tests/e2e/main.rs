@@ -2515,6 +2515,8 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             let first = test.send("before9804");
             test.visible("old-worktree9804").await;
             test.completed(&first).await;
+            test.until("first turn summary", || test.summaries() == 1)
+                .await;
             let moved = test.evidence.join("moved.json");
             test.until("same provider changed working directory", || {
                 moved.is_file()
