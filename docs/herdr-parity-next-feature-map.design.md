@@ -7,11 +7,11 @@
 | 판정 | 근거 | hc | rex |
 |---|---|---:|---:|
 | 같음 | 실측 | 9 | 6 |
-| 같음 | 시험 | 18 | 20 |
-| 같음 | 코드 | 23 | 26 |
+| 같음 | 시험 | 19 | 22 |
+| 같음 | 코드 | 26 | 28 |
 | 다름 | 실측 | 0 | 0 |
-| 다름 | 시험 | 5 | 5 |
-| 다름 | 코드 | 8 | 7 |
+| 다름 | 시험 | 3 | 3 |
+| 다름 | 코드 | 6 | 5 |
 | 미확인 | - | 8 | 8 |
 | 해당 없음 | - | 5 | 4 |
 | 합계 | | 76 | 76 |
@@ -88,21 +88,21 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 28 | `reset-clear` / 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지) | 확인하지 못한 세션은 고치지 않고 거절한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/recovery.rs:61`, `src/cli/doctor/orchestrator.rs:532` |
 | 29 | `reset-clear` / dcserver 부팅·재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고, 끝난 세션은 정리한다 | 같음(실측) · 답 도중 재시작에도 답이 한 번 올라왔다(M4) | 같음(실측) · hc와 같다(M4) | 코드 `src/services/discord/recovery_engine/herdr_reader.rs:691`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:701` |
 | 30 | `reset-clear` / Herdr 서버 재시작 뒤 빈 셸 잔류 | 셸만 남은 창이 남을 수 있다 | 미확인 · 끝난 세션을 남기지 않게 만들지만(`keep:false`) 서버 재시작 뒤를 세지 않았다 | 같음(실측) · 세션이 모두 빈 셸로 남고, 다시 띄울 때마다 쌓인다(M9: 2개→2개, 4개→4개). 실행 기록을 정리하기 전에 그 셸을 끝내도록 고쳤다. 고친 쪽은 시험만 있다. 이미 끝난 실행의 `/restart`와 답하는 도중 끝난 실행은 아직 셸을 남긴다 | 코드 `src/services/session_host/herdr_core/host.rs:90`, `src/services/session_host/rex/host.rs:229`, `src/services/session_host/registry.rs:476`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1092` |
-| 31 | `reset-clear` / 5분 주기 정책의 idle 정리(기본 6시간) | 6시간 쉰 세션을 끝내고 대화는 남긴다 | 다름(시험) · 끝내지 않는다 | 다름(시험) · 끝내지 않는다 | 코드 `src/services/discord/herdr_terminate.rs:943`, `src/services/session_host/idle_cleanup.rs:24`. 시험 `src/services/discord/herdr_terminate_route_tests.rs:674` |
+| 31 | `reset-clear` / 5분 주기 정책의 idle 정리(기본 6시간) | 6시간 쉰 세션을 끝내고 대화는 남긴다 | 같음(시험) | 같음(시험) · 실행 표지가 맞는 블록만 닫는다 | 코드 `src/services/session_host/idle_cleanup.rs:20`, `src/services/discord/herdr_terminate.rs:1111`. 시험 `src/server/routes/dispatched_sessions_tests.rs:560`, `src/server/routes/dispatched_sessions_tests.rs:605` |
 | 32 | `reset-clear` / 배포 후 smoke 초기화 | 배포 뒤 시험 채널에 글을 보내 답이 오는지 본다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 코드 `scripts/deploy-release.sh:134`, `scripts/e2e/post_deploy_turn_smoke.py:488` |
 | 33 | `routines` / 예약·채널·새 스레드 입력과 후속 답장 | 정한 때에 채널이나 새 스레드로 글을 넣고 턴을 시작한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/routine_delivery.rs:128` |
-| 34 | `routines` / 루틴이 만든 스레드의 유휴 세션 정리 | 1시간 쉬면 끝낸다 | 다름(코드) · 끝내지 않는다 | 다름(코드) · 끝내지 않는다 | 31번과 같은 판정을 지난다 |
+| 34 | `routines` / 루틴이 만든 스레드의 유휴 세션 정리 | 1시간 쉬면 끝낸다 | 같음(코드) | 같음(시험) | 31번과 같은 판정을 지난다. 시험 `src/server/routes/dispatched_sessions_tests.rs:551` |
 | 35 | `threads` / preferred node의 첫 입력 | 지정한 노드에서 첫 세션을 연다 | 같음(시험) | 같음(코드) | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:740` |
 | 36 | `threads` / 실제 child host·source·O 출력 | 스레드는 부모 채널의 엔진을 따른다. 세션이 떠 있는 동안에는 지금 호스트에 머문다 | 같음(실측) · 시험 스레드 두 개(M3) | 같음(실측) · 시험 스레드(M5) | 코드 `src/services/session_host/thread_host.rs:90`. 시험 `src/services/session_host/terminal_switch/tests.rs:308`, `src/services/session_host/terminal_switch/tests.rs:337` |
 | 37 | `threads` / turn/start·deliver로 실행 중인 자식 접근 | 떠 있는 스레드 세션에 바로 넣는다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/thread_turn.rs:30` |
 | 38 | `threads` / 외부 API로 세션 없는 자식의 첫 턴 시작 | 부모 채널의 엔진으로 첫 세션을 연다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/turn_deliver/prepared.rs:58` |
-| 39 | `threads` / 장기 idle GC·selector·child store | 끝난 스레드의 행과 저장소를 지운다. 떠 있으면 남긴다 | 다름(코드) · 쉬는 세션이 끝나지 않아 지울 때가 오지 않는다 | 다름(코드) · hc와 같다 | 코드 `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:47`. 원인은 31번이다 |
+| 39 | `threads` / 장기 idle GC·selector·child store | 끝난 스레드의 행과 저장소를 지운다. 떠 있으면 남긴다 | 같음(코드) | 같음(코드) | 31번에서 끝난 행을 처리한다. 코드 `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:47` |
 | 40 | 추가 관찰 항목 / Claude `/compact` | 쉬는 세션에 한 번 넣고, 끝날 때까지 다음 글을 붙잡는다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/commands/tui_passthrough/compact.rs:104`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1198` |
 | 41 | 추가 관찰 항목 / `/status`·`/health` 및 `/skill` 진단 | 닿지 않는 터미널 서버를 이름과 함께 알린다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/admin_host_guard.rs:9`. 시험 `/health` `src/server/routes/health_api/runtime_profile.rs:251` |
 | 42 | 추가 관찰 항목 / `/queue` 및 공통 목록 | 대기열과 세션 정보를 보여 준다 | 같음(코드) | 같음(코드) | 터미널을 부르지 않는다. 코드 `src/services/discord/commands/diagnostics/mod.rs:54` |
 | 43 | 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag` | 터미널 화면을 읽어 보여 준다 | 다름(시험) · 화면을 읽지 않고 `session_output_not_attached`로 답한다 | 다름(시험) · hc와 같다 | 코드 `src/services/dispatched_sessions/output.rs:164`. 시험 `src/services/session_host/registry/tests.rs:169` |
 | 44 | 추가 관찰 항목 / watch-agent-turn | 화면을 이어 읽어 턴이 끝났는지 본다 | 다름(코드) · 읽을 화면이 없다 | 다름(코드) · 읽을 화면이 없다 | 43번의 답을 그대로 쓴다 |
-| 45 | 추가 관찰 항목 / API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux` | 요청한 세션이 쉬고 있으면 끝낸다 | 다름(시험) · 거절한다 | 다름(시험) · 거절한다 | 31번 시험이 이 확인 함수를 직접 부른다. 코드 `src/services/session_host/idle_cleanup.rs:164` |
+| 45 | 추가 관찰 항목 / API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux` | 요청한 세션이 쉬고 있으면 끝낸다 | 같음(코드) | 같음(코드) | 31번과 같은 경로다. 코드 `src/services/dispatched_sessions/idle_candidates.rs:288` |
 | 46 | 추가 관찰 항목 / provider auth login | 로그인 창은 채널 세션과 상관없이 별도 tmux 세션으로 연다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 코드 `src/server/routes/provider_auth_profiles.rs:427` |
 | 47 | 추가 관찰 항목 / 퇴역한 `GET /api/sessions?restart_gate=1` projection | 은퇴. tmux 표시를 지웠다 | 해당 없음 · 은퇴 | 해당 없음 · 은퇴 | 지운 커밋 `9b3828bab0`(#10482) |
 | 48 | 추가 관찰 항목 / 일반 사용자 명령 | 같은 처리기와 같은 권한 규칙을 쓴다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/command_policy.rs:88`. 터미널을 다루는 명령은 저마다의 줄에서 본다 |
@@ -144,7 +144,6 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 10 | 쉬는 Claude 세션이 새 모델로 다시 열린다. Herdr는 다음 새 세션부터 쓴다 | 은퇴할 Herdr에는 만들지 않기로 했다 | 있음(U4) | 충족 | 실물 1번: 쉬는 채널에서 모델을 바꾸고 글 하나. 앞 대화를 기억하고 새 모델이 답한다 |
 | 56 | 쉬는 Claude 세션이 ultra로 다시 열린다. Herdr는 다음 기동부터 쓴다 | 10번과 같다 | 있음(U4) | 충족 | 10번과 함께 본다 |
 | 15 | 창 배치가 Herdr의 workspace·tab·pane이 아니라 세션 목록이다 | 앱이 달라 같게 만들 수 없다 | 없음 | 미충족 | 사용자가 이 차이를 받아들이는지 답하면 끝난다 |
-| 31·34·39·45 | 쉬는 세션이 저절로 끝나지 않아 계속 쌓인다 | 끝내기 직전에 온 글, 같은 실행의 두 번 종료, 주인 없는 세션을 막는 증명이 hc·rex에 아직 없다(#8490) | 없음. U2는 만들라는 결정이다 | 미충족 | #8490에서 구현하고 배포한 뒤, 6시간 넘게 쉰 시험 스레드의 세션이 한 번만 끝나고 대화가 남는지 로그로 본다 |
 | 32 | 배포 뒤 자동 확인이 hc·rex 채널을 보지 않는다 | 확인하는 칸이 `claude-herdr`와 `codex-herdr`뿐이다 | 없음 | 미충족 | 업무 채널을 옮길 때 칸을 hc·rex로 바꾸고, 배포 뒤 글 하나에 답 하나가 오는지 본다 |
 | 43·44 | 세션 화면을 보여 주는 API와 도구가 빈 답을 낸다 | AgentDesk는 화면을 읽지 않기로 했다(U3) | 방침만 있음. 이 결과를 두고 답한 기록은 없다 | 미충족 | 이 API를 없앨지, provider 기록으로 채울지 사용자가 고른다 |
 | 61 | 답하는 도중 세션이 끝나면 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 결함이다. `src/services/discord/turn_finalizer/active_supply.rs:322`가 호스트 이름이 `herdr`인 시도만 고르는데, 12-24(`b63ce3d638`)부터 hc·rex의 시도에는 실제 호스트 이름이 적힌다. 코드로 확인했고 재현하지는 않았다 | 없음 | 미충족 | 고친 뒤 두 호스트에서, 답하는 도중 시험 채널의 Claude와 Codex를 끝낸다. 종료 안내가 1번 오고 다음 글이 같은 대화로 이어지는지 본다 |
@@ -153,12 +152,13 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 73 | 터미널 서버만 다시 떴을 때 묶음이 남는지 모른다 | 모델로만 확인했다. rex는 세션만 남고 프로그램은 사라지므로(M9) 묶음이 정리되어야 한다 | 없음 | 미충족 | 격리한 hc와 rex에서 띄운 Claude를 묶고 서버만 다시 띄운다. 세션이 남았으면 다음 글이 들어가고, 없어졌으면 묶음이 정리된다 |
 | 2 | rex 창에서 사람이 먼저 시작한 턴에 Discord 글이 합류하는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | rex 창에서 글을 쳐 턴을 시작하고, 도는 동안 Discord 글을 보낸다. 같은 턴에 한 번 들어가고 ➕가 하나 달린다 |
 | 20 | iMessage 답장이 보낸 채널로 돌아오는지 모른다 | 저장소 밖 스킬이라 여기서 읽지 못했다 | 없음 | 미충족 | 그 스킬이 있는 맥에서, hc와 rex 채널이 보낸 iMessage에 답장한다. 답이 그 채널에 한 번 온다 |
-| 30 | hc 서버가 다시 뜬 뒤 셸만 남은 세션이 쌓이는지 모른다 | hc는 세지 않았다. rex는 쌓이는 것을 확인하고(M9) 고쳤다. 세션에 AgentDesk가 만든 블록 하나만 있고 그 셸이 쉴 때만 끝낸다. 사람이 그 셸을 다른 프로그램으로 바꿔 놓은 경우(`exec`)는 구별하지 못한다. 프로그램이 스스로 끝난 뒤 남는 블록 없는 세션(M10)은 치우지 않는다 | 없음 | 미충족 | 격리한 hc에 세션 둘을 만들고 서버를 다시 띄운 뒤 남은 세션 수를 센다. rex는 고친 판을 배포한 뒤 서버를 다시 띄우고 글을 보내, 빈 셸이 늘지 않는지 본다. rex의 기본 한도는 64개다 |
+| 30 | hc 서버가 다시 뜬 뒤 셸만 남은 세션이 쌓이는지 모른다 | hc는 세지 않았다. rex는 쌓이는 것을 확인하고(M9) 고쳤다. 세션에 AgentDesk가 만든 블록 하나만 있고 그 셸이 쉴 때만 끝낸다. 사람이 그 셸을 다른 프로그램으로 바꿔 놓은 경우(`exec`)는 구별하지 못한다. 프로그램이 스스로 끝난 뒤 남는 블록 없는 세션(M10)은 유휴 정리와 다음 글이 실행 기록을 정리할 때 함께 지우고, 삭제가 거절되면 기록을 남겨 다시 시도한다. 재시작 복구가 끝난 실행을 정리하는 경로는 아직 남긴다 | 없음 | 미충족 | 격리한 hc에 세션 둘을 만들고 서버를 다시 띄운 뒤 남은 세션 수를 센다. rex는 고친 판을 배포한 뒤 서버를 다시 띄우고 글을 보내, 빈 셸이 늘지 않는지 본다. rex의 기본 한도는 64개다 |
 | 62 | 터미널 서버가 다시 뜬 뒤 같은 대화로 이어지는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | 격리한 hc와 rex에서 글 하나를 주고받고 서버를 다시 띄운 뒤 글 하나를 더 보낸다. 앞 대화를 기억하고 떠 있는 세션은 하나다 |
 | 68–71 | 다른 노드의 hc·rex에서 띄운 Claude를 묶었을 때를 모른다 | Herdr에서만 쟀다(M7) | 없음 | 미충족 | 다른 노드의 hc와 rex에서 Claude를 하나씩 띄우고 `agentdesk herdr adopt --node <노드> --session-id <대화>`로 묶는다. 글 둘을 2초쯤 띄워 보낸다. 입력 2/2, 보낸 순서, 묶은 스레드에 답 1번씩, 부모 채널 0건을 각각 적는다 |
 
-실물 확인이 남았지만 시험으로는 같다고 나온 줄:
+실물 확인이 남은 항목
 
+- 31·34·39·45번은 배포 뒤 hc와 rex에서 루틴 1시간, 일반 6시간이 지나면 해당 실행만 끝나고 대화가 남는지 확인한다.
 - 54번: 고친 판을 배포한 뒤 hc와 rex에서 답하는 도중 글 하나를 보낸다. 답은 한 번씩, 안내는 0개다. 터미널에 직접 친 글의 안내는 그대로 1개다.
 - 63번: 배포한 뒤 rex에서 새로 뜬 세션과 비운 뒤의 세션이 채널(스레드) 이름으로 보이는지 본다. 배포 전에 뜬 세션은 옛 이름 그대로다.
 - 59번: 부하가 낮을 때 hc와 rex에서 지어낸 작은 기록과 270MB 안팎 기록을 각각 세 번 열어, 시작부터 `SessionStart`까지의 시간과 그때 부하를 적는다. 09:10에 rex가 37초 안에 시작하지 못한 까닭이 기록 크기인지 부하인지는 아직 모른다.

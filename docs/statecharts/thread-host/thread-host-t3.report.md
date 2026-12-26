@@ -42,8 +42,8 @@ OS process races, database transaction isolation or runtime E2E.
 ## Session cores (#7583)
 
 Code SHA: `f3537abffe5ccd79c95348e0907ab2523fbe2afd`. Every config now starts on Herdr or on a session core (`core.host`: hc or rex),
-and a Herdr parent may move to a core once with `/terminal`. `S2Cores` checks the core rules with
-4,842 distinct states (7,840 generated).
+and a Herdr parent may move to a core once with `/terminal`. The original `S2Cores` run at that revision
+visited 4,842 distinct states (7,840 generated).
 
 | Step | On a session core |
 |---|---|
@@ -71,6 +71,14 @@ The code relies on these answers of a session host (`InteractiveSessionHost`):
 | `capture_screen` | For diagnostics and the user's own view, never a source of session state. |
 
 Each core loses at most one create reply and one first input: a core that loses every reply never
-gets a session. `EventuallyReleased` and `SlotRotates` are promised on Herdr only, because session
-cores have no idle release yet. Code: `src/services/session_host/hosted_turn_launch.rs`,
-`src/services/session_host/event_stream.rs`, `src/services/session_host/thread_host.rs`.
+gets a session.
+
+### Idle release (Refs #7583)
+
+Starting from `8b5cc0d035de92113833215794639d7e4f274899`, the same `ReleaseIdle` step retires a
+managed thread on either host. `ThreadHostS1bS2Cores.cfg` checks `EventuallyReleased` and
+`SlotRotates` for both. The model assumes that the recorded host answers and that ownership,
+the execution identity, and the idle evidence remain verifiable. A queued input prevents release.
+The implementation checks the idle threshold in `src/services/session_host/idle_cleanup.rs`
+and rechecks the mailbox under the termination fence in `src/services/discord/herdr_terminate.rs`.
+Rex closes the identified block and keeps any sibling blocks.

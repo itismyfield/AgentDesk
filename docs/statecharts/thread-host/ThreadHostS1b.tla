@@ -81,9 +81,7 @@ PermitMissing == Mode \in {"S2Naive", "MutS2NoPermit"}
 SuccessorWithoutPermit == Mode = "MutS2NoFreshSuccessor" /\ exec = "Retired" /\ unsent
 \* Boot unplaced pass: herdr_reader.rs:363 reads herdr_endpoint(owner.channel_id), own boot only.
 BootResolves == S2Like /\ Mode # "MutS2NoBootResolve"
-\* Idle release of a Herdr thread: session_idle_cleanup.rs:75-81 skips any Herdr decision.
-\* A session core has no idle release yet (idle_cleanup_support admits Herdr only).
-HerdrIdleReleased == S2Like /\ Mode # "MutS2NoRelease" /\ ~OnCore
+IdleReleaseEnabled == S2Like /\ Mode # "MutS2NoRelease"
 \* Slot gate on a Retired row: runtime.rs:555-590 row_host_refusal admits a confirmed legacy row
 \* only (host_teardown_gate.rs:223-251); S2 admits the exact Retired row.
 RetiredSlotReleasable == S2Like
@@ -285,15 +283,12 @@ Restart2 == /\ UNCHANGED entry /\ UNCHANGED w2vars /\ entry # "StaleBound" /\ re
             /\ judged' = "None"
             /\ UNCHANGED <<exec, made, tabs, submits, oready, late, epoch, idle, slot,
                            unsent>>
-\* The turn ended and the thread stayed idle past thread_gc's hour (db/.../thread_gc.rs:69).
 Idle == /\ UNCHANGED entry /\ UNCHANGED w2vars /\ exec = "Bound" /\ inq = "Submitted" /\ ~idle
         /\ idle' = TRUE
         /\ UNCHANGED <<exec, made, tabs, inq, submits, oready, late, epoch, restarts2,
                        slot, judged, unsent, receipt>>
-\* session_idle_cleanup.rs:87 skips a channel whose mailbox holds a turn: no release under a queued
-\* input. A released execution is no longer recorded (thread_host.rs:90-97 forgets on None).
 ReleaseIdle == /\ UNCHANGED entry /\ UNCHANGED w2vars /\ idle /\ inq # "Queued"
-               /\ exec = "Bound" /\ HerdrIdleReleased /\ exec' = "Retired" /\ tabs' = tabs - 1
+               /\ exec = "Bound" /\ IdleReleaseEnabled /\ exec' = "Retired" /\ tabs' = tabs - 1
                /\ judged' = "None"
                /\ UNCHANGED <<made, inq, submits, oready, late, epoch, restarts2, idle,
                               slot, unsent, receipt>>
@@ -386,9 +381,8 @@ ChildPlacement == /\ (tabs > 0 => made # "None")
                   /\ (made # "None" => (made = "Session") = OnCore)
 \* A first input that began no turn is never delivered (N2).
 UnstartedNotDelivered == OnCore /\ inq = "Submitted" => core.turns >= 1
-\* Session cores have no idle release yet, so only a Herdr thread is promised one.
-EventuallyReleased == [](idle /\ ~OnCore => <>(exec \in Released))
-SlotRotates == [](idle /\ ~OnCore => <>(slot = "Reset"))
+EventuallyReleased == [](idle => <>(exec \in Released))
+SlotRotates == [](idle => <>(slot = "Reset"))
 \* Replay: a sent input ends settled or kept Unconfirmed; success is not claimed without its
 \* receipt, so FirstInputSettles breaks where a restart lands between the key and the receipt.
 FirstInputClassified == <>(receipt \in {"Settled", "Unconfirmed"})
