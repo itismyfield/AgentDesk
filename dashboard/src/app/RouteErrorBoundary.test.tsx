@@ -460,6 +460,13 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
       expect(document.activeElement).not.toBe(closeBtn);
 
       const homeTab = container.querySelector<HTMLButtonElement>('[data-testid="app-mobile-tab-home"]')!;
+      expect(homeTab.closest("nav")?.hasAttribute("inert")).toBe(true);
+      await act(async () => { homeTab.click(); });
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", altKey: true })); });
+      expect(document.title).toBe("루틴 · AgentDesk");
+      expect(sheet.isConnected).toBe(true);
+      await act(async () => { closeBtn.click(); });
+      expect(homeTab.closest("nav")?.hasAttribute("inert")).toBe(false);
       await act(async () => {
         homeTab.click();
       });
@@ -467,6 +474,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
         moreTrigger.click();
       });
 
+      expect(document.title).toBe("홈 · AgentDesk");
       const reopenedSheet = container.querySelector<HTMLElement>("#app-mobile-more-menu")!;
       const firstItem = reopenedSheet.querySelector<HTMLButtonElement>('[data-testid="app-mobile-more-my-tasks"]')!;
       expect(firstItem.hasAttribute("data-autofocus")).toBe(true);

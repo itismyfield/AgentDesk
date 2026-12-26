@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -30,9 +30,8 @@ pub trait AlarmNotifier: Send + Sync {
 pub struct AlarmHealth {
     raised: Mutex<BTreeSet<String>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
-    active: Mutex<BTreeSet<String>>,
+    active: Mutex<BTreeMap<String, Option<String>>>,
     agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
-    waiting: Mutex<HashMap<u64, String>>,
     retained_readers: Mutex<HashMap<u64, HashMap<String, tokio::time::Instant>>>,
     not_found: Mutex<HashMap<u64, VecDeque<Instant>>>,
 }
@@ -117,23 +116,14 @@ impl AlarmHealth {
         locked(&self.raised).insert(reason.to_string())
     }
 
-    fn activate(&self, reason: &str) {
-        locked(&self.active).insert(reason.to_string());
-    }
-
-    fn activate_waiting(&self, channel: u64, incident: &str) -> String {
-        let mut waiting = locked(&self.waiting);
-        let incident = waiting
-            .entry(channel)
-            .or_insert_with(|| incident.to_owned())
-            .clone();
-        self.activate(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
-        incident
+    fn activate(&self, reason: &str, incident: Option<String>) -> Option<String> {
+        locked(&self.active)
+            .entry(reason.to_string())
+            .or_insert(incident)
+            .clone()
     }
 
     fn clear_waiting(&self, channel: u64) {
-        let mut waiting = locked(&self.waiting);
-        waiting.remove(&channel);
         locked(&self.active).remove(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
     }
 
@@ -156,7 +146,7 @@ impl AlarmHealth {
         let reason = format!("tui_o:{RESUME_PENDING}:{channel}");
         let mut active = locked(&self.active);
         if pending {
-            active.insert(reason);
+            active.insert(reason, None);
         } else {
             active.remove(&reason);
         }
@@ -173,7 +163,7 @@ impl AlarmHealth {
     }
 
     pub fn current_at(&self, now: Instant) -> Vec<String> {
-        let mut current = locked(&self.active).clone();
+        let mut current: BTreeSet<_> = locked(&self.active).keys().cloned().collect();
         current.extend(
             locked(&self.agy_posts)
                 .keys()
@@ -304,16 +294,19 @@ impl AlarmRouter {
     }
 
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
-        let incident = match alarm {
-            WriterAlarm::WaitingTooLong { incident, .. } => {
-                Some(self.health.activate_waiting(channel, incident))
+        let mut incident = match alarm {
+            WriterAlarm::WaitingTooLong { incident, .. } => Some(incident.clone()),
+            WriterAlarm::Blocked { serial, .. } => Some(format!("blocked:{serial}")),
+            WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => {
+                Some(uuid::Uuid::new_v4().to_string())
             }
             _ => None,
         };
         let kind = match alarm_kind(alarm) {
             Some(kind) => {
-                if incident.is_none() && !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
-                    self.health.activate(&format!("tui_o:{kind}:{channel}"));
+                if !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
+                    let reason = format!("tui_o:{kind}:{channel}");
+                    incident = self.health.activate(&reason, incident);
                 }
                 kind
             }
@@ -496,6 +489,13 @@ mod tests {
     const ALERT: u64 = 900;
     const FAILING: u64 = 42;
 
+    pub(super) fn blocked(serial: u64) -> WriterAlarm {
+        WriterAlarm::Blocked {
+            serial,
+            status: 403,
+        }
+    }
+
     #[test]
     fn waiting_clear_keeps_other_health_and_owned_retry_slots() {
         let health = Arc::new(AlarmHealth::default());
@@ -505,7 +505,7 @@ mod tests {
             ready: 1,
             prepared: None,
         };
-        router.raise(FAILING, WriterAlarm::Blocked { status: 403 });
+        router.raise(FAILING, blocked(1));
         router.raise(FAILING, waiting("first"));
         let reason = format!("tui_o:{WAITING_TOO_LONG}:{FAILING}");
         let first_key = format!("{reason}:first");
@@ -604,7 +604,7 @@ mod tests {
     async fn alarm_enqueue_exhaustion_preserves_health_and_does_not_claim_delivery() {
         let health = Arc::new(AlarmHealth::default());
         let reason = format!("tui_o:halted:{FAILING}");
-        health.activate(&reason);
+        health.activate(&reason, None);
         let attempt = NotificationAttempt::begin(health.clone(), reason.clone()).unwrap();
         let mut used = 0;
         enqueue_with_retry(ALERT, attempt, || {
@@ -723,6 +723,48 @@ mod tests {
             },
         );
         assert!(matches!(sent(&recorder).as_slice(), [(FAILING, _)]));
+    }
+
+    #[derive(Default)]
+    struct Sending(Mutex<Vec<NotificationAttempt>>);
+
+    impl AlarmNotifier for Sending {
+        fn notify(&self, _: u64, _: AlarmNotification, attempt: NotificationAttempt) {
+            locked(&self.0).push(attempt);
+        }
+    }
+
+    #[test]
+    fn a_recovered_halt_leaves_the_next_isolation_its_own_notice() {
+        let sending = Arc::new(Sending::default());
+        let notifier = sending.clone() as Arc<dyn AlarmNotifier>;
+        let alarms = AlarmRouter::new(None, Some(notifier), Arc::default());
+        let unfinished = || locked(&sending.0).len();
+        let missing = || WriterAlarm::HaltedMissingSource {
+            source: source(),
+            detail: "missing".into(),
+        };
+        let isolated = || WriterAlarm::Halted {
+            detail: "writer recovery exhausted".into(),
+        };
+        alarms.raise(FAILING, missing());
+        alarms.halt_cleared(FAILING);
+        alarms.raise(
+            FAILING,
+            WriterAlarm::Halted {
+                detail: "spool append".into(),
+            },
+        );
+        assert_eq!(unfinished(), 1);
+        alarms.halt_cleared(FAILING);
+        alarms.raise(FAILING, missing());
+        assert_eq!(unfinished(), 1, "a missing source may still heal itself");
+        alarms.raise(FAILING, isolated());
+        assert_eq!(unfinished(), 2, "the isolation needs its own notice");
+        let earlier = locked(&sending.0).remove(0);
+        drop(earlier);
+        alarms.raise(FAILING, isolated());
+        assert_eq!(unfinished(), 1, "one incident is announced once");
     }
 
     #[test]
@@ -934,7 +976,7 @@ mod tests {
         let (router, recorder, health) = router(Some(ALERT));
         let start = Instant::now();
         router.raise_at(FAILING, &WriterAlarm::PausedNoGateway, start);
-        router.raise_at(FAILING, &WriterAlarm::Blocked { status: 403 }, start);
+        router.raise_at(FAILING, &blocked(1), start);
         health.resume_gateway(FAILING);
         let later = start + NOT_FOUND_WINDOW * 3;
         assert_eq!(health.current_at(later), ["tui_o:blocked:42"]);
@@ -1017,6 +1059,7 @@ mod tests {
 
 #[cfg(test)]
 mod postgres_tests {
+    use super::tests::blocked;
     use super::*;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -1026,6 +1069,26 @@ mod postgres_tests {
             .fetch_one(pool)
             .await
             .expect("count actual alarm outbox rows")
+    }
+
+    #[tokio::test]
+    async fn uncleared_block_does_not_repeat_after_restart_pg() {
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_blocked_replay",
+            "uncleared writer rejection",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        let mut rows = Vec::new();
+        for serial in [1, 1, 2] {
+            let health = Arc::new(AlarmHealth::default());
+            pg_router(&pool, health.clone()).raise(42, blocked(serial));
+            settled(&health).await;
+            rows.push(row_count(&pool).await);
+        }
+        pool.close().await;
+        db.drop().await;
+        assert_eq!(rows, [1, 1, 2]);
     }
 
     #[tokio::test]
@@ -1044,15 +1107,15 @@ mod postgres_tests {
         ));
         let mut tasks = Vec::new();
         for (channel, alarm) in [
-            (42, WriterAlarm::Blocked { status: 403 }),
-            (7, WriterAlarm::Blocked { status: 403 }),
+            (42, blocked(1)),
+            (7, blocked(1)),
             (
                 42,
                 WriterAlarm::Halted {
                     detail: "io".into(),
                 },
             ),
-            (42, WriterAlarm::Blocked { status: 403 }),
+            (42, blocked(1)),
         ] {
             let router = router.clone();
             tasks.push(tokio::spawn(async move { router.raise(channel, alarm) }));

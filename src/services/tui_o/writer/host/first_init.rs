@@ -7,17 +7,16 @@ use super::{
     Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped,
     until_owned,
 };
-use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::session_host::adopted::source_id;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
-use crate::services::tui_o::store::{ChannelStore, InitOrigin, InitSource, OStore};
+use crate::services::tui_o::store::{ChannelStore, InitSource, OStore};
 use crate::services::tui_o::writer::activation;
 use crate::services::tui_o::writer::adoption::{self, logged};
 use crate::services::tui_o::writer::binding::{
-    BindingEvent, BindingEvents, BindingRecord, BindingTarget, record_source,
+    BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
@@ -83,23 +82,7 @@ pub(super) async fn start<I: HostIo>(
             )
         })
     });
-    let adopted = io
-        .execution_permit(channel)
-        .and_then(Result::ok)
-        .and_then(|permit| permit.external().cloned());
-    if let Some(record) = adopted {
-        if let Err(detail) =
-            activate_external(io, (channel, provider), &fresh, candidate, gate, &record)
-        {
-            stop(
-                candidate,
-                &alarms,
-                channel,
-                &format!("external adoption: {detail}"),
-            );
-            return None;
-        }
-    } else if registered {
+    if registered {
         if candidate.peek() == Adoption::Pending && !candidate.defer(channel) {
             return None;
         }
@@ -290,44 +273,6 @@ fn metadata_only(source: &SourceId, budget: &mut u64) -> Result<Scanned, String>
         ));
     }
     Ok(scanned)
-}
-
-fn activate_external<I: HostIo>(
-    io: &Arc<I>,
-    (channel, provider): (u64, ShadowProvider),
-    store: &OStore,
-    candidate: &Candidate,
-    gate: &OwnershipGate,
-    record: &HostedExecution,
-) -> Result<(), String> {
-    let adoption = record.external().ok_or("adoption record missing")?;
-    if !candidate.defer(channel) {
-        return Err(format!("adoption is already {:?}", candidate.peek()));
-    }
-    let bound = || {
-        record_source(record)?;
-        let pinned = std::iter::once(&adoption.parent).chain(&adoption.children);
-        Ok(pinned
-            .map(|pinned| InitSource {
-                source_id: source_id(pinned),
-                delivery_start: pinned.delivery_start,
-                prefix_hash: pinned.prefix_hash.clone(),
-            })
-            .collect())
-    };
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-    admitted(channel, gate, None, || {
-        activation::activate_takeover(
-            store,
-            channel,
-            (activation::ActivationFacts::default(), 0),
-            local,
-            candidate,
-            bound,
-            InitOrigin::ExternalAdopted,
-        )
-    })
-    .unwrap_or_else(|| Err("execution gate closed before init".into()))
 }
 
 async fn activate_owner<I: HostIo>(

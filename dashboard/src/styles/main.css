@@ -104,7 +104,7 @@
   --th-border: var(--line);
   --th-border-subtle: var(--line-soft);
   --th-input-bg: var(--bg-2);
-  --th-input-border: var(--line);
+  --th-input-border: var(--fg-muted);
   --th-text: var(--fg);
   --th-text-primary: var(--fg);
   --th-text-secondary: var(--fg-dim);
@@ -305,25 +305,39 @@ body {
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
 }
 
-@layer base {
-  :where(
-    a[href],
-    button,
-    input:not(.aui-command-menu-search input),
-    select,
-    textarea,
-    summary,
-    [role="button"],
-    [tabindex]:not([tabindex="-1"])
-  ):focus-visible {
-    outline: 2px solid var(--th-focus-ring, var(--th-accent-primary, var(--accent)));
-    outline-offset: 2px;
-  }
+:is(.aui-text-field-clean__box, .aui-text-area-clean__box):has(> :is(input, textarea):focus-visible),
+:not(.aui-command-menu-search input, .aui-text-field-clean__input, .aui-text-area-clean__input):focus-visible {
+  outline: 2px solid var(--th-focus-ring) !important;
+  outline-offset: -2px !important;
 }
 
-.aui-command-menu-search input:focus,
-.aui-command-menu-search input:focus-visible {
-  outline: none !important;
+:is(button[data-variant="primary"], [class~="bg-[var(--accent)]"], [class~="bg-(--accent)"], .dash-accent-swatch, .skip-to-content):focus-visible {
+  outline-offset: 2px !important;
+}
+
+:root .aui-switch-clean {
+  --ui-swc-off: var(--th-input-border);
+  --ui-swc-off-hover: var(--fg-dim);
+  --ui-swc-thumb: var(--bg-2);
+}
+
+:root :is(.aui-text-field-clean, .aui-text-area-clean, .aui-select-clean) {
+  --ui-tfc-shadow: inset 0 0 0 1px var(--th-input-border);
+  --ui-selc-shadow: var(--ui-tfc-shadow);
+  --ui-tac-shadow: var(--ui-tfc-shadow);
+  --ui-tfc-shadow-hover: inset 0 0 0 1px var(--fg-dim);
+  --ui-selc-shadow-hover: var(--ui-tfc-shadow-hover);
+  --ui-tac-shadow-hover: var(--ui-tfc-shadow-hover);
+  --ui-tfc-shadow-focus: inset 0 0 0 1px var(--th-focus-ring);
+  --ui-tac-shadow-focus: var(--ui-tfc-shadow-focus);
+  --ui-selc-shadow-open: var(--ui-tfc-shadow-focus);
+  --ui-tfc-danger-edge: var(--err-fg);
+  --ui-tac-danger-edge: var(--err-fg);
+  --ui-selc-danger-edge: var(--err-fg);
+}
+
+:is(input, textarea, select):not([aria-invalid="true"]) {
+  border-color: var(--th-input-border);
 }
 
 .skip-to-content {
@@ -364,22 +378,7 @@ body {
 }
 
 /* iOS Safari zooms into fields under 16px on focus, so phones keep them at 16px; narrow viewports also keep 44px touch targets. */
-@media (max-width: 899px) {
-  input:not([type="checkbox"]):not([type="radio"]),
-  select,
-  textarea { font-size: 16px; }
-  .aui-button-clean[data-size] { min-width: 44px; min-height: 44px; --aui-button-clean-h: 44px; }
-  .aui-button-clean[data-icon-only] { width: 44px; height: 44px; }
-  .aui-icon-button-clean { width: 44px; height: 44px; min-width: 44px; min-height: 44px; --size: 44px; }
-  .aui-segmented-control-clean[data-size] { --aui-segmented-control-clean-h: 44px; }
-  .aui-segmented-control-clean .aui-segmented-control-clean__opt { min-width: 44px; min-height: 44px; }
-  .aui-segmented-control-clean[data-variant="underline"] .aui-segmented-control-clean__opt { height: 44px; }
-  .aui-select-clean.aui-select-clean[data-size],
-  .aui-text-field-clean.aui-text-field-clean[data-size] { --h: 44px; --fs: 16px; min-height: 44px; }
-}
-
-/* Kit Select/TextField size rules pin --fs (lg 14px) over their own touch rule; touch screens keep 16px and 44px height. */
-@media (pointer: coarse) {
+@media (max-width: 899px), (pointer: coarse) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,
   textarea { font-size: 16px; }

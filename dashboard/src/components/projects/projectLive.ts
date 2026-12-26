@@ -5,7 +5,7 @@ import { onLiveSignal, paced, type LiveSignal, type Paced } from "../../lib/live
 import type { DashboardChangedPayload } from "../../types";
 import { DECISIONS_KEY } from "../decisions/decisionModel";
 import {
-  PROJECTS_KEY, USERS_KEY, WORKSPACES_KEY, boardKey, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, waitingKey,
+  PROJECTS_KEY, USERS_KEY, WORKSPACES_KEY, boardKey, itemKey, mergeItems, pipelineKey, projectListKey, refreshProject, timelineKey, waitingKey,
   type Board,
 } from "./projectQueries";
 
@@ -91,6 +91,7 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
         return;
       }
       const { change } = signal;
+      if (change.topic === "project_item" || change.topic === "project") soon("timeline", () => reread(timelineKey), spread());
       switch (change.topic) {
         case "project_item": return itemChanged(change);
         case "project": return projectChanged(change);

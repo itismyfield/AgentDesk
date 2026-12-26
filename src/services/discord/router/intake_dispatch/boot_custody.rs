@@ -1143,15 +1143,6 @@ async fn custody_authority(
             return Ok(Custody::Unconfirmed);
         }
         if owner.owner_instance_id != local {
-            if reason.is_some()
-                && matches!(snapshot.site(channel), Site::Home)
-                && intake_route::unread_writer(provider, channel).is_none()
-                && let Some(remote) =
-                    ownership::execution::adopted_remote(&mut tx, &id, owner).await?
-            {
-                snapshot.suspend_execution_observation(channel, remote);
-                return Ok(Custody::Ordinary);
-            }
             return Ok(Custody::Foreign);
         }
     }

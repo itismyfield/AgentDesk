@@ -5,7 +5,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use super::adopted::AdoptedPane;
 use super::herdr::contract::{
     HerdrOutcome, HerdrTransport, ServerHello, ServerWitness, Witnessed, WriteAdmission,
 };
@@ -85,11 +84,6 @@ type TestReads = (
     Result<ServerWitness, super::herdr::policy::Unverified>,
     Arc<dyn super::herdr::pane_probe::ProcessOs>,
 );
-
-pub fn adopted_pane(record: &HostedExecution) -> Option<Arc<dyn AdoptedPane>> {
-    let target = recorded_target(record)?;
-    Some(Arc::new(target))
-}
 
 pub(super) fn recorded_target(record: &HostedExecution) -> Option<HerdrTarget> {
     registry().target(record)

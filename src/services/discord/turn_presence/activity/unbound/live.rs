@@ -47,7 +47,7 @@ pub fn local_trace(name: &str) -> LocalTrace {
             Err(error) => Err(error.to_string()),
         }
     };
-    let marker = match session_host::stored_host_kind(name) {
+    let marker = match session_host::read_host_kind_marker(name) {
         HostKindMarker::Unrecognized(raw) if raw.trim() == "tmux" => HostKindMarker::Absent,
         stored => stored,
     };

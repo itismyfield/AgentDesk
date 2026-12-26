@@ -81,6 +81,7 @@ export function Step4ChannelSetup({
           size="lg"
           className={`${SELECT_TOKEN_CLASS} w-full`}
           value={selectedGuild}
+          error={!selectedGuild && tr("채널을 연결할 서버를 골라 주세요.", "Choose a server for these channels.")}
           placeholder={tr("서버 선택", "Select server")}
           onChange={(value) => setSelectedGuild(value)}
           options={[

@@ -14,6 +14,8 @@ import { TextField } from "../../kit/free/text-field-clean";
 import { AgentDetailGate, AgentOverlay } from "./AgentOverlay";
 import AgentPromptEditor from "./AgentPromptEditor";
 import {
+  AGENT_ID_RE,
+  CHANNEL_ID_RE,
   parseSkills,
 } from "./setupWizardHelpers";
 import {
@@ -107,6 +109,7 @@ export default function AgentSetupWizard({
     value: string,
     onChange: (next: string) => void,
     placeholder?: string,
+    problem?: ReactNode,
     onBlur?: () => void,
   ) => (
     <TextField
@@ -114,6 +117,7 @@ export default function AgentSetupWizard({
       type="text"
       value={value}
       onChange={(event) => onChange(event.target.value)}
+      error={problem}
       onBlur={onBlur}
       placeholder={placeholder}
     />
@@ -174,7 +178,7 @@ export default function AgentSetupWizard({
                   if (!currentValid) return;
                   setStepIndex((prev) => Math.min(steps.length - 1, prev + 1));
                 }}
-                disabled={!currentValid || busy}
+                disabled={busy}
               >
                 {tr("다음", "Next")}
               </Button>
@@ -237,16 +241,16 @@ export default function AgentSetupWizard({
                       value={draft.agentId}
                       onChange={(event) => { setRoleTouched(true); setDraft({ ...draft, agentId: event.target.value }); }}
                       onBlur={() => setRoleTouched(true)}
+                      error={roleTouched && !AGENT_ID_RE.test(draft.agentId.trim()) && tr(
+                        "역할 ID는 영문, 숫자, 밑줄, 하이픈으로 2~64자 입력해 주세요.",
+                        "Use 2–64 letters, digits, underscores or hyphens for the role ID.",
+                      )}
                       placeholder="adk-researcher"
                     />
-                    {field(tr("표시 이름", "Display name"), draft.name, (name) => { setRoleTouched(true); setDraft({ ...draft, name }); }, "Researcher", () => setRoleTouched(true))}
+                    {field(tr("표시 이름", "Display name"), draft.name, (name) => { setRoleTouched(true); setDraft({ ...draft, name }); }, "Researcher",
+                      roleTouched && !draft.name.trim() && tr("표시 이름을 입력해 주세요.", "Enter a display name."), () => setRoleTouched(true))}
                     {field(tr("한글 이름", "Korean name"), draft.nameKo, (nameKo) => setDraft({ ...draft, nameKo }), "리서처")}
                   </div>
-                  {roleTouched && !validationByStep[0] && (
-                    <p className="m-0 text-xs text-(--err)">
-                      {tr("역할 ID는 영문·숫자·_·- 2자 이상이어야 해요. 표시 이름도 적어 주세요.", "The role ID needs 2+ letters, digits, _ or -, and a display name.")}
-                    </p>
-                  )}
                 </WizardSection>
               )}
 
@@ -256,7 +260,8 @@ export default function AgentSetupWizard({
                   description={tr("이 역할을 연결할 채널 ID를 적어요.", "The Discord channel ID this role answers in.")}
                 >
                   <div className="grid gap-4 md:grid-cols-2">
-                    {field(tr("채널 ID", "Channel ID"), draft.channelId, (channelId) => { setChannelTouched(true); setDraft({ ...draft, channelId }); }, "123456789012345678", () => setChannelTouched(true))}
+                    {field(tr("채널 ID", "Channel ID"), draft.channelId, (channelId) => { setChannelTouched(true); setDraft({ ...draft, channelId }); }, "123456789012345678",
+                      channelTouched && !CHANNEL_ID_RE.test(draft.channelId.trim()) && tr("채널 ID는 숫자 10~32자리예요.", "Enter a 10–32 digit channel ID."), () => setChannelTouched(true))}
                     <Select
                       label="Provider"
                       value={draft.provider}
@@ -266,6 +271,7 @@ export default function AgentSetupWizard({
                       }}
                       disabled={providerCatalog.loading}
                       hint={providerHint}
+                      error={channelTouched && !draft.provider.trim() && tr("AI 서비스를 골라 주세요.", "Choose a provider.")}
                       options={providerCatalog.selectableIds.map((provider) => ({
                         value: provider,
                         label: catalogLabel(providerCatalog.entries, provider),
@@ -275,11 +281,6 @@ export default function AgentSetupWizard({
                   {channelName && (
                     <p className="mt-3 text-xs text-(--fg-dim)">
                       {tr("채널 이름", "Channel name")}: <span className="text-(--fg)">#{channelName}</span>
-                    </p>
-                  )}
-                  {channelTouched && !validationByStep[1] && (
-                    <p className="m-0 text-xs text-(--err)">
-                      {tr("채널 ID는 숫자여야 해요.", "The channel ID must be a number.")}
                     </p>
                   )}
                 </WizardSection>
@@ -296,6 +297,7 @@ export default function AgentSetupWizard({
                       draft.promptTemplatePath,
                       (promptTemplatePath) => setDraft({ ...draft, promptTemplatePath }),
                       "~/.adk/release/config/agents/_shared.prompt.md",
+                      !currentValid && tr("템플릿 경로를 입력해 주세요.", "Enter a template path."),
                     )}
                     <div className="grid gap-4 @3xl:grid-cols-2">
                       <AgentPromptEditor
@@ -381,12 +383,8 @@ export default function AgentSetupWizard({
                       onChange={(event) => setDraft({ ...draft, cronEnabled: event.target.checked })}
                       label={tr("Cron 초안 넣기", "Include a cron draft")}
                     />
-                    {draft.cronEnabled && field(tr("Cron 식", "Cron expression"), draft.cronSpec, (cronSpec) => setDraft({ ...draft, cronSpec }), "0 9 * * 1-5")}
-                    {!validationByStep[4] && (
-                      <p className="m-0 text-xs text-(--err)">
-                        {tr("Cron 식은 칸이 5개 이상이어야 해요.", "A cron expression needs at least 5 fields.")}
-                      </p>
-                    )}
+                    {draft.cronEnabled && field(tr("Cron 식", "Cron expression"), draft.cronSpec, (cronSpec) => setDraft({ ...draft, cronSpec }), "0 9 * * 1-5",
+                      !currentValid && tr("Cron 식은 칸이 5개 이상이어야 해요.", "A cron expression needs at least 5 fields."))}
                   </div>
                 </WizardSection>
               )}

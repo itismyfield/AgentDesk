@@ -19,21 +19,38 @@ import ProjectBoard from "./ProjectBoard";
 import ProjectControls from "./ProjectControls";
 import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
+import { ProjectTimeline, TimelinePath } from "./ProjectTimeline";
 import ProjectTaskList from "./ProjectTaskList";
 import { boardOptions, readMoreFinished, useProject, useProjects, type Board } from "./projectQueries";
-import { PROJECTS_PATH, countsLine, progressOf, projectState, type ProjectView, type Tr } from "./projectView";
+import { PROJECTS_PATH, countsLine, progressOf, projectState, timelineSearch, type ProjectView, type Tr } from "./projectView";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
 
-const isView = (value: string | null): value is ProjectView => value === "list" || value === "pipeline" || value === "board";
+const isView = (value: string | null): value is ProjectView => value === "timeline" || value === "list" || value === "pipeline" || value === "board";
 
 function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
   const phone = useIsMobile();
   const scope = useProjectScope();
   const query = useProjects();
+  const [params, setParams] = useSearchParams();
+  const timeline = params.get("view") === "timeline";
+  const ws = params.get("ws") || scope?.workspace.id || "agentdesk";
+  useEffect(() => {
+    if (!timeline) return;
+    if (!params.get("ws")) setParams(timelineSearch(params, { ws }), { replace: true });
+    if (scope && scope.workspace.id !== ws && scope.workspaces.some((entry) => entry.id === ws)) scope.selectWorkspace(ws);
+  }, [timeline, scope, params, setParams, ws]);
   return (
-    <PageFrame title={tr("프로젝트", "Projects")} testId="projects-page" actions={phone ? <WorkspaceSwitcher isKo={isKo} /> : null}>
+    <PageFrame title={tr("프로젝트", "Projects")} description={tr("프로젝트마다 작업과 절차를 봐요.", "View work and workflows by project.")} testId="projects-page" actions={phone ? <WorkspaceSwitcher isKo={isKo} /> : null}>
       <div className="grid min-w-0 gap-4">
+        <div className="w-full border-b border-[var(--line-soft)]">
+          <div className="w-full sm:w-[360px]">
+            <SegmentedControl kind="tabs" variant="underline" fullWidth size="sm" aria-label={tr("프로젝트 보기", "Project view")}
+              value={timeline ? "timeline" : "list"}
+              onChange={(next) => setParams(next === "timeline" ? timelineSearch(params, { ws }) : {}, { replace: true })}
+              options={[{ value: "list", label: tr("목록", "List") }, { value: "timeline", label: tr("타임라인", "Timeline") }]} />
+          </div>
+        </div>
         {query.isError ? (
           <SectionErrorRetry
             message={query.data ? tr("최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh. Showing what was last read.") : tr("프로젝트를 불러오지 못했어요.", "Could not load projects.")}
@@ -41,7 +58,8 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
             onRetry={() => void query.refetch()}
           />
         ) : null}
-        {query.data ? <ProjectList projects={scope ? scope.projects : query.data} workspaceName={scope?.workspace.name ?? "AgentDesk"} isKo={isKo} tr={tr} />
+        {query.data && timeline ? <ProjectTimeline ws={ws} projects={query.data.filter((p) => p.workspace_id === ws)} tr={tr} />
+          : query.data ? <ProjectList projects={scope ? scope.projects : query.data} workspaceName={scope?.workspace.name ?? "AgentDesk"} isKo={isKo} tr={tr} />
           : query.isError ? null : <KitCard><CardSkeleton label={tr("프로젝트를 불러오는 중", "Loading projects")} /></KitCard>}
       </div>
     </PageFrame>
@@ -100,7 +118,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
   const query = useProject(id);
   const project = query.data;
   const client = useQueryClient();
-  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && view !== "pipeline" });
+  const board = useQuery({ ...boardOptions(client, id), enabled: !!project && (view === "board" || view === "list") });
   const scope = useProjectScope();
   const placed = useRef(false);
   useEffect(() => {
@@ -113,16 +131,20 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
     const next = new URLSearchParams(previous);
     if (value === null) next.delete(key);
     else next.set(key, value);
-    if (key === "view") next.delete("item");
+    if (key === "view") {
+      next.delete("item");
+      next.delete("focus");
+    }
     return next;
   }, { replace });
   const missing = isMissing(query.error);
   const state = project && projectState(project, tr);
+  const focused = view === "timeline" && Boolean(params.get("focus"));
 
   return (
     <div data-testid="projects-page" className="h-full min-w-0 overflow-y-auto bg-[var(--bg)] text-[var(--fg)]">
       <div className="grid min-w-0 gap-4 px-4 pt-3 pb-8 sm:px-6 sm:pt-5">
-        {phone ? <Link to={PROJECTS_PATH} className="flex min-h-11 w-fit items-center gap-1 text-[13px] text-[var(--fg-muted)]"><ChevronLeft size={16} aria-hidden />{tr("프로젝트", "Projects")}</Link> : null}
+        {view === "timeline" && project ? <TimelinePath project={project} tr={tr} /> : phone ? <Link to={PROJECTS_PATH} className="flex min-h-11 w-fit items-center gap-1 text-[13px] text-[var(--fg-muted)]"><ChevronLeft size={16} aria-hidden />{tr("프로젝트", "Projects")}</Link> : null}
         {missing ? (
           <div className="grid justify-items-center gap-2 py-16 text-center">
             <strong className="text-[14.5px]">{tr("이 프로젝트를 찾을 수 없어요.", "This project was not found.")}</strong>
@@ -133,7 +155,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
         ) : !project ? <KitCard><CardSkeleton label={tr("프로젝트를 불러오는 중", "Loading the project")} /></KitCard> : null}
         {project && state && !missing ? (
           <>
-            <header className="grid min-w-0 gap-2">
+            <header className={focused ? "hidden" : "grid min-w-0 gap-2"}>
               <h1 className="m-0 flex min-w-0 items-center gap-2 text-[19px] leading-7 font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]">
                 {project.name}
                 {project.private ? <Lock size={14} role="img" aria-label={tr("비공개", "Private")} className="shrink-0 text-[var(--fg-faint)]" /> : null}
@@ -148,18 +170,20 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                   </a>
                 ) : null}
               </div>
-              {project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
+              {view !== "timeline" && project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
               {project.sources.github.status !== "ok" ? (
                 <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
                   {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
                 </Cap>
               ) : null}
               {project.controls && project.status !== "archived" ? (
-                <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
+                <div hidden={view === "timeline"} className="min-w-0">
+                  <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
+                </div>
               ) : null}
             </header>
-            <div className="w-full border-b border-[var(--line-soft)]">
-              <div className="w-full sm:w-80">
+            <div hidden={focused} className="w-full border-b border-[var(--line-soft)]">
+              <div className="w-full sm:w-[360px]">
                 <SegmentedControl<ProjectView>
                   kind="tabs"
                   variant="underline"
@@ -171,13 +195,15 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                   options={[
                     { value: "board", label: tr("보드", "Board") },
                     { value: "list", label: tr("목록", "List") },
+                    { value: "timeline", label: tr("타임라인", "Timeline") },
                     { value: "pipeline", label: tr("파이프라인", "Pipeline") },
                   ]}
                 />
               </div>
             </div>
             <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
-              {view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
+              {view === "timeline" ? <ProjectTimeline project={project} tr={tr} />
+                : view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
                 : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>
             {view === "pipeline" ? (

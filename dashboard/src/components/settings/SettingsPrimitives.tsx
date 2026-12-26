@@ -18,17 +18,15 @@ const BUTTON_TOKEN_VARS = {
   "--aui-button-clean-icon-color": "var(--fg-muted)",
   "--aui-button-clean-shadow": "inset 0 0 0 1px var(--line)",
   "--aui-button-clean-shadow-hover": "inset 0 0 0 1px color-mix(in oklab, var(--line) 72%, var(--fg))",
-  "--aui-button-clean-focus": "var(--accent)",
+  "--aui-button-clean-focus": "var(--th-focus-ring)",
 } as CSSProperties;
 
 const SWITCH_TOKEN_CLASS = [
   "[--ui-swc-ink:var(--fg)]!",
   "[--ui-swc-subtle:var(--fg-muted)]!",
-  "[--ui-swc-off:var(--bg-3)]!",
-  "[--ui-swc-off-hover:color-mix(in_oklab,var(--bg-3)_86%,var(--fg))]!",
   "[--ui-swc-on:var(--accent)]!",
   "[--ui-swc-on-hover:color-mix(in_oklab,var(--accent)_88%,white)]!",
-  "[--ui-swc-focus:var(--accent)]!",
+  "[--ui-swc-focus:var(--th-focus-ring)]!",
 ].join(" ");
 
 export const SELECT_TOKEN_CLASS = [
@@ -40,10 +38,7 @@ export const SELECT_TOKEN_CLASS = [
   "[--ui-selc-faint:var(--fg-muted)]!",
   "[--ui-selc-icon:var(--fg-muted)]!",
   "[--ui-selc-glow:color-mix(in_oklch,var(--fg)_6%,transparent)]!",
-  "[--ui-selc-shadow:inset_0_0_0_1px_var(--line)]!",
-  "[--ui-selc-shadow-hover:inset_0_0_0_1px_color-mix(in_oklab,var(--line)_72%,var(--fg))]!",
-  "[--ui-selc-shadow-open:inset_0_0_0_1px_var(--accent)]!",
-  "[--ui-selc-focus:var(--accent)]!",
+  "[--ui-selc-focus:var(--th-focus-ring)]!",
   "[--radius:var(--r-sm)]!",
 ].join(" ");
 
@@ -54,10 +49,7 @@ const TEXT_FIELD_TOKEN_CLASS = [
   "[--ui-tfc-subtle:var(--fg-muted)]!",
   "[--ui-tfc-faint:var(--fg-muted)]!",
   "[--ui-tfc-icon:var(--fg-muted)]!",
-  "[--ui-tfc-shadow:inset_0_0_0_1px_var(--line)]!",
-  "[--ui-tfc-shadow-hover:inset_0_0_0_1px_color-mix(in_oklab,var(--line)_72%,var(--fg))]!",
-  "[--ui-tfc-shadow-focus:inset_0_0_0_1px_var(--accent)]!",
-  "[--ui-tfc-focus:var(--accent)]!",
+  "[--ui-tfc-focus:var(--th-focus-ring)]!",
   "[--radius:var(--r-sm)]!",
 ].join(" ");
 
@@ -91,9 +83,6 @@ export function SettingsSwitch({
       className={join(
         SWITCH_TOKEN_CLASS,
         sheet ? "[--h:28px]! [--w:48px]!" : "[--h:20px]! [--w:36px]!",
-        "[&_.aui-switch-clean__track]:box-border [&_.aui-switch-clean__track]:border! [&_.aui-switch-clean__track]:border-[var(--line)]!",
-        "[&_input:not(:checked)+.aui-switch-clean__track_.aui-switch-clean__thumb]:bg-[var(--fg-muted)]! [&_input:not(:checked)+.aui-switch-clean__track_.aui-switch-clean__thumb]:shadow-none!",
-        "[&_input:checked+.aui-switch-clean__track]:border-[var(--accent)]!",
         "[&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:bg-[var(--accent-ink)]! [&_input:checked+.aui-switch-clean__track_.aui-switch-clean__thumb]:shadow-none!",
         className,
       )}
@@ -101,15 +90,11 @@ export function SettingsSwitch({
   );
 }
 
-const FIELD_FOCUS_CLASS =
-  "[&_div:has(>input:focus-visible)]:outline-2 [&_div:has(>input:focus-visible)]:outline-offset-2 [&_div:has(>input:focus-visible)]:outline-solid [&_div:has(>input:focus-visible)]:outline-[color:var(--th-focus-ring,var(--accent))]";
-
-export function SettingsTextField({ className, inputClassName, ...props }: TextFieldProps) {
+export function SettingsTextField({ className, ...props }: TextFieldProps) {
   return (
     <TextField
       {...props}
-      className={join(FIELD_FOCUS_CLASS, TEXT_FIELD_TOKEN_CLASS, "max-[899px]:[--h:44px]! pointer-coarse:[--h:44px]!", className)}
-      inputClassName={join("focus-visible:outline-none!", inputClassName)}
+      className={join(TEXT_FIELD_TOKEN_CLASS, "max-[899px]:[--h:44px]! pointer-coarse:[--h:44px]!", className)}
     />
   );
 }

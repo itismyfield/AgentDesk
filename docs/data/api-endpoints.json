@@ -5219,20 +5219,19 @@
   },
   {
     "category": "dispatches",
-    "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
-    "description": "With pid, register the calling local CLI’s Claude or Codex conversation in a new thread. The optional parent_channel_id accepts a name or number. The reply includes thread_id, url and a notice about resuming without permission prompts after the original process exits. Without pid, bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"pid\":12345,\"parent_channel_id\":\"100000000000000001\"}'",
+    "description": "Register the calling local CLI’s Claude or Codex conversation in a new thread. The optional parent_channel_id accepts a name or number. The reply includes thread_id, url and a notice about resuming without permission prompts after the original process exits. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "body": {
-          "node": "node-b",
-          "pane_id": "w1:p2",
-          "parent_channel_id": "100000000000000001"
+          "parent_channel_id": "100000000000000001",
+          "pid": 12345
         }
       },
       "response": {
-        "detail": "the pane is already bound to a thread",
+        "detail": "the provider session is already bound to a channel",
         "ok": false,
-        "result": "source_already_bound"
+        "result": "session_already_bound"
       },
       "scenario": "error",
       "status": 409
@@ -5240,79 +5239,32 @@
     "example": {
       "request": {
         "body": {
-          "node": "node-b",
-          "pane_id": "w1:p2",
-          "parent_channel_id": "100000000000000001"
+          "parent_channel_id": "100000000000000001",
+          "pid": 12345
         }
       },
       "response": {
-        "adoption": {
-          "endpoint": "default",
-          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
-          "host": "herdr",
-          "node": "node-b",
-          "pane_id": "w1:p2",
-          "parent_channel_id": "100000000000000001",
-          "provider": "claude",
-          "session_id": "11111111-2222-4333-8444-555555555555",
-          "state": "bound",
-          "thread_id": "100000000000000002"
-        },
-        "connected": true,
-        "ok": true
+        "notice": "원래 창을 닫으면 AgentDesk의 다른 세션처럼 권한을 묻지 않고 이어서 실행합니다. 원하지 않으면 닫기 전에 /unbind-agentdesk 를 입력하세요.",
+        "ok": true,
+        "thread_id": "100000000000000002",
+        "url": "https://discord.com/channels/100000000000000000/100000000000000002"
       },
       "scenario": "happy",
       "status": 200
     },
     "method": "POST",
     "params": {
-      "endpoint": {
-        "description": "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "name": {
-        "description": "Name of the created thread; only with parent_channel_id",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "node": {
-        "description": "Node running the pane; defaults to this node",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "pane_id": {
-        "description": "Herdr pane id, hc terminal address or rex `session|block`; exactly one of pane_id and session_id",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
       "parent_channel_id": {
-        "description": "Parent name or id for pid, inferred from the workspace if omitted. For pane adoption supply this id or thread_id",
+        "description": "Parent name or id, inferred from the workspace if omitted",
         "location": "body",
         "required": false,
         "type": "string"
       },
       "pid": {
-        "description": "Local CLI process id for registration. Excludes node, endpoint, pane_id, session_id and thread_id",
+        "description": "Local CLI process id for registration",
         "location": "body",
-        "required": false,
+        "required": true,
         "type": "integer"
-      },
-      "session_id": {
-        "description": "Provider session id that exactly one live pane runs",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "thread_id": {
-        "description": "Unused Discord thread id",
-        "location": "body",
-        "required": false,
-        "type": "string"
       }
     },
     "path": "/api/sessions/adopt-external",
@@ -5321,21 +5273,14 @@
   {
     "category": "dispatches",
     "curl_example": "curl http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "List registered conversations under bindings with thread_id, bind_state (registered, managed, released) and release_requested. Pane connections remain under adoptions. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "List registered conversations under bindings with thread_id, bind_state (registered, managed, released) and release_requested. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "example": {
       "request": {},
       "response": {
-        "adoptions": [
+        "bindings": [
           {
-            "endpoint": "default",
-            "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
-            "host": "herdr",
-            "node": "node-b",
-            "pane_id": "w1:p2",
-            "parent_channel_id": "100000000000000001",
-            "provider": "claude",
-            "session_id": "11111111-2222-4333-8444-555555555555",
-            "state": "bound",
+            "bind_state": "managed",
+            "release_requested": false,
             "thread_id": "100000000000000002"
           }
         ],
@@ -5352,7 +5297,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X DELETE http://localhost:8791/api/sessions/adopt-external/100000000000000002 -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "For a registered conversation, persist release_requested even during an answer. Use a numeric thread id or self?pid=... from the local CLI. The reply reports the current state. Once the answer settles the window stays open and the old thread cannot submit more messages. For pane adoption, release on the owner node after its input and output settle. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "For a registered conversation, persist release_requested even during an answer. Use a numeric thread id or self?pid=... from the local CLI. The reply reports the current state. Once the answer settles the window stays open and the old thread cannot submit more messages. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "path": {
@@ -5360,12 +5305,12 @@
         }
       },
       "response": {
-        "detail": "stop the thread's turn first",
+        "detail": "100000000000000002",
         "ok": false,
-        "result": "turn_in_progress"
+        "result": "not_bound"
       },
       "scenario": "error",
-      "status": 409
+      "status": 404
     },
     "example": {
       "request": {
@@ -5374,33 +5319,18 @@
         }
       },
       "response": {
-        "adoption": {
-          "endpoint": "default",
-          "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
-          "host": "herdr",
-          "node": "node-b",
-          "pane_id": "w1:p2",
-          "parent_channel_id": "100000000000000001",
-          "provider": "claude",
-          "session_id": "11111111-2222-4333-8444-555555555555",
-          "state": "retired",
-          "thread_id": "100000000000000002"
-        },
-        "ok": true
+        "ok": true,
+        "release_requested": true,
+        "state": "managed",
+        "thread_id": "100000000000000002"
       },
       "scenario": "happy",
       "status": 200
     },
     "method": "DELETE",
     "params": {
-      "force_offline": {
-        "description": "Settle the database without the owner node",
-        "location": "query",
-        "required": false,
-        "type": "boolean"
-      },
       "pid": {
-        "description": "Local CLI process id. Required only for self. Incompatible with force_offline",
+        "description": "Local CLI process id. Required only for self",
         "location": "query",
         "required": false,
         "type": "integer"
@@ -8307,6 +8237,39 @@
       }
     },
     "path": "/api/projects/{id}/next",
+    "subcategory": "projects"
+  },
+  {
+    "category": "queue",
+    "description": "Read item timing and overlapping stage runs for a project or workspace. Excludes evaluation samples and omits run inputs and results.",
+    "method": "GET",
+    "params": {
+      "from": {
+        "description": "Inclusive start in RFC 3339 format.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "project": {
+        "description": "Project id. Supply exactly one of project and workspace.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "to": {
+        "description": "Exclusive end in RFC 3339 format, up to seven days after from.",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "workspace": {
+        "description": "Workspace id for all non-archived projects.",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/project-timeline",
     "subcategory": "projects"
   },
   {

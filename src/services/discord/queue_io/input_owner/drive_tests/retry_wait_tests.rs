@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::queue_io::input_owner::delay_notice::{
     DelayNotice, Request, SendFailure, Sender,
 };
-use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
+use crate::services::discord::queue_io::input_owner::held_watch;
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
 use poise::serenity_prelude::MessageId;
@@ -145,14 +145,16 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
 
 #[tokio::test(start_paused = true)]
 async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() {
+    deliver_after_readiness_change(7_272_830, true).await;
+}
+
+async fn deliver_after_readiness_change(channel: u64, pending: bool) {
     use crate::services::claude_tui::busy_inject::Screen;
-    use held_watch::Verdict;
 
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_830;
     let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
-    let message = original(channel, 0).message_id;
+    test_clock::pin(channel, NOTICE_START);
     let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
     let submit = handoff(
         mailbox.clone(),
@@ -164,30 +166,41 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
         },
     );
     let actor = mailbox.clone();
-    let attempts = AtomicUsize::new(0);
+    let changed = Arc::new(AtomicBool::new(false));
+    let recovering = changed.clone();
+    let ready = Arc::new(AtomicBool::new(false));
+    let (settled, mut passes) = pass_signals();
     let drive = Arc::new(Drive {
         shutdown: None,
-        mailbox,
+        mailbox: mailbox.clone(),
         channel,
-        settled: None,
+        settled: Some(settled),
         notice: None,
         handoff: Arc::new(move |front| {
-            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
-            if attempt >= 2 {
+            if ready.load(Ordering::SeqCst) {
                 return submit(front);
             }
             let actor = actor.clone();
+            let ready = ready.clone();
+            let changed = recovering.load(Ordering::SeqCst);
             Box::pin(async move {
-                assert_eq!(front.1.message_id, message);
-                if attempt == 0 {
+                let message = front.1.message_id;
+                if !changed || !pending {
                     actor
                         .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                         .await?;
-                    held_watch::arm(channel, Box::new(|| Screen::Blocked));
-                    return Err(Failure::veto(NoKey::new(
-                        Cause::OutputNotReady,
-                        "output_not_ready",
-                    )));
+                    if !changed {
+                        held_watch::arm(channel, Box::new(|| Screen::Blocked));
+                        return Err(Failure::output_not_ready());
+                    }
+                    held_watch::arm(
+                        channel,
+                        Box::new(move || {
+                            ready.store(true, Ordering::SeqCst);
+                            Screen::Ready
+                        }),
+                    );
+                    return Err(Failure::dead_bound_recovery("session transition busy"));
                 }
                 let claim = claim_turn(&actor, message, &front)
                     .await?
@@ -215,52 +228,36 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
                         let released = actor.v2_request(move |slot| {
                             slot.as_mut().unwrap().release_retry_wait(message, seq)
                         });
-                        assert!(
-                            tokio::runtime::Handle::current()
-                                .block_on(released)
-                                .unwrap()
-                        );
-                        Screen::Ready
+                        if tokio::runtime::Handle::current()
+                            .block_on(released)
+                            .unwrap()
+                        {
+                            ready.store(true, Ordering::SeqCst);
+                            Screen::Ready
+                        } else {
+                            Screen::Blocked
+                        }
                     }),
                 );
-                let failure = Failure::before_key(NoKey::new(cause, wire.clone()));
-                assert_eq!(failure.proof(), Refusal::BeforeKey(cause));
-                assert_eq!(failure.as_str(), wire.as_str());
-                assert_eq!(Hold::from_refusal(failure.proof()), None);
-                Err(failure)
+                Err(Failure::before_key(NoKey::new(cause, wire)))
             })
         }),
     });
 
-    assert!(
-        await_within(run_pass(drive.clone(), Pass::Wake), WAIT_CAP)
-            .await
-            .is_some()
-    );
-    let old = held_watch::advance_to_next_look(channel).await;
-    assert_eq!(
-        (old.message, old.read, old.verdict),
-        (message, Some(Screen::Blocked), Verdict::Keep)
-    );
-
-    assert!(
-        await_within(run_pass(drive, Pass::Wake), WAIT_CAP)
-            .await
-            .is_some()
-    );
-    let new = held_watch::advance_to_next_look(channel).await;
-    assert_ne!(
-        new.generation, old.generation,
-        "the new cause replaced the live screen probe"
-    );
-    assert_eq!(
-        (new.message, new.read, new.verdict),
-        (message, Some(Screen::Ready), Verdict::Wake)
-    );
+    wake(drive.clone());
+    await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    assert!(sends.try_recv().is_err());
+    assert_eq!(snapshot(&mailbox).await["items"][0]["text"], "input 0");
+    changed.store(true, Ordering::SeqCst);
+    wake(drive);
     assert_eq!(
         await_within(sends.recv(), WAIT_CAP).await.as_deref(),
         Some("input 0")
     );
+    assert_eq!(await_within(sends.recv(), WAIT_CAP).await, None);
+    let done = snapshot(&mailbox).await;
+    assert_eq!(done["items"], json!([]));
+    assert_eq!(done["retained_inputs"], json!([]));
 }
 
 #[tokio::test(start_paused = true)]
@@ -534,26 +531,35 @@ async fn a_front_behind_an_unreadable_screen_is_handed_on_again() {
         let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
         let attempts = AtomicUsize::new(0);
         let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+        let watched = Arc::new(std::sync::OnceLock::<std::sync::Weak<Drive>>::new());
+        let from_handoff = watched.clone();
         let answer = move |frame: &str| {
             if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
                 sent.send(frame.to_owned()).unwrap();
                 return Completion::Submitted;
             }
             held_watch::arm(channel, Box::new(move || screen));
+            arm_deadline(from_handoff.get().unwrap().upgrade().unwrap());
             Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         };
-        wake(Arc::new(Drive {
+        let drive = Arc::new(Drive {
             shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel,
             handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
             settled: None,
-        }));
+        });
+        assert!(watched.set(Arc::downgrade(&drive)).is_ok());
+        wake(drive);
         let resent = await_within(sends.recv(), Duration::from_secs(10)).await;
         assert_eq!(resent.as_deref(), Some("input 0"), "{screen:?}");
         let after = await_within(settled(&mailbox), WAIT_CAP).await;
         assert_eq!(after["items"], json!([]), "{after}");
+        assert!(
+            sends.try_recv().is_err(),
+            "duplicate submission: {screen:?}"
+        );
     }
 }
 
@@ -766,52 +772,7 @@ async fn delay_notices_update_one_message_and_never_repeat_a_stage() {
 
 #[tokio::test(start_paused = true)]
 async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
-    use crate::services::claude_tui::busy_inject::Screen;
-    let _root = TestRuntimeRootGuard::with_isolated_config();
-    let registry = ChannelMailboxRegistry::default();
-    let channel = 7_291_101;
-    let mailbox = owner(&registry, channel, 1).await;
-    let front = mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().ok_or("no owner")?;
-            let front = owner.front().ok_or("no front")?;
-            owner.hold_front(&front)?;
-            Ok(front)
-        })
-        .await
-        .unwrap();
-    let drive = Arc::new(Drive {
-        shutdown: None,
-        mailbox,
-        channel,
-        handoff: Arc::new(|_| unreachable!()),
-        settled: None,
-        notice: None,
-    });
-    let arm = |failure, screen| {
-        let episode = hold_once::Episode::of(&drive.mailbox, channel, &front, &failure);
-        let change = hold_once::record(channel, Some(episode));
-        held_watch::arm(channel, Box::new(move || screen));
-        held_watch::rewatch(
-            drive.clone(),
-            (front.1.message_id, front.1.queued_generation),
-            change == Change::Repeated,
-        );
-        change
-    };
-    let first = arm(Failure::output_not_ready(), Screen::Blocked);
-    let next = arm(
-        Failure::dead_bound_recovery("session transition busy"),
-        Screen::Unknown,
-    );
-    tokio::task::yield_now().await;
-    let look = held_watch::advance_to_next_look(channel).await;
-    held_watch::discard_for_test(&drive);
-    hold_once::record(channel, None);
-    assert_eq!(
-        (first, next, look.read),
-        (Change::First, Change::Changed, Some(Screen::Unknown))
-    );
+    deliver_after_readiness_change(7_291_101, false).await;
 }
 
 #[tokio::test(start_paused = true)]

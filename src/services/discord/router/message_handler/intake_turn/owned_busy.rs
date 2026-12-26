@@ -599,9 +599,8 @@ async fn hold(
         held_front(probe, mailbox.clone(), front.clone()),
     );
     if !pre_key_hold && matches!(kind, HoldKind::Readiness) {
-        held_watch::readiness::hold(drive.clone(), front).await;
+        held_watch::readiness::hold(drive, front).await;
     }
-    held_watch::watch(drive, front.1.message_id);
 }
 
 fn decided(channel: ChannelId, decision: &str, reason: &str, observation: &BusyObservation) {

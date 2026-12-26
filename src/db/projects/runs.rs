@@ -631,21 +631,25 @@ async fn files_available(conn: &mut PgConnection, open: &Open) -> Result<bool> {
              SELECT 1 FROM stage_runs r JOIN project_pipeline_revisions v ON v.id = r.pipeline_revision_id
              CROSS JOIN LATERAL jsonb_array_elements(v.definition->'stages') s
              WHERE r.item_uid = i.uid AND r.state <> 'settled' AND r.kind = 'work'
-               AND r.executor->>'type' IN ('agent','tool') AND s->>'id' = r.stage_id AND NOT (s ? 'judges'))",
+               AND r.executor->>'type' IN ('agent','tool') AND s->>'id' = r.stage_id AND NOT (s ? 'judges')
+               AND (i.released_at IS NULL OR NOT EXISTS (
+                   WITH RECURSIVE inputs(ref) AS (
+                       SELECT jsonb_array_elements(r.input->'refs')
+                       UNION
+                       SELECT jsonb_array_elements(p.input->'refs') FROM inputs
+                       JOIN stage_runs p ON p.id = (ref->>'run_id')::uuid
+                   )
+                   SELECT 1 FROM inputs WHERE ref->>'stage' = v.definition->>'release_after')))",
     )
     .bind(repo)
     .bind(open.item.uid)
     .fetch_all(conn)
     .await?;
     for Json(input) in occupied {
-        let other = items::target_files(&input)?;
-        let overlap = match (&files, &other) {
-            (None, None) => false,
-            (Some(a), Some(b)) => a.iter().any(|file| b.contains(file)),
-            _ => true,
-        };
-        if overlap {
-            return Ok(false);
+        match (&files, items::target_files(&input)?) {
+            (None, None) => continue,
+            (Some(a), Some(b)) if a.iter().all(|file| !b.contains(file)) => continue,
+            _ => return Ok(false),
         }
     }
     Ok(true)
@@ -1178,4 +1182,96 @@ pub async fn since(
     .fetch_all(pool)
     .await?;
     Ok(runs.into_iter().map(|run| redacted(run.0)).collect())
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectTimelineRun {
+    id: Uuid,
+    name: String,
+    round: i64,
+    repeats: bool,
+    had_failure: bool,
+    automatic: bool,
+    decision: bool,
+    start: DateTime<Utc>,
+    end: Option<DateTime<Utc>>,
+    outcome: Option<Outcome>,
+    returned: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+pub struct ProjectTimelineItem {
+    project_id: String,
+    id: String,
+    title: String,
+    issue_number: Option<i64>,
+    status: ItemStatus,
+    first_at: Option<DateTime<Utc>>,
+    last_at: Option<DateTime<Utc>>,
+    runs: Vec<ProjectTimelineRun>,
+}
+
+pub async fn timeline(
+    pool: &PgPool,
+    workspace: Option<&str>,
+    project: Option<&str>,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<Vec<ProjectTimelineItem>> {
+    if workspace.is_some() == project.is_some() || to <= from || to - from > Duration::days(7) {
+        return Err(invalid(
+            "timeline_range",
+            "워크스페이스나 프로젝트 하나와 7일 이내의 기간을 고르세요.",
+        ));
+    }
+    let items = sqlx::query_scalar::<_, Json<ProjectTimelineItem>>(
+        "WITH items AS (
+            SELECT i.uid, i.project_id, i.id, i.title, i.issue_number, i.status
+            FROM project_items i JOIN projects p ON p.id = i.project_id
+            WHERE i.eval IS NULL AND (p.id = $2 OR (p.workspace_id = $1 AND p.status <> 'archived'))
+         ), history AS (
+            SELECT r.item_uid, r.id, r.stage_id, r.pipeline_revision_id, r.reserved_at,
+                CASE WHEN r.outcome = 'not_started' THEN NULL
+                     WHEN r.owner = 'coord' OR r.executor->>'type' = 'decision' THEN r.reserved_at
+                     ELSE r.started_at END AS began,
+                r.settled_at, r.outcome, r.revoked_at IS NOT NULL AS returned,
+                r.executor->>'type' IS NOT DISTINCT FROM 'tool' AS automatic,
+                r.executor->>'type' IS NOT DISTINCT FROM 'decision' AS decision,
+                count(*) FILTER (WHERE r.kind = 'work' AND r.outcome IS DISTINCT FROM 'not_started')
+                    OVER (stage ORDER BY r.attempt) AS round,
+                count(*) FILTER (WHERE r.kind = 'work' AND r.outcome IS DISTINCT FROM 'not_started')
+                    OVER stage > 1 AS repeats,
+                bool_or(coalesce(r.outcome IN ('failed','rejected','errored'), false)) OVER stage AS had_failure
+            FROM stage_runs r JOIN items i ON i.uid = r.item_uid
+            WHERE r.kind <> 'skip' AND coalesce(r.outcome, '') NOT IN ('cancelled','superseded')
+            WINDOW stage AS (PARTITION BY r.item_uid, r.stage_id, r.instance_key)
+         ), spans AS (
+            SELECT item_uid, coalesce(min(began), min(reserved_at)) AS first_at,
+                   CASE WHEN bool_and(settled_at IS NOT NULL) THEN max(settled_at) END AS last_at
+            FROM history GROUP BY item_uid
+         ), visible AS (
+            SELECT h.item_uid, jsonb_agg(jsonb_build_object(
+                'id', h.id, 'name', coalesce((SELECT s->>'name' FROM jsonb_array_elements(v.definition->'stages') s
+                    WHERE s->>'id' = h.stage_id), h.stage_id),
+                'start', h.began, 'end', h.settled_at, 'outcome', h.outcome, 'returned', h.returned,
+                'round', h.round, 'repeats', h.repeats, 'had_failure', h.had_failure,
+                'automatic', h.automatic, 'decision', h.decision) ORDER BY h.began, h.id) AS runs
+            FROM history h JOIN project_pipeline_revisions v ON v.id = h.pipeline_revision_id
+            WHERE h.began < $4 AND (h.settled_at IS NULL OR h.settled_at > $3 OR h.began >= $3)
+            GROUP BY h.item_uid
+         )
+         SELECT to_jsonb(i) - 'uid' || jsonb_build_object(
+             'first_at', s.first_at, 'last_at', s.last_at, 'runs', coalesce(v.runs, '[]'))
+         FROM items i LEFT JOIN spans s ON i.uid = s.item_uid LEFT JOIN visible v ON i.uid = v.item_uid
+         ORDER BY i.project_id, i.id",
+    )
+    .bind(workspace)
+    .bind(project)
+    .bind(from)
+    .bind(to)
+    .fetch_all(pool)
+    .await?;
+    Ok(items.into_iter().map(|item| item.0).collect())
 }

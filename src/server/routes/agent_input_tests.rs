@@ -2064,6 +2064,7 @@ mod dashboard_response_types {
         bindings.response::<super::super::projects::items::ProjectItemMoveResponse>();
         bindings.response::<super::super::projects::items::ProjectItemActionResponse>();
         bindings.response::<super::super::projects::items::ProjectRunResponse>();
+        bindings.response::<super::super::projects::runs::ProjectTimelineResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunsResponse>();
         bindings.response::<super::super::projects::runs::ProjectRunDetailResponse>();
         bindings.response::<super::super::projects::runs::ProjectNextRunsResponse>();

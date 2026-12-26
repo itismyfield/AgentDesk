@@ -6,13 +6,22 @@ import { decisionPath } from "../decisions/decisionModel";
 import { DONE_STAGE } from "./projectQueries";
 
 export type Tr = (ko: string, en: string) => string;
-export type ProjectView = "board" | "list" | "pipeline";
+export type ProjectView = "board" | "list" | "timeline" | "pipeline";
 export type BoardStage = NonNullable<Project["board"]>[number];
 
 export const PROJECTS_PATH = "/projects";
 
 export function projectPath(id: string, item?: string): string {
   return `${PROJECTS_PATH}?${new URLSearchParams({ id, ...(item && { item }) })}`;
+}
+
+export function timelineSearch(params: URLSearchParams, place: { ws: string } | { id: string; focus?: string }) {
+  const next = new URLSearchParams({ view: "timeline", ...place });
+  for (const key of ["range", "end"]) {
+    const value = params.get(key);
+    if (value) next.set(key, value);
+  }
+  return next;
 }
 
 export const isOpenProject = ({ counts }: Project) => counts.done < counts.total || counts.total === 0;

@@ -95,7 +95,7 @@ pub(crate) fn validate_worker(
         super::readiness::evaluate(
             &node,
             &row.provider,
-            super::readiness::input_auth_profile(row).as_deref(),
+            Some(&super::readiness::input_auth_profile(row)),
             now,
         )
         .reasons,

@@ -213,9 +213,9 @@ function useUsageNumbers(target: NumericSnapshot, root: RefObject<HTMLElement | 
 
 const levelName = (level: UsageLevel, labels: UsageMeterLabels) => level === 'limit' ? labels.limitReached : level === 'danger' ? labels.danger : level === 'warn' ? labels.nearLimit : '';
 
-function WarningDot({ state, decorative = false, labels }: { state: UsageLevel; decorative?: boolean; labels: UsageMeterLabels }) {
+function WarningDot({ state }: { state: UsageLevel }) {
   if (state === 'ok') return null;
-  return <span key={state} className="aui-usage-meter-warning-dot" data-state={state} role={decorative ? undefined : 'img'} aria-hidden={decorative || undefined} aria-label={decorative ? undefined : levelName(state, labels)} />;
+  return <span key={state} className="aui-usage-meter-warning-dot" data-state={state} aria-hidden="true" />;
 }
 
 export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter', periods = [], period, defaultPeriod, onPeriodChange, resetAt, daily = [], onUpgrade, title = '사용량', plan, unit = '크레딧', warnAt = 0.8, dangerAt, upgradeLabel = '업그레이드', topUpLabel = '크레딧 추가', locale = 'ko-KR', labels: labelsProp, className = '' }: UsageMeterProps) {
@@ -420,12 +420,19 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
   }, [toggledLabel, !!onUpgrade]);
 
   useEffect(() => {
+    const dismiss = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveCategory(null);
+    };
     const clearOutside = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!graphic.current?.contains(target) && !dayTools.current?.contains(target) && !dayToggle.current?.contains(target) && !periodTrack.current?.contains(target)) setSelectedDay(null);
     };
     document.addEventListener('pointerdown', clearOutside);
-    return () => document.removeEventListener('pointerdown', clearOutside);
+    document.addEventListener('keydown', dismiss);
+    return () => {
+      document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('pointerdown', clearOutside);
+    };
   }, []);
 
   const changePeriod = (index: number) => {
@@ -506,7 +513,7 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
 
   const limitTiles = limitsLayout ? null : limitModels.length > 0 && <ul className="aui-usage-meter-limits" aria-label={text.limits} style={{ '--aui-usage-meter-limit-columns': Math.min(3, limitModels.length) } as CSSProperties}>
     {limitModels.map(({ limit, key, measured, infinite, limitTotal, usedValue, limitLevel, decimals, actualUsed, actualValue }) => <li key={key} className="aui-usage-meter-limit" data-state={limitLevel}>
-      <div className="aui-usage-meter-limit-heading"><span title={limit.label} dir="auto">{limit.label}</span><WarningDot state={limitLevel} labels={text} /></div>
+      <div className="aui-usage-meter-limit-heading"><span title={limit.label} dir="auto">{limit.label}</span>{levelName(limitLevel, text)}</div>
       <div className="aui-usage-meter-limit-value">{measured ? format(value(nkey('limit', key)), decimals, true) : '–'}<span> / {infinite ? '∞' : format(value(nkey('maximum', key)), Number.isInteger(limitTotal) ? 0 : decimals, true)}{!infinite && limit.unit ? `\u00a0${limit.unit}` : ''}</span></div>
       <div className="aui-usage-meter-limit-track" data-unlimited={infinite || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${limit.label}: ${text.notMeasured}` : infinite ? `${limit.label}: ${actualUsed}, ${text.unlimited}` : limit.label} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : actualValue}>{!infinite && measured && <span className="aui-usage-meter-limit-fill" style={{ width: `${Math.min(100, value(nkey('limit', key)) / Math.max(limitTotal, 0.000000001) * 100)}%` }} />}{dangerTick(!infinite && measured)}</div>
     </li>)}
@@ -525,7 +532,8 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
       <ul className="aui-usage-meter-mini-rows">
         {group.rows.map(({ pace, paceNote, limit, key, measured, infinite, limitTotal, usedValue, limitRatio, limitLevel, actualUsed, actualValue }) => {
           const name = group.name ? `${group.name} ${limit.label}` : limit.label;
-          return <li key={key} className="aui-usage-meter-mini-row" data-state={limitLevel} data-detail={limit.detail ? '' : undefined} title={`${name}: ${measured ? actualValue : text.notMeasured}${paceNote && `, ${paceNote}`}`}>
+          const detail = [levelName(limitLevel, text), limit.detail].filter(Boolean).join(' · ');
+          return <li key={key} className="aui-usage-meter-mini-row" data-state={limitLevel} data-detail={detail ? '' : undefined} title={`${name}: ${measured ? actualValue : text.notMeasured}${paceNote && `, ${paceNote}`}`}>
             <span className="aui-usage-meter-mini-label" dir="auto" aria-hidden="true">{limit.label}</span>
             <span className="aui-usage-meter-mini-track" data-unlimited={infinite || undefined} data-unmeasured={!measured || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${name}: ${text.notMeasured}` : infinite ? `${name}: ${actualUsed}, ${text.unlimited}` : name} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : `${actualValue} (${percentText(Math.min(limitRatio * 100, 1000))})${limitLevel === 'ok' ? '' : `, ${levelName(limitLevel, text)}`}${paceNote && `, ${paceNote}`}`}>
               {!infinite && measured && <span className="aui-usage-meter-mini-fill" style={{ width: `${Math.min(100, value(nkey('limit-percent', key)))}%` }} />}
@@ -533,8 +541,8 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
               {dangerTick(!infinite && measured)}
               {pace !== null && <span className="aui-usage-meter-mini-pace" style={{ left: `${pace}%` }} />}
             </span>
-            <span className="aui-usage-meter-mini-value" aria-hidden="true"><WarningDot state={limitLevel} decorative labels={text} />{!measured ? '–' : infinite ? '∞' : percentText(value(nkey('limit-percent', key)))}</span>
-            {limit.detail && <span className="aui-usage-meter-mini-detail" dir="auto">{limit.detail}</span>}
+            <span className="aui-usage-meter-mini-value" aria-hidden="true"><WarningDot state={limitLevel} />{!measured ? '–' : infinite ? '∞' : percentText(value(nkey('limit-percent', key)))}</span>
+            {detail && <span className="aui-usage-meter-mini-detail" dir="auto">{detail}</span>}
           </li>;
         })}
       </ul>
@@ -559,7 +567,7 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
         {!limitsLayout && <>
         <div className="aui-usage-meter-summary">
           <div className="aui-usage-meter-amount"><strong className="aui-usage-meter-number">{format(value('amount'))}</strong><span className="aui-usage-meter-total">/ {withUnit(value('total'))}</span></div>
-          <span className="aui-usage-meter-ratio" data-state={level}><WarningDot state={level} decorative labels={text} />{percentText(value('percent'))}</span>
+          <span className="aui-usage-meter-ratio" data-state={level}><WarningDot state={level} />{percentText(value('percent'))}</span>
         </div>
         <div className="aui-usage-meter-bar-area" role="group" tabIndex={0} aria-label={text.barHint(`${withUnit(amount)} / ${withUnit(maximum)}`)} onKeyDown={categoryKeys} onBlur={(event) => { if (!focusesCurrentPeriod(event.relatedTarget)) setActiveCategory(null); }} onPointerDown={(event) => { categoryPress.current = { x: event.clientX, y: event.clientY }; }} onPointerCancel={() => { categoryPress.current = null; }} onPointerMove={(event) => { if (event.pointerType === 'mouse') setActiveCategory(categoryAt(event.clientX, event.currentTarget)); }} onPointerLeave={(event) => { if (event.pointerType === 'mouse') setActiveCategory(null); }} onPointerUp={(event) => {
           const press = categoryPress.current; categoryPress.current = null;
@@ -568,14 +576,14 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
           <div className="aui-usage-meter-track" role={knownTotal ? 'meter' : 'img'} aria-label={knownTotal ? text.meter : text.zeroTotal(withUnit(amount))} aria-valuemin={knownTotal ? 0 : undefined} aria-valuemax={knownTotal ? maximum : undefined} aria-valuenow={knownTotal ? Math.min(amount, maximum) : undefined} aria-valuetext={knownTotal ? `${withUnit(amount)} / ${withUnit(maximum)}` : undefined}>
             {rows.map((row, index) => <span key={row.label} className="aui-usage-meter-segment" aria-hidden="true" data-last={index === rows.length - 1 || undefined} style={{ width: `${value(nkey('category', row.label)) / scale * 100}%`, background: row.color, opacity: current && current.label !== row.label ? 0.28 : 1 }} />)}
           </div>
-          <div className="aui-usage-meter-tooltip" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!current} data-visible={!!current} style={{ left: `${tip?.center ?? 50}%`, '--aui-usage-meter-tip-x': `${-(tip?.center ?? 50)}%` } as CSSProperties}>
+          <div className="aui-usage-meter-tooltip" onPointerMove={(event) => event.stopPropagation()} role="status" aria-live="polite" aria-atomic="true" aria-hidden={!current} data-visible={!!current} style={{ left: `${tip?.center ?? 50}%`, '--aui-usage-meter-tip-x': `${-(tip?.center ?? 50)}%` } as CSSProperties}>
             {tip && <><div className="aui-usage-meter-tooltip-name"><span className="aui-usage-meter-swatch" style={{ background: tip.color }} /><span dir="auto">{tip.label}</span></div><div className="aui-usage-meter-tooltip-value">{categoryText(tip.value, tip.value)}&nbsp;{unit}<span> · {format(tip.share)}%</span></div></>}
           </div>
         </div>
         <div className="aui-usage-meter-selected-line" role="status" aria-live="polite" aria-atomic="true" aria-hidden={!current} data-visible={!!current}>{selectionCopy}</div>
         <ul className="aui-usage-meter-legend" aria-label={text.categories}>
           {rows.map((row) => <li key={row.label} className="aui-usage-meter-row" data-exiting={row.exiting || undefined} data-entering={row.entering || undefined}>
-            <div className="aui-usage-meter-row-clip"><button type="button" tabIndex={-1} className="aui-usage-meter-category" aria-pressed={current?.label === row.label} disabled={row.exiting} data-active={current?.label === row.label || undefined} style={{ opacity: current && current.label !== row.label ? 0.45 : 1 }} onPointerEnter={(event) => { if (event.pointerType === 'mouse' && !row.exiting && row.value > 0) setActiveCategory(row.label); }} onPointerLeave={(event) => { if (event.pointerType === 'mouse') setActiveCategory(null); }} onPointerUp={(event) => { if (event.pointerType !== 'mouse' && !row.exiting && row.value > 0) toggleCategory(row.label); }} onClick={(event) => { if (event.detail === 0 && !row.exiting && row.value > 0) toggleCategory(row.label); }}>
+            <div className="aui-usage-meter-row-clip"><button type="button" tabIndex={-1} className="aui-usage-meter-category" aria-pressed={current?.label === row.label} disabled={row.exiting} data-active={current?.label === row.label || undefined} style={{ color: current && current.label !== row.label ? 'var(--fg-muted)' : undefined }} onPointerEnter={(event) => { if (event.pointerType === 'mouse' && !row.exiting && row.value > 0) setActiveCategory(row.label); }} onPointerLeave={(event) => { if (event.pointerType === 'mouse') setActiveCategory(null); }} onPointerUp={(event) => { if (event.pointerType !== 'mouse' && !row.exiting && row.value > 0) toggleCategory(row.label); }} onClick={(event) => { if (event.detail === 0 && !row.exiting && row.value > 0) toggleCategory(row.label); }}>
               <span className="aui-usage-meter-swatch" style={{ background: row.color }} aria-hidden="true" /><span className="aui-usage-meter-label" title={row.label} dir="auto">{row.label}</span><span className="aui-usage-meter-value">{categoryText(row.value, value(nkey('category', row.label)))}</span><span className="aui-usage-meter-share">{format(sumOfRows ? value(nkey('category', row.label)) / sumOfRows * 100 : 0)}%</span>
             </button></div>
           </li>)}
@@ -600,7 +608,7 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
       </div>
     </div>
     {(!limitsLayout || onUpgrade) && <footer className="aui-usage-meter-footer">
-      {!limitsLayout && <div key={level} className="aui-usage-meter-status" data-state={level}><WarningDot state={level} decorative labels={text} />{state === 'limit' ? <><strong>{text.limitReached}</strong>{amount > maximum && <span className="aui-usage-meter-status-tail">{text.over(withUnit(value('over')))}</span>}</> : state === 'warn' ? <><strong>{level === 'danger' ? text.dangerStatus : text.nearLimitStatus}</strong><span className="aui-usage-meter-status-tail">{text.remaining(withUnit(value('remaining')))}</span></> : <span className="aui-usage-meter-status-tail">{text.remaining(<><strong>{format(value('remaining'))}</strong> {unit}</>)}</span>}</div>}
+      {!limitsLayout && <div key={level} className="aui-usage-meter-status" data-state={level}><WarningDot state={level} />{state === 'limit' ? <><strong>{text.limitReached}</strong>{amount > maximum && <span className="aui-usage-meter-status-tail">{text.over(withUnit(value('over')))}</span>}</> : state === 'warn' ? <><strong>{level === 'danger' ? text.dangerStatus : text.nearLimitStatus}</strong><span className="aui-usage-meter-status-tail">{text.remaining(withUnit(value('remaining')))}</span></> : <span className="aui-usage-meter-status-tail">{text.remaining(<><strong>{format(value('remaining'))}</strong> {unit}</>)}</span>}</div>}
       {onUpgrade && <button ref={upgrade} type="button" className="aui-usage-meter-upgrade" title={toggledLabel} data-urgent={state !== 'ok' || undefined} onClick={() => { onUpgrade(state); }}><span ref={upgradeCopy} key={toggledLabel} className="aui-usage-meter-upgrade-copy">{toggledLabel}</span></button>}
     </footer>}
     {feedback && <p className="aui-usage-meter-feedback" role="status">{feedback}</p>}
@@ -671,7 +679,8 @@ const usageMeterStyles = `
 .aui-usage-meter-segment { position: relative; flex: none; min-width: 0; height: 100%; transition: opacity 200ms ease; }
 .aui-usage-meter-segment:not([data-last])::after { position: absolute; content: ''; top: 0; bottom: 0; right: 0; width: 2px; background: var(--aui-usage-meter-card); }
 .aui-usage-meter-tooltip { position: absolute; z-index: 3; bottom: calc(100% + 6px); width: max-content; max-width: 100%; padding: 7px 10px 8px; border: 1px solid var(--aui-usage-meter-tooltip-border); border-radius: calc(var(--aui-usage-meter-r) - 6px); background: var(--aui-usage-meter-tooltip-bg); box-shadow: var(--aui-usage-meter-tooltip-shadow); opacity: 0; pointer-events: none; transform: translateX(var(--aui-usage-meter-tip-x, -50%)) translateY(4px) scale(.97); transform-origin: bottom; transition: left 260ms var(--aui-usage-meter-ease), transform 260ms var(--aui-usage-meter-ease), opacity 160ms ease; white-space: nowrap; }
-.aui-usage-meter-tooltip[data-visible="true"] { opacity: 1; transform: translateX(var(--aui-usage-meter-tip-x, -50%)) translateY(0) scale(1); }
+.aui-usage-meter-tooltip[data-visible="true"]::after { content: ""; position: absolute; inset: 100% 0 -8px; }
+.aui-usage-meter-tooltip[data-visible="true"] { pointer-events: auto; opacity: 1; transform: translateX(var(--aui-usage-meter-tip-x, -50%)) translateY(0) scale(1); }
 .aui-usage-meter-tooltip-name { display: flex; align-items: center; gap: 7px; color: var(--aui-usage-meter-muted); font-size: 12px; }
 .aui-usage-meter-tooltip-name > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .aui-usage-meter-tooltip-value { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; color: var(--aui-usage-meter-ink); font-size: 13px; font-weight: 500; }

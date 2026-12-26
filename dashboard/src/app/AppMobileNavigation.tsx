@@ -76,6 +76,7 @@ export function AppMobileNavigation({
     <>
       <nav
         data-testid="app-mobile-tabbar"
+        inert={moreOpen}
         className="fixed inset-x-0 bottom-0 grid grid-cols-5 border-t border-[var(--line-soft)] bg-[var(--bg-1)] pb-[max(6px,env(safe-area-inset-bottom))] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
         style={{ height: tabbarHeight, zIndex: tabbarZIndex }}
         aria-label={tr("주요 탭", "Primary tabs")}
@@ -89,6 +90,7 @@ export function AppMobileNavigation({
               key={route.id}
               type="button"
               data-testid={`app-mobile-tab-${route.id}`}
+              disabled={moreOpen}
               data-active={isActive || undefined}
               aria-label={label}
               aria-current={isActive ? "page" : undefined}

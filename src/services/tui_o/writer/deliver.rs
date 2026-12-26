@@ -289,7 +289,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 status,
                 "[tui_o] output blocked; fix the refusal and use /clear for a fresh session"
             );
-            writer.stop(WriterAlarm::Blocked { status });
+            writer.stop(WriterAlarm::Blocked { serial, status });
         }
         writer
     }
@@ -578,10 +578,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return super::diagnostics::before_prepare(piece, "delivery_lease", Step::LeaseBusy);
         };
         let (gate, port, channel) = (Arc::clone(&self.gate), Arc::clone(&self.port), self.channel);
-        let nonce = if attachment.is_none() && port.enforces_nonce() {
-            PieceKey::new(piece.unit_key.clone(), piece.index)
-                .and_then(|key| ids_for_key(&key))
-                .map(|ids| ids.nonce().to_owned())
+        let nonce = if attachment.is_none()
+            && port.enforces_nonce()
+            && (piece.unit_key.is_turn_summary()
+                || PieceKey::new(piece.unit_key.clone(), piece.index).is_some())
+        {
+            ids_for_key(&piece.unit_key, piece.index).map(|ids| ids.nonce().to_owned())
         } else {
             None
         };
@@ -784,7 +786,19 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         let managed = self.repost.is_some()
             && open.local_retry.is_none()
             && PieceKey::new(open.unit_key.clone(), open.piece_index).is_some();
-        let (verdict, blocked) = if recovered && managed {
+        let settle = || {
+            confirm::settle(
+                &*self.port,
+                self.channel,
+                anchor,
+                &payload,
+                earlier_same_payload,
+                &proof_ids,
+            )
+        };
+        let resume_summary =
+            open.unit_key.is_turn_summary() && open.nonce.is_some() && self.port.enforces_nonce();
+        let (verdict, blocked) = if recovered && (managed || resume_summary) {
             let verdict = if let Some(verdict) = confirm::scan_once(
                 &*self.port,
                 self.channel,
@@ -852,8 +866,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 Verdict::Unresolved("recovered POST requires repost evidence".into())
             };
             let blocked = matches!(verdict, Verdict::Unresolved(_));
-            (verdict, blocked)
-        } else if open.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice {
+            if blocked && !managed {
+                settle().await
+            } else {
+                (verdict, blocked)
+            }
+        } else if open.unit_key.kind == UnitKind::InputNotice {
             confirm::settle_notice(
                 &*self.port,
                 self.channel,
@@ -865,15 +883,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             )
             .await
         } else {
-            confirm::settle(
-                &*self.port,
-                self.channel,
-                anchor,
-                &payload,
-                earlier_same_payload,
-                &proof_ids,
-            )
-            .await
+            settle().await
         };
         let (entry, alarm) = match verdict {
             Verdict::Posted(msg_id) => (

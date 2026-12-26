@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
+import { ONBOARDING_WIZARD_STYLES } from "../components/onboarding/OnboardingWizardLayout";
 
 const STYLES_DIR = import.meta.dirname;
 const MAIN_CSS = fs.readFileSync(path.join(STYLES_DIR, "main.css"), "utf8");
@@ -305,6 +307,26 @@ const THEME_ACCENT_MATRIX: Array<{ theme: Theme; accent: Accent }> = THEMES.flat
 );
 
 describe("WCAG 2.2 theme token contrast", () => {
+  it("keeps the Next button focus ring visible even when it matches the accent fill", () => {
+    const window = new Window();
+    const { document } = window;
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = MAIN_CSS;
+    const button = document.createElement("button");
+    button.className = ONBOARDING_WIZARD_STYLES.btnPrimary;
+    document.body.append(button);
+    button.focus();
+    for (const { theme, accent } of THEME_ACCENT_MATRIX) {
+      Object.assign(document.documentElement.dataset, { theme, accent });
+      const tokens = collectTokens(MAIN_BLOCKS, theme, accent);
+      const ring = resolveColorToSrgb("var(--th-focus-ring)", tokens);
+      const fill = resolveColorToSrgb("var(--accent)", tokens);
+      if (contrastRatio(ring, fill) < 3) {
+        expect(parseFloat(window.getComputedStyle(button).outlineOffset), `${theme}/${accent}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
   it.each(THEME_ACCENT_MATRIX)(
     "$theme / $accent meets WCAG 2.2 AA contrast for buttons, pills, metadata, and focus rings",
     ({ theme, accent }) => {
@@ -312,6 +334,10 @@ describe("WCAG 2.2 theme token contrast", () => {
 
       const bg1 = resolveColorToSrgb("var(--bg-1)", tokens);
       const bg2 = resolveColorToSrgb("var(--bg-2)", tokens);
+      const edge = resolveColorToSrgb("var(--th-input-border)", tokens);
+      for (const surface of [bg1, bg2, resolveColorToSrgb("var(--bg-3)", tokens)]) {
+        expect(contrastRatio(edge, surface)).toBeGreaterThanOrEqual(3);
+      }
       const accentColor = resolveColorToSrgb("var(--accent)", tokens);
       const accentInk = resolveColorToSrgb("var(--accent-ink)", tokens);
       const accentSoft = resolveColorToSrgb("var(--accent-soft)", tokens);

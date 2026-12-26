@@ -121,7 +121,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 61 | 지도에 없음 / 답하는 도중 끝난 세션 | 턴을 닫고 끝났다고 알린다. Codex는 다음 글에서 같은 대화를 잇는다 | 다름(코드) · 결함. 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 다름(코드) · 결함. hc와 같다 | 코드 `src/services/discord/turn_finalizer/active_supply.rs:322`, `src/services/discord/turn_finalizer/provider_exit.rs:25`. Herdr 시험 `src/services/discord/turn_finalizer/native_terminal_tests.rs:1099` |
 | 62 | 지도에 없음 / 터미널 서버가 다시 뜬 뒤 같은 대화 잇기 | 세션이 없어진 것을 확인하고 같은 대화를 다시 연다 | 미확인 · 서버를 다시 띄운 뒤를 본 시험과 실측이 없다 | 미확인 · hc와 같다 | 코드 `src/services/discord/recovery_engine/herdr_server_replaced.rs:244` |
 | 63 | 지도에 없음 / 터미널에 보이는 세션 이름 | 창 이름에 채널 이름이 들어 있어 어느 채널인지 알아볼 수 있다 | 다름(코드) · 영문 소문자 이름은 채널(스레드) 이름으로 보인다. 한글이거나 이미 쓰는 이름이면 hc가 붙인 주소로 보인다 | 같음(시험) · 세션은 채널(스레드) 이름, 창은 `Claude`나 `Codex`다 | 코드 `src/services/session_host/herdr_core/host.rs:39`, `src/services/session_host/rex/host.rs:82`, Herdr `src/services/herdr_launch/prepared.rs:36`. 시험 `src/services/session_host/event_stream/contract_tests.rs:142` |
-| 64 | 지도에 없음 / 같은 노드: 사람이 띄운 Claude를 스레드 하나에 묶기 | 같은 대화를 쓰는 세션이 하나일 때만 묶는다. AgentDesk가 띄운 세션과 이미 묶인 세션은 거절한다(M7) | 같음(시험) | 같음(시험) | 코드 `src/services/discord/external_adopt.rs:394`, `src/services/session_host/herdr/external_probe.rs:157`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:1427`, `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:1437` |
+| 64 | 지도에 없음 / 같은 노드: 사람이 띄운 Claude를 스레드 하나에 묶기 | 같은 대화를 쓰는 세션이 하나일 때만 묶는다. AgentDesk가 띄운 세션과 이미 묶인 세션은 거절한다(M7) | 같음(시험) | 같음(시험) | 코드 `src/services/discord/external_adopt.rs`, `src/services/session_host/herdr/external_probe.rs:157`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs`, `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs` |
 | 65 | 지도에 없음 / 같은 노드: 묶은 스레드에 보낸 첫 두 글의 순서 | 두 글이 순서대로 한 번씩 들어간다(M7) | 같음(시험) | 같음(시험) | 64번 시험이 넣은 글 목록까지 견준다 |
 | 66 | 지도에 없음 / 같은 노드: 답이 묶은 스레드에 한 번 올라온다 | 글마다 답이 한 번 올라온다(M7) | 같음(코드) | 같음(코드) | 17번과 같은 출력 길이고, 올릴 곳은 실행 기록에 적힌 채널(묶은 스레드)이다. 이 줄을 따로 본 hc·rex 시험과 실측은 없다 |
 | 67 | 지도에 없음 / 같은 노드: 부모 채널에는 답이 0건이다 | 부모 채널에는 올라오지 않는다(M7) | 같음(코드) | 같음(코드) | 66번과 같다 |
@@ -131,8 +131,8 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 71 | 지도에 없음 / 다른 노드: 부모 채널에는 답이 0건이다 | 부모 채널에는 올라오지 않는다(M7) | 미확인 | 미확인 | 68번과 같다 |
 | 72 | 지도에 없음 / AgentDesk 서버를 다시 띄운 뒤의 묶음(장비 재부팅 아님) | 묶음이 그대로 살아나고 다음 글이 들어간다. 프로세스가 바뀌었으면 거절한다 | 같음(시험) | 같음(시험) | 코드 `src/services/session_host/registry.rs:727`. 64번 시험이 다시 띄운 뒤까지 돈다 |
 | 73 | 지도에 없음 / 터미널 서버만 다시 뜬 뒤의 묶음 | 서버가 바뀌면 그 세션도 끝나므로 묶음을 정리한다 | 미확인 · 세션이 서버보다 오래 살아 묶음이 남아야 한다. 모델로만 확인했다 | 미확인 · 세션은 남지만 안에서 돌던 프로그램은 사라지고 빈 셸이 된다(M9). 묶은 Claude로는 보지 않았다 | 모델 [외부 세션 묶기](statecharts/session-lifecycle/herdr-external-adoption.report.md#session-cores-7583) |
-| 74 | 지도에 없음 / 사람이 띄운 Codex를 스레드에 묶기 | 같은 방식으로 묶는다 | 다름(코드) · 거절한다 | 다름(코드) · 거절한다 | 코드 `src/services/session_host/herdr/external_probe.rs:234` |
-| 75 | 지도에 없음 / 사람이 띄운 agy를 스레드에 묶기 | 거절한다 | 같음(코드) | 같음(코드) | 묶기는 #11414에서 만든다. 코드 `src/services/session_host/herdr/external_probe.rs:446` |
+| 74 | 지도에 없음 / 사람이 띄운 Codex를 스레드에 묶기 | 같은 방식으로 묶는다 | 다름(코드) · 거절한다 | 다름(코드) · 거절한다 | 코드 `src/services/session_host/herdr/external_probe.rs:140` |
+| 75 | 지도에 없음 / 사람이 띄운 agy를 스레드에 묶기 | 거절한다 | 같음(코드) | 같음(코드) | 묶기는 #11414에서 만든다. 코드 `src/services/session_host/herdr/external_probe.rs:81` |
 | 76 | 지도에 없음 / agy 채널 | 터미널을 쓰지 않고 ACP로 대화한다. `/stop`, `/clear`, `/resume`, 설정은 ACP 연결에서 처리한다 | 해당 없음 · 터미널이 없다. `/terminal`은 거절한다 | 해당 없음 · hc와 같다 | 코드 `src/services/session_host/terminal_switch.rs:123`. agy를 터미널에서 돌리는 방식은 #11415에서 따로 정한다 |
 
 ## 4. 다른 줄과 확인하지 못한 줄
@@ -154,7 +154,7 @@ M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 �
 | 20 | iMessage 답장이 보낸 채널로 돌아오는지 모른다 | 저장소 밖 스킬이라 여기서 읽지 못했다 | 없음 | 미충족 | 그 스킬이 있는 맥에서, hc와 rex 채널이 보낸 iMessage에 답장한다. 답이 그 채널에 한 번 온다 |
 | 30 | hc 서버가 다시 뜬 뒤 셸만 남은 세션이 쌓이는지 모른다 | hc는 세지 않았다. rex는 쌓이는 것을 확인하고(M9) 고쳤다. 세션에 AgentDesk가 만든 블록 하나만 있고 그 셸이 쉴 때만 끝낸다. 사람이 그 셸을 다른 프로그램으로 바꿔 놓은 경우(`exec`)는 구별하지 못한다. 프로그램이 스스로 끝난 뒤 남는 블록 없는 세션(M10)은 유휴 정리와 다음 글이 실행 기록을 정리할 때 함께 지우고, 삭제가 거절되면 기록을 남겨 다시 시도한다. 재시작 복구가 끝난 실행을 정리하는 경로는 아직 남긴다 | 없음 | 미충족 | 격리한 hc에 세션 둘을 만들고 서버를 다시 띄운 뒤 남은 세션 수를 센다. rex는 고친 판을 배포한 뒤 서버를 다시 띄우고 글을 보내, 빈 셸이 늘지 않는지 본다. rex의 기본 한도는 64개다 |
 | 62 | 터미널 서버가 다시 뜬 뒤 같은 대화로 이어지는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | 격리한 hc와 rex에서 글 하나를 주고받고 서버를 다시 띄운 뒤 글 하나를 더 보낸다. 앞 대화를 기억하고 떠 있는 세션은 하나다 |
-| 68–71 | 다른 노드의 hc·rex에서 띄운 Claude를 묶었을 때를 모른다 | Herdr에서만 쟀다(M7) | 없음 | 미충족 | 다른 노드의 hc와 rex에서 Claude를 하나씩 띄우고 `agentdesk herdr adopt --node <노드> --session-id <대화>`로 묶는다. 글 둘을 2초쯤 띄워 보낸다. 입력 2/2, 보낸 순서, 묶은 스레드에 답 1번씩, 부모 채널 0건을 각각 적는다 |
+| 68–71 | 다른 노드의 hc·rex에서 띄운 Claude를 묶었을 때를 모른다 | Herdr에서만 쟀다(M7) | 없음 | 미충족 | 다른 노드의 hc와 rex에서 Claude를 하나씩 띄우고 각 창에서 `/bind-agentdesk`로 등록한 뒤 창을 닫는다. 글 둘을 2초쯤 띄워 보낸다. 입력 2/2, 보낸 순서, 묶은 스레드에 답 1번씩, 부모 채널 0건을 각각 적는다 |
 
 실물 확인이 남은 항목
 

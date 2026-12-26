@@ -103,12 +103,14 @@ export default function AppShell({
   const [showTweaksPanel, setShowTweaksPanelState] = useState(false);
   const [showMobileMoreMenu, setShowMobileMoreMenu] = useState(false);
   const overlayOpenRef = useRef({
+    mobileMoreMenu: false,
     commandPalette: false,
     shortcutHelp: false,
     notificationPanel: false,
     tweaksPanel: false,
   });
   overlayOpenRef.current = {
+    mobileMoreMenu: showMobileMoreMenu,
     commandPalette: showCommandPalette,
     shortcutHelp: showShortcutHelp,
     notificationPanel: showNotificationPanel,
@@ -465,7 +467,7 @@ export default function AppShell({
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (focused) return;
+      if (focused || overlayOpenRef.current.mobileMoreMenu) return;
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
       const isEditable = Boolean(
@@ -506,6 +508,9 @@ export default function AppShell({
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, [focused, navigateToRoute]);
+
+  const pageName = currentRoute ? (isKo ? currentRoute.labelKo : currentRoute.labelEn) : tr("로딩 중...", "Loading...");
+  useEffect(() => { document.title = `${pageName} · AgentDesk`; }, [pageName]);
 
   const mobilePrimaryRoutes = useMemo(
     () =>
@@ -607,19 +612,7 @@ export default function AppShell({
               isKo={isKo}
               onGoHome={() => navigateToRoute("/home")}
             >
-              <Suspense
-                fallback={
-                  <AppViewSkeleton
-                    label={
-                      currentRoute
-                        ? isKo
-                          ? currentRoute.labelKo
-                          : currentRoute.labelEn
-                        : tr("로딩 중...", "Loading...")
-                    }
-                  />
-                }
-              >
+              <Suspense fallback={<AppViewSkeleton label={pageName} />}>
                 <ShellFocusContext.Provider value={setFocusRequest}>
                   <ShellWindowFocusContext.Provider value={focused}>
                     <AppShellRoutes

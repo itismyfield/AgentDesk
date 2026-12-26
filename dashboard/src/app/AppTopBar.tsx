@@ -419,7 +419,7 @@ export function AppTopBar({
                           label={tr("알림 지우기", "Dismiss notification")}
                           icon={<X />}
                           style={PHONE_ICON_BUTTON_STYLE}
-                          className="-my-1.5 -mr-2"
+                          className="shrink-0"
                           onClick={() => dismissNotification(notification.id)}
                         />
                       </Row>

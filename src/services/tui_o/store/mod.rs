@@ -84,7 +84,6 @@ pub enum InitOrigin {
     Fresh,
     LateCodexTakeover,
     LateClaudeTakeover,
-    ExternalAdopted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +182,7 @@ pub struct OStore {
 }
 
 impl OStore {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open_if_enabled(config: &StoreConfig, runtime_root: &Path) -> io::Result<Option<Self>> {
         Self::open_for_writer(config, runtime_root, |_| true)
     }
@@ -235,11 +235,7 @@ impl OStore {
         let empty = init.sources.iter().all(|source| source.delivery_start == 0);
         let prelaunch = init.initial_binding_seq.is_some() && empty;
         match origin {
-            Ok(
-                InitOrigin::LateCodexTakeover
-                | InitOrigin::LateClaudeTakeover
-                | InitOrigin::ExternalAdopted,
-            ) => {}
+            Ok(InitOrigin::LateCodexTakeover | InitOrigin::LateClaudeTakeover) => {}
             Ok(InitOrigin::Fresh) if prelaunch => {}
             _ => return,
         }
@@ -337,6 +333,7 @@ impl OStore {
         Ok(init.map(|init| init.origin).unwrap_or_default())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn init_channel(
         &self,
         init: &Initialized,
@@ -345,6 +342,7 @@ impl OStore {
         self.init_channel_as(init, InitOrigin::Fresh, scope)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn init_channel_as(
         &self,
         init: &Initialized,
@@ -407,6 +405,7 @@ impl OStore {
         })
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn begin_era(
         &self,
         channels: &[u64],
