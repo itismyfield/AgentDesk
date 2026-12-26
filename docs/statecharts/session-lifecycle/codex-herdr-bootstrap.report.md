@@ -99,7 +99,7 @@ a ready edge (`host.rs` wakes on `ready && !was_ready`). A V2 owner front is not
 ## Design1Listing: the retired nonce's listing refuses forever
 
 CAS and `install_herdr_execution` list (n2, false) (`herdr_launch.rs:484-494`); the marker write fails and
-removes its torn file (`tmux_common/spawn_markers.rs:244-266`); `retire_unsent` returns the row to Retired
+removes its torn file (`tmux_common/spawn_markers.rs:165-187`); `retire_unsent` returns the row to Retired
 (`herdr_launch.rs:508-510,590-632`); nothing removes the listing (`adopt_skip.rs:203-260`). Revision 1's
 condition "listed nonce differs from the row nonce" then refuses every later bootstrap in the process.
 Confirmed.
