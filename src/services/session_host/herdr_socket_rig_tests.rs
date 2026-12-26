@@ -496,6 +496,19 @@ impl HerdrRig {
         self.answer_sequence("pane.get", titles.iter().copied().map(pane_titled));
     }
 
+    pub fn show_launch(&self, nonce: &str, tab: &str) {
+        let snapshot = json!({"version": "0.9.3", "protocol": 22, "layouts": [], "agents": [],
+        "workspaces": [{"workspace_id": "w1", "label": format!("before-rename#{nonce}"),
+            "pane_count": 1, "tab_count": 1}],
+        "tabs": [{"workspace_id": "w1", "tab_id": "w1:1", "label": tab, "pane_count": 1}],
+        "panes": [{"pane_id": PANE, "terminal_id": "t1", "workspace_id": "w1", "tab_id": "w1:1",
+            "focused": false, "agent_status": "idle", "revision": 7}]});
+        self.answer(
+            "session.snapshot",
+            json!({"type": "session_snapshot", "snapshot": snapshot}),
+        );
+    }
+
     pub fn show_panes(&self, panes: &[&str]) {
         let panes: Vec<Value> = panes
             .iter()

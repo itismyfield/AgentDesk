@@ -17,7 +17,7 @@ fn seed_generation() {
     std::fs::write(path, "7").unwrap();
 }
 
-fn request(channel: u64, message: u64) -> IntakeRequest {
+pub(in crate::services::discord) fn request(channel: u64, message: u64) -> IntakeRequest {
     IntakeRequest {
         intake_outbox_id: None,
         channel_id: ChannelId::new(channel),
