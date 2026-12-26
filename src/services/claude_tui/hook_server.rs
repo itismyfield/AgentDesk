@@ -699,6 +699,19 @@ pub(crate) mod tests {
         );
         hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
         assert!(choice_request(&nonce, matching).is_none());
+
+        for at in 0..65 {
+            let mut root_call = root.clone();
+            root_call["tool_use_id"] = json!(format!("root-{at}"));
+            hook(HookEventKind::PreToolUse, &root_call);
+        }
+        hook(HookEventKind::PreToolUse, &child);
+        hook(HookEventKind::PermissionRequest, &child);
+        assert!(choice_request(&nonce, matching).is_none());
+        hook(HookEventKind::Stop, &json!({}));
+        assert_eq!(choice_request(&nonce, matching).unwrap().1, "child");
+        hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
+        assert!(choice_request(&nonce, matching).is_none());
     }
 
     #[tokio::test]

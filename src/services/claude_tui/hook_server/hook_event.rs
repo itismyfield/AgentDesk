@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Utc};
@@ -119,7 +119,7 @@ struct Execution {
     calls: Vec<(String, Tool)>,
     asked: Vec<(u64, Option<String>, Tool)>,
     answers: Vec<(u64, String, Option<String>, Value)>,
-    overflow: bool,
+    overflow: HashSet<Option<String>>,
 }
 
 impl Execution {
@@ -128,7 +128,9 @@ impl Execution {
         self.asked.retain(|(_, _, t)| t.agent.as_deref() != agent);
         self.answers
             .retain(|(_, _, owner, _)| owner.as_deref() != agent);
-        !self.overflow && self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty()
+        self.overflow.remove(&agent.map(str::to_owned));
+        let empty = self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty();
+        empty && self.overflow.is_empty()
     }
 }
 
@@ -136,11 +138,10 @@ fn executions() -> std::sync::MutexGuard<'static, HashMap<String, Execution>> {
     EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn keep<T>(items: &mut Vec<T>, item: T) {
-    if items.len() == KEPT_CALLS {
-        items.remove(0);
-    }
+fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
+    let lost = (items.len() == KEPT_CALLS).then(|| items.remove(0));
     items.push(item);
+    lost
 }
 
 pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
@@ -190,14 +191,14 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
             execution
                 .calls
                 .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
-            execution.overflow |= execution.calls.len() == KEPT_CALLS;
-            keep(&mut execution.calls, (id.to_owned(), tool));
+            let lost = keep(&mut execution.calls, (id.to_owned(), tool));
+            execution.overflow.extend(lost.map(|(_, t)| t.agent));
         }
         (HookEventKind::PermissionRequest, _) => {
             let Some(tool) = tool() else { return };
             let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            execution.overflow |= execution.asked.len() == KEPT_CALLS;
-            keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
+            let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
+            execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
         }
         (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
             let same =
@@ -222,7 +223,7 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
                 _ => return,
             };
             if let Some(seq) = seq {
-                keep(&mut execution.answers, (seq, id, call.agent, answer));
+                let _ = keep(&mut execution.answers, (seq, id, call.agent, answer));
             }
         }
         _ => return,
@@ -236,7 +237,7 @@ pub fn choice_request(
     shown: impl Fn(&ChoiceRequest) -> bool,
 ) -> Option<(u64, String, ChoiceRequest, Option<String>)> {
     let executions = executions();
-    let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| !e.overflow)?;
+    let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| e.overflow.is_empty())?;
     let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
     let mut matching = calls.iter().filter(|(_, t)| shown(&t.detail));
     let (seq, expected, asked) = requests.next()?;
