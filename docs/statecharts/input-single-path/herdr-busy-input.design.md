@@ -74,7 +74,7 @@ P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 
 
 설계 당시 [`busy_owner_observer`](https://github.com/itismyfield/AgentDesk/blob/5bcbb82297f5cc3ab8897b81ddb9891459e0321b/src/services/claude_tui/hosting/warm_followup.rs#L739-L790)는 `bind_claude_tmux_session`, `legacy_pane_alive`, `FollowupHost::legacy_tmux`를 사용했다. Herdr에서 이 관찰자를 재사용하면 대상의 생존 여부와 중단 요청을 tmux 세션에 연결하게 된다. 따라서 Herdr에 이 관찰자를 재사용하거나 별도의 legacy 관찰자를 추가하지 않는다.
 
-이미 early `into_busy_pane:549`와 managed `hand_busy:344`는 Busy/until_done=None을 쓴다. late Herdr도 동일한 계약을 쓴다. `tui_o/turn_mode.rs:41`의 프로세스 confirmed 집합과 `writer/host.rs:372`의 실제 accepts가 모두 참일 때만 이를 허용한다. O 미확인/부팅 중에는 기존 boot/writer hold와 `queue_io.rs:369-379` writer-ready wake를 사용한다. O가 user/queued row를 수용하여 기존 게시 소유에 따라 답을 한 번 만든다는 통합 시험을 필수로 한다.
+이미 early `into_busy_pane:549`와 managed `hand_busy:344`는 Busy/until_done=None을 쓴다. late Herdr도 동일한 계약을 쓴다. `tui_o/turn_mode.rs:41`의 프로세스 confirmed 집합과 `writer/host.rs:372`의 실제 accepts가 모두 참일 때만 이를 허용한다. O 미확인/부팅 중에는 기존 boot/writer hold와 `queue_io.rs`의 `schedule_writer_ready_queue_kick` writer-ready wake를 사용한다. O가 user/queued row를 수용하여 기존 게시 소유에 따라 답을 한 번 만든다는 통합 시험을 필수로 한다.
 
 ### 실패 처리와 최소 보완
 
@@ -108,7 +108,7 @@ P2 early/clear 보완은 아래 본문에 반영했다. 새 사용자 요구의 
 | `claude/herdr_turn.rs:260-279` | Bound/Pending/Created 분기 유지. Pending/new execution은 새 Busy 경로로 탈출 못 함 | Pending/Created 0 busy keys |
 | `claude/herdr_turn.rs:290-306`, `binding_events.rs:507-535` | Bound exact incarnation/current source 관측 | old global pin+new nonce(current=None), incomplete/awaiting history, inode 교체, same text twin |
 | `session_host/herdr_gate.rs:433-451,525-586` | 각 pin/write에 현 server/pane/execution/physical writer 검증 | target replacement 전후 stale target key=0 |
-| `queue_io.rs:369-379` | foreground가 있어도 writer-ready가 owner를 깨움 | OHeld→OReady, native end 없음 |
+| `queue_io.rs`의 `schedule_writer_ready_queue_kick` | foreground가 있어도 writer-ready가 owner를 깨움 | OHeld→OReady, native end 없음 |
 | `tui_prompt_relay/rehydration.rs,403-440`, `session_transition.rs:132-153` | 기존 source publication은 active/end와 idle에 묶이므로 새 Busy 회복의 wake로 쓰지 않음. source probe는 기존 held_watch로, transition은 기존 guard-release wake로 처리 | source가 Busy인 채 회복/clear-resume 후 same-original 1회 |
 | `input_owner/held_watch.rs:94-160` | 세대와 front message를 묶은 기존 watch; 오래된 read가 새 front를 깨우지 않음 | failed first read, front change, generation change |
 

@@ -667,7 +667,7 @@ E65~E93 — 정리·복구·출력·배치
 | E85 | tui_o/writer/actor.rs:462–470 | 남김. boot gate 뒤 현재 실행, 미정산 출력 보호 — [w2-P1-8] 같음. |
 | E86 | writer/input_notices/admission.rs:131 | 남김. boot gate 뒤 current fence — [w2-P1-8] 같음. |
 | E87 | writer/rotation/readers.rs:806 | 남김/S4. Codex 전용 |
-| E88 | discord/queue_dispatch.rs:253 | 남김. own canary 자동 개입 |
+| E88 | discord/queue_dispatch.rs:253 (삭제됨, #9307) | 남김. own canary 자동 개입 |
 | E89 | herdr_launch.rs:550 | 바꿈. 자식 owner와 immutable child context로 Pending 설치 — [w2-P1-4] command 확정 미전송·불명 구분을 Pending 정산이 소비. |
 | E90 | launch_host.rs:619, model.rs:238 | 바꿈. parent-workspace TabCreate — [w2-P1-4] `create_checked` 결과 구분은 S2b에서 먼저 착지. |
 | E91 | herdr_launch/unplaced.rs:229,316 | 바꿈. tab marker·tab residue·기존 nonce 복구 |

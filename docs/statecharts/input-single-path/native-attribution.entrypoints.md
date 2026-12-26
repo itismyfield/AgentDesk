@@ -104,25 +104,25 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/mailbox_finish.rs:276` | `mailbox_finish_turn_if_matches_episode_started_before_inner` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/mailbox_finish.rs:294` | `mailbox_finish_turn_if_matches_episode_started_before` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/mailbox_finish.rs:302` | `mailbox_finish_turn_if_matches_episode_started_before` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_finish.rs:321` | `mailbox_finish_turn_if_matches_episode_started_before_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_finish.rs:329` | `mailbox_finish_turn_if_matches_episode_started_before_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_finish.rs:341` | `mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_finish.rs:350` | `mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_finish.rs:327` | `mailbox_clear_channel` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/mailbox_finish.rs:321` (삭제됨) | `mailbox_finish_turn_if_matches_episode_started_before_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/mailbox_finish.rs:329` (삭제됨) | `mailbox_finish_turn_if_matches_episode_started_before_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/mailbox_finish.rs::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | `mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/mailbox_finish.rs::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | `mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
+| `src/services/discord/mailbox_finish.rs::mailbox_clear_channel` | `mailbox_clear_channel` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/shared_data.rs:272` | `record_tmux_watcher_reconnect` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/mailbox_ops.rs:157` | `mailbox_try_start_turn` | Inject(배타 lease claim) |
-| `src/services/discord/mailbox_ops.rs:164` | `mailbox_try_start_turn` | Inject(배타 lease claim) |
-| `src/services/discord/mailbox_ops.rs:179` | `mailbox_try_start_turn_kinded` | Inject(배타 lease claim) |
-| `src/services/discord/mailbox_ops.rs:187` | `mailbox_try_start_turn_kinded` | Inject(배타 lease claim) |
+| `src/services/discord/mailbox_ops.rs::mailbox_try_start_turn` | `mailbox_try_start_turn` | Inject(배타 lease claim) |
+| `src/services/discord/mailbox_ops.rs::mailbox_try_start_turn` | `mailbox_try_start_turn` | Inject(배타 lease claim) |
+| `src/services/discord/mailbox_ops.rs::mailbox_try_start_turn_kinded` | `mailbox_try_start_turn_kinded` | Inject(배타 lease claim) |
+| `src/services/discord/mailbox_ops.rs::mailbox_try_start_turn_kinded` | `mailbox_try_start_turn_kinded` | Inject(배타 lease claim) |
 | `src/services/discord/placeholder_live_events/mod.rs:129` | `clear_channel` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/placeholder_live_events/mod.rs:134` | `clear_channel` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/placeholder_live_events/panel_cache_invalidation.rs:51` | `clear_channel` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/placeholder_sweeper/abandon_guard.rs:187` | `abandoned_mailbox_finish_actions` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/placeholder_sweeper/abandon_guard.rs:366` | `finalize_abandoned_mailbox_admitted` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/placeholder_sweeper/abandon_guard.rs:376` | `finalize_abandoned_mailbox_admitted` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
-| `src/services/discord/queue_dispatch.rs:345` | `mailbox_take_next_automatic_intervention` | BootRestore / Reconstruct |
-| `src/services/discord/queue_dispatch.rs:487` | `mailbox_restore_dequeued_head` | BootRestore / Reconstruct |
-| `src/services/discord/queue_dispatch/kickoff.rs:284` | `kickoff_queue_channel_inner` | BootRestore / Reconstruct |
+| `src/services/discord/queue_dispatch.rs:345` (삭제됨) | `mailbox_take_next_automatic_intervention` | BootRestore / Reconstruct |
+| `src/services/discord/queue_dispatch.rs:487` (삭제됨) | `mailbox_restore_dequeued_head` | BootRestore / Reconstruct |
+| `src/services/discord/queue_dispatch/kickoff.rs:284` (삭제됨) | `kickoff_queue_channel_inner` | BootRestore / Reconstruct |
 | `src/services/discord/queue_io/turn_admission.rs:7` | `mailbox_try_start_turn_kinded_with_feedback` | Inject(배타 lease claim) |
 | `src/services/discord/queue_io/turn_admission.rs:15` | `mailbox_try_start_turn_kinded_with_feedback` | Inject(배타 lease claim) |
 | `src/services/discord/queue_io/turn_admission.rs:30` | `mailbox_try_start_turn_behind_queue` | Inject(배타 lease claim) |
@@ -138,8 +138,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/runtime.rs:325` | `reregister_active_turn_from_inflight_inner` | BootRestore / Reconstruct |
 | `src/services/discord/relay_recovery/apply.rs:126` | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
 | `src/services/discord/relay_recovery/apply.rs:265` | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
-| `src/services/discord/router/intake_dispatch/queued.rs:51` | `restore` | BootRestore / Reconstruct |
-| `src/services/discord/router/intake_dispatch/queued.rs:175` | `admit_queued_intake` | BootRestore / Reconstruct |
+| `src/services/discord/router/intake_dispatch/queued.rs:51` (삭제됨) | `restore` | BootRestore / Reconstruct |
+| `src/services/discord/router/intake_dispatch/queued.rs:175` (삭제됨) | `admit_queued_intake` | BootRestore / Reconstruct |
 | [stale_turn.rs · L258](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L258) | `release_queue_blocked_stale_active_turn` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
 | `src/services/discord/router/message_handler.rs:110` | `try_start_turn_with_stale_busy_heal` | Inject(배타 lease claim) |
 | `src/services/discord/router/message_handler.rs:120` | `try_start_turn_with_stale_busy_heal` | Inject(배타 lease claim) |
@@ -558,32 +558,32 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/health/recovery/zombie_reclaim.rs:41` (삭제됨) | `release_zombie_foreground_turn_by_tmux_name` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/live_bridge.rs:337` | `defer_unstarted_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/mailbox_finish.rs:255` | `unwind_unstarted_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:74` | `cleanup_retry_inflight_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:131` | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:138` | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:74` (삭제됨) | `cleanup_retry_inflight_blocks_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:131` (삭제됨) | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:138` (삭제됨) | `idle_queue_snapshot_has_kickable_backlog` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_exit.rs` | `enqueue_internal_followup` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:273` | `maybe_schedule_catch_up_retry_after_queue_drain` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:297` | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/mailbox_ops.rs:297` | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:273` (삭제됨) | `maybe_schedule_catch_up_retry_after_queue_drain` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:297` (삭제됨) | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/mailbox_ops.rs:297` (삭제됨) | `idle_queue_take_next_soft_if_ready` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/placeholder_sweeper/abandon_guard.rs:390` | `finalize_abandoned_mailbox_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch.rs:88` | `log_kickoff_rejected_restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch.rs:264` | `mailbox_take_next_automatic_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch.rs:317` | `mailbox_take_next_automatic_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:95` | `kickoff_idle_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:100` | `kickoff_idle_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:103` | `kickoff_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:110` | `kickoff_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:116` | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:126` | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:272` | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:227` | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:361` | `kickoff_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:367` | `kickoff_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs:380` | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs` (기준 402행) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs` (기준 423행) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_dispatch/kickoff.rs` (기준 435행) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io.rs` (예약된 재확인) | `schedule_race_loss_requeue_post_enqueue_idle_recheck` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch.rs:88` (삭제됨) | `log_kickoff_rejected_restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch.rs:264` (삭제됨) | `mailbox_take_next_automatic_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch.rs:317` (삭제됨) | `mailbox_take_next_automatic_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:95` (삭제됨) | `kickoff_idle_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:100` (삭제됨) | `kickoff_idle_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:103` (삭제됨) | `kickoff_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:110` (삭제됨) | `kickoff_queue_channel` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:116` (삭제됨) | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:126` (삭제됨) | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:272` (삭제됨) | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:227` (삭제됨) | `kickoff_queue_channel_inner` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs::kickoff_idle_queues` | `kickoff_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs::kickoff_idle_queues` | `kickoff_idle_queues` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:380` (삭제됨) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:402` (삭제됨) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:423` (삭제됨) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_dispatch/kickoff.rs:435` (삭제됨) | `kickoff_idle_queues_with_deps` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io.rs` (삭제됨, 예약된 재확인) | `schedule_race_loss_requeue_post_enqueue_idle_recheck` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io.rs` (writer 준비 시점) | `schedule_writer_ready_queue_kick` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io.rs` (kickoff 기록) | `kick_queue_channel_if_context_available` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io.rs` (kickoff 의존성 준비) | `kick_queue_channel_if_context_available` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -602,8 +602,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/input_owner/closed.rs:28` | `closed` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/ingress.rs:453` | `admit_raw` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_io/input_owner/routine.rs` | `owner_input_wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/turn_admission.rs:219` | `mailbox_recovery_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/queue_io/turn_admission.rs:239` | `mailbox_recovery_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/turn_admission.rs::mailbox_recovery_kickoff` | `mailbox_recovery_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/queue_io/turn_admission.rs::mailbox_recovery_kickoff` | `mailbox_recovery_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/queue_marker.rs:190` | `start_and_drain_kickoff_markers` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/herdr_reader.rs:366` | `reconnect_pass` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/herdr_server_replaced.rs:162` | `request` | Kick(wake/event/queue admission, 같은 head 재검증) |
@@ -614,24 +614,24 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/relay_recovery/apply.rs:162` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/relay_recovery/apply.rs:274` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_dispatch/queued.rs:73` (삭제됨) | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_dispatch/queued.rs:196` (삭제됨) | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [intake의 지연 kickoff](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate.rs#L1066) | `handle_event` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_gate/queue_effects.rs:183` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_gate/queue_effects.rs:184` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_gate/queue_effects.rs:183` (삭제됨) | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_gate/queue_effects.rs:184` (삭제됨) | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [stale_turn.rs · L271](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L271) | `release_queue_blocked_stale_active_turn` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [구 thread_guard_release · L165](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/thread_guard_release.rs#L165) | `thread_guard_force_clean_stale_thread` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [구 thread_guard_release · L178](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/thread_guard_release.rs#L178) | `thread_guard_force_clean_stale_thread` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/intake_queue_transaction.rs:326` | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/intake_queue_transaction.rs:326` (삭제됨) | `schedule_idle_kickoff` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_queue_transaction.rs:468` | `commit_soft_intervention_transaction` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/intake_turn/adk_thread.rs:52` | `publish` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/router/message_handler/intake_turn/race_loss.rs:120` | `enqueue_race_loss_requeued_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/router/message_handler/intake_turn/race_loss.rs:120` (삭제됨) | `enqueue_race_loss_requeued_intervention` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs:66` | `abort_terminal_dispatch_at_turn_start` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:611` | `wake` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [기준 `tui_followup.rs` L701](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/message_handler/tui_followup.rs#L701) | `defer_promoted_dispatch_if_hosted_tui_busy` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_placeholder_post_failure` | `release_mailbox_after_placeholder_post_failure` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/turn_start.rs::release_mailbox_after_hosted_tui_busy_pre_submit` | `release_mailbox_after_hosted_tui_busy_pre_submit` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/runtime_bootstrap/recovery_flush.rs:95` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/runtime_bootstrap/recovery_flush.rs::run_bot_spawn_recovery_and_flush_restart_reports` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/runtime_bootstrap/recovery_flush.rs::run_bot_spawn_recovery_and_flush_restart_reports` | `run_bot_spawn_recovery_and_flush_restart_reports` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/session_transition.rs:153` | `wake_installed_owner` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | [T3 이전 tmux restart handoff](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/tmux_restart_handoff.rs#L481) | `release_relinquished_turn_mailbox` | Kick(wake/event/queue admission, 같은 head 재검증) |

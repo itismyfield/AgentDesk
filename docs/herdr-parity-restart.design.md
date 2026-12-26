@@ -86,14 +86,14 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | Codex 현재 시작 | `src/services/codex/herdr_turn.rs:196`, `:206`, `:309`, `:466` | fresh native selector=None/resume=false, 자기 Startup source, first input 뒤 Source attach |
 | Codex argv 가드 | `src/services/codex/tui_session_launch/launch_policy.rs:168`, `:176`, `:208`, `:254` | 준비 전과 최종 argv 모두 fresh-only 검증. resume 모드 지원을 따로 추가해야 함 |
 | Codex 출력 경계 | `src/services/codex/herdr_turn/first_input.rs:195`, `:208`, `:211`, `:225` | 첫 입력 뒤 hook/source/attach, 새 rollout 가정 offset=0. resume에 그대로 쓰면 과거 출력 중복 위험 |
-| transition 중 intake | `src/services/discord/router/message_handler/intake_turn/runtime_transition.rs:37`, `:43`, `:78` | 새 입력 durable tail, 기존 owner front는 원본 유지 + release wake |
+| transition 중 intake | `src/services/discord/router/message_handler/intake_turn/runtime_transition.rs:37` (삭제됨, #9307; 당시 37·43·78행) | 새 입력 durable tail, 기존 owner front는 원본 유지 + release wake |
 | busy owner 입력 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:216`, `:239` | transition 실패는 `NotSent(session_transition_busy)` |
 | 기존 owner synthetic 시작 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:621`, `src/services/discord/queue_io/input_owner/start.rs:13`, `:59` | retry original/ticket 보존·admission. idle context는 `owner_input.rs:909` → headless 거절로 돌아가므로 전용 연결 필요 |
 | 기존 transition lease/wake | `src/services/discord/session_transition.rs:38`, `:120`, `:145` | 실제 shared/channel mutex에만 borrow 허용, Drop 이후 installed-owner wake |
 | owner 내구 상태 | `src/services/turn_orchestrator/queued_head/v2_types.rs:20`, `:38`, `:81`, `:93` | V2 optional handoff/effort intent, 원본/attempt/target epoch. r2부터 새 필드를 더하지 않고 seed를 `items`와 admission bind context에 둔다(3.5) |
 | 입력 없는 boot debt | `src/services/turn_orchestrator/queued_head/compat.rs:23` | `holds_input`는 items/head/retained/effort만 셈. r2의 seed는 items의 한 항목이라 추가 연결이 필요 없다 |
 | boot census 필터 | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs:88`, `:92` | `v2_channels`가 holds_input/unfinished Claude handoff만 선택. r2의 seed가 든 파일은 holds_input으로 이미 선택된다 |
-| 부팅 큐/actor | `src/services/discord/runtime_bootstrap/queued_recovery.rs:48`, `:65`, `:129`, `:155`, `:189`, `:210` | 큐 먼저 복원, actor dedup·persist 실패는 원본 Held, 그 뒤 inflight |
+| 부팅 큐/actor | `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_worker_queues`·`restore_queued_work` | 큐 먼저 복원, actor dedup·persist 실패는 원본 Held, 그 뒤 inflight |
 | 부팅 intake gate | `src/services/discord/runtime_bootstrap.rs:34`, `:41` | 복원이 끝난 뒤 intake 오픈, installed-owner wake |
 | inflight 재수화 | `src/services/discord/recovery_engine/restore_inflight.rs:136`, `:198`, `:219` | receipt/Herdr settlement, runtime_kind absent legacy 허용, unknown/newer는 추정 복원 금지 |
 | TUI pending 재수화 | `src/services/discord/tui_prompt_relay/synthetic_start.rs`, `:2073` | pending index/worker 복원, prompt 자체 재전송 아님 |
@@ -332,7 +332,7 @@ async task의 TLS를 await 너머 설치하지 않는다. sync execute의 등록
 | herdr launch 턴 | 시작할 때 `Launching`을 등록하고 그때의 epoch을 기억한다(RAII, 끝나면 대기자를 깨움) | `src/services/claude/herdr_turn.rs:277`, `src/services/codex/herdr_turn.rs:217`의 launch 직전 |
 | launch | Pending CAS 뒤 CheckEpoch, worker의 실제 create 직전 BeginEffect. 허가 실패면 자기 unsent Pending을 retire하고 끝낸다 | `herdr_launch.rs:484` 뒤, `:588`의 기존 retire |
 | launch 턴 | 첫 입력 CheckEpoch 후 실제 composer mutation 직전 BeginEffect. 허가 없으면 제출하지 않는다 | 기존 취소 확인 옆(`src/services/claude/herdr_turn.rs:254`, `src/services/codex/herdr_turn.rs:398`) |
-| clear | 폐기에서 launch 중 턴의 미제출 입력도 terminal로 결산한다(다시 시작 0) | `src/services/discord/mailbox_finish.rs:327` 경로. 기존 동작인지 B-clear 첫 시험이 확인 |
+| clear | 폐기에서 launch 중 턴의 미제출 입력도 terminal로 결산한다(다시 시작 0) | `src/services/discord/mailbox_finish.rs`의 `mailbox_clear_channel` 경로. 기존 동작인지 B-clear 첫 시험이 확인 |
 | clear | 종료 단계에서 등록된 launch가 끝나기를 기다린 뒤(기존 launch I/O 상한) row를 읽어 처리한다 | `clear_teardown.rs:137` |
 | restart | 3단계에서 읽은 epoch을 postlude와 응답에서 대조한다 | 3.1 7·10단계 |
 
