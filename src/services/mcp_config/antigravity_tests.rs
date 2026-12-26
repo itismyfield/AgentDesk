@@ -186,7 +186,7 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         let server = Server::new(false);
         let mut runtime = Config::default();
         runtime.mcp_servers.insert(
-            "memento".into(),
+            "anchormind".into(),
             McpServerConfig {
                 url: server.url.clone(),
                 auth: Some(crate::config::McpServerAuthConfig {
@@ -197,11 +197,11 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         );
         write(
             &config_path(home),
-            r#"{"mcpServers":{"memento":{"command":"old","args":[]}}}"#,
+            r#"{"mcpServers":{"anchormind":{"command":"old","args":[]}}}"#,
         );
         write(
             &home.join(".claude.json"),
-            &json!({"mcpServers":{"memento":{"url":server.url,"headersHelper":"helper"}}})
+            &json!({"mcpServers":{"anchormind":{"url":server.url,"headersHelper":"helper"}}})
                 .to_string(),
         );
         let hooks_path = home.join(".gemini/config/hooks.json");
@@ -214,6 +214,10 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         });
         write(&hooks_path, &user_hooks.to_string());
         sync(&runtime).unwrap();
+        let permissions = read(&settings_path(home));
+        let allowed = permissions["permissions"]["allow"].as_array().unwrap();
+        assert!(allowed.contains(&json!("mcp(anchormind/remember)")));
+        assert!(!allowed.contains(&json!("mcp(anchormind/apply_update)")));
         let hooks = read(&hooks_path);
         sync(&runtime).unwrap();
         assert_eq!(read(&hooks_path), hooks);
@@ -229,7 +233,7 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
             );
         }
         assert_eq!(hooks["user"], user_hooks["user"]);
-        let entry = &read(&config_path(home))["mcpServers"]["memento"];
+        let entry = &read(&config_path(home))["mcpServers"]["anchormind"];
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

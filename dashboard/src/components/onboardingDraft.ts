@@ -55,6 +55,7 @@ export interface OnboardingDraft {
   version: 1;
   updatedAtMs: number;
   step: number;
+  engine: string | null;
   providerBots: ProviderBotEntry[];
   commandToken: string;
   notifyToken: string;
@@ -129,6 +130,7 @@ export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | 
     commandBotInfo: normalizeBotInfo(parsed.commandBotInfo ?? parsed.announceBotInfo),
     notifyBotInfo: normalizeBotInfo(parsed.notifyBotInfo),
     providerStatuses: parsed.providerStatuses ?? {},
+    engine: typeof parsed.engine === "string" ? parsed.engine : null,
     selectedTemplate: parsed.selectedTemplate ?? null,
     agents: parsed.agents ?? [],
     customName: parsed.customName ?? "",
@@ -212,6 +214,7 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
     commandBotInfo: normalizeBotInfo(serverDraft.command_bot_info),
     notifyBotInfo: normalizeBotInfo(serverDraft.notify_bot_info),
     providerStatuses: serverDraft.provider_statuses ?? {},
+    engine: serverDraft.engine,
     selectedTemplate: serverDraft.selected_template ?? null,
     agents:
       serverDraft.agents?.map((agent) => ({

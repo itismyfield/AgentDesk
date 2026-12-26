@@ -15,6 +15,12 @@ impl HostKind {
             .find(|kind| kind.as_str() == value)
     }
 
+    pub fn from_label(value: &str) -> Option<Self> {
+        [Self::Herdr, Self::HerdrCore, Self::Rex]
+            .into_iter()
+            .find(|kind| kind.label() == value)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::HerdrCore => "hc",

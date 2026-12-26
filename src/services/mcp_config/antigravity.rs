@@ -1,6 +1,4 @@
 use super::*;
-use serde_json::json;
-use std::time::Duration;
 
 const EXCLUDED_MEMENTO_TOOLS: &[&str] = &[
     "apply_update",
@@ -13,7 +11,6 @@ const MEMENTO_HOOK: &str = "agentdesk-memento";
 const MEMENTO_HOOK_ARGS: &str =
     " claude-hook-relay --endpoint '' --provider antigravity --event PreToolUse --session-id ''";
 const STATE_FILE: &str = "antigravity-mcp-sync-state.json";
-const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -79,7 +76,8 @@ pub fn sync(config: &Config) -> Result<(), String> {
             tools
                 .iter()
                 .filter(|tool| {
-                    name != MEMENTO_SERVER_NAME || !EXCLUDED_MEMENTO_TOOLS.contains(&tool.as_str())
+                    !MEMORY_SERVERS.contains(&name.as_str())
+                        || !EXCLUDED_MEMENTO_TOOLS.contains(&tool.as_str())
                 })
                 .map(|tool| format!("mcp({name}/{tool})"))
                 .collect()
@@ -157,9 +155,9 @@ fn sync_memento_hook(config: &Config, home: &Path) -> Result<(), String> {
         });
         handlers.len() == before || !handlers.is_empty()
     });
-    let guarded = resolved_mcp_servers(config)
-        .get(MEMENTO_SERVER_NAME)
-        .is_some_and(|server| server.bearer_token_env_var.is_some());
+    let guarded = resolved_mcp_servers(config).values().any(|server| {
+        MEMORY_SERVERS.contains(&server.name.as_str()) && server.bearer_token_env_var.is_some()
+    });
     if cfg!(unix) && guarded {
         let exe = std::env::current_exe().map_err(|_| "AgentDesk executable is unavailable")?;
         let command = format!(
@@ -198,7 +196,10 @@ fn read_object(path: &Path) -> Result<Value, String> {
     Ok(value)
 }
 
-fn object_field<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Map<String, Value>, String> {
+pub(super) fn object_field<'a>(
+    root: &'a mut Value,
+    key: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
     root.as_object_mut()
         .ok_or("MCP configuration must be an object")?
         .entry(key)
@@ -207,7 +208,7 @@ fn object_field<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Map<String
         .ok_or_else(|| format!("MCP configuration field {key} must be an object"))
 }
 
-fn render(value: &Value) -> Result<String, String> {
+pub(super) fn render(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|_| "Cannot serialize MCP configuration".into())
 }
 
@@ -238,7 +239,7 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
         let mut entry = json!({"disabled":false,"serverUrl":server.url});
         if let Some(token) = server
             .bearer_token_env_var
-            .and_then(|name| std::env::var(name).ok())
+            .and_then(|name| crate::config::read_secret(&name))
         {
             entry["headers"] = json!({"Authorization":format!("Bearer {}", token.trim())});
         }
@@ -266,7 +267,7 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
         }
     }
     if desired.iter().any(|(name, entry)| {
-        !valid_atom(name)
+        !catalog::valid_atom(name)
             || !reqwest::Url::parse(entry["serverUrl"].as_str().unwrap_or_default())
                 .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
     }) {
@@ -275,14 +276,7 @@ fn desired_servers(config: &Config, home: &Path) -> Result<BTreeMap<String, Valu
     Ok(desired)
 }
 
-fn valid_atom(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .bytes()
-            .all(|ch| ch.is_ascii_alphanumeric() || b"_.:-".contains(&ch))
-}
-
-type Catalogs = BTreeMap<String, Result<BTreeSet<String>, ()>>;
+type Catalogs = BTreeMap<String, Result<BTreeSet<String>, String>>;
 
 fn discover_catalogs(servers: &BTreeMap<String, Value>) -> Result<Catalogs, String> {
     std::thread::scope(|scope| {
@@ -294,21 +288,11 @@ fn discover_catalogs(servers: &BTreeMap<String, Value>) -> Result<Catalogs, Stri
                     .map_err(|_| "Cannot initialize MCP discovery runtime")?;
                 runtime.block_on(async {
                     use futures::StreamExt;
-                    let client = reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .connect_timeout(Duration::from_secs(3))
-                        .timeout(Duration::from_secs(5))
-                        .build()
-                        .map_err(|_| "Cannot initialize MCP discovery client")?;
+                    let client = catalog::client()?;
                     Ok(futures::stream::iter(servers.iter().map(|(name, entry)| {
                         let client = &client;
                         async move {
-                            let tools = tokio::time::timeout(
-                                Duration::from_secs(10),
-                                discover_tools(client, entry),
-                            )
-                            .await
-                            .unwrap_or(Err(()));
+                            let tools = catalog::tools(client, entry).await;
                             (name.clone(), tools)
                         }
                     }))
@@ -320,163 +304,6 @@ fn discover_catalogs(servers: &BTreeMap<String, Value>) -> Result<Catalogs, Stri
             .join()
             .map_err(|_| "MCP discovery worker failed")?
     })
-}
-
-async fn discover_tools(client: &reqwest::Client, entry: &Value) -> Result<BTreeSet<String>, ()> {
-    let (init, session) = rpc(
-        client,
-        entry,
-        None,
-        MCP_PROTOCOL_VERSION,
-        "initialize",
-        Some(1),
-        json!({
-            "protocolVersion":MCP_PROTOCOL_VERSION, "capabilities":{},
-            "clientInfo":{"name":"agentdesk-provider-sync","version":env!("CARGO_PKG_VERSION")}
-        }),
-    )
-    .await?;
-    let version = init["result"]["protocolVersion"].as_str().ok_or(())?;
-    if ![
-        MCP_PROTOCOL_VERSION,
-        "2025-06-18",
-        "2025-03-26",
-        "2024-11-05",
-    ]
-    .contains(&version)
-    {
-        return Err(());
-    }
-    rpc(
-        client,
-        entry,
-        session.as_deref(),
-        version,
-        "notifications/initialized",
-        None,
-        json!({}),
-    )
-    .await?;
-    let mut tools = BTreeSet::new();
-    let mut cursor = None;
-    let mut seen = BTreeSet::new();
-    for page in 0..32 {
-        let params = cursor
-            .as_ref()
-            .map_or_else(|| json!({}), |cursor| json!({"cursor":cursor}));
-        let (value, _) = rpc(
-            client,
-            entry,
-            session.as_deref(),
-            version,
-            "tools/list",
-            Some(page + 2),
-            params,
-        )
-        .await?;
-        for tool in value["result"]["tools"].as_array().ok_or(())? {
-            let name = tool["name"]
-                .as_str()
-                .filter(|name| valid_atom(name))
-                .ok_or(())?;
-            tools.insert(name.to_string());
-        }
-        match value["result"].get("nextCursor") {
-            None | Some(Value::Null) => return Ok(tools),
-            Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
-                cursor = Some(next.clone())
-            }
-            _ => return Err(()),
-        }
-    }
-    Err(())
-}
-
-async fn rpc(
-    client: &reqwest::Client,
-    entry: &Value,
-    session: Option<&str>,
-    version: &str,
-    method: &str,
-    id: Option<u64>,
-    params: Value,
-) -> Result<(Value, Option<String>), ()> {
-    let mut request = client
-        .post(entry["serverUrl"].as_str().ok_or(())?)
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", version);
-    if let Some(headers) = entry.get("headers") {
-        for (key, value) in headers.as_object().ok_or(())? {
-            request = request.header(key, value.as_str().ok_or(())?);
-        }
-    }
-    if let Some(session) = session {
-        request = request.header("MCP-Session-Id", session);
-    }
-    let mut body = json!({"jsonrpc":"2.0","method":method,"params":params});
-    if let Some(id) = id {
-        body["id"] = json!(id);
-    }
-    let mut response = request.json(&body).send().await.map_err(|_| ())?;
-    if !response.status().is_success() {
-        return Err(());
-    }
-    let session = response
-        .headers()
-        .get("MCP-Session-Id")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let Some(id) = id else {
-        return Ok((Value::Null, session));
-    };
-    let sse = response
-        .headers()
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > 1_048_576 {
-            return Err(());
-        }
-        if sse {
-            let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
-            for event in text.split("\n\n").take(text.split("\n\n").count() - 1) {
-                let data = event
-                    .lines()
-                    .filter_map(|line| line.strip_prefix("data:"))
-                    .map(str::trim_start)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Ok(value) = serde_json::from_str::<Value>(&data)
-                    && value.get("id") == Some(&json!(id))
-                {
-                    return rpc_result(value, session);
-                }
-            }
-        }
-    }
-    if sse {
-        return Err(());
-    }
-    rpc_result(serde_json::from_slice(&bytes).map_err(|_| ())?, session).and_then(
-        |(value, session)| {
-            if value.get("id") == Some(&json!(id)) {
-                Ok((value, session))
-            } else {
-                Err(())
-            }
-        },
-    )
-}
-
-fn rpc_result(value: Value, session: Option<String>) -> Result<(Value, Option<String>), ()> {
-    if value.get("error").is_some() || value.get("result").is_none() {
-        Err(())
-    } else {
-        Ok((value, session))
-    }
 }
 
 #[cfg(test)]

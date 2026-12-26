@@ -6,7 +6,6 @@ use std::{
 
 use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::registry::onboarding_core;
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
     audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,
@@ -50,6 +49,7 @@ pub struct PrimaryBot<'a> {
     pub token: &'a str,
     pub provider: &'a str,
     pub owner_id: Option<&'a str>,
+    pub engine: Option<&'a str>,
 }
 
 impl PrimaryBot<'_> {
@@ -117,6 +117,12 @@ impl PrimaryBot<'_> {
     ) -> Result<PathBuf, String> {
         let path = onboarding_config_path(root);
         let mut config = load_onboarding_config(&path)?;
+        configure_onboarding_core(
+            &mut config,
+            self.provider,
+            self.engine,
+            crate::services::session_host::registry::onboarding_core,
+        )?;
         let mut allowed = Vec::with_capacity(channels.len());
         for channel in channels {
             crate::utils::input_validation::validate_agent_id(&channel.role)?;
@@ -150,15 +156,12 @@ impl PrimaryBot<'_> {
             let agent = onboarding_agent(&mut config, role, self.provider, None)?;
             let bound = (agent.channels.get(self.provider)).and_then(|channel| channel.id.as_ref());
             if !channels.iter().any(|c| c.id != *id && bound == Some(&c.id)) {
-                let channel = onboarding_channel(agent, self.provider, id, name);
+                let channel = onboarding_channel(root, agent, self.provider, id, name)?;
                 agent.channels.insert(self.provider, channel);
             }
             if ProviderKind::from_str(self.provider) == Some(ProviderKind::Antigravity) {
                 connect_agy_channel(&mut config, id);
             }
-        }
-        if configure_onboarding_core(&mut config, self.provider, onboarding_core).is_none() {
-            eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
         }
         let rendered = crate::config::render_config_for_path(&path, &config)
             .map_err(|e| format!("Failed to render config {}: {e:#}", path.display()))?;
@@ -231,12 +234,27 @@ fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: Str
     }
 }
 
+fn tilde_display_path(path: &Path) -> String {
+    dirs::home_dir()
+        .and_then(|home| {
+            path.strip_prefix(&home)
+                .ok()
+                .map(|relative| format!("~/{}", relative.display()))
+        })
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 pub(super) fn onboarding_channel(
+    root: &Path,
     agent: &mut crate::config::AgentDef,
     provider: &str,
     id: &str,
     name: &str,
-) -> crate::config::AgentChannelConfig {
+) -> Result<crate::config::AgentChannelConfig, String> {
+    let workspace = root.join("workspaces").join(&agent.id);
+    let shown = tilde_display_path(&workspace);
+    fs::create_dir_all(&workspace)
+        .map_err(|error| format!("failed to create workspace {shown}: {error}"))?;
     agent.provider = provider.to_string();
     let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
     if let Some(existing) = channel.name.clone().filter(|existing| existing != name) {
@@ -250,7 +268,8 @@ pub(super) fn onboarding_channel(
         channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
         channel.aliases.extend(moved.aliases);
     }
-    channel
+    channel.workspace = channel.workspace.or(Some(shown));
+    Ok(channel)
 }
 
 pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {

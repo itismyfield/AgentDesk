@@ -9,6 +9,7 @@ import {
 import { Cap, cn } from "../common/KitPrimitives";
 import { DetailItem, DetailList, SettingsNotice } from "../settings/SettingsPrimitives";
 import { providerLabel } from "./providerConfig";
+import { SetupFollowUp } from "./SetupFollowUp";
 import {
   ChecklistPanel,
   StepIntro,
@@ -179,6 +180,9 @@ export function Step5OwnerConfirm({
           {tr("를 실행하면 Discord 봇에 적용돼요. 하던 대화에는 Discord에서 /restart를 보내거나 새 대화를 시작한 뒤에 적용돼요.", ", then return to the dashboard. Ongoing conversations pick it up after you send /restart in Discord or start a new conversation.")}
         </p>
       )}
+      {completionChecklist ? (
+        <SetupFollowUp channel={channelAssignments[0]?.channelName} inputStyle={inputStyle} button={btnSecondary} tr={tr} />
+      ) : null}
 
       <div className={actionRow}>
         {completionChecklist ? (
