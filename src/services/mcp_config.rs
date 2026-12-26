@@ -24,12 +24,9 @@ struct ResolvedMcpServer {
 
 impl ResolvedMcpServer {
     fn bearer(&self) -> Result<Option<String>, String> {
-        let Some(name) = &self.bearer_token_env_var else {
-            return Ok(None);
-        };
-        let key = crate::config::read_secret(name);
-        key.map(Some)
-            .ok_or_else(|| format!("Cannot read the access key of MCP server {}", self.name))
+        let unreadable = || format!("Cannot read the access key of MCP server {}", self.name);
+        let key = |name: &String| crate::config::read_secret(name).ok_or_else(unreadable);
+        self.bearer_token_env_var.as_ref().map(key).transpose()
     }
 }
 
