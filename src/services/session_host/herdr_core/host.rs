@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::events::{Connector, status_record};
+use super::events::Connector;
 use super::transport::{CoreSocket, READ_WAIT};
 use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome,
-    Osc7501State, SubmitAck, TerminateOutcome,
+    Osc7501Record, Osc7501State, SubmitAck, TerminateOutcome,
 };
 use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
 
@@ -179,7 +179,7 @@ impl InteractiveSessionHost for HerdrCoreHost {
         match self.record(session) {
             Err(error) => HostStatusObservation::Unavailable(error),
             Ok(Some(record)) if record["state"] == "live" => {
-                status_record(&record["status"], record["turn"].as_u64()).map_or(
+                Osc7501Record::root(&record["status"], record["turn"].as_u64()).map_or(
                     HostStatusObservation::Silent,
                     HostStatusObservation::Reported,
                 )
