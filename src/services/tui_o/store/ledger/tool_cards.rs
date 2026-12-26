@@ -18,6 +18,8 @@ pub struct ToolMeta {
     pub(crate) claude_poll: bool,
     #[serde(default)]
     pub(crate) repl_parent: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) minimal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
