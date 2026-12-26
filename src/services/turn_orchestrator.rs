@@ -1,5 +1,7 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(any(test, feature = "test-support"))]
+use std::time::Duration;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude as serenity;
