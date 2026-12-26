@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use super::SharedData;
-
 use crate::domain::outbound::alert_origin::{encode_origin_marker, strip_operational_alert_origin};
 
 const MONITOR_AUTO_TURN_ORIGIN_LITERAL: &str = "[origin=monitor_auto_turn]";
