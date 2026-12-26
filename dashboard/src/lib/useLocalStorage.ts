@@ -152,7 +152,6 @@ export function writeLocalStorageValue<T>(key: string, value: T): void {
       storage.setItem(key, serialized);
       invalidStorageWarnings.delete(key);
     } catch {
-      // Ignore storage write failures and still notify same-tab subscribers.
     }
   }
   notifyStorageSubscribers(key);
@@ -164,7 +163,6 @@ export function removeLocalStorageValue(key: string): void {
     try {
       storage.removeItem(key);
     } catch {
-      // Ignore storage cleanup failures.
     }
   }
   invalidStorageWarnings.delete(key);

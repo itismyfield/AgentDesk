@@ -110,11 +110,26 @@ pub async fn resume_launch_state_for_tests(
     Some((session_id, cwd))
 }
 
+pub fn missing_workspace_notice(workspace: Option<&str>) -> String {
+    let Some(path) = workspace else {
+        return "이 채널에 작업 폴더가 설정되지 않아 시작하지 못했어요. 작업 폴더를 설정한 뒤 요청을 다시 보내 주세요.".into();
+    };
+    let folder = std::path::Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(path);
+    let node = crate::config::session_hosts::local_node()
+        .unwrap_or_else(crate::services::platform::hostname_short);
+    format!(
+        "이 컴퓨터(`{node}`)에 `{folder}` 작업 폴더가 없어 시작하지 못했어요. 폴더를 만들거나 `/node`로 다른 컴퓨터를 고른 뒤 요청을 다시 보내 주세요."
+    )
+}
+
 pub async fn auto_restore_session(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
-) {
+) -> Option<String> {
     let binding = Span::current("restore_binding");
     let status = resolve_runtime_channel_binding_status(
         &shared.provider_http(serenity_ctx),
@@ -128,17 +143,17 @@ pub async fn auto_restore_session(
         RuntimeChannelBindingStatus::Unknown => "unknown",
     });
     if status == RuntimeChannelBindingStatus::Unowned {
-        return;
+        return None;
     }
 
-    auto_restore_session_force(shared, channel_id, serenity_ctx).await;
+    auto_restore_session_force(shared, channel_id, serenity_ctx).await
 }
 
 pub async fn auto_restore_session_force(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     serenity_ctx: &serenity::prelude::Context,
-) {
+) -> Option<String> {
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
     let restore = Span::current("restore");
@@ -170,9 +185,9 @@ pub async fn auto_restore_session_force(
         channel_id,
     )
     .or_else(|| super::adk_session::registered_channel_fallback_name(channel_id, &shared.provider));
+    let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
     let (last_path, provider, hosted_reconciled) = {
         let provider = shared.settings.read().await.provider.clone();
-        let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref());
         let restored_cwd = if let Some(ch) = restore_ch_name.as_ref() {
             let timing = Span::current("restore_pg_cwd");
             let cwd = restore_session_cwd_from_db(
@@ -259,7 +274,12 @@ pub async fn auto_restore_session_force(
         let last_path = if hosted_reconciled {
             db_cwd
         } else {
-            select_restored_session_path(configured_path, db_cwd, persisted_path, reusable_worktree)
+            select_restored_session_path(
+                configured_path.clone(),
+                db_cwd,
+                persisted_path,
+                reusable_worktree,
+            )
         };
         (last_path, provider, hosted_reconciled)
     };
@@ -272,7 +292,7 @@ pub async fn auto_restore_session_force(
                 || session.current_path != current_path
             {
                 restore.finish("restore_superseded");
-                return;
+                return configured_path;
             }
             if session.current_path != last_path {
                 session.current_path.clone_from(&last_path);
@@ -297,7 +317,7 @@ pub async fn auto_restore_session_force(
                 drop(data);
             })
             .await;
-            return;
+            return configured_path;
         }
     }
 
@@ -329,6 +349,7 @@ pub async fn auto_restore_session_force(
         })
         .await;
     }
+    configured_path
 }
 
 pub async fn bootstrap_thread_session(

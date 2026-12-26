@@ -7,15 +7,6 @@ import {
   getProviderSoft,
 } from "./providerTheme";
 
-/**
- * Provider theme regression coverage for issue #1202 follow-up.
- *
- * The CSS exposes oklch tokens for every supported provider; these tests
- * pin the JS catalog to that same set so a typo in either side surfaces
- * immediately. We also verify the unknown-provider fallback uses a neutral
- * `--fg-faint` token so badges never render with `var(undefined)`.
- */
-
 const PROVIDERS = [
   "claude",
   "codex",
