@@ -2,6 +2,7 @@ use super::*;
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
 };
+use crate::services::tui_prompt_dedupe::synthetic_prompt::claude_interrupt_text;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -384,13 +385,6 @@ impl Kind {
             _ => return None,
         })
     }
-}
-
-pub(crate) fn claude_interrupt_text(text: &str) -> bool {
-    matches!(
-        text,
-        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
-    )
 }
 
 impl<'a> ClaudeRecord<'a> {

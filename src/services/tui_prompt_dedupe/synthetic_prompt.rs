@@ -8,10 +8,12 @@ pub(super) fn reject_synthetic_claude_user_prompt(prompt: String) -> Option<Stri
     (!is_synthetic_tui_user_prompt_for_provider("claude", &prompt)).then_some(prompt)
 }
 
-const CLAUDE_INTERRUPT_USER_PROMPT_MARKERS: [&str; 2] = [
-    "[Request interrupted by user]",
-    "[Request interrupted by user for tool use]",
-];
+pub(crate) fn claude_interrupt_text(text: &str) -> bool {
+    matches!(
+        text,
+        "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
+    )
+}
 
 fn is_synthetic_tui_user_prompt(prompt: &str) -> bool {
     let prompt = prompt.trim();
@@ -31,12 +33,7 @@ pub(super) fn is_synthetic_tui_user_prompt_for_provider(provider: &str, prompt: 
     if is_synthetic_tui_user_prompt(prompt) {
         return true;
     }
-    provider.trim().eq_ignore_ascii_case("claude") && is_claude_interrupt_marker(prompt)
-}
-
-fn is_claude_interrupt_marker(prompt: &str) -> bool {
-    let prompt = prompt.trim();
-    CLAUDE_INTERRUPT_USER_PROMPT_MARKERS.contains(&prompt)
+    provider.trim().eq_ignore_ascii_case("claude") && claude_interrupt_text(prompt.trim())
 }
 
 pub(super) fn is_environment_context_prompt(prompt: &str) -> bool {

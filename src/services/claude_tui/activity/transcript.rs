@@ -1,6 +1,7 @@
 use super::source::{Source, Stamp};
 use crate::services::agent_protocol::claude_record::{ClaudeKind, ClaudeRecord, LocalCommand};
 use crate::services::tui_o::shadow::capture::{read_at, update_guard};
+use crate::services::tui_prompt_dedupe::synthetic_prompt::claude_interrupt_text;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
@@ -148,12 +149,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
                 .then(|| blocks[0]["text"].as_str())
                 .flatten()
         });
-        let interrupted = text.is_some_and(|s| {
-            matches!(
-                s,
-                "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
-            )
-        });
+        let interrupted = text.is_some_and(claude_interrupt_text);
         let local_end = frame.local_command.observe(&row, floor == 0);
         frame.standalone_local = local_end && floor == 0;
         if frame.local_command.pending()

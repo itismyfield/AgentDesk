@@ -1,7 +1,8 @@
 use crate::services::agent_protocol::claude_record::{
     ClaudeKind as Kind, ClaudeRecord, LocalCommand,
 };
-use crate::services::tui_turn_state::{CompactionStep, IdleCompaction, claude_interrupt_text};
+use crate::services::tui_prompt_dedupe::synthetic_prompt::claude_interrupt_text;
+use crate::services::tui_turn_state::{CompactionStep, IdleCompaction};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;

@@ -12,7 +12,7 @@ const TURN_STATE_TAIL_BYTES: u64 = 64 * 1024;
 #[path = "tui_turn_state/claude_meta.rs"]
 mod claude_meta;
 pub(crate) use claude_meta::{
-    CompactionStep, IdleCompaction, claude_idle_without_marker, claude_interrupt_text,
+    CompactionStep, IdleCompaction, claude_idle_without_marker,
     closed_compactions as claude_closed_compactions,
 };
 #[path = "tui_turn_state/completion_scan.rs"]
