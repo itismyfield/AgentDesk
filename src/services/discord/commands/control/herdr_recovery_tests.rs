@@ -20,6 +20,7 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 .restart
                 .reconcile_done
                 .store(true, std::sync::atomic::Ordering::Release);
+            let mut marks = Vec::new();
             for (case, started, herdr) in [(0, false, true), (1, true, true), (2, true, false)] {
                 let (channel, message) = (
                     ChannelId::new(7_340_504 + case),
@@ -79,15 +80,18 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                     crate::services::discord::mailbox_clear_channel(&shared, provider, channel)
                         .await;
                 }
-                let reactions: Vec<_> = shared
-                    .turn_view_reconciler
-                    .ops()
-                    .into_iter()
-                    .filter(|op| op.target.message_id == message)
-                    .map(|op| (op.emoji, op.add))
-                    .collect();
-                assert_eq!(reactions, [('⏳', true), ('⏳', false)], "case {case}");
+                marks.extend(
+                    shared
+                        .turn_view_reconciler
+                        .ops()
+                        .into_iter()
+                        .filter_map(|op| {
+                            (op.target.message_id == message).then_some((case, op.emoji, op.add))
+                        }),
+                );
             }
+            let settled = [0, 1, 2].map(|case| [(case, '⏳', true), (case, '⏳', false)]);
+            assert_eq!(marks, settled.concat());
         },
         WAIT_CAP,
     )
