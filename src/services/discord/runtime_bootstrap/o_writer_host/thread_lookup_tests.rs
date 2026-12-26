@@ -250,12 +250,16 @@ async fn i10742_a_read_holding_a_slot_times_out_while_its_sibling_queues() {
     use adk_runtime::services::discord_http::admitted;
 
     let request = |seconds| admitted(tokio::time::sleep(Duration::from_secs(seconds)));
-    let busy = futures::future::join_all((0..9).map(|_| request(12)));
     let read = confirm::bounded(async {
-        tokio::join!(request(12), request(0));
+        let sibling = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            request(0).await
+        };
+        tokio::join!(request(12), sibling);
         Ok(())
     });
-    let (_, read) = tokio::join!(busy, read);
+    let busy = futures::future::join_all((0..20).map(|_| request(12)));
+    let (read, _) = tokio::join!(read, busy);
 
     assert!(read.is_err(), "{read:?}");
 }
