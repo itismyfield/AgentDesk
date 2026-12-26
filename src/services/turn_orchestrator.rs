@@ -9,7 +9,6 @@ use tokio::sync::{mpsc, oneshot};
 use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
 use crate::services::provider::{CancelToken, ProviderKind};
 
-// #3293: non-creating registry lookup + operator-gated idle-entry purge.
 mod actor_lifetime;
 mod claim_observation;
 mod clear_channel;
@@ -95,7 +94,6 @@ pub use queued_head::{
 };
 #[cfg(unix)]
 pub mod restart_operation;
-/// An owner's queue front: its slot's ticket and the original.
 pub type OwnerFront = (Option<String>, PendingQueueItem);
 pub use recovery_kickoff::RecoveryKickoffResult;
 use recovery_kickoff::kickoff_refusal;
@@ -116,10 +114,6 @@ pub const MAX_INTERVENTIONS_PER_CHANNEL: usize = 30;
 pub enum QueueExitKind {
     Cancelled,
     Superseded,
-    // #4260 dual r1: capacity-cap eviction (head drop-oldest + requeue tail
-    // drain) — the only genuine input-loss vector. Kept distinct from the
-    // benign `Superseded` producers (Clear full drain, active-source purge)
-    // because only `Overflow` is dead-lettered + channel-notified by the sink.
     Overflow,
 }
 
@@ -176,11 +170,6 @@ pub struct ChannelMailboxSnapshot {
     pub active_request_owner: Option<UserId>,
     pub active_user_message_id: Option<MessageId>,
     pub active_turn_nonce: Option<String>,
-    /// #3167 — priority class of the active-turn slot. `UserOrAgent` (default)
-    /// when idle or carrying a real user/agent turn; background variants cover
-    /// monitor relay / self-paced TUI loop ownership. Lets the kickoff snapshot
-    /// gate treat a background turn as non-blocking while preserving a distinct
-    /// monitor marker for reclaim policy.
     pub active_turn_kind: ActiveTurnKind,
     pub v2_queue: Option<(usize, bool)>,
     #[cfg(unix)]
@@ -188,16 +177,10 @@ pub struct ChannelMailboxSnapshot {
     pub active_absorbed_source_ids: Vec<MessageId>,
     pub claim_observation: ClaimObservation,
     pub recovery_started_at: Option<Instant>,
-    /// #1031: wall-clock instant the current active turn began (UTC). Set by
-    /// the mailbox actor whenever `cancel_token` transitions from `None` to
-    /// `Some`; cleared on finalize / clear. Idle detector uses this as a
-    /// freshness anchor so the banner doesn't fire within the first poll of
-    /// a brand-new turn.
     pub turn_started_at: Option<DateTime<Utc>>,
 }
 
 impl ChannelMailboxSnapshot {
-    /// The snapshot of a channel with no registered actor.
     pub fn no_actor(channel_id: ChannelId) -> Self {
         Self {
             claim_observation: ClaimObservation::no_actor(channel_id),
@@ -218,10 +201,6 @@ pub struct FinishTurnResult {
     pub has_pending: bool,
     pub mailbox_online: bool,
     pub queue_exit_events: Vec<QueueExitEvent>,
-    // Carries a real `persist_queue_or_restore` failure on the finish-turn path;
-    // part of the uniform queue-mutation result contract. No caller consumes it
-    // yet, but it is written with genuine error info so it is kept rather than
-    // silently dropped.
     #[allow(dead_code)]
     pub persistence_error: Option<String>,
 }
@@ -230,12 +209,9 @@ pub struct FinishTurnResult {
 pub struct ClearChannelResult {
     pub removed_token: Option<Arc<CancelToken>>,
     pub queue_exit_events: Vec<QueueExitEvent>,
-    /// #6035: every inbound id this clear discarded (active, reservation, queue), read in-actor.
     pub discarded_message_ids: Vec<MessageId>,
     pub retained_message_ids: Vec<MessageId>,
-    /// The writes that needed their retry or never landed; the clear itself always commits.
     pub persistence: clear_channel::ClearPersistence,
-    /// The waiting inputs this clear removed, for a full cancel's own 🚫 and audit rows.
     pub removed_inputs: Vec<Intervention>,
 }
 
@@ -246,29 +222,17 @@ pub struct CancelActiveTurnResult {
 }
 
 enum_labels!(
-    /// #2728: identifies which guard in `enqueue_intervention` produced an
-    /// `enqueued = false` outcome. Callers surface this through the producer-exit
-    /// diagnostic JSON so the next adk-cc-style incident is one log line away from
-    /// path A / B / C classification instead of code-only inference.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum EnqueueRefusalReason {
-        /// A claim since the classifying snapshot may speak for a source.
         ClaimedSinceObservation => "claimed_since_observation",
-        /// The incoming `message_id` is already present in some queued entry's
-        /// `source_message_ids` — duplicate insert from a re-entry or rehydrated
-        /// queue.
         SourceIdAlreadyQueued => "source_id_already_queued",
-        /// An explicit clear discarded at least one of this input's original sources.
         SupersededByClear => "superseded_by_clear",
-        /// The `ChannelMailboxHandle` could not reach the mailbox actor (mpsc
-        /// closed or oneshot dropped). Surfaced only at the handle layer.
         ActorUnreachable => "actor_unreachable",
         RecoveryQueueFull => "recovery_queue_full",
     }
     pub fn as_str(self) -> &'static str
 );
 
-/// A legacy first match or a user's selection, whose primary must name one original.
 #[derive(Clone, Debug)]
 pub enum QueuedCancelTarget {
     FirstMatch(MessageId),
@@ -294,22 +258,16 @@ impl From<MessageId> for QueuedCancelTarget {
 pub struct CancelQueuedMessageResult {
     pub removed: Option<Intervention>,
     pub queue_exit_events: Vec<QueueExitEvent>,
-    // Uniform queue-mutation persistence-result surface; no consumer yet.
-    // See `FinishTurnResult`.
     #[allow(dead_code)]
     pub persistence_error: Option<String>,
 }
 
-/// The mailbox actor is gone (its task ended), so whatever it would have
-/// answered — including "no active turn" — was never observed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxUnreachable;
 
 #[derive(Clone)]
 pub struct ChannelMailboxHandle {
     sender: mpsc::UnboundedSender<ChannelMailboxMsg>,
-    /// This incarnation's own signal, so follow-up to an accepted request never
-    /// reaches a successor minted by a purge.
     recovery_done: Arc<RecoveryDoneSignal>,
 }
 
@@ -379,19 +337,6 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    /// #3167 — atomically cancel the active turn IFF it is a *background* turn
-    /// (monitor relay / self-paced TUI loop). Returns `true` ONLY when this call
-    /// performs a NEW cancel (a background turn held the slot and was not already
-    /// cancelling); returns `false` when the slot is idle, holds a real
-    /// user/agent turn (left untouched), OR already holds an already-cancelling
-    /// background turn (no-op). #3167 BLOCKER-1: the already-cancelling `false`
-    /// is what stops the caller's immediate re-kick from hot-looping while the
-    /// background finalizer drains the slot. Replaces the racy
-    /// `active_turn_kind()`-read-then-`cancel_active_turn_with_reason()`
-    /// sequence in the idle-queue dequeue gate: the actor observes the kind
-    /// check and the cancel flip as one serialized step, so a real user turn
-    /// that starts after the background turn finalizes is never aborted by a
-    /// stale supersede.
     pub async fn cancel_active_background_turn_if_current(&self) -> bool {
         self.request(|reply| ChannelMailboxMsg::CancelActiveBackgroundTurnIfCurrent { reply })
             .await
@@ -440,7 +385,6 @@ impl ChannelMailboxHandle {
         async move { started.await.unwrap_or_default() }
     }
 
-    /// The owner's claimed front starting its turn behind queued inbound work.
     pub async fn try_start_owner_front(
         &self,
         (cancel_token, request_owner): (Arc<CancelToken>, UserId),
@@ -462,9 +406,6 @@ impl ChannelMailboxHandle {
         .unwrap_or_default()
     }
 
-    /// #3167 — true only when a *real* (non-background) active turn holds the
-    /// slot. Distinct from [`Self::has_active_turn`], which reports any active
-    /// turn (background included) and whose semantics 30+ callers rely on.
     pub async fn has_blocking_active_turn(&self) -> Result<bool, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::HasBlockingActiveTurn { reply })
             .await
@@ -546,15 +487,6 @@ impl ChannelMailboxHandle {
         self.clear_or_refused(persistence).await.unwrap_or_default()
     }
 
-    /// #2706: queue-only purge. Drains the intervention queue without
-    /// touching the active `cancel_token`, so a turn that entered the
-    /// mailbox between a sibling force-kill and this call is not
-    /// collaterally cancelled.
-    ///
-    /// #3029(D): `clear_cancelled_active_anchor=true` additionally releases the
-    /// active-turn anchor when its token is already `cancelled` (force purge),
-    /// so a force cancel does not leave a stale anchor that blocks the next
-    /// dispatch. Pass `false` for a pure queue drain.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn purge_queue(
         &self,
@@ -652,7 +584,6 @@ enum ChannelMailboxMsg {
     HasActiveTurn {
         reply: oneshot::Sender<bool>,
     },
-    /// #3167 — true only when a non-background active turn holds the slot.
     HasBlockingActiveTurn {
         reply: oneshot::Sender<bool>,
     },
@@ -664,21 +595,11 @@ enum ChannelMailboxMsg {
         reason: String,
         reply: oneshot::Sender<CancelActiveTurnResult>,
     },
-    /// A user stop's cancel while `expected_token` is current, decided under its Herdr slot.
     CancelActiveTurnIfCurrentUnlessHerdr {
         expected_token: Arc<CancelToken>,
         reason: String,
         reply: oneshot::Sender<StopCancel>,
     },
-    /// #3167 — atomic, kind-guarded cancel of a *background* active turn. The
-    /// idle-queue dequeue gate uses this to supersede a background relay/loop
-    /// turn without the TOCTOU window of a separate `active_turn_kind()` read
-    /// followed by an unguarded cancel: between that read and the cancel the
-    /// background turn could finalize and a real user turn start, and the
-    /// unguarded cancel would then abort the real turn. The actor performs the
-    /// `is_background` check and the cancel flip as a single serialized step.
-    /// Replies `true` when a background turn was cancelled, `false` otherwise
-    /// (idle slot, or a real user/agent turn holds the slot — left untouched).
     CancelActiveBackgroundTurnIfCurrent {
         reply: oneshot::Sender<bool>,
     },
@@ -686,14 +607,9 @@ enum ChannelMailboxMsg {
         cancel_token: Arc<CancelToken>,
         request_owner: UserId,
         user_message_id: MessageId,
-        /// #3167 — priority class to record on the success branch.
         turn_kind: ActiveTurnKind,
-        /// #5937 — whether this claim may overtake queued inbound work.
         admission_order: TurnAdmissionOrder,
-        /// `Some(n)`: refuse, in this same step, when `remint_fence` refuses
-        /// episode `(user_message_id, n)` — the row's, not the token installed.
         fence_episode: Option<Option<String>>,
-        /// The owner's claimed front this start presents; only it passes a V2 owner's check.
         owner_front: Option<OwnerFront>,
         persistence: Option<QueuePersistenceContext>,
         reply: oneshot::Sender<TryStartTurnResult>,
@@ -725,13 +641,6 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<TokenFinish>,
     },
-    /// #3016 — identity-guarded finish. Only finalizes the active turn IF the
-    /// mailbox's CURRENT `active_user_message_id` matches
-    /// `expected_user_message_id`. Closes the wrong-turn race: a stale /
-    /// channel-only terminal arriving after a turn finalized but before the
-    /// next turn's `try_start_turn` (or after ledger GC) must NOT release the
-    /// NEWER turn's token or decrement `global_active`. On mismatch this is a
-    /// no-op that returns `removed_token = None`, leaving the live turn intact.
     FinishTurnIfMatches {
         request: Box<episode_identity::FinishIfMatches>,
         reply: oneshot::Sender<FinishTurnResult>,
@@ -748,26 +657,11 @@ enum ChannelMailboxMsg {
         active: clear_channel::ActivePolicy,
         reply: closed_verdict::VerdictReply<ClearChannelResult>,
     },
-    /// #2706: drain the intervention queue without touching the active
-    /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
-    /// channel mailbox is emptied even if a fresh turn entered the actor
-    /// between `force_kill_turn_without_cancel_event` and this purge.
-    ///
-    /// #3029(D): when `clear_cancelled_active_anchor` is set (force purge),
-    /// also release the active-turn anchor (`cancel_token` /
-    /// `active_request_owner` / `active_user_message_id` / `turn_started_at` /
-    /// `turn_started_instant`)
-    /// — but ONLY if that anchor's token is already `cancelled`. The force
-    /// path cancels the token via `cancel_active_token` before purging, so the
-    /// just-killed turn's anchor is cleared, while a fresh *uncancelled* turn
-    /// that entered the actor between force-kill and purge keeps its anchor
-    /// (preserving the #2706 no-collateral-cancel guarantee).
     PurgeQueue {
         persistence: QueuePersistenceContext,
         clear_cancelled_active_anchor: bool,
         reply: oneshot::Sender<PurgeQueueResult>,
     },
-    /// The forced Herdr cancel's purge, refused unless the queue is still the one it captured.
     #[cfg(unix)]
     PurgeQueueIfUnchanged(checked_purge::CheckedPurgeRequest),
     RestartDrain {
@@ -788,11 +682,6 @@ enum ChannelMailboxMsg {
     Injection(queued_head::HeadMsg),
 }
 
-/// #3167 — priority class of the mailbox active-turn slot. Lets the external-input
-/// dequeue distinguish a low-priority background relay (monitor terminal-output
-/// relay, self-paced TUI loop) from a real user/agent turn, so a queued external
-/// USER intervention is not perpetually deferred behind a continuously-cycling
-/// background turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveTurnKind {
     #[default]
@@ -815,25 +704,14 @@ struct ChannelMailboxState {
     active_request_owner: Option<UserId>,
     active_user_message_id: Option<MessageId>,
     active_turn_nonce: Option<String>,
-    /// #3167 — priority class of the active-turn slot. `UserOrAgent` (default)
-    /// for a real user/agent turn; background variants cover monitor
-    /// terminal-output relay or self-paced TUI loop turns. Reset to default
-    /// wherever the active-turn anchor is cleared.
     active_turn_kind: ActiveTurnKind,
     active_absorbed_source_ids: Vec<MessageId>,
     claim_log: claim_observation::ClaimLog,
     last_persistence: Option<QueuePersistenceContext>,
     recovery_started_at: Option<Instant>,
-    /// #3297 r2 — purge tombstone set by `CloseIfIdle`; see `registry_purge.rs`.
     closed: bool,
-    /// #1031: see `ChannelMailboxSnapshot::turn_started_at`. Mirrors the
-    /// `cancel_token.is_some()` lifetime so the idle-detector freshness
-    /// anchor is always source-of-truth from the mailbox actor itself.
     turn_started_at: Option<DateTime<Utc>>,
-    /// Monotonic companion to `turn_started_at`, for in-process race guards
-    /// that must distinguish a stale active claim from a fresh same-id claim.
     turn_started_instant: Option<Instant>,
-    /// Which persisted episode a recovery re-mint may still re-open.
     remint_fence: remint_fence::FenceCell,
     queued_head: queued_head::HeadLedger,
 }
@@ -1063,7 +941,6 @@ fn input_mailbox_step(
     msg: ChannelMailboxMsg,
     own_recovery_done: &Arc<RecoveryDoneSignal>,
 ) -> ChannelMailboxState {
-    // A tombstoned actor serves only reads (enum docs).
     let Some(msg) = registry_purge::gate_closed_arm(&state, channel_id, msg) else {
         return state;
     };
@@ -1078,8 +955,6 @@ fn input_mailbox_step(
             let _ = reply.send(state.cancel_token.is_some());
         }
         ChannelMailboxMsg::HasBlockingActiveTurn { reply } => {
-            // #3167 — a background turn (monitor relay / TUI loop)
-            // does not block dequeuing a queued user intervention.
             let _ =
                 reply.send(state.cancel_token.is_some() && !state.active_turn_kind.is_background());
         }
@@ -1122,9 +997,6 @@ fn input_mailbox_step(
             persistence,
             reply,
         } => {
-            // #3167 BLOCKER-2 / #5937 — a claim yields to work that was
-            // queued or reserved before it; see `inbound_order`. A
-            // claim that cannot start must disturb neither gate.
             let fence = &state.remint_fence;
             let refused_released_episode = fence_episode
                 .is_some_and(|episode| fence.refuses(user_message_id, episode.as_deref()));
@@ -1156,9 +1028,6 @@ fn input_mailbox_step(
                     state.cancel_token = Some(cancel_token);
                     state.active_request_owner = Some(request_owner);
                     state.active_user_message_id = Some(user_message_id);
-                    // #3167 — record the slot's priority class so the
-                    // dequeue gates can treat a background turn as
-                    // non-blocking.
                     state.active_turn_kind = turn_kind;
                     state.active_absorbed_source_ids.clear();
                     if let (Some(front), Some(owner)) =
@@ -1197,7 +1066,6 @@ fn input_mailbox_step(
             user_message_id,
             reply,
         } => {
-            // CAS: a refused kickoff leaves the slot, its signals and the fence untouched.
             if let Some(refusal) = kickoff_refusal(&state, &cancel_token, user_message_id) {
                 let _ = reply.send(refusal);
                 return state;
@@ -1212,7 +1080,6 @@ fn input_mailbox_step(
             state.cancel_token = Some(cancel_token);
             state.active_request_owner = Some(request_owner);
             state.active_user_message_id = user_message_id;
-            // #3167 — a recovery turn is a real (non-background) turn.
             state.active_turn_kind = ActiveTurnKind::default();
             state.record_claim();
             let recovery_started_at = Instant::now();
@@ -1343,15 +1210,6 @@ fn input_mailbox_step(
     state
 }
 
-// #3167 BLOCKER-3 — a SINGLE process-wide lock shared by EVERY test in this
-// file that mutates (or depends on) the process-global `AGENTDESK_ROOT_DIR`
-// env (the durable-queue persistence root). Previously each test module
-// declared its OWN `static TEST_ENV_LOCK`; separate Mutex instances do NOT
-// serialize across modules, so under the default parallel `cargo test --lib`
-// an env-mutating test in module A could clobber the root that an env-reading
-// test in module B (e.g. `purge_queue_tests`) relied on → spurious failures.
-// All env-touching test modules below now share THIS one lock, so any two such
-// tests are mutually exclusive regardless of which module they live in.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "turn_orchestrator/test_support_tests.rs"]
 pub mod test_support;
@@ -1544,11 +1402,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 — the mailbox actor must own the reason-write so that the
-    /// reason and the `cancelled` flip happen as one serialized
-    /// transition per channel. Verifies: after a single
-    /// `cancel_active_turn_with_reason` round trip, the returned token
-    /// is cancelled AND carries the supplied label.
     #[tokio::test]
     async fn cancel_active_turn_with_reason_writes_label_and_flips_atomically() {
         let channel_id = ChannelId::new(2374001);
@@ -1593,10 +1446,6 @@ mod actor_hydrate_regression_tests {
             .try_start_turn(cancel_token.clone(), UserId::new(1), MessageId::new(22))
             .await;
 
-        // Fire two concurrent cancel attempts with different reasons.
-        // Whichever the actor dequeues first must win the attribution;
-        // the loser must observe `already_stopping=true` AND find the
-        // recorded reason unchanged.
         let handle_a = handle.clone();
         let handle_b = handle.clone();
         let task_a = tokio::spawn(async move {
@@ -1612,9 +1461,6 @@ mod actor_hydrate_regression_tests {
         let res_a = task_a.await.expect("task a panicked");
         let res_b = task_b.await.expect("task b panicked");
 
-        // Exactly one of the two cancellers must observe
-        // `already_stopping=false` (the winner). The other must observe
-        // `already_stopping=true` (the loser).
         let winner_count = [&res_a, &res_b]
             .iter()
             .filter(|r| !r.already_stopping)
@@ -1624,10 +1470,6 @@ mod actor_hydrate_regression_tests {
             "exactly one canceller can win the actor's serialized flip"
         );
 
-        // The winner's reason must be the one persisted. Since the
-        // actor is the sole writer, the winner's label is whichever
-        // task the actor dequeued first; the loser's later message
-        // must NOT mutate the label.
         let winner_label = if !res_a.already_stopping {
             "operator_stop_live_cut"
         } else {
@@ -1644,10 +1486,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 — `cancel_active_turn_if_current_with_reason` keeps the
-    /// stale-caller guard. A token that no longer matches the active
-    /// turn must NOT flip `cancelled` on the live turn nor write a
-    /// reason.
     #[tokio::test]
     async fn cancel_if_current_with_reason_rejects_stale_token() {
         let channel_id = ChannelId::new(2374003);
@@ -1681,8 +1519,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// A Herdr user stop is admitted once, only for the current token, and never cancels it;
-    /// without settlement or Herdr state nothing is admitted, and the legacy arm is unchanged.
     #[cfg(unix)]
     #[tokio::test]
     async fn herdr_user_stop_records_one_intent_and_never_cancels() {
@@ -1753,9 +1589,6 @@ mod actor_hydrate_regression_tests {
         assert!(plain.cancelled.load(Ordering::Acquire));
     }
 
-    /// #2374 Codex round-1 fix (HIGH-1) —
-    /// `cancel_active_turn_if_user_message_with_reason` MUST cancel
-    /// only when the active turn's `user_message_id` matches.
     #[tokio::test]
     async fn cancel_if_user_message_matches_cancels_with_reason() {
         let channel_id = ChannelId::new(2374004);
@@ -1786,21 +1619,12 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 Codex round-1 fix (HIGH-1) — identity-guarded cancel MUST
-    /// NOT touch the live turn when the active `user_message_id`
-    /// belongs to a DIFFERENT message id than the caller's expected
-    /// handoff id. This is the exact scenario the original PR missed:
-    /// a tombstone retry arriving after the original handoff turn
-    /// finalized and an unrelated turn started on the same target
-    /// channel.
     #[tokio::test]
     async fn cancel_if_user_message_rejects_unrelated_active_turn() {
         let channel_id = ChannelId::new(2374005);
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(channel_id);
 
-        // Active turn is an UNRELATED message (e.g. the original
-        // handoff turn finalized and a new turn started).
         let live_token = Arc::new(CancelToken::new());
         let unrelated_msg = MessageId::new(111_111);
         let handoff_msg = MessageId::new(999_999);
@@ -1829,10 +1653,6 @@ mod actor_hydrate_regression_tests {
         );
     }
 
-    /// #2374 Codex round-1 fix (HIGH-1) — identity-guarded cancel
-    /// returns `None` when no active turn exists. This is the
-    /// "handoff turn already finalized" case: the tombstone retry
-    /// must observe no live token AND not affect any future turn.
     #[tokio::test]
     async fn cancel_if_user_message_returns_none_when_no_active_turn() {
         let channel_id = ChannelId::new(2374006);
@@ -1857,10 +1677,6 @@ mod actor_hydrate_regression_tests {
     }
 }
 
-// #3167 — the active-turn priority class lets the external-input dequeue treat
-// a low-priority background relay (monitor terminal-output relay / self-paced
-// TUI loop) as non-blocking, so a queued external USER intervention is not
-// starved behind a continuously-cycling background turn.
 #[cfg(test)]
 mod active_turn_kind_tests {
     use super::*;
@@ -2117,8 +1933,6 @@ mod active_turn_kind_tests {
         assert!(idle.cancel_token.is_none());
         assert_eq!(idle.active_turn_kind, ActiveTurnKind::default());
 
-        // A fresh default turn after a background finalize is UserOrAgent, not
-        // a leaked Background.
         assert!(
             handle
                 .try_start_turn(
@@ -2179,7 +1993,6 @@ mod active_turn_kind_tests {
     async fn cancel_active_background_turn_if_current_cancels_only_background() {
         let registry = ChannelMailboxRegistry::default();
 
-        // (1) Background turn → cancelled, returns true, reason recorded.
         let bg = registry.handle(ChannelId::new(3_167_101));
         let bg_token = Arc::new(CancelToken::new());
         assert!(
@@ -2205,7 +2018,6 @@ mod active_turn_kind_tests {
             "the supersede reason must be recorded in the same actor step"
         );
 
-        // (2) Real user/agent turn → NEVER cancelled, returns false (no-op).
         let user = registry.handle(ChannelId::new(3_167_102));
         let user_token = Arc::new(CancelToken::new());
         assert!(
@@ -2225,7 +2037,6 @@ mod active_turn_kind_tests {
             "the real turn must still hold the slot"
         );
 
-        // (3) Idle slot → no-op, returns false.
         let idle = registry.handle(ChannelId::new(3_167_103));
         assert!(
             !idle.cancel_active_background_turn_if_current().await,
@@ -2248,21 +2059,16 @@ mod active_turn_kind_tests {
             .await
         );
 
-        // First supersede performs the NEW cancel → true.
         assert!(
             bg.cancel_active_background_turn_if_current().await,
             "first supersede performs a NEW cancel and returns true"
         );
         assert!(bg_token.cancelled.load(Ordering::Relaxed));
 
-        // The slot is still held by the (now cancelling) background turn — its
-        // identity-guarded finalizer has not released it yet. A second supersede
-        // must be a NO-OP and return false so the caller spawns NO new re-kick.
         assert!(
             !bg.cancel_active_background_turn_if_current().await,
             "#3167 BLOCKER-1: an already-cancelling background slot returns false (no hot-loop)"
         );
-        // And a third, to prove it stays false (no livelock cadence).
         assert!(
             !bg.cancel_active_background_turn_if_current().await,
             "repeated supersede of an already-cancelling slot stays false"
@@ -2746,9 +2552,6 @@ mod purge_queue_tests {
         assert!(!drained_first.queued_head_refused && !drained_second.queued_head_refused);
     }
 
-    // #3029(D): a force purge (clear_cancelled_active_anchor=true) against an
-    // already-cancelled active turn releases the anchor so the next dispatch
-    // is not blocked by a stale cancel_token / active_user_message_id.
     #[tokio::test]
     async fn force_purge_clears_cancelled_active_anchor() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -2762,8 +2565,6 @@ mod purge_queue_tests {
         handle
             .restore_active_turn(active_token.clone(), UserId::new(7), MessageId::new(70))
             .await;
-        // The force path flips `cancelled` (via cancel_active_token) before
-        // purging; emulate that here.
         active_token
             .cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2779,9 +2580,6 @@ mod purge_queue_tests {
         );
     }
 
-    // #3029(D) / #2706: a force purge must NOT clear the anchor of a fresh,
-    // *uncancelled* turn that raced into the actor after the force-kill —
-    // otherwise force=true would collaterally cancel the new turn.
     #[tokio::test]
     async fn force_purge_preserves_uncancelled_active_anchor() {
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -2796,7 +2594,6 @@ mod purge_queue_tests {
         handle
             .restore_active_turn(fresh_token.clone(), UserId::new(7), MessageId::new(71))
             .await;
-        // Token is NOT cancelled — represents a fresh turn that raced in.
 
         let purge = handle.purge_queue(persistence, true).await;
         assert!(
@@ -2821,8 +2618,6 @@ mod finish_cancelled_turn_tests {
         CancelToken, ChannelMailboxRegistry, pending_queue_file_path,
     };
 
-    // SAFETY (await_holding_lock): `TEST_ENV_LOCK` serializes env-mutating tests
-    // and must stay held across the awaits. Test-only.
     #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn finish_cancelled_turn_clears_cancelled_active_without_rehydrating_queue() {
@@ -2941,33 +2736,26 @@ mod finish_cancelled_turn_tests {
 mod recovery_done_signal_tests {
     use super::*;
 
-    /// #2443 — verify the latch-then-wait race-free contract.
     #[tokio::test]
     async fn recovery_done_latch_short_circuits_late_subscribers() {
         let signal = RecoveryDoneSignal::new();
         signal.mark_done();
-        // Subscriber registers AFTER mark_done — must still complete.
         tokio::time::timeout(std::time::Duration::from_millis(100), signal.wait())
             .await
             .expect("late subscriber should observe latched done state");
     }
 
-    /// #2443 — verify the reset clears the latch so the next recovery
-    /// cycle's watcher does not see a stale signal.
     #[tokio::test]
     async fn recovery_done_reset_unlatches_for_next_cycle() {
         let signal = std::sync::Arc::new(RecoveryDoneSignal::new());
         signal.mark_done();
         signal.reset();
-        // After reset, wait should NOT short-circuit — must time out.
         let result =
             tokio::time::timeout(std::time::Duration::from_millis(50), signal.wait()).await;
         assert!(
             result.is_err(),
             "reset() should clear the latch so subsequent waits block until next mark_done"
         );
-        // Now fire mark_done in a background task and confirm a fresh
-        // waiter wakes up.
         let signal_for_task = signal.clone();
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -2978,15 +2766,12 @@ mod recovery_done_signal_tests {
             .expect("wait after reset should resolve when mark_done fires again");
     }
 
-    /// #2443 — global resolution path used by watchers/lifecycle.rs.
     #[tokio::test]
     async fn registry_recovery_done_is_globally_resolvable() {
         let registry = ChannelMailboxRegistry::default();
         let channel_id = ChannelId::new(99_443);
         let signal = registry.recovery_done(channel_id);
         let resolved = ChannelMailboxRegistry::global_handle(channel_id).expect("global handle");
-        // Identity check via mark_done propagation: marking one wakes
-        // the other if they point to the same underlying Arc.
         signal.mark_done();
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
