@@ -313,6 +313,45 @@ class GitGateTests(unittest.TestCase):
             f"{name}:13: new comment", f"{name}:15: new comment", "dashboard/src/api.ts:1: new comment",
         ])
 
+    def run_added(self, name: str, source: str) -> subprocess.CompletedProcess[str]:
+        base = self.commit("seed")
+        self.write(name, source)
+        return self.run_gate(base, head=None)
+
+    def test_tsx_type_argument_comment(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            "export const view = <Box< /* prose */ string> />;\n"
+            'export const nested = <Box<Map<"a>b", () => void>> key="//">{1}</Box /* closing */>;\n'
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Box.tsx:2: new comment", r.stdout)
+        self.assertIn("Box.tsx:3: new comment", r.stdout)
+
+    def test_regex_after_block(self) -> None:
+        r = self.run_added("dashboard/src/url.ts", (
+            "export function log(): void {}\n"
+            "/^\\//.test('input');\n"
+            "switch (1) { case 1: {} /^\\//.test('input'); }\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_division_after_identifier(self) -> None:
+        r = self.run_added("dashboard/src/half.ts", (
+            "const of = 4;\n"
+            "export const half = of / 2; // prose\n"
+            "for (const item of /a\\//.exec('a/') ?? []) item;\n"
+            "export const ratio = { valueOf: () => 4 } / 2; // object prose\n"
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[:-1], [
+            "dashboard/src/half.ts:2: new comment", "dashboard/src/half.ts:4: new comment",
+        ])
+
+    def test_license_tag(self) -> None:
+        r = self.run_added("dashboard/src/lib.ts", "/** @license MIT */\nexport {};\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_unresolvable_base_exits_two(self) -> None:
         self.commit("seed")
         result = self.run_gate("no-such-ref")
