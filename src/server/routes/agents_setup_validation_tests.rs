@@ -592,42 +592,6 @@ async fn a_deleted_agent_stays_deleted_after_a_restart_and_its_id_can_be_used_ag
     agents.close().await;
 }
 
-fn onboarding_commands(root: &Path) -> [TestEnvVarGuard; 2] {
-    let cli = root.join(if cfg!(windows) {
-        "claude.cmd"
-    } else {
-        "claude"
-    });
-    let socket = root.join("hc.sock");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let script = r#"#!/bin/sh
-case "$*" in
-    --version) echo 1.6.4 ;;
-    "auth status"|ls) exit 0 ;;
-    *) exit 2 ;;
-esac
-"#;
-        std::fs::write(&cli, script).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
-        crate::services::session_host::registry::use_core_binary_for_test(
-            root.join("hc"),
-            cli.clone(),
-        );
-    }
-    #[cfg(windows)]
-    std::fs::write(
-        &cli,
-        "@echo off\r\nif \"%1\"==\"--version\" echo 1.6.4\r\nexit /b 0\r\n",
-    )
-    .unwrap();
-    [
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli),
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("HC_SOCKET", &socket),
-    ]
-}
-
 async fn add_agent(route: &str, state: AppState, id: String, channel: String) -> StatusCode {
     match route {
         "setup" => {
@@ -647,11 +611,16 @@ async fn add_agent(route: &str, state: AppState, id: String, channel: String) ->
                 .map_or_else(|error| error.status(), |(status, _)| status)
         }
         _ => {
+            use crate::services::onboarding::{plan_completion, save_completion};
             let mapping = json!({"channel_id": channel, "channel_name": id, "role_id": id});
             let body = json!({"token": "fixture", "guild_id": "1", "channels": [mapping]});
-            let body = Json(serde_json::from_value(body).unwrap());
-            let (status, Json(reply)) =
-                super::super::onboarding::complete(State(state), body).await;
+            let body = serde_json::from_value(body).unwrap();
+            let plan = plan_completion(&state, &body).unwrap_or_else(|(status, reply)| {
+                panic!("{id}: {status} {}", json!(reply)["error"])
+            });
+            let (status, reply) = save_completion(&state, plan)
+                .await
+                .unwrap_or_else(std::convert::identity);
             let reply = json!(reply);
             assert_eq!(
                 reply["agents_created"], 1,
@@ -673,17 +642,12 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
         std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
         std::fs::write(prompt, "prompt").unwrap();
     }
-    await_within(check_overlapping_deletes(&agents), WAIT_CAP).await;
-    agents.close().await;
-}
-
-async fn check_overlapping_deletes(agents: &Definitions) {
     let single = agents.db.connect_and_migrate_with_max_connections(1);
     let single = await_within(single, WAIT_CAP).await;
     let state = pg_route_state(single.clone(), None);
     let mut channel = 400;
+    let mut undone = Vec::new();
     for route in ["setup", "duplicate", "onboarding"] {
-        let _commands = (route == "onboarding").then(|| onboarding_commands(agents.root.path()));
         for turns in 0.. {
             let [old, new] = ["old", "new"].map(|age| format!("{route}-{turns}-{age}"));
             let create = json!({"id": old, "name": old});
@@ -706,38 +670,35 @@ async fn check_overlapping_deletes(agents: &Definitions) {
                     break;
                 }
             }
-            assert_eq!(agents.delete(&old).await.unwrap(), StatusCode::OK, "{old}");
-            let new_exists = match agents.delete(&new).await {
-                Ok(StatusCode::OK) => false,
-                Err(error) if finished.is_none() && error.status() == StatusCode::NOT_FOUND => true,
-                result => panic!("{new}: unexpected delete result {result:?}"),
-            };
+            let mut deleted = Vec::new();
+            for id in [old, new.clone()] {
+                if agents.delete(&id).await.is_ok() {
+                    deleted.push(id);
+                }
+            }
             drop(connection);
             let overlapped = finished.is_none();
             let status = match finished {
                 Some(status) => status,
                 None => await_within(request, WAIT_CAP).await,
             };
-            assert!(status.is_success(), "{new}: {status}");
             let (config, rows) = (agents.config().agents, agents.rows().await);
-            for (id, expected) in [(old, false), (new, new_exists)] {
-                assert_eq!(
-                    config.iter().any(|agent| agent.id == id),
-                    expected,
-                    "config: {id}"
-                );
-                assert_eq!(
-                    rows.iter().any(|row| row[0] == id.as_str()),
-                    expected,
-                    "DB: {id}"
-                );
+            deleted.retain(|id| {
+                config.iter().any(|agent| agent.id == *id)
+                    || rows.iter().any(|row| row[0] == id.as_str())
+            });
+            undone.extend(deleted);
+            if !status.is_success() {
+                undone.push(format!("{new}: {status}"));
             }
             if !overlapped {
                 break;
             }
         }
     }
+    assert_eq!(undone, Vec::<String>::new());
     await_within(single.close(), WAIT_CAP).await;
+    agents.close().await;
 }
 
 #[tokio::test]

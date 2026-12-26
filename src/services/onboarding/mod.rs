@@ -954,7 +954,7 @@ struct OnboardingCompletionDetails {
 type CompleteReply = (StatusCode, Box<OnboardingCompleteResponse>);
 
 fn completion_response(
-    ctx: &CompleteErrorContext<'_>,
+    ctx: &CompleteErrorContext,
     status: StatusCode,
     completion_state: Option<&OnboardingCompletionState>,
     error: Option<String>,
@@ -975,7 +975,7 @@ fn completion_response(
         status,
         Box::new(OnboardingCompleteResponse {
             ok,
-            provider: ctx.provider.to_owned(),
+            provider: ctx.provider.clone(),
             partial_apply: completion_state.is_some_and(|state| state.partial_apply),
             retry_recommended: completion_state.is_some_and(|state| state.retry_recommended),
             completion_state: completion_state.cloned(),
@@ -1630,19 +1630,30 @@ pub async fn complete<R>(
     state: &AppState<R>,
     body: CompleteBody,
 ) -> (StatusCode, Json<Box<OnboardingCompleteResponse>>) {
-    let (status, response) = complete_reply(state, &body)
-        .await
-        .unwrap_or_else(std::convert::identity);
+    let (status, response) = async {
+        let mut plan = plan_completion(state, &body)?;
+        plan.body.engine = check_ready(state, &plan)
+            .await
+            .map_err(|error| plan.ctx.bad_request(error))?
+            .map(str::to_owned);
+        save_completion(state, plan).await
+    }
+    .await
+    .unwrap_or_else(std::convert::identity);
     (status, Json(response))
 }
 
-struct CompleteErrorContext<'a> {
-    provider: &'a str,
+struct CompleteErrorContext {
+    provider: String,
     rerun_policy: OnboardingRerunPolicy,
     explicit_rerun_policy: bool,
 }
 
-impl<'a> CompleteErrorContext<'a> {
+impl CompleteErrorContext {
+    fn bad_request(&self, error: String) -> CompleteReply {
+        self.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new())
+    }
+
     fn error(
         &self,
         status: StatusCode,
@@ -1655,7 +1666,7 @@ impl<'a> CompleteErrorContext<'a> {
 }
 
 fn fail_and_persist_completion_state(
-    ctx: &CompleteErrorContext<'_>,
+    ctx: &CompleteErrorContext,
     root: &Path,
     completion_state: &mut OnboardingCompletionState,
     error: String,
@@ -1673,58 +1684,39 @@ fn fail_and_persist_completion_state(
 fn validate_complete_request(
     body: &CompleteBody,
     provider: &str,
-) -> Result<(OnboardingRerunPolicy, bool, String), CompleteReply> {
-    let bad_request = |rerun_policy, explicit, error: String| {
-        CompleteErrorContext {
-            provider,
-            rerun_policy,
-            explicit_rerun_policy: explicit,
-        }
-        .error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new())
+) -> Result<(CompleteErrorContext, String), CompleteReply> {
+    let mut ctx = CompleteErrorContext {
+        provider: provider.into(),
+        rerun_policy: OnboardingRerunPolicy::ReuseExisting,
+        explicit_rerun_policy: false,
     };
-
     if body.guild_id.trim().is_empty() {
-        return Err(bad_request(
-            OnboardingRerunPolicy::ReuseExisting,
-            false,
-            "guild_id is required for onboarding completion".to_string(),
-        ));
+        return Err(ctx.bad_request("guild_id is required for onboarding completion".into()));
     }
-    parse_owner_id(body.owner_id.as_deref())
-        .map_err(|error| bad_request(OnboardingRerunPolicy::ReuseExisting, false, error))?;
-    let explicit_rerun_policy = body
+    parse_owner_id(body.owner_id.as_deref()).map_err(|error| ctx.bad_request(error))?;
+    ctx.explicit_rerun_policy = body
         .rerun_policy
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some();
-    let rerun_policy =
-        OnboardingRerunPolicy::parse(body.rerun_policy.as_deref()).map_err(|error| {
-            bad_request(
-                OnboardingRerunPolicy::ReuseExisting,
-                explicit_rerun_policy,
-                error,
-            )
-        })?;
+        .as_ref()
+        .is_some_and(|p| !p.trim().is_empty());
+    ctx.rerun_policy = OnboardingRerunPolicy::parse(body.rerun_policy.as_deref())
+        .map_err(|error| ctx.bad_request(error))?;
     if crate::domain::provider::retired_provider_id(provider).is_some() {
-        return Err(bad_request(
-            rerun_policy,
-            explicit_rerun_policy,
-            format!("provider {provider:?} is retired; select a supported provider"),
-        ));
+        return Err(ctx.bad_request(format!(
+            "provider {provider:?} is retired; select a supported provider"
+        )));
     }
     validate_unique_roles(body.channels.iter().map(|mapping| mapping.role_id.as_str()))
-        .map_err(|error| bad_request(rerun_policy, explicit_rerun_policy, error))?;
+        .map_err(|error| ctx.bad_request(error))?;
     for mapping in &body.channels {
         crate::utils::input_validation::validate_agent_id(&mapping.role_id)
-            .map_err(|error| bad_request(rerun_policy, explicit_rerun_policy, error.to_string()))?;
+            .map_err(|error| ctx.bad_request(error.to_string()))?;
     }
-    let request_fingerprint = requested_channel_fingerprint(body, provider)
-        .map_err(|error| bad_request(rerun_policy, explicit_rerun_policy, error))?;
-    Ok((rerun_policy, explicit_rerun_policy, request_fingerprint))
+    let fingerprint =
+        requested_channel_fingerprint(body, provider).map_err(|error| ctx.bad_request(error))?;
+    Ok((ctx, fingerprint))
 }
 
-fn prepare_complete_runtime_root(ctx: &CompleteErrorContext<'_>) -> Result<PathBuf, CompleteReply> {
+fn prepare_complete_runtime_root(ctx: &CompleteErrorContext) -> Result<PathBuf, CompleteReply> {
     let Some(root) = crate::config::runtime_root() else {
         return Err(ctx.error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1745,7 +1737,7 @@ fn prepare_complete_runtime_root(ctx: &CompleteErrorContext<'_>) -> Result<PathB
 }
 
 fn load_existing_completion_for_request(
-    ctx: &CompleteErrorContext<'_>,
+    ctx: &CompleteErrorContext,
     root: &Path,
     request_fingerprint: &str,
 ) -> Result<Option<OnboardingCompletionState>, CompleteReply> {
@@ -1776,7 +1768,7 @@ fn load_existing_completion_for_request(
 }
 
 async fn resolve_complete_channels(
-    ctx: &CompleteErrorContext<'_>,
+    ctx: &CompleteErrorContext,
     body: &CompleteBody,
     discord_token: &str,
     existing_completion_state: Option<&OnboardingCompletionState>,
@@ -1862,46 +1854,58 @@ fn persist_complete_filesystem_artifacts(
     }))
 }
 
-async fn complete_reply<R>(
+pub struct CompletionPlan {
+    body: CompleteBody,
+    ctx: CompleteErrorContext,
+    request_fingerprint: String,
+}
+
+pub fn plan_completion<R>(
     state: &AppState<R>,
     body: &CompleteBody,
-) -> Result<CompleteReply, CompleteReply> {
+) -> Result<CompletionPlan, CompleteReply> {
     let mut body = channel::apply_runtime_config_defaults(state, body);
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
     }
     let provider = body.provider.as_deref().unwrap_or("claude");
+    let (ctx, request_fingerprint) = validate_complete_request(&body, provider)?;
+    Ok(CompletionPlan {
+        body,
+        ctx,
+        request_fingerprint,
+    })
+}
 
-    let (rerun_policy, explicit_rerun_policy, request_fingerprint) =
-        validate_complete_request(&body, provider)?;
-    let ctx = CompleteErrorContext {
-        provider,
-        rerun_policy,
-        explicit_rerun_policy,
-    };
-
-    let required = async {
-        if !dependencies::postgres_ready(state.pg_pool_ref()).await {
-            return Err(dependencies::postgres_guidance());
-        }
-        require_provider(provider).await?;
-        if normalized_optional_text(body.provider_token_2.as_deref()).is_some() {
-            let secondary = secondary_provider(&body, provider);
-            if secondary != provider {
-                require_provider(&secondary).await?;
-            }
-        }
-        let found = tokio::task::spawn_blocking(engine_status)
-            .await
-            .map_err(|_| "엔진 확인 실패".to_owned())?;
-        engine::require_ready(&found, body.engine.as_deref())
+async fn check_ready<R>(
+    state: &AppState<R>,
+    plan: &CompletionPlan,
+) -> Result<Option<&'static str>, String> {
+    if !dependencies::postgres_ready(state.pg_pool_ref()).await {
+        return Err(dependencies::postgres_guidance());
     }
-    .await;
-    body.engine = required
-        .map(|selected| selected.map(str::to_owned))
-        .map_err(|error| ctx.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new()))?;
-    let body = &body;
+    let provider = plan.ctx.provider.as_str();
+    require_provider(provider).await?;
+    if normalized_optional_text(plan.body.provider_token_2.as_deref()).is_some() {
+        let secondary = secondary_provider(&plan.body, provider);
+        if secondary != provider {
+            require_provider(&secondary).await?;
+        }
+    }
+    let found = tokio::task::spawn_blocking(engine_status)
+        .await
+        .map_err(|_| "엔진 확인 실패".to_owned())?;
+    engine::require_ready(&found, plan.body.engine.as_deref())
+}
 
+pub async fn save_completion<R>(
+    state: &AppState<R>,
+    plan: CompletionPlan,
+) -> Result<CompleteReply, CompleteReply> {
+    let body = &plan.body;
+    let ctx = plan.ctx;
+    let request_fingerprint = plan.request_fingerprint;
+    let provider = ctx.provider.as_str();
     let discord_token = body
         .command_token
         .as_deref()
@@ -1947,7 +1951,7 @@ async fn complete_reply<R>(
             &request_fingerprint,
             &body.guild_id,
             provider,
-            rerun_policy,
+            ctx.rerun_policy,
             stage,
             partial_apply,
             &resolved_channels,
@@ -1982,7 +1986,7 @@ async fn complete_reply<R>(
         &root,
         provider,
         &resolved_channels,
-        rerun_policy,
+        ctx.rerun_policy,
     )
     .await
     .map_err(|error| {
