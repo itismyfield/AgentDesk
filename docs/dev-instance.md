@@ -25,38 +25,43 @@ prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한
 이전 빌드로 기동하면 다시 등록될 수 있으므로 모든 레인이 새 빌드로 전환한 뒤
 운영자가 시험 봇에 남은 등록을 한 번 지운다.
 
-프로필은 JSON이며 아래 예시의 다섯 ID를 준비된 **시험 앱/채널 ID**로 바꾼다.
-운영 env 파일을 읽거나 복사하지 않는다. 아래 ID는 합성 예시이며 Discord identity
-확인 증거가 아니다. 세 앱 ID 및 두 채널 ID는 서로 다른 양의 u64 문자열이다.
+외부 JSON 프로필에는 시험 봇 세 개, 채널 두 개(Claude, Codex 순서), 카테고리의 ID를
+넣는다. 사람 계정이 필요하면 `human_user`를 추가한다. 모든 ID는 서로 다른 양의
+u64 문자열이다. 아래 자리표시자를 시험용 ID로 바꾸고 운영 env 파일은 복사하지 않는다.
 
 ```json
 {
   "schema_version": 1,
   "name": "tui-live",
-  "bots": {"claude": "900001", "codex": "900002", "driver": "900003"},
-  "channels": ["900004", "900005"],
-  "features": {
-    "env": {
-      "ADK_BUSY_INJECT_DISCORD_CHANNELS": ["900004", "900005"],
-      "ADK_TURN_PRESENCE_TAIL": "1",
-      "ADK_INTAKE_ROUTING_MODE": "enforce",
-      "ADK_IMSG_OBLIGATIONS": "0"
-    },
-    "tui_writer": true,
-    "tui_turn": true,
-    "preferred_node": "local"
-  }
+  "bots": {"claude": "<claude-bot>", "codex": "<codex-bot>", "driver": "<driver-bot>"},
+  "channels": ["<claude-channel>", "<codex-channel>"],
+  "category_id": "<test-category>"
 }
 ```
 
-비서/일반을 한 인스턴스에서 비교하려면 `features`에 `"claude_agent": {"kind":"secretary","model":"sonnet","role_file":"tests/fixtures/dev_instance_roles/secretary.md"}, "peer_agents": true`를 넣는다. Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한다.
+`prepare`는 지정한 작업 트리의 HEAD에서 [기능 선언](../scripts/dev_instance/features.json)을
+읽는다. `ADK_BUSY_INJECT_DISCORD_CHANNELS`의 `"all"`은 프로필의 두 시험 채널로만
+풀어 쓴다. `tui_writer`와 `tui_turn`도 같은 채널 목록에 적용한다. 본 채널과
+그 아래의 스레드는 같은 선언을 쓴다.
+
+외부 `features`는 생략할 수 있다. 남아 있으면 실행마다 바꾸는 `claude_agent`,
+`peer_agents`, [`routines`](routines/runtime-reliability.md#isolated-verification)만
+덮어쓰고 옛 `env` 등 나머지 칸은 무시한다. 예를 들어 비서와 일반 에이전트를
+비교할 때는 외부 프로필의 `features`에 다음 객체를 넣는다.
+
+```json
+{
+  "claude_agent": {"kind": "secretary", "model": "sonnet", "role_file": "tests/fixtures/dev_instance_roles/secretary.md"},
+  "peer_agents": true
+}
+```
+
+Claude만 비서가 되며 두 시험 에이전트만 동료 목록에 참여한다.
 `kind`는 `general`(기본)·`secretary`, Claude 모델은 `haiku`(기본)·`sonnet`이다. 역할 파일은 같은 폴더의 해당 HEAD에 커밋된 64 KiB 이하 일반 UTF-8 Markdown만 인스턴스로 복사하며, 항목 생략 시 기존 역할과 설정을 유지한다.
 
-비밀 아닌 기능 env도 위 일곱 키만 허용한다. 채널 플래그는 시험 채널의 부분집합만
-허용하며 wildcard를 거부한다. tui writer/turn은 실제 config
-필드로 생성한다. preferred execution node는 DB 값이므로 config에 가짜 필드를
+preferred execution node는 DB 값이므로 config에 가짜 필드를
 추가하지 않고 `preferred_node_seed_required=true`로 기록한다. 후속 seed는 receipt의
-`execution_node_id`를 사용해야 한다. 플래그 누락 및 실제 witness 누락/불일치/필수
+`execution_node_id`를 사용해야 한다. 저장소 선언의 플래그 누락 및 실제 witness 누락/불일치/필수
 기능 off는 exit 3, `UNEVALUABLE(precondition)`이며 제품 RED에 합산하지 않는다.
 
 `manifest.json`과 비밀 없는 `receipt.json`에 canonical root, clean worktree/HEAD,
