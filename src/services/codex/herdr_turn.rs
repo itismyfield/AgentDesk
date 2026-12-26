@@ -72,6 +72,7 @@ pub struct CodexHerdrTurn<'a> {
     pub channel_id: u64,
     pub endpoint: HerdrLaunchEndpoint,
     pub row: Option<&'a HostedRecord>,
+    pub session_id: Option<&'a str>,
     pub prompt: &'a str,
     pub working_dir: &'a str,
     pub system_prompt: Option<&'a str>,
@@ -407,6 +408,7 @@ fn fresh_launch<T: CodexSeat>(
         child
     };
     let turn = &CodexHerdrTurn {
+        session_id: turn.session_id.filter(|_| !replacing),
         row: retired.as_ref().map(|row| &row.record).or(turn.row),
         ..turn.clone()
     };
@@ -476,13 +478,8 @@ fn fresh_launch<T: CodexSeat>(
         return launched(open(launch, prepare, Some(preparation)));
     }
     let root = home.join("sessions");
-    let cleared_since = |at| {
-        let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
-        runtime.block_on(cleared).map_err(|error| error.to_string())
-    };
     let moved = <T as Seat>::moved(turn.channel_id);
-    let start =
-        restart_intent::resume_of(turn, moved, || ports.effort_resume(), &cleared_since, &root)?;
+    let start = restart_intent::resume_of(turn, moved, || ports.effort_resume(), &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
     let prepare = Box::new(
@@ -683,9 +680,7 @@ pub fn launch_of_for_test(
 ) -> Result<HerdrLaunch, String> {
     let root = provider_root.map(|home| home.join("sessions"));
     let start = match root.as_deref() {
-        Some(root) => {
-            restart_intent::resume_of(turn, None, || ports.effort_resume(), &|_| Ok(false), root)?
-        }
+        Some(root) => restart_intent::resume_of(turn, None, || ports.effort_resume(), root)?,
         None => StartIntent::Fresh,
     };
     Ok(launch_of(turn, root, start).0)
@@ -702,8 +697,7 @@ pub fn pane_command_for_test(
     ),
 ) -> Result<HerdrLaunchCommand, String> {
     let root = launch.2.join("sessions");
-    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &|_| Ok(false), &root)?
-    {
+    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &root)? {
         StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };
