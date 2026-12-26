@@ -178,6 +178,9 @@ pub async fn recover_custody(
                         .apply_translations(&mut translations)
                         .map_err(failed("thinking edit held"))?;
                 } else {
+                    if same_turn && host == Some(HostRecovery::SameExecution) {
+                        prompt.recover_display(dir, header, (gate, epoch));
+                    }
                     let (cards, thoughts) =
                         resumed_cards(root, channel, &prompt, &mut activity.changes());
                     activity

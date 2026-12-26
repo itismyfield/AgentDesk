@@ -166,9 +166,30 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 
 `launch_herdr_session_as` in `src/services/herdr_launch.rs` checks the canonical owner, identity kind and endpoint before launch and holds a Pending pane owned by a different execution nonce. `admit_recorded` in `src/services/session_host/create.rs` checks the planned server and command before calling the host. The pane starts AgentDesk's relay entry in `src/lib.rs`, and `RelayLaunch::attach` in `src/services/agy_acp/relay/launch.rs` uses the relay's execution header.
 
+## Recorded turn presence (#8081)
+
+`Written` represents a confirmed foreground write. Its tuple holds the destination, execution and turn. The second write either reuses the execution or starts a new one. `Publish` checks the complete tuple before a result changes the visible state. The model checks ownership of the observation. The relay tests cover the wire protocol and the lifetime of an automatic reply.
+
+| Configuration | TLC result |
+|---|---|
+| [AgyAcpRelay.cfg](AgyAcpRelay.cfg) | All six invariants hold with `CurrentRelay`. |
+| [AgyAcpStalePresence.cfg](AgyAcpStalePresence.cfg) | `StaleRelay` breaks only `OnlyCurrentTurnVisible`. After `Written(<<1,1,1>>)` and `Written(<<1,2,2>>)`, the first execution publishes `done` over the second execution's `working`. |
+
+The scoped TLC run selected the six configurations of `AgyAcpRelay.tla`. All six matched [the expectations](../expected/agy-acp/AgyAcpRelay.tsv), including the three boot mutants and the cutover checks. The final step returned `STEP_RC=0`.
+
+`PromptReader::prompt` supplies the confirmed foreground record. The supervisor maps completion, cancellation and failure to `done`, `idle` and `error`. An unrecognized stop reason gives no reading. `recover_custody` can find an already terminal prompt before attaching a controller. It publishes that snapshot only for the same execution and turn. An open prompt remains busy while the controller handles a matching `session/request_permission`. The transient `permission_pending` reason lasts only for the automatic reply. There is no structured evidence of a human question in this flow, so question detection is unsupported.
+
+| Model transition | Code coordinate |
+|---|---|
+| Written | `src/services/agy_acp/relay/recorded_turn.rs:198,307` |
+| Publish | `src/services/agy_acp/relay/recorded_turn.rs:225-248,1403-1421`; `src/services/tui_o/writer/agy_delivery/recovery.rs:181-184` |
+| Display query | `src/services/agy_acp/relay/recorded_turn.rs:191-196`; `src/services/discord/turn_presence/supervisor.rs:180-216` |
+
+`recorded_acp_presence_follows_only_the_current_destination` exercises both supervisor queries, the automatic reply, separate parent and thread destinations, a simultaneous transcript reading and a late terminal. `recovered_prompt_after_authority_change_forwards_mailbox_stop_and_denies_permission` exercises ownership loss and recovery. `resident_reconnect_sends_only_changed_system_once` replays a previous refusal after a new turn on the same execution.
+
 ## Boot keeps the recorded execution (S3a)
 
-[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) still checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun` (376 distinct states), and the three mutants below still break them.
+[`AgyAcpRelay.cfg`](AgyAcpRelay.cfg) still checks `NoOwnRowLost`, `NoOtherRowKept`, `NoFailedReceiptOnOwn` and `NoBootRerun`. The original boot model had 376 distinct states. The three mutants below still break the boot rules.
 
 Since #8339 (ACP inflight decouple) a recorded ACP turn writes no inflight row, so boot has no recorded row to keep, mark or hand to the general restore. The discovery, kept verdict and restore filter that these rules described were removed. Boot now only validates the delivery records before the reaper (`scan_before_reap` in `src/services/tui_o/writer/agy_delivery/boot_recovery.rs`), and the settlement of a restarted turn is modelled in [Settlement from the delivery record](#settlement-from-the-delivery-record-8339).
 
