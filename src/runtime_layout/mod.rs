@@ -9,15 +9,45 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub use paths::boot_id;
-pub(crate) use paths::read_trimmed_token;
 #[allow(unused_imports)]
 pub use paths::{
     config_dir, config_file_path, credential_dir, credential_token_path, expand_user_path,
-    is_valid_bot_name, legacy_credential_dir, managed_agents_root, managed_memories_root,
+    legacy_credential_dir, managed_agents_root, managed_memories_root,
     managed_skills_manifest_path, managed_skills_root, memories_archive_root, memory_backend_path,
-    org_schema_path, read_secret, resolve_memory_path, shared_agent_knowledge_dir,
-    shared_prompt_path,
+    org_schema_path, resolve_memory_path, shared_agent_knowledge_dir, shared_prompt_path,
 };
+
+pub(crate) fn read_trimmed_token(path: &Path) -> Option<String> {
+    if !crate::utils::secret_file::audit_or_harden_secret_file(path, "discord-bot-token") {
+        return None;
+    }
+    let token = std::fs::read_to_string(path).ok()?;
+    let trimmed = token.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        crate::utils::redact::register_known_secret(&trimmed);
+        Some(trimmed)
+    }
+}
+
+pub fn is_valid_bot_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 32 {
+        return false;
+    }
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+pub fn read_secret(name: &str) -> Option<String> {
+    let env = std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned());
+    env.filter(|value| !value.is_empty()).or_else(|| {
+        let root = crate::config::runtime_root().filter(|_| is_valid_bot_name(name))?;
+        read_trimmed_token(&credential_token_path(&root, name))
+    })
+}
 
 pub const REPO_ROOT: &str = env!("ADK_REPO_ROOT");
 
