@@ -274,7 +274,11 @@ fn stat_claude_start(
     (native, path, nonce)
 }
 
-fn prepare_claude_start(root: &Path, channel: u64, pane: &str) -> (String, PathBuf, String) {
+pub(super) fn prepare_claude_start(
+    root: &Path,
+    channel: u64,
+    pane: &str,
+) -> (String, PathBuf, String) {
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, PreparedIncarnation,
     };
