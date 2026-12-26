@@ -539,6 +539,7 @@ async fn writer_boot_failed_custody_sends_refusal_and_keeps_checkpoint_pg() {
                     })
                     .await
                     .expect("the writer accepts the channel");
+                    f.message += 1;
                 }
                 std::fs::remove_dir(path).unwrap();
                 assert!(f.disk().is_empty());

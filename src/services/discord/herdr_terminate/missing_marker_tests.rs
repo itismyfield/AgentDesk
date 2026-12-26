@@ -6,9 +6,10 @@ use crate::services::discord::herdr_terminate::root_replaced::{
 };
 use crate::services::discord::herdr_terminate::test_queue;
 use crate::services::discord::recovery_engine::herdr_reader;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
+use poise::serenity_prelude::{MessageId, UserId};
 use real::missing_marker_rig::{CHANNEL, Case, TOKEN, child};
-use std::sync::atomic::Ordering;
+use std::sync::{Arc, atomic::Ordering};
 impl Case {
     pub(crate) fn pass(&self) {
         let _enter = self.rt.enter();
@@ -138,29 +139,18 @@ fn mm_final_new_dispatch_keeps_pg() {
     AFTER_FINAL_PROOF.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
-                test_queue::queue_original(&shared, ChannelId::new(CHANNEL)).await;
-                shared
-                    .mailbox(ChannelId::new(CHANNEL))
-                    .v2_reserve_head_for_tests("new-dispatch", false)
-                    .await
-                    .unwrap();
+                let start = crate::services::discord::mailbox_try_start_turn;
+                let (token, owner) = (Arc::new(CancelToken::new()), UserId::new(7));
+                let (channel, message) = (ChannelId::new(CHANNEL), MessageId::new(62));
+                assert!(start(&shared, channel, token, owner, message).await);
             })
         }))
     });
     case.pass();
     assert!(AFTER_FINAL_PROOF.with(|slot| slot.borrow().is_none()));
     case.assert_kept(&row, &hold);
-    assert!(
-        case.rt
-            .block_on(async {
-                case.shared
-                    .mailbox(ChannelId::new(CHANNEL))
-                    .snapshot()
-                    .await
-            })
-            .v2_queue
-            .is_some_and(|(_, held)| held)
-    );
+    let mailbox = case.shared.mailbox(ChannelId::new(CHANNEL));
+    assert!(case.rt.block_on(mailbox.has_active_turn()).unwrap());
 }
 
 #[test]

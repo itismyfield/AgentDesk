@@ -463,9 +463,9 @@ async fn refused_start_keeps(
             let kept = mailbox.v2_request(|slot| {
                 let owner = slot.as_ref().ok_or("no owner")?;
                 let retired = owner.snapshot.retained_inputs.first();
-                let waiting = owner
-                    .front_hold()
-                    .and_then(|_| owner.snapshot.items.first());
+                let withdrawn =
+                    owner.last_grant_number_for_test() > 0 && !owner.front_outstanding();
+                let waiting = owner.snapshot.items.first().filter(|_| withdrawn);
                 Ok(retired
                     .map(|kept| (true, kept.input.original.clone()))
                     .or(waiting.map(|item| (false, item.clone()))))

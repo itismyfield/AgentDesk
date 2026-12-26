@@ -405,7 +405,7 @@ fn agy_start_failure_before_launch_frees_the_channel_pg() {
                     "queued_generation": 1, "text": "headless"
                 }))
                 .unwrap();
-            let ticket = format!("discord:{channel}:{message}");
+            let ticket = format!("replay-{message}");
             mailbox.v2_admit_ticket(input, ticket).await.unwrap();
             let (owner, _settled) = OwnerTurn::claimed_for_test(&host.shared, channel).await;
             let context = serde_json::json!({

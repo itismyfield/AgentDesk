@@ -1009,11 +1009,8 @@ pub(super) mod exhausted_recovery_tests {
         );
         assert_eq!(fx.surfaces(channel_id), (Some(b.get()), Some(b.get())));
         assert!(fx.pending(channel_id).is_none());
-        assert!(
-            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
-                .await
-                .is_empty()
-        );
+        let kept = discord::mailbox_snapshot(&fx.shared, channel_id).await;
+        assert!(kept.v2_queue.is_none(), "an unreadable queue gets no owner");
         assert_eq!(first.accepted(b) + second.accepted(b), 0);
 
         clock.advance(1);
@@ -1074,11 +1071,8 @@ pub(super) mod exhausted_recovery_tests {
             assert!(scan.dead_letters.lock().unwrap().is_empty());
             assert_eq!(dead_letter_count(&pool, b).await, 0);
             assert_eq!(scan.accepted(b), 0);
-            assert!(
-                crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
-                    .await
-                    .is_empty()
-            );
+            let kept = discord::mailbox_snapshot(&fx.shared, channel_id).await;
+            assert!(kept.v2_queue.is_none(), "an unreadable queue gets no owner");
         }
         pool.close().await;
         db.drop().await;

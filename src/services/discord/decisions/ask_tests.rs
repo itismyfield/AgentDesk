@@ -2086,6 +2086,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg() {
         let rig = Rig::new().await;
+        #[cfg(unix)]
+        let ready = crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL);
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string()});
         let (status, asked) = rig.post_ask(named).await;
@@ -2148,6 +2150,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         assert_eq!(rig.drain().await.len(), 1);
         let sent = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
         assert!(sent.starts_with("<@102> 추가 정보"), "{sent}");
+        #[cfg(unix)]
+        drop(ready);
         rig.close().await;
     }
 
