@@ -40,7 +40,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
       id: String(round), round, repeats: true, name: "구현", start: at(start), end: at(stop), outcome: "passed",
     });
     const item = { project_id: "p1", id: "fix", title: "[ui] 이름 고치기", status: "done", first_at: at(180), last_at: at(20), runs: [run(1, 180, 160), run(2, 40, 20)] };
-    return [200, { items: [item, { ...item, id: "other", title: "동시 작업", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
+    return [200, { items: [item, { ...item, id: "other", title: "동시 작업", status: "running", first_at: at(50), last_at: at(10), runs: [run(1, 50, 10)] },
       { ...item, id: "quiet", title: "시작 전 일감", first_at: null, last_at: null, runs: [] }] }];
   }
   if (url === "/api/projects") return [200, { projects: [project()], next_cursor: null }];
@@ -339,4 +339,18 @@ it.each([6, 24])("opens the previous %ih window after a longer live session and 
   calls = [];
   await mountTimeline(copied);
   expect(Object.fromEntries(request())).toMatchObject(expected);
+});
+
+it("shows work at the window end across all levels without counting later time", async () => {
+  vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
+  await mountTimeline("?view=timeline&ws=agentdesk&range=6h&end=2026-12-25T17:40:00Z");
+  expect.soft(button("새 대시보드").textContent).toContain("1개 작업 중");
+  await click(button("새 대시보드"));
+  await click(button("프로젝트 열기"));
+  expect.soft(button("이름 고치기").textContent).toContain("끝남");
+  expect.soft(button("동시 작업").textContent).toMatch(/30분째.*진행 중/);
+  await click(button("동시 작업"));
+  await click(button("일감 열기"));
+  expect.soft(button("구현 1번째").textContent).toMatch(/30분.*진행 중/);
+  expect.soft(container.querySelector("dl")?.textContent).toContain("대기0분");
 });
