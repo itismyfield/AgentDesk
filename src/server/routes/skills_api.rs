@@ -21,22 +21,8 @@ use super::{
     },
 };
 use crate::error::{AppError, AppResult};
+use crate::services::discord::formatting::skill_description;
 use crate::services::skills_manifest_audit::{SkillRootKind, skill_roots};
-
-fn skill_description_from_markdown(content: &str) -> String {
-    content
-        .lines()
-        .map(str::trim)
-        .find(|line| {
-            !line.is_empty()
-                && !line.starts_with('#')
-                && !line.starts_with("name:")
-                && !line.starts_with("description:")
-                && !line.starts_with("---")
-        })
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "Skill".to_string())
-}
 
 fn codex_skill_file(path: &Path) -> Option<PathBuf> {
     if path.is_file() && path.file_name().and_then(|name| name.to_str()) == Some("SKILL.md") {
@@ -117,7 +103,7 @@ fn discover_skills_from_disk() -> DiscoveryResult {
 
             let description = fs::read_to_string(&skill_path)
                 .ok()
-                .map(|content| skill_description_from_markdown(&content))
+                .map(|content| skill_description(&content))
                 .unwrap_or_else(|| id.clone());
             let source_path = skill_path.to_string_lossy().to_string();
             let updated_at = fs::metadata(&skill_path)

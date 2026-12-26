@@ -111,8 +111,8 @@ describe("onboarding form semantics", () => {
       (input) => input.getAttribute("aria-label"),
     );
     expect(koreanLabels).toEqual([
-      "프로바이더 봇 1 토큰",
-      "프로바이더 봇 2 토큰",
+      "AI 서비스 봇 1 토큰",
+      "AI 서비스 봇 2 토큰",
       "커맨드 봇 토큰",
       "알림 봇 토큰 (선택)",
     ]);

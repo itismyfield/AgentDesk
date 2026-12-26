@@ -263,7 +263,7 @@ export default function TurnTranscriptPanel({
           setError(
             fetchError instanceof Error
               ? fetchError.message
-              : tr("턴 로그를 불러오지 못했습니다.", "Failed to load transcripts."),
+              : tr("턴 기록을 불러오지 못했어요.", "Failed to load transcripts."),
           );
         }
       } finally {
@@ -446,7 +446,7 @@ export default function TurnTranscriptPanel({
               {title ?? tr("턴 트랜스크립트", "Turn Transcript")}
             </h4>
             <p className="m-0 mt-0.5 text-xs text-(--fg-muted) [word-break:keep-all]">
-              {tr("완료된 턴을 다시 살펴봅니다.", "Replay completed turns.")}
+              {tr("끝난 턴을 다시 살펴봐요.", "Replay completed turns.")}
             </p>
           </div>
         )}
@@ -477,7 +477,7 @@ export default function TurnTranscriptPanel({
         </p>
       ) : transcripts.length === 0 ? (
         <p className="m-0 py-4 text-sm text-(--fg-muted)">
-          {tr("표시할 턴 로그가 없습니다.", "No transcript available yet.")}
+          {tr("보여 줄 턴 기록이 없어요.", "No transcript available yet.")}
         </p>
       ) : (
         <>
@@ -577,7 +577,7 @@ export default function TurnTranscriptPanel({
                       <strong className="font-semibold">{formatStopBadgeLabel(selectedStop, tr)}</strong>
                       {" — "}
                       {selectedStop.kind === "quota"
-                        ? tr("프로바이더 사용량 한도로 멈췄어요.", "Stopped due to provider usage limits.")
+                        ? tr("AI 서비스 사용량 한도로 멈췄어요.", "Stopped due to provider usage limits.")
                         : selectedStop.kind === "silent"
                           ? tr("출력이나 도구 실행 없이 종료된 빈 턴이에요.", "Ended with no output or tool calls.")
                           : tr("도구 호출 직후 마무리 응답 없이 끝난 턴이에요.", "Ended after a tool call without a closing reply.")}
@@ -694,7 +694,7 @@ export default function TurnTranscriptPanel({
                 )}
                 {events.length === 0 ? (
                   <p className="m-0 py-3 text-sm text-(--fg-muted)">
-                    {tr("이 턴에는 구조화 이벤트가 없습니다.", "No structured events for this turn.")}
+                    {tr("이 턴에는 단계별 기록이 없어요.", "No structured events for this turn.")}
                   </p>
                 ) : (
                   <div ref={stepListRef} className="max-h-[22rem] min-w-0 overflow-y-auto overscroll-contain" data-testid="turn-transcript-steps"
@@ -760,14 +760,14 @@ export default function TurnTranscriptPanel({
                       [tr("시작 오프셋", "Offset"), measuredMs(selectedEvent.offset_ms)],
                       [tr("실행", "Execution"), measuredMs(selectedEvent.exec_ms)],
                       [tr("큐 대기", "Queued"), measuredMs(selectedEvent.queued_ms)],
-                      [tr("대기", "Waiting"), measuredMs(selectedEvent.waiting_ms)],
+                      [tr("기다림", "Waiting"), measuredMs(selectedEvent.waiting_ms)],
                       [tr("토큰", "Tokens"), selectedEvent.tokens],
                       [tr("상태", "Status"), formatEventStatus(selectedEvent.status, tr)],
                       [tr("요약", "Summary"), selectedEvent.summary && selectedEvent.summary !== body ? selectedEvent.summary : null],
                     ]} />
                     {body
                       ? <CopyWell title={eventBodyLabel(selectedEvent, tr)} value={body} tr={tr} testId="turn-transcript-step-body" />
-                      : <p className="m-0 text-sm text-(--fg-muted)">{tr("이 단계에는 본문이 없습니다.", "This step has no body.")}</p>}
+                      : <p className="m-0 text-sm text-(--fg-muted)">{tr("이 단계에는 본문이 없어요.", "This step has no body.")}</p>}
                   </section>
                 );
               })()}

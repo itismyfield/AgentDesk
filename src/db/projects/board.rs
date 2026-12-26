@@ -50,6 +50,7 @@ pub struct Counts {
     active: i64,
     done: i64,
     waiting: i64,
+    pending: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -154,9 +155,11 @@ pub struct ProjectControls {
 pub struct ProjectTaskState {
     id: String,
     title: String,
+    number: Option<i64>,
     revision: i64,
     status: ItemStatus,
-    waiting: Option<String>,
+    waiting: Option<Waiting>,
+    pending: Option<Pending>,
     run_state: Option<String>,
     retryable: bool,
     depends_on: Vec<String>,
@@ -173,6 +176,15 @@ pub struct Waiting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     condition: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "dashboard-ts", ts(rename = "ProjectItemPending"))]
+pub struct Pending {
+    reason: String,
+    stage: Option<String>,
+    text: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -206,6 +218,7 @@ pub struct ProjectItemCard {
     stage_entered_at: DateTime<Utc>,
     pinned_pipeline_revision: Option<i64>,
     waiting: Option<Waiting>,
+    pending: Option<Pending>,
     pull_request: Option<PullRequest>,
     agent: Option<Agent>,
     labels: Vec<String>,
@@ -230,17 +243,84 @@ macro_rules! listed {
     ($rest:expr) => {
         concat!(
             "WITH approvals AS (
-                 SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id, d.title
+                 SELECT DISTINCT ON (r.item_uid) r.item_uid, d.request_id,
+                     COALESCE(r.input->'ask'->>'question', d.title) AS text
                  FROM decision_requests d JOIN stage_runs r ON r.id = d.stage_run_id
                  WHERE d.closed_at IS NULL AND r.state <> 'settled'
                    AND NOT EXISTS (SELECT 1 FROM decision_input_events s
                                    WHERE s.request_id = d.request_id AND s.kind = 'selection')
                  ORDER BY r.item_uid, d.created_at, d.request_id),
              listed AS (
-                 SELECT i.*, CASE
+                 SELECT i.*, w.waiting,
+                     CASE WHEN i.status = 'failed' THEN COALESCE(f.stage_id, '$todo')
+                          ELSE i.board_stage END AS place,
+                     CASE WHEN c.reason IS NOT NULL THEN jsonb_build_object(
+                         'reason', c.reason, 'stage', c.stage, 'text', CASE c.reason
+                             WHEN 'result' THEN CASE run.tool WHEN 'ci_status' THEN '시험' ELSE COALESCE((
+                                 SELECT s->>'name' FROM project_pipeline_revisions v,
+                                     jsonb_array_elements(v.definition->'stages') s
+                                 WHERE v.id = i.pipeline_revision_id AND s->>'id' = c.stage), '이 단계') END
+                                 || ' 결과를 기다려요'
+                             WHEN 'needs' THEN '앞선 일감을 기다려요' || COALESCE(' · ' || needs.names, '')
+                             WHEN 'planned' THEN '프로젝트를 켜면 시작해요'
+                             WHEN 'stopped' THEN '프로젝트를 다시 켜면 이어서 해요'
+                             WHEN 'coord' THEN '담당 에이전트가 시작하기를 기다려요'
+                             WHEN 'review' THEN '담당 에이전트의 판단을 기다려요'
+                             WHEN 'file_conflict' THEN '같은 파일을 고치는 일감이 끝나기를 기다려요'
+                             WHEN 'judging' THEN '다른 판정이 끝나기를 기다려요'
+                             WHEN 'retry_after' THEN '오류가 나서 잠시 뒤 다시 해요'
+                             WHEN 'provider_limited' THEN 'AI 사용 한도가 풀리기를 기다려요'
+                             WHEN 'provider_paused' THEN '멈춰 둔 AI 서비스가 켜지기를 기다려요'
+                             WHEN 'paused_build_nodes' THEN '멈춰 둔 컴퓨터가 켜지기를 기다려요'
+                             WHEN 'no_node' THEN '일을 맡을 컴퓨터를 기다려요'
+                             WHEN 'workspace_missing' THEN '작업 공간 설정을 기다려요'
+                             WHEN 'budget' THEN '예산이 정해지기를 기다려요'
+                             WHEN 'no_candidate' THEN '맡을 에이전트를 기다려요'
+                             WHEN 'only_makers_left' THEN '맡을 에이전트를 기다려요'
+                             WHEN 'judge_not_evaluated' THEN '맡을 에이전트를 기다려요'
+                             WHEN 'stuck' THEN '이어서 할 일을 찾지 못했어요'
+                             WHEN 'unknown' THEN '실행이 살아 있는지 확인하지 못했어요'
+                             WHEN 'seat' THEN '시작할 자리가 나기를 기다려요'
+                             WHEN 'lane_full' THEN '시작할 자리가 나기를 기다려요'
+                             WHEN 'agent_runs_full' THEN '시작할 자리가 나기를 기다려요'
+                             ELSE '이어서 할 차례를 기다려요' END) END AS pending
+                 FROM project_items i JOIN projects p ON p.id = i.project_id
+                 LEFT JOIN approvals a ON a.item_uid = i.uid
+                 LEFT JOIN LATERAL (
+                     SELECT NULLIF(r.stage_id, '$budget') AS stage_id,
+                         COALESCE(r.evidence->>'error', r.verdict->>'comment') AS text
+                     FROM stage_runs r
+                     WHERE i.status = 'failed' AND r.item_uid = i.uid AND r.outcome = 'stopped'
+                       AND r.revoked_at IS NULL
+                     ORDER BY r.settled_at DESC LIMIT 1) f ON true
+                 LEFT JOIN LATERAL (
+                     SELECT r.stage_id, r.executor->>'tool' AS tool, y.why
+                     FROM stage_runs r CROSS JOIN LATERAL (SELECT CASE
+                         WHEN r.state = 'unknown' THEN 'unknown'
+                         WHEN r.state = 'reserved' THEN CASE
+                             WHEN r.owner = 'coord' THEN 'coord'
+                             WHEN r.evidence->'paused_build' = 'true' THEN 'paused_build_nodes'
+                             WHEN r.evidence->'idle' = 'true' THEN 'no_node' ELSE 'seat' END
+                         WHEN r.verdict->'report'->>'status' = 'pending'
+                              AND (r.verdict->'report'->>'reason' <> ''
+                                   OR r.verdict->'report'->'started' = 'false')
+                              AND (r.executor->>'type' = 'tool' OR r.check_after IS NOT NULL)
+                             THEN 'result' END AS why) y
+                     WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                       AND r.executor->>'type' IS DISTINCT FROM 'decision'
+                     ORDER BY y.why IS NOT DISTINCT FROM 'unknown' DESC, y.why IS NULL DESC,
+                         r.reserved_at LIMIT 1) run ON true
+                 LEFT JOIN LATERAL (
+                     SELECT string_agg('#' || d.issue_number, ', ' ORDER BY d.issue_number) AS names
+                     FROM project_item_deps e JOIN project_items d ON d.uid = e.depends_on_uid
+                     WHERE i.status = 'waiting' AND e.item_uid = i.uid
+                       AND d.released_at IS NULL) needs ON true
+                 CROSS JOIN LATERAL (SELECT CASE
+                     WHEN i.status = 'failed' THEN jsonb_build_object(
+                         'reason', 'failed', 'text', COALESCE(f.text, '멈추기로 골랐어요.'))
                      WHEN i.board_stage = '$done' THEN NULL
                      WHEN a.request_id IS NOT NULL THEN jsonb_build_object(
-                         'reason', 'approval', 'text', a.title, 'decision_request_id', a.request_id)
+                         'reason', 'approval', 'text', a.text, 'decision_request_id', a.request_id)
                      WHEN i.hold_reason IS NOT NULL THEN jsonb_build_object(
                          'reason', i.hold_reason, 'text', i.hold_text, 'condition', i.hold_condition)
                      ELSE (SELECT jsonb_build_object('reason', 'agent_question',
@@ -255,8 +335,24 @@ macro_rules! listed {
                            AND jsonb_typeof(r.evidence->'limit_review'->'recipient'->0) = 'string'
                            AND jsonb_typeof(r.evidence->'limit_review'->'topic') = 'string'
                            AND jsonb_typeof(r.evidence->'limit_review'->'sent_at') = 'string'
-                         ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting
-                 FROM project_items i LEFT JOIN approvals a ON a.item_uid = i.uid) ",
+                         ORDER BY r.reserved_at DESC, r.id LIMIT 1) END AS waiting) w
+                 CROSS JOIN LATERAL (SELECT CASE
+                     WHEN w.waiting->>'reason' <> 'agent_question'
+                          OR i.status NOT IN ('waiting', 'ready', 'running', 'needs_decision') THEN NULL
+                     WHEN run.why = 'unknown' OR run.stage_id IS NOT NULL AND run.why IS NULL THEN run.why
+                     WHEN i.status = 'waiting' THEN 'needs'
+                     WHEN p.status = 'planned' THEN 'planned'
+                     WHEN p.control <> 'running' THEN 'stopped'
+                     ELSE COALESCE(run.why, i.status_reason->'waiting'->0->>'reason', CASE
+                         WHEN i.status_reason ? 'shadow' THEN 'coord' WHEN i.status = 'ready' THEN 'seat'
+                         WHEN EXISTS (SELECT 1 FROM stage_runs r
+                                      WHERE r.item_uid = i.uid AND r.state <> 'settled'
+                                        AND r.evidence->'limit_review' ? 'origin'
+                                        AND r.evidence->'limit_review'->>'escalation' IS NULL)
+                             THEN 'review'
+                         WHEN i.status = 'needs_decision' THEN 'asking' END) END AS reason,
+                     COALESCE(run.stage_id, i.status_reason->'waiting'->0->>'stage',
+                         i.status_reason->'shadow'->0->>0) AS stage) c) ",
             $rest
         )
     };
@@ -282,15 +378,15 @@ fn source(
         if let Some(detail) = reason.strip_prefix("github_sync_failed:") {
             return SourceError {
                 reason: "github_sync_failed".to_owned(),
-                message: format!("다음 이슈의 완료 기준을 반영하지 못했습니다.\n{detail}"),
+                message: format!("다음 이슈의 완료 기준을 반영하지 못했어요.\n{detail}"),
             };
         }
         let message = match &*reason {
-            "github_sync_overdue" => "GitHub 동기화가 오래 돌지 않았습니다.",
-            "not_synced_yet" => "GitHub을 아직 읽지 않았습니다.",
-            "issue_in_other_project" => "다른 프로젝트에 속한 서브이슈가 있습니다.",
-            "github_sync_failed" => "GitHub에서 읽은 내용을 저장하지 못했습니다.",
-            _ => "GitHub을 읽지 못했습니다.",
+            "github_sync_overdue" => "GitHub 소식을 오랫동안 새로 읽지 못했어요.",
+            "not_synced_yet" => "GitHub을 아직 읽지 않았어요.",
+            "issue_in_other_project" => "다른 프로젝트에 속한 하위 이슈가 있어요.",
+            "github_sync_failed" => "GitHub에서 읽은 내용을 저장하지 못했어요.",
+            _ => "GitHub을 읽지 못했어요.",
         };
         SourceError {
             message: message.to_owned(),
@@ -343,29 +439,31 @@ pub async fn projects(
     .fetch_all(&mut *conn)
     .await?;
     let ids: Vec<_> = rows.iter().map(|row| row.0.id.clone()).collect();
-    let counted: Vec<(String, String, i64, i64)> = sqlx::query_as(listed!(
-        "SELECT project_id, board_stage, COUNT(*), COUNT(waiting) FROM listed
+    let counted: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(listed!(
+        "SELECT project_id, place, COUNT(*),
+             COUNT(*) FILTER (WHERE waiting->>'reason' <> 'agent_question'), COUNT(pending) FROM listed
          WHERE project_id = ANY($1) AND eval IS NULL
-         GROUP BY project_id, board_stage ORDER BY board_stage"
+         GROUP BY project_id, place ORDER BY place"
     ))
     .bind(ids)
     .fetch_all(conn)
     .await?;
     let mut stages: HashMap<String, Vec<_>> = HashMap::new();
-    for (project, board_stage, count, waiting) in counted {
+    for (project, board_stage, count, waiting, pending) in counted {
         let mine = stages.entry(project).or_default();
-        mine.push((StageCount { board_stage, count }, waiting));
+        mine.push((StageCount { board_stage, count }, waiting, pending));
     }
     let cards = rows.into_iter().map(|(Json(mut card), synced, failed)| {
-        for (stage, waiting) in stages.remove(&card.id).unwrap_or_default() {
+        for (stage, waiting, pending) in stages.remove(&card.id).unwrap_or_default() {
             let counts = &mut card.counts;
             counts.total += stage.count;
             counts.waiting += waiting;
+            counts.pending += pending;
             *match &*stage.board_stage {
                 TODO => &mut counts.todo,
                 DONE => &mut counts.done,
                 _ => &mut counts.active,
-            } += stage.count;
+            } += stage.count - waiting - pending;
             card.stage_counts.push(stage);
         }
         card.sources.github = source(card.umbrella_issue.is_some(), synced, failed, sync_minutes);
@@ -423,10 +521,9 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
             .fetch_one(&mut *conn)
             .await?;
     let rows: Vec<Json<ProjectTaskState>> = sqlx::query_scalar(listed!(
-        "SELECT jsonb_build_object('id', i.id, 'title', i.title, 'revision', i.revision,
-            'status', i.status, 'run_state', r.state,
-            'waiting', COALESCE(i.waiting->>'text', i.status_reason->'waiting'->0->>'reason',
-                                array_to_string(d.unmet, ', ')),
+        "SELECT jsonb_build_object('id', i.id, 'title', i.title, 'number', i.issue_number,
+            'revision', i.revision, 'status', i.status, 'run_state', r.state,
+            'waiting', i.waiting, 'pending', i.pending,
             'retryable', $2::boolean AND i.status='failed' AND EXISTS (
                 SELECT 1 FROM stage_runs s WHERE s.item_uid=i.uid AND s.outcome='stopped' AND s.revoked_at IS NULL),
             'depends_on', COALESCE(d.needs, '{}'),
@@ -497,8 +594,8 @@ pub async fn items(
     let rows: Vec<(i64, Json<ProjectItemCard>)> = sqlx::query_as(listed!(
         "SELECT i.item_seq, jsonb_build_object(
                     'id', i.id, 'project_id', i.project_id, 'revision', i.revision,
-                    'status', i.status, 'title', i.title, 'board_stage', i.board_stage,
-                    'stage_entered_at', i.stage_entered_at, 'waiting', i.waiting,
+                    'status', i.status, 'title', i.title, 'board_stage', i.place,
+                    'stage_entered_at', i.stage_entered_at, 'waiting', i.waiting, 'pending', i.pending,
                     'labels', i.labels, 'updated_at', i.updated_at,
                     'pinned_pipeline_revision', v.revision,
                     'agent', CASE WHEN g.id IS NOT NULL THEN jsonb_build_object('id', g.id) END,
@@ -520,7 +617,7 @@ pub async fn items(
                  WHERE label LIKE 'agent:%') named
              JOIN agents a USING (id) ORDER BY named.place, named.at LIMIT 1) g ON true
          WHERE i.project_id = $1 AND CASE WHEN $2::TEXT IS NULL THEN i.eval IS NULL ELSE i.id = $2 END
-           AND ($3::TEXT IS NULL OR i.board_stage = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
+           AND ($3::TEXT IS NULL OR i.place = $3) AND (NOT $4 OR i.waiting IS NOT NULL)
            AND ($5::BIGINT IS NULL OR i.item_seq < $5)
          ORDER BY i.item_seq DESC LIMIT $6"
     ))

@@ -40,6 +40,8 @@ async function show(id: string) {
   await settle();
 }
 async function expand() {
+  const stages = container.querySelector<HTMLButtonElement>("h3 button[aria-expanded=false]");
+  if (stages) await act(async () => stages.click());
   const button = container.querySelector<HTMLButtonElement>("li button[aria-expanded=false]");
   expect(button).toBeTruthy();
   await act(async () => button!.click());
@@ -83,8 +85,7 @@ it("opens only the selected stage and reads its commit and public events without
   expect(container.textContent).toContain(commit);
   expect(container.textContent).toContain("writer");
   expect(container.textContent).toContain("exit turn=1 code=0");
-  expect(container.textContent).toContain("관측 모델확인 불가");
-  expect(container.textContent).toContain("레인에서 관측값을 제공하지 않음");
+  expect(container.textContent).toContain("쓴 모델보내온 값이 없어요");
   expect(container.textContent).not.toContain("private");
   await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
   expect(calls.filter((call) => call.includes("project-runs"))).toEqual(["GET /api/project-runs/make"]);

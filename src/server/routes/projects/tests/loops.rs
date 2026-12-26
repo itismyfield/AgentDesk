@@ -503,12 +503,31 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     world.project("code", thread()).await;
     world.sync("OPEN", "", "").await;
     world.status("code", "issue-7", "ready").await;
-    let half = json!({"id": "half", "title": "반쪽", "repo": "owner/repo", "issue_number": 7});
-    world.site.done("POST", "/projects/code/items", half).await;
-    world.sync("CLOSED", "ClosedEvent", "").await;
-    for id in ["issue-7", "half"] {
-        world.status("code", id, "cancelled").await;
+    for id in ["half", "mine"] {
+        let half = json!({"id": id, "title": "반쪽", "repo": "owner/repo", "issue_number": 7});
+        world.site.done("POST", "/projects/code/items", half).await;
     }
+    let cancel = json!({"action": "cancel", "reason": "하지 않기로 했다"});
+    let mine = "/projects/code/items/mine/actions";
+    world.site.done("POST", mine, cancel).await;
+    world.closer = json!({"__typename": "PullRequest"});
+    let mut released = Vec::new();
+    for (closed_as, status) in [
+        (Value::Null, "done"),
+        (json!("NOT_PLANNED"), "cancelled"),
+        (json!("COMPLETED"), "done"),
+    ] {
+        world.closed_as = closed_as;
+        world.sync("CLOSED", "ClosedEvent", "").await;
+        for id in ["issue-7", "half"] {
+            let item = world.status("code", id, status).await;
+            released.push((id, item["released_at"].clone()));
+        }
+        world.status("code", "mine", "cancelled").await;
+    }
+    assert!(!released[0].1.is_null());
+    assert_eq!(released[..2], released[4..]);
+    world.closer = Value::Null;
     let server = world.serve(FALLBACK);
     world.sync("OPEN", "ReopenedEvent", "").await;
     let turn = world.turn().await;
@@ -516,7 +535,7 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     assert_eq!(world.steps("code", "issue-7").await, PASSED);
     world.sync("CLOSED", "ClosedEvent", "").await;
     world.status("code", "issue-7", "done").await;
-    world.status("code", "half", "cancelled").await;
+    world.status("code", "half", "done").await;
     assert!(world.quiet());
 
     world.body = "## DoD\n- [ ] 눌린다\n- [ ] 저장된다";
@@ -802,8 +821,13 @@ async fn an_issue_closed_during_a_tool_is_cancelled_by_the_next_sync_after_it_en
     world.sync("CLOSED", "ClosedEvent", "").await;
     let ended = |runs: &Value| runs[0]["outcome"] == "cancelled";
     world.until("/project-runs?stage=land", "runs", ended).await;
-    let steps = world.trace("code", "issue-7", "cancelled").await;
+    let steps = world.steps("code", "issue-7").await;
     assert_eq!(steps, ["make passed", "check passed", "land cancelled"]);
+    let item = world.status("code", "issue-7", "done").await;
+    let stages = item["stages"].as_array().unwrap().iter();
+    let shown = stages.map(|by| json!([by["state"], by["attempt"], by["started"]]));
+    let left = [json!(["cancelled", 0, true]), json!(["waiting", 0, false])];
+    assert_eq!(shown.skip(2).collect::<Vec<_>>(), left);
     world.close(server).await;
 }
 

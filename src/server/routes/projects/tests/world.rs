@@ -355,6 +355,7 @@ pub(super) struct World {
     pub deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
     pub closer: Value,
+    pub closed_as: Value,
     pub event_at: Option<DateTime<Utc>>,
     pub body: &'static str,
     discord: MockDiscord,
@@ -618,6 +619,7 @@ impl World {
             deleted,
             parent: Some(4),
             closer: Value::Null,
+            closed_as: Value::Null,
             event_at: None,
             body: "## DoD\n- [ ] 눌린다",
             discord: discord.await,
@@ -1000,7 +1002,7 @@ impl World {
         }
         let at = self.event_at.unwrap_or(now);
         let child = json!({
-            "number": 7, "title": "초안", "body": self.body, "state": state,
+            "number": 7, "title": "초안", "body": self.body, "state": state, "stateReason": self.closed_as,
             "repository": {"nameWithOwner": REPO},
             "labels": {"nodes": [{"name": "priority:P1"}]}, "assignees": {"nodes": []},
             "closedByPullRequestsReferences": {"nodes": []}, "mentions": {"nodes": []},

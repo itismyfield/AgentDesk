@@ -10,9 +10,9 @@ const OUTPUT_REFRESH_MS = 5_000;
 const VISIBLE_SESSIONS = 20;
 
 function blockedReason(reason: string, tr: SettingsTr): string {
-  if (reason === "stale") return tr("머신 상태를 새로 받은 뒤 조작할 수 있어요.", "Controls require a fresh node snapshot.");
-  if (reason === "offline") return tr("꺼진 머신이라 조작할 수 없어요.", "Node is offline.");
-  if (reason === "unreachable") return tr("머신 연결을 확인한 뒤 조작할 수 있어요.", "Forwarding authentication and target identity must be verified.");
+  if (reason === "stale") return tr("컴퓨터 상태를 새로 받은 뒤 조작할 수 있어요.", "Controls require a fresh node snapshot.");
+  if (reason === "offline") return tr("꺼진 컴퓨터라 조작할 수 없어요.", "Node is offline.");
+  if (reason === "unreachable") return tr("컴퓨터 연결을 확인한 뒤 조작할 수 있어요.", "Forwarding authentication and target identity must be verified.");
   return tr("작업을 보낼 주소를 먼저 정해 주세요.", "Configure a trusted forwarding origin first.");
 }
 

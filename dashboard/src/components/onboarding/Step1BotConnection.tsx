@@ -106,7 +106,7 @@ export function Step1BotConnection({
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("Discord 봇 연결", "Connect Discord Bots")}>
         {tr(
-          "봇이 두 개 이상 필요해요. 에이전트를 실행하는 프로바이더 봇과 메시지를 나르는 커맨드 봇이에요.",
+          "봇이 두 개 이상 필요해요. 에이전트를 실행하는 AI 서비스 봇과 메시지를 나르는 커맨드 봇이에요.",
           "AgentDesk runs AI agents through Discord bots. You need at least 2 bots (Provider + Command).",
         )}
       </StepIntro>
@@ -120,7 +120,7 @@ export function Step1BotConnection({
             </span>
           ))}
         </div>
-        <figcaption><Cap>{tr("Discord 프로바이더·커맨드 봇 오케스트레이션", "Discord Provider & Command Orchestration")}</Cap></figcaption>
+        <figcaption><Cap>{tr("Discord에서 두 봇이 함께 일하는 모습", "Discord Provider & Command Orchestration")}</Cap></figcaption>
       </figure>
 
       <details open className="group border-y py-1" style={{ borderColor: borderLight }}>
@@ -142,10 +142,10 @@ export function Step1BotConnection({
       </details>
 
       <WizardSection
-        title={tr("프로바이더 봇", "Provider Bot")}
+        title={tr("AI 서비스 봇", "Provider Bot")}
         note={tr("필수", "Required")}
         tip={tr(
-          "에이전트의 AI 세션을 실행하는 봇이에요. Discord에서 메시지를 받으면 고른 프로바이더의 CLI를 실행해요.",
+          "에이전트의 AI 세션을 실행하는 봇이에요. Discord에서 메시지를 받으면 고른 AI 서비스의 CLI를 실행해요.",
           "Runs AI sessions for agents.\nWhen a message arrives, this bot\nlaunches the selected provider CLI.",
         )}
       >
@@ -158,7 +158,7 @@ export function Step1BotConnection({
         {providerBots.map((bot, i) => (
           <div key={i} className={cn("flex min-w-0 flex-col gap-2", i > 0 && "mt-1.5 border-t pt-4")} style={{ borderColor: borderLight }}>
             <div className="flex flex-wrap items-center gap-2">
-              <div role="group" aria-label={tr(`프로바이더 봇 ${i + 1}`, `Provider Bot ${i + 1}`)} className="inline-flex overflow-hidden rounded-[var(--r-sm)] border" style={{ borderColor: borderInput }}>
+              <div role="group" aria-label={tr(`AI 서비스 봇 ${i + 1}`, `Provider Bot ${i + 1}`)} className="inline-flex overflow-hidden rounded-[var(--r-sm)] border" style={{ borderColor: borderInput }}>
                 {BOT_PROVIDERS.map((p) => (
                   <button type="button" disabled={validating}
                     key={p}
@@ -188,7 +188,7 @@ export function Step1BotConnection({
             <input
               type="password" disabled={validating}
               {...TOKEN_INPUT_SEMANTICS}
-              aria-label={tr(`프로바이더 봇 ${i + 1} 토큰`, `Provider bot ${i + 1} token`)}
+              aria-label={tr(`AI 서비스 봇 ${i + 1} 토큰`, `Provider bot ${i + 1} token`)}
               placeholder={tr("봇 토큰 붙여넣기", "Paste bot token")}
               value={bot.token}
               onChange={(event) => {
@@ -221,7 +221,7 @@ export function Step1BotConnection({
             }}
             className={cn(btnSmall, "self-start")}
           >
-            <Plus size={14} aria-hidden />{tr("두 번째 프로바이더 봇", "Add second provider bot")}
+            <Plus size={14} aria-hidden />{tr("두 번째 AI 서비스 봇", "Add second provider bot")}
           </button>
         )}
       </WizardSection>
@@ -236,7 +236,7 @@ export function Step1BotConnection({
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "이 봇이 보낸 메시지는 에이전트 입력이 되어 턴을 시작해요. 에이전트끼리 작업을 주고받을 때 써요.",
+            "이 봇이 보낸 메시지를 받으면 에이전트가 답을 시작해요. 에이전트끼리 일을 주고받을 때 써요.",
             "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
           )}
         </p>
@@ -268,7 +268,7 @@ export function Step1BotConnection({
       >
         <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">
           {tr(
-            "상태와 오류 알림만 보내요. 이 봇의 메시지는 턴을 시작하지 않아요.",
+            "상태와 오류 알림만 보내요. 이 봇의 메시지에는 에이전트가 답하지 않아요.",
             "Sends status and error notices only. Its messages never start a turn.",
           )}
         </p>

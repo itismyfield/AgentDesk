@@ -16,11 +16,20 @@ pub(super) fn link(open: &Open) -> String {
     let item = &open.item;
     match (&item.repo, item.issue_number) {
         (Some(repo), Some(issue)) => format!("https://github.com/{repo}/issues/{issue}"),
-        _ => format!("일감 {} / {}", item.project_id, item.id),
+        _ => format!("{} 프로젝트의 일감", open.project.name),
     }
 }
 
 pub(super) fn title(open: &Open, run: &Run) -> String {
+    let number = open.item.issue_number.map(|by| format!("#{by} "));
+    named(open, run, &number.unwrap_or_default())
+}
+
+pub(super) fn label(open: &Open, run: &Run) -> String {
+    named(open, run, &format!("{} ", open.item.id))
+}
+
+fn named(open: &Open, run: &Run, item: &str) -> String {
     let stage = open.case.definition.stage(&run.stage_id);
     let stage = match stage {
         Some(stage) => &*stage.name,
@@ -36,9 +45,8 @@ pub(super) fn title(open: &Open, run: &Run) -> String {
         "" => String::new(),
         key => format!("[{key}]"),
     };
-    let item = &open.item;
-    let name: String = item.title.chars().take(TITLE_CHARS).collect();
-    format!("{} {stage}{key}{kind}: {name}", item.id)
+    let name: String = open.item.title.chars().take(TITLE_CHARS).collect();
+    format!("{item}{stage}{key}{kind}: {name}")
 }
 
 pub(super) fn past<'a>(
@@ -308,6 +316,6 @@ pub(super) fn prompt(open: &Open, run: &Run, agent: &str) -> String {
          2. 파일 산출물은 `agentdesk project artifact put --agent {agent} <파일>`로 올리고 받은 해시를 적으세요.\n\
          3. 끝나면 결과 JSON을 `agentdesk project run submit {id} --agent {agent} --token {token} <JSON 파일>`로 내세요.\n\n\
          제출해야 끝난 것으로 봅니다. 거절되면 이유를 읽고 고쳐서 다시 내세요.",
-        title(open, run)
+        label(open, run)
     )
 }

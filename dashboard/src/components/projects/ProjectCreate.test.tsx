@@ -18,7 +18,7 @@ const fields = { id: "draft", name: "프로젝트".repeat(40), repo: "owner/repo
 const project = { ...fields, workspace_id: "lab", status: "planned", umbrella_issue: 7438 };
 const pipeline = { pipeline: "docs", stages: [{ id: "make", name: "만들기", run: { tool: "write" }, outputs: { doc: "data" } }] };
 const source = projectFixture({ workspace_id: "lab", name: "기존".repeat(100), pipeline_revision: 7 });
-const made = projectFixture({ id: fields.id, name: fields.name, workspace_id: "lab", status: "planned", counts: { total: 0, todo: 0, active: 0, done: 0, waiting: 0 } });
+const made = projectFixture({ id: fields.id, name: fields.name, workspace_id: "lab", status: "planned", counts: { total: 0, todo: 0, active: 0, done: 0, waiting: 0, pending: 0 } });
 const writes: unknown[] = [];
 let projects: Project[];
 let client: QueryClient;
@@ -107,7 +107,7 @@ it("creates one planned project from an empty workspace and opens its detail", a
   await settle();
   expect(writes).toEqual([["POST", "/api/projects", { project, pipeline }]]);
   expect(container.querySelector("h1")?.textContent).toBe(fields.name);
-  expect(container.querySelector("header")?.textContent).toContain("준비됨");
+  expect(container.querySelector("header")?.textContent).toContain("시작 전");
   await act(async () => container.querySelector<HTMLAnchorElement>('a[href="/projects"]')!.click());
   await settle();
   expect(container.querySelector('[data-project-id="draft"]')?.textContent).toContain(fields.name);
