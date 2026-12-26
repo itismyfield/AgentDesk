@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error as AnyError, Result, ensure};
 use chrono::{DateTime, Duration, Utc};
 use poise::serenity_prelude::{
     AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
@@ -32,8 +32,8 @@ fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
-pub(super) async fn parent_of(
-    pool: &PgPool,
+pub(super) async fn parent_of<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     agent: &str,
     by: Option<&str>,
 ) -> Result<(String, u64)> {
@@ -212,6 +212,7 @@ impl Engine {
             .await?;
         }
         let request = RoutineTurnStartRequest {
+            interrupt_policy: None,
             admission: allowed(&self.pool, &run),
             provider,
             parent_channel_id: parent,
@@ -231,12 +232,7 @@ impl Engine {
         .await
     }
 
-    pub(super) async fn refused(
-        &self,
-        config: &Config,
-        run: &Run,
-        error: anyhow::Error,
-    ) -> Result<()> {
+    pub(super) async fn refused(&self, config: &Config, run: &Run, error: AnyError) -> Result<()> {
         let since = run.evidence["error_at"].as_str();
         let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
         let why = error.to_string();
