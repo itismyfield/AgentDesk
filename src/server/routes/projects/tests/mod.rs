@@ -950,13 +950,10 @@ async fn a_project_is_saved_only_with_a_sound_pipeline_and_a_place_to_ask_pg() {
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 2);
     let first = site.get("/projects/doc/pipeline/revisions/1").await;
     assert_eq!(first["pipeline"]["definition"], pipeline("checked"));
-    let tools = site.get("/workspaces/lab/tools").await;
-    assert_eq!(tools["tools"]["paint"]["paid"]["usd"], 2.0);
-    assert_eq!(tools["tools"]["paint"]["params"], json!({}));
-    assert_eq!(
-        tools["tools"]["film"]["params"]["sound"],
-        json!([true, false])
-    );
+    let tools = serde_json::to_value(&site.config.workspaces["lab"].tools).unwrap();
+    assert_eq!(tools["paint"]["paid"]["usd"], 2.0);
+    assert_eq!(tools["paint"]["params"], json!({}));
+    assert_eq!(tools["film"]["params"]["sound"], json!([true, false]));
     assert_eq!(site.get("/workspaces").await["workspaces"][0]["id"], "lab");
     site.close().await;
 }
@@ -1129,11 +1126,10 @@ async fn an_item_goes_from_creation_to_done_over_http_pg() {
         .done("POST", "/projects/code/items/fix/actions", redo)
         .await;
     assert_eq!(again["item"]["status"], "running");
-    let shadow = site.get("/projects/code/shadow").await;
-    assert_eq!(
-        shadow["events"][0]["payload"],
-        json!({"stage": "land", "key": ""})
-    );
+    let shadow = crate::db::projects::events::list(&site.pool, "code", Some("would_start"), 0)
+        .await
+        .unwrap();
+    assert_eq!(shadow[0].payload, json!({"stage": "land", "key": ""}));
     let stop = json!({"mode": "finish", "reason": "점검"});
     let stopped = site.done("POST", "/projects/code/stop", stop).await;
     assert_eq!(stopped["project"]["control"], "stopped");

@@ -112,42 +112,6 @@ impl RoutineStore {
             .await
             .map_err(|e| anyhow!("list routine runs started between {start} and {end}: {e}"))
     }
-
-    pub async fn search_run_results(
-        &self,
-        query: &str,
-        agent_id: Option<&str>,
-        status: Option<&str>,
-        since: Option<DateTime<Utc>>,
-        limit: i64,
-    ) -> Result<Vec<RoutineRunSearchRecord>> {
-        let limit = clamp_api_limit(usize::try_from(limit).ok()) as i64;
-        let pattern = format!("%{}%", escape_like_pattern(query));
-        sqlx::query_as(concat!(
-            "SELECT ",
-            run_search_columns!(),
-            r#"
-            FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id"#,
-            display_join!(),
-            r#"WHERE rr.result_json IS NOT NULL
-              AND rr.result_json::text ILIKE $1 ESCAPE '\'
-              AND ($2::text IS NULL OR r.agent_id = $2)
-              AND ($3::text IS NULL OR rr.status = $3)
-              AND ($4::timestamptz IS NULL OR rr.created_at >= $4)
-            ORDER BY rr.created_at DESC
-            LIMIT $5
-            "#
-        ))
-        .bind(pattern)
-        .bind(agent_id)
-        .bind(status)
-        .bind(since)
-        .bind(limit)
-        .fetch_all(&*self.pool)
-        .await
-        .map_err(|e| anyhow!("search routine run results: {e}"))
-    }
 }
 
 pub const RUNS_STARTED_BETWEEN_SQL: &str = concat!(
@@ -162,10 +126,3 @@ pub const RUNS_STARTED_BETWEEN_SQL: &str = concat!(
     LIMIT $3
 "#
 );
-
-fn escape_like_pattern(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}

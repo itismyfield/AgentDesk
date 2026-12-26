@@ -11,8 +11,7 @@ use super::super::AppState;
 use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
     normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
-    routine_store, validate_agent_id_request, validate_run_status_filter,
-    validate_schedule_request,
+    routine_store, validate_agent_id_request, validate_schedule_request,
 };
 use super::hook::issue_hook_token;
 use super::responses::{
@@ -20,7 +19,7 @@ use super::responses::{
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
+    RoutineMetricsQuery, RoutineRunArchiveQuery,
 };
 use crate::error::{AppError, AppResult};
 use crate::services::automation::list::Automations;
@@ -204,41 +203,6 @@ pub async fn routine_run_archive(
         limit,
         runs,
     }))
-}
-
-pub async fn search_routine_run_results(
-    State(state): State<AppState>,
-    Query(query): Query<SearchRoutineRunResultsQuery>,
-) -> AppResult<Json<Value>> {
-    let q = query.q.trim();
-    if q.is_empty() {
-        return Err(AppError::bad_request("q is required"));
-    }
-    if let Some(status) = query.status.as_deref() {
-        validate_run_status_filter(status)?;
-    }
-    let store = routine_store(&state)?;
-    let limit = normalize_routine_run_limit(query.limit);
-    let runs = store
-        .search_run_results(
-            q,
-            query.agent_id.as_deref(),
-            query.status.as_deref(),
-            query.since,
-            limit,
-        )
-        .await
-        .map_err(store_error)?;
-    Ok(Json(json!({
-        "runs": runs,
-        "filters": {
-            "q": q,
-            "agent_id": query.agent_id,
-            "status": query.status,
-            "since": query.since,
-            "limit": limit,
-        },
-    })))
 }
 
 pub async fn list_routine_runs(

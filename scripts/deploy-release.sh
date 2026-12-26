@@ -424,7 +424,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
 fi
 campaign_ledger_detail() {
     local reply status
-    reply="$(curl -sS --noproxy '*' --max-time 4 -w $'\n%{http_code}' \
+    reply="$(curl -sS --noproxy '*' --max-time "${1:-4}" -w $'\n%{http_code}' \
         -H "Origin: http://127.0.0.1:${REL_PORT}" \
         "http://127.0.0.1:${REL_PORT}/api/health/detail")" || return 1
     status="${reply##*$'\n'}"
@@ -753,6 +753,7 @@ fi
 # Stop release only after migration and the durable persistence acknowledgement.
 echo "▸ Stopping release..."
 LAUNCHD_DOMAIN="$(_launchd_domain)"
+snapshot_route_calls
 if ! launchctl bootout "$LAUNCHD_DOMAIN/$PLIST_REL"; then
     echo "⚠ Release bootout failed for $LAUNCHD_DOMAIN/$PLIST_REL — checking whether release stopped" >&2
 fi
