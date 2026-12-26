@@ -343,7 +343,7 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
                 assert!(!run["settled_at"].is_null(), "{id}");
                 match id {
                     "expired" => {
-                        assert_eq!(run["evidence"]["error"], "결정 기한이 만료되었습니다.");
+                        assert_eq!(run["evidence"]["error"], "결정 기한이 지났어요.");
                         assert_eq!(request.conclusion.as_deref(), Some("기한 만료"));
                         assert!(request.closed_at.is_some());
                     }
@@ -353,7 +353,7 @@ async fn an_expired_bound_decision_stops_its_run_once_even_after_restart_pg() {
                         assert_eq!(request.selected_option, Some(2));
                     }
                     "closed" => {
-                        assert_eq!(run["evidence"]["error"], "고르지 않고 닫았습니다.");
+                        assert_eq!(run["evidence"]["error"], "고르지 않고 닫았어요.");
                     }
                     _ => unreachable!(),
                 }
@@ -970,13 +970,18 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     let turn = world.turn().await;
     assert_eq!(turn.provider, "claude");
     world.add("code", "second", "초안").await;
-    world.waits("code", "second", "agent_runs_full").await;
+    let second = world.waits("code", "second", "agent_runs_full").await;
+    assert_eq!(second["pending"]["text"], "시작할 자리가 나기를 기다려요");
     assert!(world.quiet());
     let started = |run: &Value| run["state"] == "started";
     let first = world.until(&turn.run(), "run", started).await;
     let later = json!({"status": "pending", "check_after_s": 3600, "reason": "아직 이릅니다"});
     world.report(&turn, later).await;
     world.leave(&turn).await;
+    let rests = |item: &Value| item["pending"]["reason"] == "result";
+    world
+        .until("/projects/code/items/first", "item", rests)
+        .await;
     let next = world.turn().await;
     assert!(next.prompt.contains("second"), "{}", next.prompt);
     world.sql(DUE, &first).await;
@@ -999,7 +1004,8 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     sqlx::query(used).execute(&pool).await.unwrap();
     refresh_provider_pressure_from_db(&pool).await;
     world.add("code", "third", "초안").await;
-    world.waits("code", "third", "provider_limited").await;
+    let third = world.waits("code", "third", "provider_limited").await;
+    assert_eq!(third["pending"]["text"], "AI 사용 한도가 풀리기를 기다려요");
     assert!(world.quiet());
     let reset = sqlx::query("DELETE FROM rate_limit_cache");
     reset.execute(&pool).await.unwrap();

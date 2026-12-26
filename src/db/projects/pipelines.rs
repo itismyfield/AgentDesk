@@ -96,7 +96,7 @@ pub async fn save(
             .with_context("current_actor", current.actor));
     }
     let (new_definition_items, old_definition_items): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE pipeline_revision_id IS NULL AND status <> 'cancelled'),
+        "SELECT count(*) FILTER (WHERE pipeline_revision_id IS NULL AND status NOT IN ('done','cancelled')),
                 count(*) FILTER (WHERE pipeline_revision_id IS NOT NULL AND status NOT IN ('done','cancelled'))
          FROM project_items WHERE project_id = $1 AND eval IS NULL",
     ).bind(&project.id).fetch_one(&mut *tx).await?;

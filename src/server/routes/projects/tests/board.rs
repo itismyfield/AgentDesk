@@ -627,7 +627,7 @@ async fn approval_wait_follows_the_open_decision_of_the_current_run_pg() {
              target_channel_id, request_ref, idempotency_key, payload_sha256, capability_sha256,
              title, context, stage_run_id)
          SELECT '00000000-0000-0000-0000-000000000007', 'lab-agent', '1', '1', 'D1', 'k', 'p', 'c',
-                '배포해도 될까요?', '', id FROM stage_runs";
+                '#7 만들기: 초안', '', id FROM stage_runs";
     assert_eq!(site.sql(asked).await, 1);
     let approval = json!({
         "reason": "approval", "text": "배포해도 될까요?",
@@ -1117,6 +1117,38 @@ async fn board_stage_follows_each_engine_transition_pg() {
 }
 
 #[tokio::test]
+async fn a_failed_item_stays_open_at_the_stage_where_it_stopped_pg() {
+    let site = Site::open().await;
+    site.project("code", "checked").await;
+    for id in ["kept", "broken"] {
+        site.add(id).await;
+    }
+    let ask = json!({"stage": "make", "question": "이어서 할까요?", "options": [
+        {"key": "go", "label": "진행"}, {"key": "stop", "label": "중단"}]});
+    site.done("POST", "/projects/code/items/broken/ask", ask)
+        .await;
+    site.sql(
+        "UPDATE stage_runs SET state = 'settled', outcome = 'stopped', settled_at = NOW(),
+             evidence = '{\"error\": \"결정 기한이 지났어요.\"}'",
+    )
+    .await;
+    site.sql("UPDATE project_items SET status = CASE id WHEN 'kept' THEN 'done' ELSE 'failed' END")
+        .await;
+    let counts = async || site.get("/projects/code").await["project"]["counts"].take();
+    let open = json!({"total": 2, "todo": 0, "active": 0, "done": 1, "waiting": 1, "pending": 0});
+    assert_eq!(counts().await, open);
+    let listed = site.pages("waiting=true&board_stage=make").await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], "broken");
+    assert_eq!(listed[0]["waiting"]["text"], "결정 기한이 지났어요.");
+    let cancel = json!({"action": "cancel", "reason": "그만"});
+    site.done("POST", "/projects/code/items/broken/actions", cancel)
+        .await;
+    assert_eq!(counts().await["done"], 2);
+    site.close().await;
+}
+
+#[tokio::test]
 async fn pages_count_every_item_once_while_items_move_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;
@@ -1135,7 +1167,8 @@ async fn pages_count_every_item_once_while_items_move_pg() {
     )
     .await;
     let shown = site.get("/projects/code").await["project"].take();
-    let counts = json!({"total": 60, "todo": 20, "active": 20, "done": 20, "waiting": 8});
+    let counts =
+        json!({"total": 60, "todo": 0, "active": 16, "done": 20, "waiting": 8, "pending": 16});
     assert_eq!(shown["counts"], counts);
     assert_eq!(site.pages("waiting=true&limit=3").await.len(), 8);
     let board = shown["board"].as_array().unwrap().iter();
@@ -1616,6 +1649,8 @@ async fn planned_graph_explains_invalid_edges_and_only_the_next_ready_successors
     assert_eq!(tasks[3]["depends_on"], json!(["a", "c"]));
     assert!(tasks[3]["ready_after"].is_null());
     assert_eq!(tasks[2]["status"], "ready");
+    assert_eq!(tasks[1]["pending"]["text"], "앞선 일감을 기다려요");
+    assert_eq!(tasks[2]["pending"]["text"], "프로젝트를 켜면 시작해요");
     let hold = json!({"expected_item_revision":tasks[1]["revision"], "waiting":{
         "reason":"blocked","text":"대기","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
     site.done("PUT", "/projects/code/items/b/waiting", hold)

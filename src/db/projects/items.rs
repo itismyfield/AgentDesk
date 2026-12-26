@@ -85,6 +85,15 @@ impl Item {
             run: None,
         }
     }
+
+    pub fn closed(&self) -> bool {
+        let reason = self.status_reason.as_ref();
+        self.status == ItemStatus::Done && reason.is_some_and(|by| !by["closed"].is_null())
+    }
+
+    pub fn over(&self) -> bool {
+        self.status == ItemStatus::Cancelled || self.closed()
+    }
 }
 
 macro_rules! columns {
@@ -207,19 +216,19 @@ pub(super) fn acyclic(edges: &HashMap<String, Vec<String>>) -> Result<()> {
     let nodes = edges.iter().map(|(id, needs)| (&**id, &**needs));
     dag::validate_dependencies(&ids, nodes).map_err(|error| match error {
         DagError::Cycle(path) => {
-            let refused = invalid("dependency_cycle", "선행이 서로를 기다립니다.");
+            let refused = invalid("dependency_cycle", "앞선 일감이 서로를 기다려요.");
             refused.with_context("path", path)
         }
         DagError::MissingDependency { dependency, .. } => unknown(&dependency),
         DagError::RepeatedDependency { dependency, .. } | DagError::DuplicateNode(dependency) => {
-            let refused = invalid("dependency_repeated", "같은 선행을 두 번 적었습니다.");
+            let refused = invalid("dependency_repeated", "같은 앞선 일감을 두 번 적었어요.");
             refused.with_context("dependency", dependency)
         }
     })
 }
 
 fn unknown(dependency: &str) -> ProjectError {
-    let refused = invalid("dependency_not_found", "선행으로 적은 일감이 없습니다.");
+    let refused = invalid("dependency_not_found", "앞선 일감으로 적은 일감이 없어요.");
     refused.with_context("dependency", dependency)
 }
 

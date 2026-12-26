@@ -215,7 +215,7 @@ impl Open {
     pub fn admits(&self, run: &Run) -> bool {
         self.project.control == Control::Running
             && self.project.control_epoch == run.control_epoch
-            && self.item.status != ItemStatus::Cancelled
+            && !self.item.over()
     }
 
     fn startable(&self) -> bool {
@@ -223,8 +223,8 @@ impl Open {
     }
 
     fn startable_without_hold(&self) -> bool {
-        use ItemStatus::{Cancelled, Draft, Waiting};
-        self.project.live() && !matches!(self.item.status, Cancelled | Draft | Waiting)
+        use ItemStatus::{Draft, Waiting};
+        self.project.live() && !self.item.over() && !matches!(self.item.status, Draft | Waiting)
     }
 
     pub(super) fn replan(&mut self, seat: Seat<'_>) -> Plan {
@@ -702,7 +702,7 @@ pub(super) async fn change_open<T>(
 ) -> Result<(T, Plan)> {
     let done = act(open)?;
     let stopping = open.project.control == Control::Stopping;
-    if stopping || open.item.status == ItemStatus::Cancelled {
+    if stopping || open.item.over() {
         open.case.halt(false);
     }
     let plan = open.replan(NO_SEAT);

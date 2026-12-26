@@ -409,7 +409,7 @@ async fn admit(conn: &mut PgConnection, next: &Project, before: Option<&Project>
         return match next.umbrella_issue {
             Some(_) => Err(invalid(
                 "project_invalid",
-                "엄브렐라 이슈에는 저장소가 있어야 합니다.",
+                "부모 이슈에는 저장소가 있어야 해요.",
             )),
             None => Ok(()),
         };

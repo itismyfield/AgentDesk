@@ -16,7 +16,7 @@ pub(super) fn link(open: &Open) -> String {
     let item = &open.item;
     match (&item.repo, item.issue_number) {
         (Some(repo), Some(issue)) => format!("https://github.com/{repo}/issues/{issue}"),
-        _ => format!("일감 {} / {}", item.project_id, item.id),
+        _ => format!("{} 프로젝트의 일감", open.project.name),
     }
 }
 
@@ -38,7 +38,8 @@ pub(super) fn title(open: &Open, run: &Run) -> String {
     };
     let item = &open.item;
     let name: String = item.title.chars().take(TITLE_CHARS).collect();
-    format!("{} {stage}{key}{kind}: {name}", item.id)
+    let number = item.issue_number.map(|by| format!("#{by} "));
+    format!("{}{stage}{key}{kind}: {name}", number.unwrap_or_default())
 }
 
 pub(super) fn past<'a>(

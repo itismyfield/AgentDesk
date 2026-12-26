@@ -77,9 +77,9 @@ impl Engine {
                 chosen.await?;
                 return Ok(());
             }
-            Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했습니다."),
-            Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 만료되었습니다."),
-            Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았습니다."),
+            Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했어요."),
+            Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 지났어요."),
+            Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았어요."),
         };
         end(&self.pool, config, run, outcome, why).await
     }
