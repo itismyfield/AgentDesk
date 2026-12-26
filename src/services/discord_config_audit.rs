@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{AgentChannelConfig, AgentDef, Config};
+use crate::config::{AgentDef, Config};
+use crate::db::agents::AgentChannelColumns;
+use crate::domain::provider::ProviderKind;
 use crate::runtime_layout;
 
 mod db_agents;
@@ -239,33 +241,15 @@ fn compare_comparable_agents(left: &ComparableAgent, right: &ComparableAgent) ->
 
 impl ComparableAgent {
     fn from_yaml(agent: &AgentDef) -> Self {
-        let discord_channel_cc = agent
-            .channels
-            .get("claude")
-            .and_then(AgentChannelConfig::target);
-        let discord_channel_cdx = agent
-            .channels
-            .get("codex")
-            .and_then(AgentChannelConfig::target);
-        let provider_primary =
-            match crate::services::provider::ProviderKind::from_str(&agent.provider) {
-                Some(crate::services::provider::ProviderKind::Claude)
-                | Some(crate::services::provider::ProviderKind::Codex)
-                | None => None,
-                Some(_) => agent
-                    .channels
-                    .get(&agent.provider)
-                    .and_then(AgentChannelConfig::target),
-            };
-
+        let channels = AgentChannelColumns::from(agent);
         Self {
             id: agent.id.clone(),
             provider: normalize_provider(Some(agent.provider.as_str()))
                 .unwrap_or_else(|| "claude".to_string()),
-            discord_channel_id: provider_primary.or_else(|| discord_channel_cc.clone()),
-            discord_channel_alt: discord_channel_cdx.clone(),
-            discord_channel_cc,
-            discord_channel_cdx,
+            discord_channel_id: channels.id,
+            discord_channel_alt: channels.alt,
+            discord_channel_cc: channels.cc,
+            discord_channel_cdx: channels.cdx,
         }
     }
 }
@@ -273,7 +257,7 @@ impl ComparableAgent {
 fn normalize_provider(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|value| !value.is_empty())
-        .and_then(crate::services::provider::ProviderKind::from_str)
+        .and_then(ProviderKind::from_str)
         .map(|provider| provider.as_str().to_string())
 }
 
@@ -285,7 +269,7 @@ fn normalize_optional_string(raw: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod db_agent_drift_tests {
     use super::*;
-    use crate::config::AgentChannels;
+    use crate::config::{AgentChannelConfig, AgentChannels};
 
     fn agent(id: &str, provider: &str, cc: Option<&str>, cdx: Option<&str>) -> ComparableAgent {
         ComparableAgent {

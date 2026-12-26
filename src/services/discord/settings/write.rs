@@ -4,13 +4,14 @@ use crate::config::disk_write::{check_round_trip, typed_document, yaml_child, ya
 #[derive(Debug, Clone)]
 enum FileSnapshot {
     Missing,
+    NotFile,
     Bytes(Vec<u8>),
 }
 
 fn capture_file_snapshot(path: &Path) -> std::io::Result<FileSnapshot> {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => fs::read(path).map(FileSnapshot::Bytes),
-        Ok(_) => Ok(FileSnapshot::Missing),
+        Ok(_) => Ok(FileSnapshot::NotFile),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(FileSnapshot::Missing),
         Err(err) => Err(err),
     }
@@ -43,7 +44,7 @@ fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 fn restore_file_snapshot(path: &Path, snapshot: &FileSnapshot) -> std::io::Result<()> {
     match snapshot {
-        FileSnapshot::Missing => match fs::metadata(path) {
+        FileSnapshot::Missing | FileSnapshot::NotFile => match fs::metadata(path) {
             Ok(metadata) if metadata.is_file() => fs::remove_file(path),
             Ok(_) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -183,20 +184,25 @@ fn persist_bot_auth_to_yaml_checked(
 }
 
 fn save_runtime_bot_settings_checked(
+    path: &Path,
+    snapshot: &FileSnapshot,
     token: &str,
     settings: &DiscordBotSettings,
 ) -> std::io::Result<()> {
-    let Some(path) = bot_settings_path() else {
-        return Ok(());
-    };
+    use serde_json::{Value, json};
+    use std::collections::{BTreeMap, BTreeSet};
 
-    let mut json: serde_json::Value = match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).map_err(|err| config_io_error(&path, err))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(err) => return Err(err),
+    let json = match snapshot {
+        FileSnapshot::Bytes(bytes) => {
+            serde_json::from_slice(bytes).map_err(|err| config_io_error(path, err))?
+        }
+        FileSnapshot::NotFile => {
+            return Err(config_io_error(path, "settings JSON must be a file"));
+        }
+        FileSnapshot::Missing => json!({}),
     };
-    let Some(obj) = json.as_object_mut() else {
-        return Err(config_io_error(&path, "settings JSON must be an object"));
+    let Value::Object(mut obj) = json else {
+        return Err(config_io_error(path, "settings JSON must be an object"));
     };
 
     let yaml_manages_bot = super::config_path_for_write()
@@ -209,59 +215,14 @@ fn save_runtime_bot_settings_checked(
             super::resolved_config_bot_name(&config, token).is_some()
         })
         .unwrap_or(false);
-    let legacy_metadata = super::find_bot_settings_entry(obj, token)
-        .and_then(|(_, entry)| entry.as_object().cloned());
-    let key = crate::utils::discord::discord_token_hash(token);
-    obj.retain(|existing_key, existing_entry| {
-        if existing_key == &key {
-            return false;
-        }
-        existing_entry
-            .get("token")
-            .and_then(|value| value.as_str())
-            .map(|existing_token| existing_token != token)
-            .unwrap_or(true)
-    });
-    let mut sorted_fast_mode_reset_pending: Vec<_> = settings
-        .channel_fast_mode_reset_pending
-        .iter()
-        .cloned()
-        .collect();
-    sorted_fast_mode_reset_pending.sort();
-
-    if yaml_manages_bot {
-        if !settings.channel_model_overrides.is_empty()
-            || !settings.channel_fast_modes.is_empty()
-            || !sorted_fast_mode_reset_pending.is_empty()
-        {
-            let mut runtime_entry = serde_json::Map::new();
-            if !settings.channel_model_overrides.is_empty() {
-                runtime_entry.insert(
-                    "channel_model_overrides".to_string(),
-                    serde_json::json!(settings.channel_model_overrides),
-                );
-            }
-            if !settings.channel_fast_modes.is_empty() {
-                runtime_entry.insert(
-                    "channel_fast_modes".to_string(),
-                    serde_json::json!(settings.channel_fast_modes),
-                );
-            }
-            if !sorted_fast_mode_reset_pending.is_empty() {
-                runtime_entry.insert(
-                    "channel_fast_mode_reset_pending".to_string(),
-                    serde_json::json!(sorted_fast_mode_reset_pending),
-                );
-            }
-            obj.insert(key, serde_json::Value::Object(runtime_entry));
-        }
+    let mut entry = if yaml_manages_bot {
+        serde_json::Map::new()
     } else {
-        let mut entry = legacy_metadata.unwrap_or_default();
-        entry.insert("token".to_string(), serde_json::json!(token));
-        entry.insert(
-            "provider".to_string(),
-            serde_json::json!(settings.provider.as_str()),
-        );
+        let mut entry = find_bot_settings_entry(&obj, token)
+            .and_then(|(_, entry)| entry.as_object().cloned())
+            .unwrap_or_default();
+        entry.insert("token".to_string(), json!(token));
+        entry.insert("provider".to_string(), json!(settings.provider.as_str()));
         match settings
             .agent
             .as_ref()
@@ -269,7 +230,7 @@ fn save_runtime_bot_settings_checked(
             .filter(|value| !value.is_empty())
         {
             Some(agent) => {
-                entry.insert("agent".to_string(), serde_json::json!(agent));
+                entry.insert("agent".to_string(), json!(agent));
             }
             None => {
                 entry.remove("agent");
@@ -280,7 +241,7 @@ fn save_runtime_bot_settings_checked(
         } else {
             entry.insert(
                 "allowed_channel_ids".to_string(),
-                serde_json::json!(settings.allowed_channel_ids),
+                json!(settings.allowed_channel_ids),
             );
         }
         if settings.require_mention_channel_ids.is_empty() {
@@ -288,7 +249,7 @@ fn save_runtime_bot_settings_checked(
         } else {
             entry.insert(
                 "require_mention_channel_ids".to_string(),
-                serde_json::json!(settings.require_mention_channel_ids),
+                json!(settings.require_mention_channel_ids),
             );
         }
         if settings.allowed_user_ids.is_empty() {
@@ -296,7 +257,7 @@ fn save_runtime_bot_settings_checked(
         } else {
             entry.insert(
                 "allowed_user_ids".to_string(),
-                serde_json::json!(settings.allowed_user_ids),
+                json!(settings.allowed_user_ids),
             );
         }
         if settings.allowed_bot_ids.is_empty() {
@@ -304,7 +265,7 @@ fn save_runtime_bot_settings_checked(
         } else {
             entry.insert(
                 "allowed_bot_ids".to_string(),
-                serde_json::json!(settings.allowed_bot_ids),
+                json!(settings.allowed_bot_ids),
             );
         }
         if settings.allowed_tools.is_empty() {
@@ -312,119 +273,59 @@ fn save_runtime_bot_settings_checked(
         } else {
             entry.insert(
                 "allowed_tools".to_string(),
-                serde_json::json!(normalize_allowed_tools(&settings.allowed_tools)),
+                json!(normalize_allowed_tools(&settings.allowed_tools)),
             );
         }
         if settings.allow_all_users {
-            entry.insert("allow_all_users".to_string(), serde_json::json!(true));
+            entry.insert("allow_all_users".to_string(), json!(true));
         } else {
             entry.remove("allow_all_users");
         }
         match settings.owner_user_id {
             Some(owner_user_id) => {
-                entry.insert(
-                    "owner_user_id".to_string(),
-                    serde_json::json!(owner_user_id),
-                );
+                entry.insert("owner_user_id".to_string(), json!(owner_user_id));
             }
             None => {
                 entry.remove("owner_user_id");
             }
         }
-        if settings.channel_model_overrides.is_empty() {
-            entry.remove("channel_model_overrides");
+        entry
+    };
+
+    let reset: BTreeSet<_> = settings.channel_fast_mode_reset_pending.iter().collect();
+    let relaunch: BTreeSet<_> = settings.channel_relaunch_pending.iter().collect();
+    let levels: BTreeMap<_, _> = settings.channel_effort_levels.iter().collect();
+    for (field, value) in [
+        (
+            "channel_model_overrides",
+            json!(settings.channel_model_overrides),
+        ),
+        ("channel_fast_modes", json!(settings.channel_fast_modes)),
+        ("channel_fast_mode_reset_pending", json!(reset)),
+        ("channel_relaunch_pending", json!(relaunch)),
+        ("channel_effort_levels", json!(levels)),
+    ] {
+        if value.as_object().is_some_and(serde_json::Map::is_empty)
+            || value.as_array().is_some_and(Vec::is_empty)
+        {
+            entry.remove(field);
         } else {
-            entry.insert(
-                "channel_model_overrides".to_string(),
-                serde_json::json!(settings.channel_model_overrides),
-            );
+            entry.insert(field.to_owned(), value);
         }
-        if settings.channel_fast_modes.is_empty() {
-            entry.remove("channel_fast_modes");
-        } else {
-            entry.insert(
-                "channel_fast_modes".to_string(),
-                serde_json::json!(settings.channel_fast_modes),
-            );
-        }
-        if sorted_fast_mode_reset_pending.is_empty() {
-            entry.remove("channel_fast_mode_reset_pending");
-        } else {
-            entry.insert(
-                "channel_fast_mode_reset_pending".to_string(),
-                serde_json::json!(sorted_fast_mode_reset_pending),
-            );
-        }
-        obj.insert(key, serde_json::Value::Object(entry));
     }
 
-    if obj.is_empty() {
-        match fs::metadata(&path) {
-            Ok(metadata) if metadata.is_file() => fs::remove_file(&path)?,
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-        return Ok(());
-    }
-
-    let rendered = serde_json::to_vec_pretty(&json).map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, &rendered)
-}
-
-fn save_tui_launch_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
-    let Some(path) = bot_settings_path() else {
-        return Ok(());
-    };
-    let mut json: serde_json::Value = match fs::read_to_string(&path) {
-        Ok(content) => serde_json::from_str(&content).map_err(|err| config_io_error(&path, err))?,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
-        Err(err) => return Err(err),
-    };
-    let Some(obj) = json.as_object_mut() else {
-        return Err(config_io_error(&path, "settings JSON must be an object"));
-    };
-    let mut pending: Vec<_> = settings.channel_relaunch_pending.iter().collect();
-    pending.sort();
-    let levels: std::collections::BTreeMap<_, _> = settings.channel_effort_levels.iter().collect();
-    let fields = [
-        (
-            "channel_relaunch_pending",
-            (!pending.is_empty()).then(|| serde_json::json!(pending)),
-        ),
-        (
-            "channel_effort_levels",
-            (!levels.is_empty()).then(|| serde_json::json!(levels)),
-        ),
-    ];
-    let key = crate::utils::discord::discord_token_hash(token);
-    let present = obj.get(&key).and_then(|entry| entry.as_object());
-    let unchanged = fields.iter().all(|(field, value)| {
-        value.is_none() && present.is_none_or(|entry| !entry.contains_key(*field))
+    let key = discord_token_hash(token);
+    obj.retain(|existing_key, existing_entry| {
+        existing_key != &key && existing_entry.get("token").and_then(Value::as_str) != Some(token)
     });
-    if unchanged {
-        return Ok(());
+    if !entry.is_empty() {
+        obj.insert(key, Value::Object(entry));
     }
-    let entry = obj
-        .entry(key.clone())
-        .or_insert_with(|| serde_json::json!({}));
-    let Some(entry) = entry.as_object_mut() else {
-        return Err(config_io_error(
-            &path,
-            "bot settings entry must be an object",
-        ));
-    };
-    for (field, value) in fields {
-        match value {
-            Some(value) => entry.insert(field.to_string(), value),
-            None => entry.remove(field),
-        };
+    if obj.is_empty() {
+        return restore_file_snapshot(path, &FileSnapshot::Missing);
     }
-    if entry.is_empty() {
-        obj.remove(&key);
-    }
-    let rendered = serde_json::to_vec_pretty(&json).map_err(|err| config_io_error(&path, err))?;
-    write_bytes_atomically(&path, &rendered)
+    let rendered = serde_json::to_vec_pretty(&obj).map_err(|err| config_io_error(path, err))?;
+    write_bytes_atomically(path, &rendered)
 }
 
 fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io::Result<()> {
@@ -433,19 +334,14 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
         .as_ref()
         .map(|path| capture_file_snapshot(path))
         .transpose()?;
-    let json_path = Some(
-        bot_settings_path()
-            .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?,
-    );
-    let json_snapshot = json_path
-        .as_ref()
-        .map(|path| capture_file_snapshot(path))
-        .transpose()?;
+    let json_path = bot_settings_path()
+        .ok_or_else(|| std::io::Error::other("settings runtime 경로를 찾을 수 없습니다"))?;
+    let json_snapshot = capture_file_snapshot(&json_path)?;
 
     persist_bot_auth_to_yaml_checked(token, settings)?;
 
-    let runtime = save_runtime_bot_settings_checked(token, settings);
-    if let Err(err) = runtime.and_then(|()| save_tui_launch_settings(token, settings)) {
+    if let Err(err) = save_runtime_bot_settings_checked(&json_path, &json_snapshot, token, settings)
+    {
         let mut rollback_failed = false;
 
         if let (Some(path), Some(snapshot)) = (yaml_path.as_ref(), yaml_snapshot.as_ref()) {
@@ -457,13 +353,11 @@ fn try_save_bot_settings(token: &str, settings: &DiscordBotSettings) -> std::io:
             }
         }
 
-        if let (Some(path), Some(snapshot)) = (json_path.as_ref(), json_snapshot.as_ref()) {
-            if let Err(rollback_err) = restore_file_snapshot(path, snapshot) {
-                rollback_failed = true;
-                tracing::warn!(
-                    "failed to roll back runtime bot settings after write failure: {rollback_err}"
-                );
-            }
+        if let Err(rollback_err) = restore_file_snapshot(&json_path, &json_snapshot) {
+            rollback_failed = true;
+            tracing::warn!(
+                "failed to roll back runtime bot settings after write failure: {rollback_err}"
+            );
         }
 
         let message = if rollback_failed {
