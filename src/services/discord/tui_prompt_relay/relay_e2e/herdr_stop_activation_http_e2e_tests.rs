@@ -160,6 +160,10 @@ async fn scenario(rig: herdr::P11TerminationRig) {
         &shared,
         harness.root.path(),
     );
+    crate::services::discord::spawn_turn_completion_idle_queue_listener(
+        shared.clone(),
+        ProviderKind::Claude,
+    );
     let fake_tmux = crate::services::tui_prompt_dedupe::binding_context::tests::fake_tmux;
     let _tmux = fake_tmux(harness.root.path());
     let o_store = crate::services::herdr_launch::o_store_for_test;

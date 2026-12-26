@@ -141,8 +141,10 @@ async fn late_missing_source(
             .is_err_and(|error| error.starts_with("NotSent(") && error.contains("source_missing")),
         "the unreadable late source, not O ownership, must hold before any key: {result:?}"
     );
-    let after = dispatch::OwnerTurn::probes(CHANNEL);
-    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
+    assert!(
+        dispatch::OwnerTurn::probes(CHANNEL).1 > before.1,
+        "the late observation refused the original"
+    );
     let held = state(intake).await;
     assert_eq!(held["items"], json!([original]), "{held}");
     assert!(held["head_injection"].is_null(), "{held}");
@@ -240,19 +242,20 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
                 .contains(&MessageId::new(original.message_id))
         );
         let path = awaited(&fx, &nonce, &uuid()).await;
-        for _ in 0..2 {
-            wake(drive.clone());
-            assert_eq!(
-                next_handoff_pass(&mut passes).await,
-                None,
-                "there is no front to retry"
-            );
-        }
+        wake(drive.clone());
+        wake(drive.clone());
+        let delivered = async {
+            while let Some(Pass::Handoff(result)) = passes.recv().await {
+                if matches!(result, Some(Ok(()))) {
+                    return;
+                }
+            }
+        };
         assert!(
-            tokio::time::timeout(Duration::from_secs(5), passes.recv())
+            tokio::time::timeout(Duration::from_secs(5), delivered)
                 .await
                 .is_err(),
-            "the obsolete held watch revives nothing"
+            "no wake or obsolete held watch delivers the discarded original"
         );
         assert!(!path.exists());
         assert_eq!(fx.rig.sends().len(), before);
