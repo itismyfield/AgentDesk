@@ -188,6 +188,26 @@ fn unavailable_cases() -> Vec<(Value, String)> {
 }
 
 #[test]
+fn offline_server_check_explains_failure_and_explicit_fix_command() {
+    let check = runtime_checks::check_server_running(&HealthSnapshot {
+        base: "http://127.0.0.1:1234".into(),
+        body: None,
+        error: Some("Connection refused".into()),
+    });
+    assert_eq!(check.status, Fail);
+    assert!(check.detail.contains("Connection refused"));
+    assert!(check.detail.contains("unreachable"));
+    assert!(check.guidance.as_deref().unwrap().contains("dcserver"));
+    assert!(
+        check
+            .next_steps
+            .iter()
+            .any(|step| step == "agentdesk doctor --fix --allow-restart")
+    );
+    assert_eq!(check.fix_safety, FixSafety::ExplicitRestartRequired);
+}
+
+#[test]
 fn observations_preserve_unmeasured_diagnostics() {
     for (value, expected, field) in [
         (None, Fail, "degraded_reasons/missing"),

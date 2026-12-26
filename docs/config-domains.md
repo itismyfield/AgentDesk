@@ -56,7 +56,7 @@ A surface that doesn't fit one of the three domains (onboarding/secrets) is a se
 
 ## Domain 3 — `bot-settings`
 
-**Owner**: `agentdesk.yaml` `discord:` and `agents[].channels` blocks. Edited by operator, propagated by `scripts/deploy-release.sh`. Validated by `agentdesk config audit`.
+**Owner**: `agentdesk.yaml` `discord:` and `agents[].channels` blocks. Edited by operator, propagated by `scripts/deploy-release.sh`. Check the file with `agentdesk config validate <path>`, then verify the live materialized roster with `agentdesk api GET /api/agents`.
 
 **Authoritative writer**: `~/.adk/release/config/agentdesk.yaml`.
 

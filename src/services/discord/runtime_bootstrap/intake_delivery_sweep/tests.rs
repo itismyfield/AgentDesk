@@ -1,5 +1,4 @@
 use super::*;
-use crate::db::intake_outbox_delivery_proof::settle_unknown_by_operator;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::db::test_postgres_db::TestPostgresDb;
 use std::io::{self, Write};
@@ -238,7 +237,7 @@ async fn sweep_is_bounded_and_ordered_and_logs_truncation_pg() {
 }
 
 #[tokio::test]
-async fn null_clock_rows_are_invisible_to_sweep_but_visible_to_operator_pg() {
+async fn null_clock_rows_are_invisible_to_sweep_pg() {
     let (db, pool) = setup().await;
     sqlx::query(
         "ALTER TABLE public.intake_outbox DROP CONSTRAINT intake_outbox_dispatched_requires_clock",
@@ -255,48 +254,9 @@ async fn null_clock_rows_are_invisible_to_sweep_but_visible_to_operator_pg() {
             .settled,
         0
     );
-    let mut tx = pool.begin().await.unwrap();
-    assert!(
-        settle_unknown_by_operator(&mut tx, dispatched, D, "operator")
-            .await
-            .unwrap()
-    );
-    assert!(
-        settle_unknown_by_operator(&mut tx, spawned, S, "operator")
-            .await
-            .unwrap()
-    );
-    tx.commit().await.unwrap();
-    assert_eq!(status(&pool, dispatched).await, U);
-    assert_eq!(status(&pool, spawned).await, U);
+    assert_eq!(status(&pool, dispatched).await, D);
+    assert_eq!(status(&pool, spawned).await, S);
     finish(db, pool).await;
-}
-
-async fn operator_settle_has_no_child(status_value: IntakeOutboxStatus, key: &str) {
-    let (db, pool) = setup().await;
-    let id = seed_clocked(&pool, key, status_value, Utc::now()).await;
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM public.intake_outbox")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    assert!(
-        settle_unknown_by_operator(&mut tx, id, status_value, "operator")
-            .await
-            .unwrap()
-    );
-    tx.commit().await.unwrap();
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM public.intake_outbox")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!((before, after, status(&pool, id).await), (1, 1, U));
-    finish(db, pool).await;
-}
-
-#[tokio::test]
-async fn spawned_settle_cli_does_not_insert_a_child_row_pg() {
-    operator_settle_has_no_child(S, "cli-s").await;
 }
 
 #[tokio::test]

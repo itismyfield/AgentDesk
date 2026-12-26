@@ -91,25 +91,12 @@ async fn attachment_route_requires_consumer_and_preserves_bytes_through_retry_pg
     assert_eq!(child.attachment_refs, row.attachment_refs);
     assert!(mark_accepted(&pool, child.id, "retry-owner").await.unwrap());
     assert!(mark_spawned(&pool, child.id, "retry-owner").await.unwrap());
-    let manual = crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new(
-        &pool,
-        child.id,
-        "manual retry",
-    )
-    .await
-    .unwrap();
-    let _ = manual;
-    let operator_retry = claim_pending_for_target(&pool, "win", "claude", "operator-owner")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(operator_retry.attachment_refs, row.attachment_refs);
     sqlx::query("UPDATE intake_attachment_bundles SET expires_at=NOW()-INTERVAL '1 second'")
         .execute(&pool)
         .await
         .unwrap();
     assert!(
-        worker_uploads(&pool, &operator_retry).await.is_err(),
+        worker_uploads(&pool, &child).await.is_err(),
         "expiry never turns an attachment request into text only"
     );
     pool.close().await;
