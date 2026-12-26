@@ -163,6 +163,7 @@ pub fn decision(count: usize) -> Value {
         .map(|i| json!({"label":format!("방법 {i}"),"effect":format!("결과 {i}")}))
         .collect();
     json!({"title":"계속할까요?", "what":"실패했습니다.", "state":"멈췄습니다.",
+        "context":"실패했습니다.\n멈췄습니다.\n다음 작업에 필요합니다.\n재시도를 권합니다.",
         "why_now":"다음 작업에 필요합니다.","recommend":"재시도를 권합니다.","options":options})
 }
 

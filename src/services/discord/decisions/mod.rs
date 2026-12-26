@@ -107,6 +107,21 @@ pub(crate) enum AskError {
 pub(crate) async fn store(
     pool: &PgPool,
     ask: &Ask,
+    scope: (u64, u64),
+    capability_sha256: &str,
+) -> Result<(Uuid, bool, Publication), AskError> {
+    let mut tx = pool.begin().await.map_err(AskError::Storage)?;
+    let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
+    tx.commit().await.map_err(AskError::Storage)?;
+    if stored.1 {
+        recommendation::fill(pool, stored.0, ask).await;
+    }
+    Ok(stored)
+}
+
+async fn store_on(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    ask: &Ask,
     (logical_channel_id, target_channel_id): (u64, u64),
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
@@ -147,7 +162,7 @@ pub(crate) async fn store(
     }
     let payload_sha256 = hex::encode(Sha256::digest(payload.to_string().as_bytes()));
     let expires_at = match &campaign_wait {
-        Some(wait) => blocked_until(pool, &serde_json::json!(wait))
+        Some(wait) => blocked_until(tx, &serde_json::json!(wait))
             .await
             .map_err(AskError::Storage)?,
         None => None,
@@ -172,11 +187,8 @@ pub(crate) async fn store(
         recipient: ask.recipient(),
         stage_run_id: ask.stage_run_id,
     };
-    match requests::create_once(pool, &new).await {
-        Ok(Stored::Created(id)) => {
-            recommendation::fill(pool, id, &new).await;
-            Ok((id, true, Publication::default()))
-        }
+    match requests::store_once(tx, &new).await {
+        Ok(Stored::Created(id)) => Ok((id, true, Publication::default())),
         Ok(Stored::Same(id, publication)) => Ok((id, false, publication)),
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),

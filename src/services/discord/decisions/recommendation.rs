@@ -4,7 +4,7 @@ use std::time::Duration;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::db::decisions::requests::{NewRequest, fill_recommendation};
+use crate::db::decisions::requests::fill_recommendation;
 use crate::services::decision_gate::{
     DecisionRequest, DecisionResult, Feature, NoAnswerReason, OffReason, Question, Scope, installed,
 };
@@ -12,7 +12,7 @@ use crate::services::decision_gate::{
 const FIRST_POST_GRACE: Duration = Duration::from_millis(250);
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
 
-pub(super) async fn fill(pool: &PgPool, id: Uuid, new: &NewRequest<'_>) {
+pub(super) async fn fill(pool: &PgPool, id: Uuid, new: &super::Ask) {
     if new.multiple || (new.options.iter()).any(|o| o.recommendation_percent.is_some()) {
         return;
     }

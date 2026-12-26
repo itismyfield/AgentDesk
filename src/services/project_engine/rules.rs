@@ -37,12 +37,10 @@ impl Engine {
     ) -> Result<()> {
         let pool = &self.pool;
         let mut tx = pool.begin().await?;
-        let project = projects::lock(&mut tx, &project.id).await?;
+        let mut project = projects::lock(&mut tx, &project.id).await?;
         if !project.live() {
             return Ok(());
         }
-        let who = asker(config, &project);
-        let route = agent::parent_of(&mut *tx, who, None).await?;
         let rev = project.pipeline_revision;
         if let Some(mut answer) = events::pending_rules(&mut tx, &project.id, false)
             .await?
@@ -50,7 +48,7 @@ impl Engine {
         {
             let actor = answer["actor"].as_str().context("actor")?.to_owned();
             if answer["revision"] == rev {
-                apply(pool, &mut tx, config, &mut project.clone(), &actor, &answer).await?;
+                apply(pool, &mut tx, config, &mut project, &actor, &answer).await?;
             } else {
                 answer["error"] = json!("pipeline_revision_conflict");
             }
@@ -58,6 +56,8 @@ impl Engine {
             tx.commit().await?;
             return Ok(());
         }
+        let who = asker(config, &project);
+        let route = agent::parent_of(&mut *tx, who, None).await?;
         let fresh = evals::review(&mut tx, &project).await?;
         let Some(mut review) = fresh.filter(|_| admit(&route.0)) else {
             return Ok(());

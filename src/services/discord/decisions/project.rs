@@ -1,10 +1,10 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Ask, AskError, followup, images, requester, runtime, store};
+use super::{Ask, AskError, followup, images, recommendation, requester, runtime, store_on};
 use crate::config::Config;
 use crate::db::projects::runs::{self, Open};
 use crate::db::projects::{self, ProjectError, conflict, events, invalid};
@@ -63,7 +63,8 @@ pub(crate) async fn submit(
             && r["token"] == digest(&token)
     };
     let spec = &report["decision"];
-    let post = |keys, images| ask_for_run(pool, (actor, route.1), id, spec, owner, keys, images);
+    let scope = (actor, route.1, owner);
+    let mut created = None;
     if let Some(project) = report["rule_review"].as_str() {
         let mut p = projects::lock(&mut tx, project).await?;
         let pending = events::pending_rules(&mut tx, project, true).await?;
@@ -82,7 +83,8 @@ pub(crate) async fn submit(
             }
             let mut keys: Vec<_> = (1..=left.len()).map(|i| format!("change-{i}")).collect();
             keys.push("keep".to_owned());
-            let request = post(keys, None).await?;
+            let (request, ask) = ask_for_run(&mut tx, scope, id, spec, keys, None).await?;
+            created = ask;
             if review["request"].is_string() {
                 return Ok(json!({"accepted":true,"request_id":request}));
             }
@@ -97,7 +99,7 @@ pub(crate) async fn submit(
             }
         }
         events::record(&mut tx, p.at(), kind, actor, review.clone()).await?;
-        tx.commit().await?;
+        finish(pool, tx, created).await?;
         if kind == "rule_proposed" {
             return Err(approval(&review));
         }
@@ -152,14 +154,27 @@ pub(crate) async fn submit(
         }
     }
 
-    let request = post(keys, Some(images)).await?;
+    let (request, created) = ask_for_run(&mut tx, scope, id, spec, keys, Some(images)).await?;
     let posted = |fresh: &mut Open| {
         fresh.case.runs[index].evidence["limit_review"]["escalation"] = json!(request);
         Ok(())
     };
     runs::change_open(&mut tx, &mut open, actor, posted).await?;
-    tx.commit().await?;
+    finish(pool, tx, created).await?;
     Ok(json!({"accepted":true,"request_id":request}))
+}
+
+async fn finish(
+    pool: &PgPool,
+    tx: Transaction<'_, Postgres>,
+    created: Option<(Uuid, Ask)>,
+) -> Result<(), ProjectError> {
+    tx.commit().await?;
+    if let Some((id, ask)) = created {
+        recommendation::fill(pool, id, &ask).await;
+        runtime::wake();
+    }
+    Ok(())
 }
 
 fn approval(review: &Value) -> ProjectError {
@@ -171,14 +186,13 @@ fn approval(review: &Value) -> ProjectError {
 }
 
 async fn ask_for_run(
-    pool: &PgPool,
-    (agent, channel): (&str, u64),
+    tx: &mut Transaction<'_, Postgres>,
+    (agent, channel, owner): (&str, u64, &str),
     id: Uuid,
     spec: &Value,
-    owner: &str,
     keys: Vec<String>,
     pictures: Option<Vec<(String, Vec<u8>)>>,
-) -> Result<Uuid, ProjectError> {
+) -> Result<(Uuid, Option<(Uuid, Ask)>), ProjectError> {
     let field = |value: &Value, name: &str| {
         value[name]
             .as_str()
@@ -190,11 +204,19 @@ async fn ask_for_run(
     if title.chars().count() > 100 {
         return Err(invalid("decision_title", "제목을 100자 이내로 줄이세요."));
     }
-    let context = ["what", "state", "why_now", "recommend"].map(|name| field(spec, name));
-    let context = context
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?
-        .join("\n");
+    let context = spec["context"].as_str().unwrap_or_default().to_owned();
+    let mut rest = context.as_str();
+    for name in ["what", "state", "why_now", "recommend"] {
+        let part = field(spec, name)?;
+        let tail = rest.strip_prefix(&part);
+        let next = if name == "recommend" {
+            tail.filter(|s| s.is_empty())
+        } else {
+            tail.and_then(|s| s.strip_prefix('\n'))
+        };
+        rest = next
+            .ok_or_else(|| invalid("decision_context", format!("{name} 칸과 본문이 다릅니다.")))?;
+    }
     let given = &spec["options"];
     if given.as_array().map(Vec::len) != Some(keys.len()) {
         return Err(invalid(
@@ -238,19 +260,17 @@ async fn ask_for_run(
         stage_run_id,
         ..Default::default()
     };
-    let (request, _, _) =
-        store(pool, &ask, (channel, channel), owner)
-            .await
-            .map_err(|e| match e {
-                AskError::Invalid(code) => invalid(
-                    code,
-                    "칸과 선택지를 확인하고 전체 글을 1,400자 안으로 줄이세요.",
-                ),
-                AskError::Conflict => conflict("decision_conflict", "이미 제출한 물음입니다."),
-                AskError::Storage(e) => e.into(),
-            })?;
-    runtime::wake();
-    Ok(request)
+    let (request, created, _) = store_on(tx, &ask, (channel, channel), owner)
+        .await
+        .map_err(|e| match e {
+            AskError::Invalid(code) => invalid(
+                code,
+                "칸과 선택지를 확인하고 전체 글을 1,400자 안으로 줄이세요.",
+            ),
+            AskError::Conflict => conflict("decision_conflict", "이미 제출한 물음입니다."),
+            AskError::Storage(e) => e.into(),
+        })?;
+    Ok((request, created.then_some((request, ask))))
 }
 
 pub(crate) async fn close_brief(pool: &PgPool, config: &Config) -> anyhow::Result<()> {
@@ -269,13 +289,16 @@ pub(crate) async fn close_brief(pool: &PgPool, config: &Config) -> anyhow::Resul
         );
         if chosen.bind(id).fetch_optional(&mut *tx).await?.is_none() {
             let mut p = projects::lock(&mut tx, &project).await?;
-            let left = apply(pool, &mut tx, config, &mut p, &actor, &review).await?;
-            if left.is_empty() {
-                let why = "더 묻지 않습니다. 설명 글만 고치는 제안이라 묻지 않고 반영합니다.";
-                followup::close_locked(tx, id, why, true)
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            }
+            let why = if review["revision"] != p.pipeline_revision {
+                "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다."
+            } else {
+                let left = apply(pool, &mut tx, config, &mut p, &actor, &review).await?;
+                anyhow::ensure!(left.is_empty(), "unapproved changes");
+                "더 묻지 않습니다. 설명 글만 고치는 제안이라 묻지 않고 반영합니다."
+            };
+            followup::close_locked(tx, id, why, true)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         }
     }
     Ok(())
