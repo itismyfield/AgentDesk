@@ -1,26 +1,23 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use super::queued_head::SnapshotMeta;
 use super::source_generation::PendingQueueSourceGeneration;
 use super::{
-    ChannelMailboxState, Intervention, InterventionMode, QueuePersistenceContext,
-    SourceMessageQueuedGeneration, SourceMessageTextSegment,
+    Intervention, InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
 use crate::domain::provider::ProviderKind;
-use crate::services::discord::runtime_store;
 
 pub(super) mod queue_store;
 pub(super) mod queued_recovery;
-mod snapshot_io;
+pub(super) use queue_store::refuse_dispatch_marker;
 #[cfg(unix)]
 pub use queued_recovery::v2_channels;
 pub use queued_recovery::{
-    boot_queue_channels, load_pending_queues_checked, persisted_holds_input,
+    boot_queue_channels, persisted_holds_input, read_catalog, read_channel_queue,
+    report_queue_recovery, v2_held_sources,
 };
 
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
@@ -86,12 +83,6 @@ pub struct PendingQueueSourceTextSegment {
     pub(crate) text: String,
 }
 
-#[derive(Clone, Debug)]
-pub struct PendingDispatchMarker {
-    pub channel_id: ChannelId,
-    pub intervention: Intervention,
-}
-
 fn pending_queue_root() -> Option<PathBuf> {
     crate::services::discord::runtime_store::discord_pending_queue_root()
 }
@@ -109,19 +100,6 @@ pub fn pending_queue_file_path(
     )
 }
 
-fn pending_dispatch_marker_file_path(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> Option<PathBuf> {
-    Some(
-        pending_queue_root()?
-            .join(provider.as_str())
-            .join(token_hash)
-            .join(format!("{}.dispatch", channel_id.get())),
-    )
-}
-
 /// Counts this channel's own queue/marker entries by `lstat`, as `remove_file` sees them,
 /// so a dangling symlink still counts. `None` when the root is unset or `lstat` fails otherwise.
 pub fn channel_queue_files_present(
@@ -130,7 +108,7 @@ pub fn channel_queue_files_present(
     channel_id: ChannelId,
 ) -> Option<usize> {
     let queue = pending_queue_file_path(provider, token_hash, channel_id)?;
-    let marker = pending_dispatch_marker_file_path(provider, token_hash, channel_id)?;
+    let marker = queue.with_extension("dispatch");
     let mut present = 0;
     for path in [queue, marker] {
         match fs::symlink_metadata(&path) {
@@ -140,15 +118,6 @@ pub fn channel_queue_files_present(
         }
     }
     Some(present)
-}
-
-fn pending_dispatch_marker_channel_id(path: &Path) -> Option<u64> {
-    if path.extension().and_then(|ext| ext.to_str()) != Some("dispatch") {
-        return None;
-    }
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.parse().ok())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -340,17 +309,8 @@ fn created_at_instant_from_wall_time_ms(
         Ok(age) => reference_instant
             .checked_sub(age)
             .unwrap_or(reference_instant),
-        // #4180 review: a persisted wall time in OUR future means the wall
-        // clock stepped backward across the restart, so the item's true age is
-        // unknowable (no cross-restart monotonic source). Clamping to "fresh"
-        // (`reference_instant`) would re-open the LastItemDedup false-reject
-        // this module exists to close, so restore the item as already OUTSIDE
-        // the dedup window — preferring a possible duplicate dispatch over a
-        // silently dropped re-send, consistent with the relay's
-        // duplicate-over-loss stance. (A backward step small enough to keep
-        // `duration_since` in `Ok` remains undetectable; documented residual.)
         Err(_) => reference_instant
-            .checked_sub(super::INTERVENTION_DEDUP_WINDOW + Duration::from_secs(1))
+            .checked_sub(Duration::from_secs(11))
             .unwrap_or(reference_instant),
     }
 }
@@ -422,300 +382,6 @@ pub(super) fn pending_queue_item_from_intervention(
     }
 }
 
-/// Lets a metadata-free test write replace only a missing file or a legacy array.
-#[cfg(any(test, feature = "test-support"))]
-fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
-    match super::queued_head::legacy(path)? {
-        (_, None) => Ok(()),
-        _ => Err(format!("refusing to overwrite {}", path.display())),
-    }
-}
-
-/// Write-through: save a single channel's queue to disk.
-/// If the queue is empty the file is removed.
-#[cfg(any(test, feature = "test-support"))]
-pub fn save_channel_queue(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-    queue: &[Intervention],
-    dispatch_role_override: Option<u64>,
-) -> Result<(), String> {
-    // This writer carries no metadata, so it must not replace or remove a V1 snapshot.
-    if let Some(path) = pending_queue_file_path(provider, token_hash, channel_id) {
-        refuse_metadata_loss(&path)?;
-    }
-    save_channel_queue_locked(
-        provider,
-        token_hash,
-        channel_id,
-        queue,
-        None,
-        dispatch_role_override,
-    )
-}
-
-/// A set `meta` writes the V1 object, which an empty queue does not remove.
-fn save_channel_queue_locked(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-    queue: &[Intervention],
-    meta: Option<&SnapshotMeta>,
-    dispatch_role_override: Option<u64>,
-) -> Result<(), String> {
-    snapshot_io::save_channel_queue_locked(
-        provider,
-        token_hash,
-        channel_id,
-        queue,
-        meta,
-        dispatch_role_override,
-    )
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(super) mod post_save_fault {
-    use super::ChannelId;
-    static ARMED: std::sync::Mutex<Vec<ChannelId>> = std::sync::Mutex::new(Vec::new());
-
-    pub(crate) fn fail_next(channel: ChannelId) {
-        ARMED.lock().unwrap().push(channel);
-    }
-
-    pub(super) fn take(channel: ChannelId) -> bool {
-        let mut armed = ARMED.lock().unwrap();
-        if let Some(index) = armed.iter().position(|value| *value == channel) {
-            armed.remove(index);
-            true
-        } else {
-            false
-        }
-    }
-}
-
-/// The actor's only queue write: its snapshot, once `prepare_write` accepts it.
-pub(super) fn persist_queue(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: &QueuePersistenceContext,
-) -> Result<(), String> {
-    super::queued_head::prepare_write(state, channel_id, persistence)?;
-    let (provider, token_hash) = (&persistence.provider, &persistence.token_hash);
-    let meta = Some(&state.queued_head.meta).filter(|meta| meta.is_set());
-    let (queue, role) = (
-        &state.intervention_queue,
-        persistence.dispatch_role_override,
-    );
-    save_channel_queue_locked(provider, token_hash, channel_id, queue, meta, role)?;
-    state.record_queue_write();
-    Ok(())
-}
-
-pub(super) fn log_queue_persistence_rollback(
-    operation: &str,
-    channel_id: ChannelId,
-    persistence: &QueuePersistenceContext,
-    error: &str,
-) {
-    tracing::error!(
-        operation,
-        provider = persistence.provider.as_str(),
-        token_hash = %persistence.token_hash,
-        channel_id = channel_id.get(),
-        error = %error,
-        "rolled back in-memory pending queue mutation after durable persistence failed"
-    );
-}
-
-pub fn save_channel_pending_dispatch_marker(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-    intervention: &Intervention,
-    dispatch_role_override: Option<u64>,
-) -> Result<(), String> {
-    let Some(path) = pending_dispatch_marker_file_path(provider, token_hash, channel_id) else {
-        return Err(format!(
-            "pending dispatch marker root unavailable for provider={} token_hash={} channel_id={}",
-            provider.as_str(),
-            token_hash,
-            channel_id.get()
-        ));
-    };
-    let reference_instant = Instant::now();
-    let reference_wall_time = SystemTime::now();
-    let item = pending_queue_item_from_intervention(
-        intervention,
-        channel_id,
-        dispatch_role_override,
-        reference_wall_time,
-        reference_instant,
-    );
-    let json = serde_json::to_string_pretty(&item)
-        .map_err(|error| format!("serialize pending dispatch {}: {error}", path.display()))?;
-    let context = runtime_store::AtomicWriteContext::new("discord_pending_dispatch")
-        .provider(provider.as_str())
-        .token_hash(token_hash)
-        .channel_id(channel_id.get());
-    runtime_store::critical_publish(&path, &json, context)
-}
-
-pub(super) fn capture_clear_marker(
-    provider: &ProviderKind,
-    token: &str,
-    channel: ChannelId,
-) -> Result<Option<(PendingQueueItem, String)>, String> {
-    let path = pending_dispatch_marker_file_path(provider, token, channel)
-        .ok_or("dispatch marker root unavailable")?;
-    let bytes = match fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
-    };
-    let item: PendingQueueItem =
-        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-    if item.channel_id.is_some_and(|owner| owner != channel.get()) {
-        return Err("dispatch marker belongs to another channel".into());
-    }
-    Ok(Some((item, blake3::hash(&bytes).to_hex().to_string())))
-}
-
-pub(super) fn clear_exact_marker(
-    provider: &ProviderKind,
-    token: &str,
-    channel: ChannelId,
-    expected: Option<&str>,
-) -> Result<(), String> {
-    let Some(expected) = expected else {
-        return Ok(());
-    };
-    match capture_clear_marker(provider, token, channel)? {
-        Some((_, current)) if current == expected => {
-            remove_channel_pending_dispatch_marker(provider, token, channel)?;
-        }
-        Some(_) => return Ok(()),
-        None => {}
-    }
-    let path = pending_dispatch_marker_file_path(provider, token, channel)
-        .ok_or("dispatch marker root unavailable")?;
-    crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
-}
-
-pub(super) fn retire_pending_dispatch_marker(
-    persistence: &QueuePersistenceContext,
-    channel_id: ChannelId,
-    operation: &str,
-) -> bool {
-    let Some(path) = pending_dispatch_marker_file_path(
-        &persistence.provider,
-        &persistence.token_hash,
-        channel_id,
-    ) else {
-        return false;
-    };
-    let retired = path.with_extension("dispatch.retired.tmp");
-    if let Err(error) = fs::rename(&path, &retired) {
-        tracing::warn!(operation, %channel_id, %error, "cannot retire pending dispatch marker");
-        return false;
-    }
-    runtime_store::sync_removed(&path);
-    #[cfg(any(test, feature = "test-support"))]
-    if take_marker_removal_fault(channel_id) {
-        return true;
-    }
-    if let Err(error) = unlink_dispatch_marker(&retired) {
-        tracing::warn!(operation, %channel_id, %error, "cannot remove retired dispatch marker");
-    }
-    true
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static MARKER_REMOVAL_FAULTS: std::sync::Mutex<Vec<ChannelId>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(any(test, feature = "test-support"))]
-fn take_marker_removal_fault(channel: ChannelId) -> bool {
-    let mut armed = MARKER_REMOVAL_FAULTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let index = armed.iter().position(|armed| *armed == channel);
-    index.map(|index| armed.remove(index)).is_some()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl super::ChannelMailboxRegistry {
-    pub fn fail_next_marker_settle(channel: ChannelId) {
-        let mut armed = MARKER_REMOVAL_FAULTS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        armed.push(channel);
-    }
-}
-
-pub(super) fn remove_channel_pending_dispatch_marker(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> Result<(), String> {
-    let Some(path) = pending_dispatch_marker_file_path(provider, token_hash, channel_id) else {
-        return Ok(());
-    };
-    unlink_dispatch_marker(&path)
-}
-
-fn unlink_dispatch_marker(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path).map(|()| runtime_store::sync_removed(path)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "remove pending dispatch marker {}: {error}",
-            path.display()
-        )),
-    }
-}
-
-/// Remove persisted pending-queue files for one channel across all token
-/// namespaces for the provider. Used by force-cancel recovery when the live
-/// session key is unavailable or stale but the channel still owns queued work.
-pub fn remove_channel_pending_queue_files_all_tokens(
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> usize {
-    let Some(root) = pending_queue_root() else {
-        return 0;
-    };
-    let provider_dir = root.join(provider.as_str());
-    let Ok(entries) = fs::read_dir(&provider_dir) else {
-        return 0;
-    };
-    let filenames = [
-        format!("{}.json", channel_id.get()),
-        format!("{}.dispatch", channel_id.get()),
-    ];
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let token_dir = entry.path();
-        if !token_dir.is_dir() || super::queued_head::purge_keeps(&token_dir.join(&filenames[0])) {
-            continue;
-        }
-        for filename in &filenames {
-            let path = token_dir.join(filename);
-            if !path.is_file() {
-                continue;
-            }
-            match fs::remove_file(&path).map(|()| runtime_store::sync_removed(&path)) {
-                Ok(()) => removed += 1,
-                Err(error) => tracing::warn!(
-                    provider = provider.as_str(),
-                    channel_id = channel_id.get(),
-                    path = %path.display(),
-                    "failed to remove pending queue/dispatch file during force purge: {error}"
-                ),
-            }
-        }
-    }
-    removed
-}
 pub fn pending_queue_item_to_intervention(
     item: PendingQueueItem,
     reference_wall_time: SystemTime,
@@ -832,117 +498,6 @@ pub fn joined_intervention(
     joined
 }
 
-pub fn load_channel_pending_dispatch_marker(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> Option<(Intervention, Option<ChannelId>)> {
-    load_channel_pending_dispatch_marker_checked(provider, token_hash, channel_id)
-        .ok()
-        .flatten()
-}
-
-/// Like `load_channel_pending_dispatch_marker`, but only a missing marker reads as none; a root,
-/// read or parse failure is an error.
-pub fn load_channel_pending_dispatch_marker_checked(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> Result<Option<(Intervention, Option<ChannelId>)>, String> {
-    let path = pending_dispatch_marker_file_path(provider, token_hash, channel_id)
-        .ok_or_else(|| format!("pending queue root unavailable for channel_id={channel_id}"))?;
-    let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("read dispatch marker {}: {error}", path.display())),
-    };
-    let item = serde_json::from_str::<PendingQueueItem>(&content)
-        .map_err(|error| format!("parse dispatch marker {}: {error}", path.display()))?;
-    let restored_override = item.override_channel_id.map(ChannelId::new);
-    let reference_instant = Instant::now();
-    let reference_wall_time = SystemTime::now();
-    Ok(Some((
-        pending_queue_item_to_intervention(item, reference_wall_time, reference_instant),
-        restored_override,
-    )))
-}
-
-fn pending_queue_items_to_interventions(
-    items: Vec<PendingQueueItem>,
-    reference_wall_time: SystemTime,
-    reference_instant: Instant,
-) -> Vec<Intervention> {
-    items
-        .into_iter()
-        .map(|item| {
-            pending_queue_item_to_intervention(item, reference_wall_time, reference_instant)
-        })
-        .collect()
-}
-
-/// Only reads files in this bot's token-namespaced subdirectory.
-pub fn load_pending_queues(
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> HashMap<ChannelId, Vec<Intervention>> {
-    let loaded = load_pending_queues_checked(provider, token_hash);
-    queued_recovery::report_recovery(provider, token_hash, &loaded);
-    loaded.queues
-}
-
-#[derive(Default)]
-pub struct PendingQueueRecovery {
-    pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
-    pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
-    /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
-    pub(crate) v2_idle: Vec<ChannelId>,
-    pub(crate) scan_errors: Vec<String>,
-}
-
-pub fn load_pending_dispatch_markers(
-    provider: &ProviderKind,
-    token_hash: &str,
-) -> Vec<PendingDispatchMarker> {
-    let Some(root) = pending_queue_root() else {
-        return Vec::new();
-    };
-    let dir = root.join(provider.as_str()).join(token_hash);
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    entries
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            let channel_id = ChannelId::new(pending_dispatch_marker_channel_id(&path)?);
-            let (intervention, _) =
-                load_channel_pending_dispatch_marker(provider, token_hash, channel_id)?;
-            Some(PendingDispatchMarker {
-                channel_id,
-                intervention,
-            })
-        })
-        .collect()
-}
-#[cfg(any(test, feature = "test-support"))]
-pub(super) fn load_channel_pending_queue(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> (Vec<Intervention>, Option<ChannelId>) {
-    load_channel_pending_queue_checked(provider, token_hash, channel_id).unwrap_or_default()
-}
-
-/// Like `load_channel_pending_queue`, but only a missing file reads as empty; a root, read or
-/// parse failure is an error, so a caller never rewrites a queue it could not read.
-pub fn load_channel_pending_queue_checked(
-    provider: &ProviderKind,
-    token_hash: &str,
-    channel_id: ChannelId,
-) -> Result<(Vec<Intervention>, Option<ChannelId>), String> {
-    snapshot_io::load_channel_pending_queue_checked(provider, token_hash, channel_id)
-}
-
-/// Log a structured warning for legacy pending queue files at the old flat path.
 pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
     let Some(root) = pending_queue_root() else {
         return;
@@ -962,41 +517,6 @@ pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
                 path.display()
             );
         }
-    }
-}
-
-/// Test-only: fail a channel's next queue save before the file is touched, once.
-#[cfg(any(test, feature = "test-support"))]
-pub(super) mod save_fault {
-    use poise::serenity_prelude::ChannelId;
-    use std::sync::Mutex;
-
-    static ARMED: Mutex<Vec<ChannelId>> = Mutex::new(Vec::new());
-
-    pub(in crate::services::turn_orchestrator) fn fail_next(channel_id: ChannelId) {
-        ARMED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(channel_id);
-    }
-
-    pub(in crate::services::turn_orchestrator) fn take(channel_id: ChannelId) -> bool {
-        let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-        let index = armed.iter().position(|armed| *armed == channel_id);
-        index.map(|index| armed.swap_remove(index)).is_some()
-    }
-
-    /// Faults still armed for the channel; disarms them when `clear`.
-    pub(in crate::services::turn_orchestrator) fn armed(
-        channel_id: ChannelId,
-        clear: bool,
-    ) -> usize {
-        let mut armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-        let count = armed.iter().filter(|armed| **armed == channel_id).count();
-        if clear {
-            armed.retain(|armed| *armed != channel_id);
-        }
-        count
     }
 }
 

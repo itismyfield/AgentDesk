@@ -355,14 +355,19 @@ impl Node {
         )
         .bind(CHANNEL.to_string());
         let queued = match self.shared.mailbox_peek(channel()) {
-            Some(mailbox) => {
-                let state = mailbox.snapshot().await;
-                state
-                    .intervention_queue
-                    .iter()
-                    .map(|i| i.text.clone())
-                    .collect()
-            }
+            Some(mailbox) => mailbox
+                .v2_request(|slot| {
+                    Ok(slot.as_ref().map_or_else(Vec::new, |owner| {
+                        owner
+                            .snapshot
+                            .items
+                            .iter()
+                            .map(|i| i.text.clone())
+                            .collect()
+                    }))
+                })
+                .await
+                .unwrap(),
             None => Vec::new(),
         };
         Effects {
@@ -619,9 +624,9 @@ fn force_terminal_failure_matrix_pg() {
         assert_eq!(after.session, active(None));
         assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert!(!test_turn::answers(&node.shared, channel()).await);
-        let (queued, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+        let queued = crate::services::turn_orchestrator::read_channel_queue(
             &ProviderKind::Claude, &node.shared.token_hash, channel(),
-        );
+        ).unwrap().unwrap().into_items();
         assert_eq!(queued.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), [test_queue::ORIGINAL]);
         assert!(after.dead_lettered.is_empty());
 

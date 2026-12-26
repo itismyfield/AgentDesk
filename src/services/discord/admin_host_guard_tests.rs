@@ -405,7 +405,6 @@ fn intake_request(
         channel_id: channel,
         user_msg_id: message,
         source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: message,
         request_owner: poise::serenity_prelude::UserId::new(4350),
         request_owner_name: "p9b1-entry".to_string(),
         user_text: text.to_string(),
@@ -623,27 +622,27 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
         assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
-        let http = crate::services::discord::OWNER_ADOPTS_FOR_TEST
-            .scope(false, start(reservation))
-            .await;
+        let http = start(reservation).await;
         assert_untouched(&tmux, &name);
         if !configured {
             assert_eq!(http, Err(refused));
             let snapshot = shared.mailbox(channel).snapshot().await;
-            assert!(snapshot.intervention_queue.is_empty());
+            assert!(!snapshot.holds_input());
             continue;
         }
         let queued = http.unwrap();
-        assert_eq!(queued.status.as_str(), "queued");
+        assert!(matches!(queued.status.as_str(), "queued" | "accepted"));
         assert_eq!(queued.turn_id, reservation.turn_id(channel));
-        let snapshot = shared.mailbox(channel).snapshot().await;
+        let mailbox = shared.mailbox(channel);
+        let snapshot = mailbox.snapshot().await;
         assert!(snapshot.cancel_token.is_none());
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(
-            snapshot.intervention_queue[0].message_id,
-            reservation.user_msg_id()
-        );
-        assert_eq!(snapshot.intervention_queue[0].text, "status");
+        assert_eq!(snapshot.queue_depth(), 1);
+        let queue = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+            .await
+            .unwrap();
+        assert_eq!(queue[0].message_id, reservation.user_msg_id().get());
+        assert_eq!(queue[0].text, "status");
     }
     db.drop().await;
 }

@@ -11,7 +11,7 @@ fn namespace(provider: &ProviderKind) -> std::path::PathBuf {
         .join(TOKEN)
 }
 
-fn seed(dir: &super::super::Path, channel: u64) -> (std::path::PathBuf, Vec<u8>) {
+fn seed(dir: &std::path::Path, channel: u64) -> (std::path::PathBuf, Vec<u8>) {
     fs::create_dir_all(dir).unwrap();
     let path = dir.join(format!("{channel}.json"));
     let bytes = serde_json::to_vec(&serde_json::json!([{
@@ -53,11 +53,12 @@ fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
         let channel = 6_846_601 + index as u64;
         let (path, bytes) = seed(&namespace(&retired), channel);
         super::super::cleanup_stale_pending_queue_tmp_files_all_tokens();
-        let loaded = load_pending_queues_checked(&retired, TOKEN);
-        assert!(loaded.scan_errors.is_empty() && loaded.quarantined.is_empty());
-        assert_eq!(loaded.queues[&ChannelId::new(channel)].len(), 1);
-        let other = load_pending_queues_checked(&ProviderKind::Claude, TOKEN);
-        assert!(other.queues.is_empty() && other.scan_errors.is_empty());
+        let loaded = read_catalog(&retired, TOKEN);
+        assert!(loaded.scan_errors.is_empty());
+        assert_eq!(loaded.quarantined[0].0, ChannelId::new(channel));
+        assert!(loaded.snapshots.is_empty());
+        let other = read_catalog(&ProviderKind::Claude, TOKEN);
+        assert!(other.snapshots.is_empty() && other.scan_errors.is_empty());
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
@@ -138,18 +139,9 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
         let bytes = serde_json::to_vec(&snapshot).unwrap();
         fs::write(&path, &bytes).unwrap();
         let idle = extra == "none";
-        let loaded = load_pending_queues_checked(&provider, TOKEN);
-        assert_eq!(
-            loaded.v2_idle.contains(&channel),
-            idle,
-            "idle report: {extra}"
-        );
-        assert_eq!(
-            loaded.quarantined.len(),
-            usize::from(!idle),
-            "quarantine: {extra}"
-        );
-        assert!(loaded.queues.is_empty() && loaded.scan_errors.is_empty());
+        let loaded = read_catalog(&provider, TOKEN);
+        assert_eq!(!loaded.snapshots[&channel].holds_input(), idle);
+        assert!(loaded.quarantined.is_empty() && loaded.scan_errors.is_empty());
         assert_eq!(
             v2_channels(&provider, TOKEN).contains(&channel),
             !idle,
@@ -171,26 +163,12 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
             .finish();
         crate::logging::test_capture::pin_callsite_interest();
         tracing::subscriber::with_default(subscriber, || {
-            let queues = super::super::load_pending_queues(&provider, TOKEN);
-            assert!(queues.is_empty());
+            report_queue_recovery(&provider, TOKEN);
         });
         let captured =
             String::from_utf8(logs.lock().unwrap_or_else(|p| p.into_inner()).clone()).unwrap();
-        assert_eq!(
-            captured
-                .lines()
-                .filter(|line| line.contains("INFO")
-                    && line.contains("left a V2 file holding no input"))
-                .count(),
-            usize::from(idle),
-            "{extra}: {captured}"
-        );
-        assert_eq!(
-            captured
-                .lines()
-                .filter(|line| line.contains("pending queue recovery quarantined channel"))
-                .count(),
-            usize::from(!idle),
+        assert!(
+            !captured.contains("pending queue recovery quarantined channel"),
             "{extra}: {captured}"
         );
         assert_eq!(fs::read(&path).unwrap(), bytes, "file preserved: {extra}");
@@ -199,7 +177,7 @@ fn settled_history_leaves_cleared_unconfirmed_recovery_idle_without_hiding_input
 
 #[test]
 fn empty_v2_recovery_is_silent() {
-    use super::super::super::queued_head::v2::Owner;
+    use super::super::queued_head::v2::Owner;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
@@ -228,9 +206,8 @@ fn empty_v2_recovery_is_silent() {
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let loaded = tracing::subscriber::with_default(subscriber, || {
-        let loaded = load_pending_queues_checked(&provider, token);
-        report_recovery(&provider, token, &loaded);
-        loaded
+        report_queue_recovery(&provider, token);
+        read_catalog(&provider, token)
     });
     let captured = String::from_utf8(std::mem::take(&mut *logs.lock().unwrap())).unwrap();
     assert_eq!(
@@ -239,7 +216,7 @@ fn empty_v2_recovery_is_silent() {
         "{captured}"
     );
     assert!(
-        loaded.v2_idle.contains(&settled),
+        !loaded.snapshots[&settled].holds_input(),
         "settled-only V2 reported idle"
     );
     assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -250,101 +227,20 @@ fn empty_v2_recovery_is_silent() {
 fn readonly_v2_quarantine_logs_once_per_state() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
-    let token = "readonly-v2-quarantine-logs";
-    let path = super::super::pending_queue_file_path(&provider, token, ChannelId::new(1)).unwrap();
-    let dir = path.parent().unwrap();
-    fs::create_dir_all(dir).unwrap();
-    let malformed = dir.join("2.json");
-    let unreadable = dir.join("3.json");
-
-    let idle = cleared_unconfirmed_snapshot();
-    let mut one_retained = idle.clone();
-    one_retained["retained_inputs"][0]["notice"]["enqueued"] = serde_json::json!(false);
-    // The fixture's attempt bind remains open when its retained input is removed.
-    let mut no_retained = one_retained.clone();
-    no_retained["retained_inputs"] = serde_json::json!([]);
-
-    let mut queued = no_retained.clone();
-    queued["admission_binds"] = serde_json::json!([]);
-    queued["items"] = serde_json::json!([idle["retained_inputs"][0]["input"]["original"].clone()]);
-
-    let logs = Arc::new(Mutex::new(Vec::new()));
-    let writer = CapturedLogs(logs.clone());
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .without_time()
-        .with_writer(move || writer.clone())
-        .finish();
-    crate::logging::test_capture::pin_callsite_interest();
-    let dispatch = tracing::Dispatch::new(subscriber);
-    for (case, snapshot, mixed, summary, detail) in [
-        ("first", &no_retained, false, Some("WARN"), Some("WARN")),
-        ("repeat", &no_retained, false, Some("DEBUG"), Some("DEBUG")),
-        ("queued only", &queued, false, Some("WARN"), Some("WARN")),
-        ("changed", &one_retained, false, Some("WARN"), Some("WARN")),
-        ("mixed", &one_retained, true, Some("WARN"), Some("DEBUG")),
-        ("cleared", &idle, false, None, None),
-        ("reopened", &one_retained, false, Some("WARN"), Some("WARN")),
-    ] {
-        let bytes = serde_json::to_vec(snapshot).unwrap();
-        fs::write(&path, &bytes).unwrap();
-        if mixed {
-            fs::write(&malformed, b"{").unwrap();
-            fs::create_dir(&unreadable).unwrap();
-        }
-        tracing::dispatcher::with_default(&dispatch, || {
-            let queues = super::super::load_pending_queues(&provider, token);
-            assert!(queues.is_empty(), "{case}");
-        });
-        assert_eq!(fs::read(&path).unwrap(), bytes, "{case}");
-        let captured = String::from_utf8(std::mem::take(&mut *logs.lock().unwrap())).unwrap();
-        for (message, expected) in [
-            ("pending queue recovery kept quarantined channels", summary),
-            ("queue V2 is read-only:", detail),
-        ] {
-            let levels = captured
-                .lines()
-                .filter(|line| line.contains(message))
-                .map(|line| line.split_whitespace().next().unwrap());
-            assert!(levels.eq(expected), "{case}: {captured}");
-        }
-        if detail.is_some() {
-            let evidence = match case {
-                "first" | "repeat" => {
-                    "queued=0 head_attempt=false open_bind=true unsent_notices=0 retained=0 retained_owed=0"
-                }
-                "queued only" => {
-                    "queued=1 head_attempt=false open_bind=false unsent_notices=0 retained=0 retained_owed=0"
-                }
-                _ => {
-                    "queued=0 head_attempt=false open_bind=true unsent_notices=1 retained=1 retained_owed=1"
-                }
-            };
-            let line = captured
-                .lines()
-                .find(|line| line.contains("queue V2 is read-only:"))
-                .unwrap();
-            assert!(line.contains(evidence), "{case}: {line}");
-            for private in ["synthetic probe input", "tk:discord-r1", "fixture-session"] {
-                assert!(!line.contains(private), "{case}: {line}");
-            }
-        }
-        if mixed {
-            for channel in [2, 3] {
-                let field = format!("channel_id={channel} ");
-                assert!(
-                    captured
-                        .lines()
-                        .any(|line| line.split_whitespace().next() == Some("WARN")
-                            && line.contains("pending queue recovery quarantined channel")
-                            && line.contains(&field)),
-                    "{captured}"
-                );
-            }
-            assert_eq!(fs::read(&malformed).unwrap(), b"{");
-            fs::remove_file(&malformed).unwrap();
-            fs::remove_dir(&unreadable).unwrap();
-        }
-    }
+    let dir = namespace(&provider);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("1.json");
+    let bytes = serde_json::to_vec(&cleared_unconfirmed_snapshot()).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    fs::write(dir.join("2.json"), b"[]").unwrap();
+    fs::write(dir.join("3.dispatch"), b"old marker").unwrap();
+    let loaded = read_catalog(&provider, TOKEN);
+    assert_eq!(loaded.quarantined.len(), 2);
+    assert!(loaded.snapshots.contains_key(&ChannelId::new(1)));
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(dir.join("2.json")).unwrap(), b"[]");
+    assert_eq!(fs::read(dir.join("3.dispatch")).unwrap(), b"old marker");
+    let (queues, owners) = boot_queue_channels(&provider, TOKEN);
+    assert!(queues.contains(&ChannelId::new(2)) && queues.contains(&ChannelId::new(3)));
+    assert!(!owners.contains(&ChannelId::new(2)) && !owners.contains(&ChannelId::new(3)));
 }

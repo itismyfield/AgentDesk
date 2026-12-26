@@ -8,7 +8,6 @@ use crate::services::discord::herdr_terminate::test_queue;
 use crate::services::discord::recovery_engine::herdr_reader;
 use crate::services::provider::ProviderKind;
 use real::missing_marker_rig::{CHANNEL, Case, TOKEN, child};
-use std::sync::Arc;
 impl Case {
     pub(crate) fn pass(&self) {
         let _enter = self.rt.enter();
@@ -129,22 +128,15 @@ fn mm_final_new_dispatch_keeps_pg() {
     case.lose_marker();
     let (row, hold) = (case.observation(), case.hold_bytes());
     let shared = case.shared.clone();
-    let taken = Arc::new(std::sync::Mutex::new(None));
-    let keep = taken.clone();
     AFTER_FINAL_PROOF.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
                 test_queue::queue_original(&shared, ChannelId::new(CHANNEL)).await;
-                let selection = shared
+                shared
                     .mailbox(ChannelId::new(CHANNEL))
-                    .take_next_soft(crate::services::discord::queue_persistence_context(
-                        &shared,
-                        &ProviderKind::Claude,
-                        ChannelId::new(CHANNEL),
-                    ))
-                    .await;
-                assert!(selection.intervention.is_some() && selection.dispatch_lease.is_some());
-                *keep.lock().unwrap() = Some(selection);
+                    .v2_reserve_head_for_tests("new-dispatch", false)
+                    .await
+                    .unwrap();
             })
         }))
     });
@@ -159,8 +151,8 @@ fn mm_final_new_dispatch_keeps_pg() {
                     .snapshot()
                     .await
             })
-            .pending_user_dispatch
-            .is_some()
+            .v2_queue
+            .is_some_and(|(_, held)| held)
     );
 }
 

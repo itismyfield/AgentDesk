@@ -7,10 +7,9 @@ use super::super::clear_persist_failure_tests::seed_session;
 use super::super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{
-    ActiveTurnKind, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
-    TurnAdmissionOrder, save_channel_pending_dispatch_marker,
-};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
+
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 
 const PROVIDER: ProviderKind = ProviderKind::Claude;
 
@@ -54,14 +53,13 @@ async fn clear_reply_counts_each_waiting_source_once() {
     let persistence = QueuePersistenceContext::new(&PROVIDER, &shared.token_hash, None);
     let merged = input(id(2), &[id(2), id(3), id(4)]);
     let command = input(id(9), &[id(9)]);
-    for item in [merged, command] {
-        let mailbox = shared.mailbox(channel);
-        let queued = mailbox.enqueue(item, persistence.clone()).await;
-        assert!(queued.enqueued, "{:?}", queued.refusal_reason);
+    let mailbox = shared.mailbox(channel);
+    let last = input(id(5), &[id(5)]);
+    for item in [merged, last, command] {
+        admit_v2_fixture(&mailbox, channel, item, &persistence)
+            .await
+            .unwrap();
     }
-    let marker = input(id(5), &[id(5), id(3), id(1)]);
-    save_channel_pending_dispatch_marker(&PROVIDER, &shared.token_hash, channel, &marker, None)
-        .expect("a dispatch marker from before a restart");
 
     let report = clear(&shared, channel).await;
 
@@ -260,38 +258,40 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
         let id = |k: u64| MessageId::new(channel.get() + 10 + k);
         let mailbox = shared.mailbox(channel);
         let persistence = QueuePersistenceContext::new(&PROVIDER, &shared.token_hash, None);
-        for k in [1, 2] {
-            let item = Intervention {
-                merge_consecutive: true,
-                ..input(id(k), &[id(k)])
-            };
-            let queued = mailbox.enqueue(item, persistence.clone()).await;
-            assert!(queued.enqueued, "{:?}", queued.refusal_reason);
-        }
-        let taken = mailbox.take_next_soft(persistence.clone()).await;
-        let merged = taken.intervention.expect("the merged input is dequeued");
-        let mut sources = merged.source_message_ids.clone();
-        sources.sort();
-        assert_eq!(sources, [id(1), id(2)], "the two inputs merged");
-        ChannelMailboxRegistry::fail_next_marker_settle(channel);
+        admit_v2_fixture(
+            &mailbox,
+            channel,
+            input(id(1), &[id(1), id(2)]),
+            &persistence,
+        )
+        .await
+        .unwrap();
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let front = owner.front().ok_or("no front")?;
+                assert!(owner.grant_front(&front)?);
+                owner
+                    .claim_turn(front.1.message_id, &front)
+                    .ok_or("front claim lost".into())
+            })
+            .await
+            .unwrap();
         let token = Arc::new(CancelToken::new());
-        let owner = UserId::new(7);
-        let start = mailbox.try_start_turn_kinded_with_persistence(
-            token,
-            owner,
-            merged.message_id,
-            ActiveTurnKind::UserOrAgent,
-            TurnAdmissionOrder::Immediate,
-            persistence.clone(),
+        assert!(
+            mailbox
+                .try_start_owner_front((token, UserId::new(7)), front, persistence.clone())
+                .await
+                .started
         );
-        assert!(start.await.started);
         if waiting == 1 {
             let later = Intervention {
                 author_id: UserId::new(8),
                 ..input(id(3), &[id(3)])
             };
-            let queued = mailbox.enqueue(later, persistence.clone()).await;
-            assert!(queued.enqueued, "{:?}", queued.refusal_reason);
+            admit_v2_fixture(&mailbox, channel, later, &persistence)
+                .await
+                .unwrap();
         }
 
         let report = clear(&shared, channel).await;
@@ -676,14 +676,14 @@ async fn actual_user_default_clear_waiting(retired: bool) {
             .execute(&pool).await.unwrap();
     }
     let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
-    let queued = shared
-        .mailbox(channel)
-        .enqueue(input(source, &[source]), persistence)
-        .await;
-    assert!(
-        queued.enqueued && queued.persistence_error.is_none(),
-        "actual_clear_durable_fixture_contract"
-    );
+    admit_v2_fixture(
+        &shared.mailbox(channel),
+        channel,
+        input(source, &[source]),
+        &persistence,
+    )
+    .await
+    .unwrap();
     let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
     let report =
         super::super::clear_channel_session_state(&http, &shared, &provider, channel, "/clear")
@@ -700,8 +700,8 @@ async fn actual_user_default_clear_waiting(retired: bool) {
             .mailbox(channel)
             .snapshot()
             .await
-            .intervention_queue
-            .is_empty()
+            .v2_queue
+            .is_some_and(|(depth, _)| depth == 0)
     );
     pool.close().await;
     db.drop().await;

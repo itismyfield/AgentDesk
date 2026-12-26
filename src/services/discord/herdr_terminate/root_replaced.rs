@@ -243,8 +243,6 @@ async fn quiet(shared: &SharedData, channel: ChannelId, logical: &str) -> Result
             || state.active_turn_nonce.is_some()
             || state.active_request_owner.is_some()
             || !state.active_absorbed_source_ids.is_empty()
-            || state.pending_user_dispatch.is_some()
-            || !state.pending_user_dispatch_source_ids.is_empty()
         {
             return Err("actor or dispatch is active".into());
         }

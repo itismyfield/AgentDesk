@@ -1,19 +1,19 @@
-use std::collections::HashSet;
-
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
 use crate::db::relay_dead_letter::{RelayDeadLetterRecord, record_detached_reporting};
 use crate::services::turn_lifecycle::TurnLifecycleTarget;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, Intervention,
+    ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueueIdentity,
 };
 
 pub(crate) const KIND_CANCEL_QUEUE_DISCARD: &str = "cancel_queue_discard";
 
 #[derive(Clone, Debug, Default)]
 pub struct CancelQueueCapture {
-    items: Vec<Intervention>,
+    items: Vec<QueueIdentity>,
+    namespace: Option<String>,
+    obligation_snapshot: Option<String>,
     observed: bool,
 }
 
@@ -30,6 +30,7 @@ pub struct PurgeCounts {
     pub(crate) own_files_removed: Option<usize>,
     pub queue_len_after: Option<usize>,
     pub refused_reason: Option<String>,
+    pub(crate) loss: Option<CancelQueueLoss>,
 }
 
 impl From<crate::services::turn_orchestrator::PurgeQueueResult> for PurgeCounts {
@@ -40,6 +41,7 @@ impl From<crate::services::turn_orchestrator::PurgeQueueResult> for PurgeCounts 
             own_files_removed: result.own_files_removed,
             queue_len_after: Some(result.queue_len_after),
             refused_reason: None,
+            loss: None,
         }
     }
 }
@@ -70,6 +72,41 @@ impl CancelQueueLoss {
     }
 }
 
+pub(crate) fn ownerless_empty(
+    provider: &crate::services::provider::ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    use crate::services::turn_orchestrator::pending_queue_file_path;
+    let Some(path) = pending_queue_file_path(provider, "", channel) else {
+        return false;
+    };
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let absent = |path: &std::path::Path| {
+        [path.to_path_buf(), path.with_extension("dispatch")]
+            .iter()
+            .all(|path| {
+                std::fs::symlink_metadata(path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            })
+    };
+    if !absent(&path) {
+        return false;
+    }
+    match std::fs::read_dir(dir) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(entries) => entries.into_iter().all(|entry| {
+            entry.is_ok_and(|entry| {
+                entry.file_type().is_ok_and(|kind| {
+                    !kind.is_symlink()
+                        && (!kind.is_dir() || absent(&entry.path().join(path.file_name().unwrap())))
+                })
+            })
+        }),
+    }
+}
+
 pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> CancelQueueCapture {
     let Some(channel_id) = target.channel_id else {
         return CancelQueueCapture::default();
@@ -81,89 +118,109 @@ pub async fn capture_queue_before_cancel(target: &TurnLifecycleTarget) -> Cancel
 }
 
 pub async fn capture_queue_before_cancel_on(handle: &ChannelMailboxHandle) -> CancelQueueCapture {
-    match handle.try_snapshot().await {
-        Ok(snapshot) => CancelQueueCapture {
-            items: snapshot.intervention_queue,
+    handle.v2_request(|slot| {
+        let Some(owner) = slot.as_ref() else {
+            return Ok(CancelQueueCapture { observed: true, ..Default::default() });
+        };
+        if owner.pending.is_some() {
+            return Ok(CancelQueueCapture::default());
+        }
+        let snapshot = &owner.snapshot;
+        let items = snapshot.items.iter()
+            .chain(snapshot.head_injection.iter().flat_map(|head| head.members()))
+            .chain(snapshot.retained_inputs.iter().filter(|entry| entry.owed_to_owner()).flat_map(|entry| entry.input.members()))
+            .map(crate::services::turn_orchestrator::queued_head::v2::sources::identity)
+            .collect();
+        let obligations = snapshot.head_injection.is_some()
+            || snapshot.retained_inputs.iter().any(|entry| entry.owed_to_owner())
+            || snapshot.effort_restart.is_some() || !snapshot.owed_drop_receipts.is_empty()
+            || !snapshot.source_bindings.is_empty()
+            || snapshot.admission_binds.iter().any(|bind| matches!(
+                &bind.at, crate::services::turn_orchestrator::queued_head::v2_types::BindAt::Attempt { .. }
+            ))
+            || snapshot.closed.refusals().any(|entry| !entry.notice.enqueued)
+            || snapshot.holds_input() && snapshot.items.is_empty();
+        Ok(CancelQueueCapture {
+            items,
+            namespace: snapshot.namespace.clone(),
+            obligation_snapshot: if obligations { Some(owner.fingerprint()?) } else { None },
             observed: true,
-        },
-        Err(_) => CancelQueueCapture::default(),
-    }
+        })
+    }).await.unwrap_or_default()
 }
 
 pub async fn record_queue_loss_after_cancel(
     target: &TurnLifecycleTarget,
     capture: &CancelQueueCapture,
-    pool: Option<&PgPool>,
     witness: CancelRemovalWitness,
-    reason: &'static str,
 ) -> CancelQueueLoss {
-    let after = ChannelMailboxRegistry::global_handle;
-    record_queue_loss(target, capture, pool, witness, reason, after).await
-}
-
-async fn record_queue_loss(
-    target: &TurnLifecycleTarget,
-    capture: &CancelQueueCapture,
-    pool: Option<&PgPool>,
-    witness: CancelRemovalWitness,
-    reason: &'static str,
-    after: impl FnOnce(ChannelId) -> Option<ChannelMailboxHandle>,
-) -> CancelQueueLoss {
-    let mut outcome = CancelQueueLoss {
-        proved_nothing_removed: capture.observed
-            && match witness {
-                CancelRemovalWitness::Preserve {
-                    disk_lost: Some(false),
-                } => true,
-                CancelRemovalWitness::Purge(Some(c)) => {
-                    capture.is_empty()
-                        && c.drained == 0
-                        && c.disk_files_removed == 0
-                        && c.own_files_removed == Some(0)
-                }
-                _ => false,
-            },
-        ..Default::default()
+    if let CancelRemovalWitness::Purge(counts) = witness {
+        return counts.and_then(|counts| counts.loss).unwrap_or_default();
+    }
+    let CancelRemovalWitness::Preserve { disk_lost } = witness else {
+        unreachable!()
     };
-    if capture.is_empty() {
+    let mut outcome = CancelQueueLoss::default();
+    if !capture.observed || disk_lost != Some(false) {
         return outcome;
     }
-    let Some(channel_id) = target.channel_id else {
+    let Some(handle) = target
+        .channel_id
+        .and_then(ChannelMailboxRegistry::global_handle)
+    else {
         return outcome;
     };
-
-    let snapshot = match after(channel_id) {
-        Some(handle) => handle.try_snapshot().await.ok(),
-        None => None,
-    };
-    outcome.proved_nothing_removed &= snapshot.is_some();
-    outcome.queue_depth_after = snapshot
+    let empty = target
+        .provider
         .as_ref()
-        .map(|snapshot| snapshot.intervention_queue.len());
-    let kept = match snapshot.as_ref() {
-        Some(snapshot) => kept_message_ids(
-            &snapshot.intervention_queue,
-            &snapshot.pending_user_dispatch_source_ids,
-            snapshot.active_user_message_id,
-        ),
-        None => HashSet::new(),
-    };
-
-    for item in capture
-        .items
-        .iter()
-        .filter(|item| !kept.contains(&item.message_id.get()))
-    {
-        let message_id = item.message_id.get();
-        if dead_letter(pool, channel_id.get(), item, reason).await {
-            outcome.dead_lettered_message_ids.push(message_id);
-        } else {
-            outcome.unpreserved_message_ids.push(message_id);
-        }
+        .zip(target.channel_id)
+        .is_some_and(|(provider, channel)| ownerless_empty(provider, channel));
+    let capture = capture.clone();
+    let observed = handle
+        .v2_request(move |slot| {
+            let Some(owner) = slot.as_ref() else {
+                return Ok((
+                    capture.namespace.is_none() && capture.is_empty() && empty,
+                    None,
+                ));
+            };
+            if owner.pending.is_some() {
+                return Ok((false, None));
+            }
+            let kept: Vec<_> = owner
+                .snapshot
+                .items
+                .iter()
+                .chain(
+                    owner
+                        .snapshot
+                        .head_injection
+                        .iter()
+                        .flat_map(|head| head.members()),
+                )
+                .chain(
+                    owner
+                        .snapshot
+                        .retained_inputs
+                        .iter()
+                        .flat_map(|entry| entry.input.members()),
+                )
+                .map(crate::services::turn_orchestrator::queued_head::v2::sources::identity)
+                .collect();
+            let preserved = capture.namespace == owner.snapshot.namespace
+                && capture.items.iter().all(|item| kept.contains(item))
+                && capture.obligation_snapshot.as_ref().is_none_or(|expected| {
+                    owner
+                        .fingerprint()
+                        .is_ok_and(|current| &current == expected)
+                });
+            Ok((preserved, Some(owner.waiting())))
+        })
+        .await;
+    if let Ok((preserved, depth)) = observed {
+        outcome.proved_nothing_removed = preserved;
+        outcome.queue_depth_after = depth;
     }
-    outcome.proved_nothing_removed &=
-        outcome.dead_lettered_message_ids.is_empty() && outcome.unpreserved_message_ids.is_empty();
-    report(target, &outcome, reason);
     outcome
 }
 
@@ -199,6 +256,27 @@ pub(crate) async fn record_purge_receipt_on(
     if let Some(channel) = target.channel_id {
         run_pre_record_probe_for_test(channel).await;
     }
+    let depth = handle
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .filter(|owner| owner.pending.is_none())
+                .map(|owner| owner.waiting()))
+        })
+        .await
+        .ok()
+        .flatten();
+    record_purge_receipt(target, receipt, complete, depth, pool, reason).await
+}
+
+pub(crate) async fn record_purge_receipt(
+    target: &TurnLifecycleTarget,
+    receipt: &[Intervention],
+    complete: bool,
+    depth: Option<usize>,
+    pool: Option<&PgPool>,
+    reason: &'static str,
+) -> CancelQueueLoss {
     let mut outcome = CancelQueueLoss::default();
     let channel_id = target.channel_id.map_or(0, ChannelId::get);
     for item in receipt {
@@ -209,8 +287,7 @@ pub(crate) async fn record_purge_receipt_on(
             outcome.unpreserved_message_ids.push(message_id);
         }
     }
-    let snapshot = handle.try_snapshot().await.ok();
-    outcome.queue_depth_after = snapshot.map(|snapshot| snapshot.intervention_queue.len());
+    outcome.queue_depth_after = depth;
     outcome.proved_nothing_removed = complete && receipt.is_empty();
     report(target, &outcome, reason);
     outcome
@@ -238,19 +315,6 @@ async fn run_pre_record_probe_for_test(channel: ChannelId) {
     if let Some(probe) = probe {
         probe().await;
     }
-}
-
-fn kept_message_ids(
-    queued: &[Intervention],
-    dispatching: &[MessageId],
-    active: Option<MessageId>,
-) -> HashSet<u64> {
-    queued
-        .iter()
-        .map(|item| item.message_id.get())
-        .chain(dispatching.iter().map(|id| id.get()))
-        .chain(active.map(|id| id.get()))
-        .collect()
 }
 
 async fn dead_letter(
@@ -303,100 +367,106 @@ fn report(target: &TurnLifecycleTarget, outcome: &CancelQueueLoss, reason: &'sta
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-
     use super::*;
+    use crate::services::discord::health::HealthRegistry;
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::{InterventionMode, QueuePersistenceContext};
+    use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext, v2_queue};
 
-    fn queued(message_id: u64, text: &str) -> Intervention {
-        Intervention {
-            author_id: UserId::new(1),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: text.to_string(),
-            mode: InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    fn target(channel_id: ChannelId) -> TurnLifecycleTarget {
+    fn target(channel: ChannelId) -> TurnLifecycleTarget {
         TurnLifecycleTarget {
             provider: Some(ProviderKind::Claude),
-            channel_id: Some(channel_id),
+            channel_id: Some(channel),
             tmux_name: String::new(),
         }
     }
 
+    fn input(id: u64, channel: ChannelId) -> PendingQueueItem {
+        serde_json::from_value(serde_json::json!({
+            "author_id": 7, "message_id": id, "source_message_ids": [id], "channel_id": channel.get(),
+            "queued_generation": 5, "text": format!("input {id}")
+        })).unwrap()
+    }
+
+    async fn fixture(
+        registry: &ChannelMailboxRegistry,
+        channel: ChannelId,
+        ids: &[u64],
+    ) -> ChannelMailboxHandle {
+        let handle = registry.handle(channel);
+        let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+        let (path, namespace) = v2_queue(&ctx, channel).unwrap();
+        handle.v2_adopt(path, namespace).await.unwrap();
+        for &id in ids {
+            handle
+                .v2_admit_ticket(input(id, channel), format!("ticket-{id}"))
+                .await
+                .unwrap();
+        }
+        handle
+    }
+
+    async fn record(
+        target: &TurnLifecycleTarget,
+        capture: &CancelQueueCapture,
+        disk_lost: Option<bool>,
+    ) -> CancelQueueLoss {
+        record_queue_loss_after_cancel(
+            target,
+            capture,
+            CancelRemovalWitness::Preserve { disk_lost },
+        )
+        .await
+    }
+
     #[tokio::test]
     async fn queue_truth_purge_requires_a_complete_no_removal_witness() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
-        let provider = ProviderKind::Claude;
-        let mut wrong = Vec::new();
-        for (index, row) in ["empty", "memory", "token", "flat", "unknown"]
+        for (index, mode) in ["empty", "memory", "foreign", "unsupported"]
             .into_iter()
             .enumerate()
         {
             let channel = ChannelId::new(6038760 + index as u64);
             let handle = registry.handle(channel);
             let target = target(channel);
-            let persistence = QueuePersistenceContext::new(&provider, "", None);
             let capture = capture_queue_before_cancel(&target).await;
-            if row == "memory" {
-                handle
-                    .replace_queue(vec![queued(42, "late")], persistence.clone())
-                    .await;
-                crate::services::turn_orchestrator::save_channel_queue(
-                    &provider,
-                    "",
+            if mode == "memory" {
+                fixture(&registry, channel, &[42]).await;
+            } else if mode != "empty" {
+                let path = crate::services::turn_orchestrator::pending_queue_file_path(
+                    &ProviderKind::Claude,
+                    "other",
                     channel,
-                    &[],
-                    None,
                 )
                 .unwrap();
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, b"[]").unwrap();
             }
-            if row == "token" || row == "flat" {
-                crate::services::turn_orchestrator::save_channel_queue(
-                    &provider,
-                    if row == "token" { "other" } else { "" },
-                    channel,
-                    &[queued(42, "disk")],
-                    None,
-                )
-                .unwrap();
+            let purge = crate::services::queue::force_purge_channel_mailbox(
+                None::<&std::sync::Arc<HealthRegistry>>,
+                &target,
+                None,
+            )
+            .await;
+            let loss = record_queue_loss_after_cancel(
+                &target,
+                &capture,
+                CancelRemovalWitness::Purge(purge),
+            )
+            .await;
+            assert_eq!(
+                loss.loss_recorded(),
+                match mode {
+                    "empty" => Some(true),
+                    "memory" if cfg!(unix) => Some(false),
+                    _ => None,
+                }
+            );
+            if mode != "empty" && mode != "memory" {
+                assert!(handle.v2_request(|slot| Ok(slot.is_none())).await.unwrap());
             }
-            let mut purge = handle.try_purge_queue(persistence, true).await.unwrap();
-            assert_eq!(purge.drained, usize::from(row == "memory"));
-            assert_eq!(purge.disk_files_removed, usize::from(row == "token"));
-            assert_eq!(purge.own_files_removed, Some(usize::from(row == "flat")));
-            if row == "unknown" {
-                purge.own_files_removed = None;
-            }
-            let witness = CancelRemovalWitness::Purge(Some(purge.into()));
-            let outcome =
-                record_queue_loss_after_cancel(&target, &capture, None, witness, "test").await;
             registry.remove_fixture_for_test(channel);
-            let expected = (row == "empty").then_some(true);
-            if outcome.loss_recorded() != expected {
-                wrong.push(format!(
-                    "{row}: {:?} expected {expected:?}",
-                    outcome.loss_recorded()
-                ));
-            }
         }
-        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
@@ -418,237 +488,141 @@ mod tests {
 
     #[tokio::test]
     async fn queue_truth_preserved_capture_requires_measured_disk() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _root = crate::config::TestRuntimeRootGuard::new();
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(6038768);
-        let handle = registry.handle(channel);
-        let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-        handle.replace_queue(vec![queued(42, "kept")], ctx).await;
+        fixture(&registry, channel, &[42]).await;
         let target = target(channel);
         let capture = capture_queue_before_cancel(&target).await;
         for (disk_lost, expected) in [(None, None), (Some(true), None), (Some(false), Some(true))] {
-            let witness = CancelRemovalWitness::Preserve { disk_lost };
-            let result =
-                record_queue_loss_after_cancel(&target, &capture, None, witness, "test").await;
-            assert_eq!(result.loss_recorded(), expected);
-            assert!(result.dead_lettered_message_ids.is_empty());
+            let loss = record(&target, &capture, disk_lost).await;
+            assert_eq!(loss.loss_recorded(), expected);
+            assert!(loss.dead_lettered_message_ids.is_empty());
         }
-        registry.remove_fixture_for_test(channel);
     }
 
-    fn ids(capture: &CancelQueueCapture) -> Vec<u64> {
-        capture.items.iter().map(|i| i.message_id.get()).collect()
-    }
-
-    async fn record(
-        target: &TurnLifecycleTarget,
-        capture: &CancelQueueCapture,
-        disk_lost: bool,
-    ) -> CancelQueueLoss {
-        record_queue_loss_after_cancel(
-            target,
-            capture,
-            None,
-            CancelRemovalWitness::Preserve {
-                disk_lost: Some(disk_lost),
-            },
-            "test_cancel",
-        )
-        .await
+    async fn exact_removed(channel: ChannelId) -> (ChannelMailboxHandle, CancelQueueLoss) {
+        let registry = ChannelMailboxRegistry::default();
+        let handle = fixture(&registry, channel, &[9001]).await;
+        let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+        #[cfg(unix)]
+        let (receipt, depth) = {
+            let capture = handle.try_capture_v2().await.unwrap().unwrap();
+            let purged = handle
+                .try_purge_queue_if_unchanged(ctx, capture)
+                .await
+                .unwrap();
+            assert!(purged.failed.is_none());
+            (purged.receipt, purged.queue_len_after)
+        };
+        #[cfg(not(unix))]
+        let (receipt, depth) = {
+            use poise::serenity_prelude::MessageId;
+            let refused = handle.try_purge_queue(ctx.clone(), false).await.unwrap();
+            assert!(refused.queued_head_refused);
+            assert_eq!(refused.queue_len_after, 1);
+            let removed = handle
+                .cancel_queued_primary_message(MessageId::new(9001), ctx)
+                .await;
+            assert!(removed.persistence_error.is_none());
+            (vec![removed.removed.unwrap()], Some(0))
+        };
+        let loss =
+            record_purge_receipt(&target(channel), &receipt, true, depth, None, "test").await;
+        (handle, loss)
     }
 
     #[tokio::test]
     async fn records_the_queued_message_a_cancel_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(5_176_301);
-        let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, "", None);
-        handle
-            .replace_queue(
-                vec![queued(9_001, "the lost instruction")],
-                persistence.clone(),
-            )
-            .await;
-
-        let capture = capture_queue_before_cancel(&target(channel_id)).await;
-        assert_eq!(
-            ids(&capture),
-            vec![9_001],
-            "fixture must actually hold one queued user message"
-        );
-
-        handle.purge_queue(persistence, false).await;
-        let outcome = record(&target(channel_id), &capture, false).await;
-
-        assert_eq!(outcome.unpreserved_message_ids, vec![9_001]);
-        assert_eq!(
-            outcome.loss_recorded(),
-            Some(false),
-            "without a pool the removal has no durable record, and it must say so"
-        );
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (_, loss) = exact_removed(ChannelId::new(5176301)).await;
+        assert_eq!(loss.unpreserved_message_ids, [9001]);
+        assert_eq!(loss.loss_recorded(), Some(false));
     }
 
     #[tokio::test]
     async fn the_guard_never_writes_to_the_mailbox() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(5_176_302);
-        let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, "", None);
-        handle
-            .replace_queue(
-                vec![queued(9_002, "taken by the cancel")],
-                persistence.clone(),
-            )
-            .await;
-        let capture = capture_queue_before_cancel(&target(channel_id)).await;
-        assert_eq!(ids(&capture), vec![9_002]);
-
-        handle.purge_queue(persistence, false).await;
-        let outcome = record(&target(channel_id), &capture, false).await;
-
-        assert!(
-            handle.snapshot().await.intervention_queue.is_empty(),
-            "the guard must not put anything back into the channel mailbox"
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let (handle, loss) = exact_removed(ChannelId::new(5176302)).await;
+        assert_eq!(
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                .await
+                .unwrap(),
+            0
         );
-        assert_eq!(outcome.unpreserved_message_ids, vec![9_002]);
+        assert_eq!(loss.unpreserved_message_ids, [9001]);
     }
 
     #[tokio::test]
     async fn the_promoted_message_is_not_recorded_as_lost() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(5_176_303);
-        let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
-        let persistence = QueuePersistenceContext::new(&provider, "", None);
-        handle
-            .replace_queue(
-                vec![queued(70, "this one started running")],
-                persistence.clone(),
-            )
-            .await;
-        let capture = capture_queue_before_cancel(&target(channel_id)).await;
-
-        handle.purge_queue(persistence, false).await;
-        let token = std::sync::Arc::new(crate::services::provider::CancelToken::new());
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = ChannelId::new(5176303);
+        let registry = ChannelMailboxRegistry::default();
+        let handle = fixture(&registry, channel, &[70]).await;
+        let capture = capture_queue_before_cancel(&target(channel)).await;
+        handle.v2_arm_head_for_tests("active").await.unwrap();
+        let loss = record(&target(channel), &capture, Some(false)).await;
         assert!(
-            handle
-                .try_start_turn(token.clone(), UserId::new(7), MessageId::new(70))
-                .await
+            loss.unpreserved_message_ids.is_empty() && loss.dead_lettered_message_ids.is_empty()
         );
-
-        let outcome = record(&target(channel_id), &capture, false).await;
-
-        assert!(outcome.unpreserved_message_ids.is_empty());
-        assert!(outcome.dead_lettered_message_ids.is_empty());
-        assert_eq!(
-            outcome.loss_recorded(),
-            Some(true),
-            "a message the turn actually took is not a loss"
-        );
-        drop(token);
+        assert_eq!(loss.loss_recorded(), Some(true));
     }
 
     #[tokio::test]
     async fn an_intact_queue_is_left_alone() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-
-        let provider = ProviderKind::Claude;
-        let channel_id = ChannelId::new(5_176_304);
-        let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let handle = registry.handle(channel_id);
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = ChannelId::new(5176304);
+        let registry = ChannelMailboxRegistry::default();
+        let handle = fixture(&registry, channel, &[9003]).await;
+        let capture = capture_queue_before_cancel(&target(channel)).await;
         handle
-            .replace_queue(
-                vec![queued(9_003, "still queued")],
-                QueuePersistenceContext::new(&provider, "", None),
-            )
-            .await;
-        let capture = capture_queue_before_cancel(&target(channel_id)).await;
-        handle
-            .replace_queue(
-                vec![
-                    queued(9_003, "still queued"),
-                    queued(9_004, "arrived after capture"),
-                ],
-                QueuePersistenceContext::new(&provider, "", None),
-            )
-            .await;
-
-        let outcome = record(&target(channel_id), &capture, false).await;
-
-        assert!(outcome.unpreserved_message_ids.is_empty());
-        assert_eq!(outcome.loss_recorded(), Some(true));
+            .v2_admit_ticket(input(9004, channel), "late".into())
+            .await
+            .unwrap();
+        let loss = record(&target(channel), &capture, Some(false)).await;
+        assert_eq!(loss.loss_recorded(), Some(true));
         assert_eq!(
             handle
-                .snapshot()
+                .v2_request(|slot| Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .map(|i| i.message_id)
+                    .collect::<Vec<_>>()))
                 .await
-                .intervention_queue
-                .iter()
-                .map(|i| i.message_id.get())
-                .collect::<Vec<_>>(),
-            [9_003, 9_004]
-        );
-    }
-
-    #[test]
-    fn kept_ids_cover_the_queue_the_dispatch_window_and_the_running_turn() {
-        assert_eq!(
-            kept_message_ids(
-                &[queued(1, "still queued")],
-                &[MessageId::new(2)],
-                Some(MessageId::new(3)),
-            ),
-            HashSet::from([1, 2, 3]),
-            "a message in any of the three places has not been lost"
+                .unwrap(),
+            [9003, 9004]
         );
     }
 
     #[tokio::test]
     async fn an_unreadable_queue_reports_no_verdict() {
-        let unknown = target(ChannelId::new(5_176_305));
+        let unknown = target(ChannelId::new(5176305));
         let capture = capture_queue_before_cancel(&unknown).await;
         assert_eq!(
-            record(&unknown, &capture, false).await.loss_recorded(),
-            None,
-            "an unobservable queue must not be reported as a kept promise"
+            record(&unknown, &capture, Some(false))
+                .await
+                .loss_recorded(),
+            None
         );
     }
 
     #[tokio::test]
     async fn a_disk_only_removal_is_not_reported_as_recorded() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-
-        let channel_id = ChannelId::new(5_176_306);
-        let registry = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let _handle = registry.handle(channel_id);
-        let capture = capture_queue_before_cancel(&target(channel_id)).await;
-        assert!(
-            capture.is_empty() && capture.observed,
-            "fixture must be an observed but empty in-memory queue"
-        );
-
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = ChannelId::new(5176306);
+        let registry = ChannelMailboxRegistry::default();
+        let _handle = registry.handle(channel);
+        let capture = capture_queue_before_cancel(&target(channel)).await;
+        assert!(capture.is_empty() && capture.observed);
         assert_eq!(
-            record(&target(channel_id), &capture, true)
+            record(&target(channel), &capture, Some(true))
                 .await
                 .loss_recorded(),
-            None,
-            "a disk queue that vanished unseen must not be reported as fully recorded"
+            None
         );
     }
 
@@ -667,52 +641,42 @@ mod tests {
     #[tokio::test]
     async fn a_dead_mailbox_capture_reports_no_verdict() {
         for (offset, (kind, kill)) in DEAD_MAILBOXES.into_iter().enumerate() {
-            let channel_id = ChannelId::new(6_038_301 + offset as u64);
-            kill(&ChannelMailboxRegistry::default(), channel_id);
-            let capture = capture_queue_before_cancel(&target(channel_id)).await;
-            assert!(
-                !capture.observed,
-                "{kind}: a dead mailbox was read as empty"
-            );
+            let channel = ChannelId::new(6038301 + offset as u64);
+            kill(&ChannelMailboxRegistry::default(), channel);
+            let capture = capture_queue_before_cancel(&target(channel)).await;
+            assert!(!capture.observed, "{kind}");
             assert_eq!(
-                record(&target(channel_id), &capture, false)
+                record(&target(channel), &capture, Some(false))
                     .await
                     .loss_recorded(),
                 None,
-                "{kind}: an unread queue must not be reported as a kept promise"
+                "{kind}"
             );
         }
     }
 
     #[tokio::test]
     async fn a_mailbox_that_dies_after_capture_keeps_nothing_and_still_reports_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+        let _root = crate::config::TestRuntimeRootGuard::new();
         for (offset, (kind, kill)) in DEAD_MAILBOXES.into_iter().enumerate() {
-            let channel_id = ChannelId::new(6_038_311 + offset as u64);
+            let channel = ChannelId::new(6038311 + offset as u64);
             let registry = ChannelMailboxRegistry::default();
-            registry
-                .handle(channel_id)
-                .replace_queue(
-                    vec![queued(9_311, "captured, then unreadable")],
-                    QueuePersistenceContext::new(&ProviderKind::Claude, "", None),
-                )
-                .await;
-            let capture = capture_queue_before_cancel(&target(channel_id)).await;
-            assert_eq!(
-                ids(&capture),
-                vec![9_311],
-                "{kind}: fixture must capture one item"
+            fixture(&registry, channel, &[9311]).await;
+            let capture = capture_queue_before_cancel(&target(channel)).await;
+            assert_eq!(capture.items[0].primary, 9311);
+            kill(&registry, channel);
+            let loss = record(&target(channel), &capture, Some(false)).await;
+            assert_eq!(loss.queue_depth_after, None, "{kind}");
+            assert!(
+                loss.unpreserved_message_ids.is_empty()
+                    && loss.dead_lettered_message_ids.is_empty(),
+                "{kind}: no removal receipt"
             );
-            kill(&registry, channel_id);
-
-            let outcome = record(&target(channel_id), &capture, false).await;
             assert_eq!(
-                outcome.queue_depth_after, None,
-                "{kind}: no reading, no depth"
+                loss.loss_recorded(),
+                None,
+                "{kind}: unknown, not inferred loss"
             );
-            assert_eq!(outcome.unpreserved_message_ids, vec![9_311], "{kind}");
-            assert_eq!(outcome.loss_recorded(), Some(false), "{kind}");
         }
     }
 }

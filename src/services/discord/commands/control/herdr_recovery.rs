@@ -243,12 +243,14 @@ async fn discard_waiting(
                 &cleared.discarded_message_ids,
             )
             .await;
-            super::super::super::catch_up::retry_state::discard_cleared_backlog(
-                shared,
-                provider,
-                channel,
-                cleared.discarded_message_ids.iter().map(|id| id.get()),
-            );
+            if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
+                super::super::super::catch_up::retry_state::discard_cleared_backlog(
+                    shared,
+                    provider,
+                    channel,
+                    cleared.discarded_message_ids.iter().map(|id| id.get()),
+                );
+            }
             report.absorb(&cleared);
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
         }

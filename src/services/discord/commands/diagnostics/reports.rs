@@ -14,7 +14,7 @@ use super::super::super::{
     settled_turn_channels,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::queued_head::compat::{self, SnapshotRead};
+use crate::services::turn_orchestrator::queued_head::compat;
 use crate::utils::format::safe_prefix;
 
 fn shorten_session_identifier(value: &str) -> String {
@@ -363,10 +363,7 @@ fn build_queue_report_sync(
             for path in &paths {
                 if let Ok(contents) = std::fs::read_to_string(path) {
                     if let Ok(snapshot) = compat::inspect(&contents) {
-                        let items = match snapshot {
-                            SnapshotRead::Legacy(items, _) => items,
-                            SnapshotRead::ReadOnlyV2(snapshot) => snapshot.items,
-                        };
+                        let items = snapshot.items;
                         if !items.is_empty() {
                             let ch_name = path
                                 .file_stem()
@@ -525,7 +522,6 @@ mod queue_report_tests {
         );
         let snapshot = handle.snapshot().await;
         assert_eq!(snapshot.queue_depth(), 1);
-        assert!(snapshot.intervention_queue.is_empty());
 
         let health = build_health_report(&shared, &provider, channel).await;
         let status = build_status_report(&shared, &provider, channel).await;

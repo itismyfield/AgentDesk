@@ -1,11 +1,14 @@
 //! The checked purge at its actor: wherever it stops, the actor's queue, the queue file, the
 //! dispatch marker and the receipt agree, and a queue that changed after the capture is refused.
 
-use super::super::pending_queue_persistence::load_channel_pending_queue;
+use super::super::pending_queue_persistence::{
+    pending_queue_file_path, pending_queue_item_from_intervention,
+};
 use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 use super::herdr::{CheckedPurge, PurgeStage};
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
+use std::time::SystemTime;
 
 const TOKEN: &str = "checked-purge";
 const GENERATION: u64 = 5;
@@ -25,9 +28,6 @@ const CHANGES: [&str; 12] = [
     "order",
     "reservation",
 ];
-
-/// The actor's queue and reservation, then the queue file and dispatch marker of `TOKEN`.
-type Held = (Vec<u64>, Option<u64>, Vec<u64>, Option<u64>);
 
 fn ctx(token: &str) -> QueuePersistenceContext {
     QueuePersistenceContext::new(&ProviderKind::Claude, token, None)
@@ -59,22 +59,13 @@ fn ids(items: &[Intervention]) -> Vec<u64> {
     items.iter().map(|item| item.message_id.get()).collect()
 }
 
-async fn held(handle: &ChannelMailboxHandle, channel: ChannelId) -> Held {
-    let snapshot = handle.snapshot().await;
-    let (file, _) = load_channel_pending_queue(&ProviderKind::Claude, TOKEN, channel);
-    let marker = load_channel_pending_dispatch_marker(&ProviderKind::Claude, TOKEN, channel);
-    let reserved = snapshot.pending_user_dispatch.map(MessageId::get);
-    let marker = marker.map(|(item, _)| item.message_id.get());
-    (
-        ids(&snapshot.intervention_queue),
-        reserved,
-        ids(&file),
-        marker,
-    )
-}
-
-async fn expected(handle: &ChannelMailboxHandle) -> ExpectedQueue {
-    ExpectedQueue::of(&handle.try_snapshot().await.unwrap())
+async fn held(handle: &ChannelMailboxHandle, channel: ChannelId) -> (String, Vec<u8>) {
+    let capture = handle
+        .v2_request(|slot| slot.as_ref().unwrap().fingerprint())
+        .await
+        .unwrap();
+    let path = pending_queue_file_path(&ProviderKind::Claude, TOKEN, channel).unwrap();
+    (capture, std::fs::read(path).unwrap())
 }
 
 async fn purge(
@@ -147,15 +138,52 @@ fn checked_purge_refuses_any_change_after_the_capture() {
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel);
             let mut queue = vec![human(61, "first"), human(62, "second")];
-            handle.replace_queue(queue.clone(), ctx(TOKEN)).await;
-            let captured = expected(&handle).await;
-            let mut _lease = None;
+            let persistence = ctx(TOKEN);
+            let (path, namespace) = queued_head::v2_queue(&persistence, channel).unwrap();
+            handle.v2_adopt(path.clone(), namespace).await.unwrap();
+            for item in &queue {
+                let original = pending_queue_item_from_intervention(
+                    item,
+                    channel,
+                    None,
+                    SystemTime::now(),
+                    Instant::now(),
+                );
+                handle
+                    .v2_admit_ticket(original, format!("t-{}", item.message_id))
+                    .await
+                    .unwrap();
+            }
+            let captured = handle.try_capture_v2().await.unwrap().unwrap();
+            let mut handle = handle;
             match row {
                 "unchanged" => {}
-                "reservation" => _lease = handle.take_next_soft(ctx(TOKEN)).await.dispatch_lease,
+                "reservation" => handle
+                    .v2_reserve_head_for_tests("change", false)
+                    .await
+                    .unwrap(),
                 _ => {
                     change(row, &mut queue);
-                    handle.replace_queue(queue, ctx(TOKEN)).await;
+                    let mut snapshot: queued_head::v2_types::SnapshotV2 =
+                        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                    snapshot.items = queue
+                        .iter()
+                        .map(|item| {
+                            pending_queue_item_from_intervention(
+                                item,
+                                channel,
+                                None,
+                                SystemTime::now(),
+                                Instant::now(),
+                            )
+                        })
+                        .collect();
+                    std::fs::write(&path, serde_json::to_vec_pretty(&snapshot).unwrap()).unwrap();
+                    handle = ChannelMailboxRegistry::default().handle(channel);
+                    handle
+                        .v2_adopt(path, format!("claude/{TOKEN}"))
+                        .await
+                        .unwrap();
                 }
             }
             let before = held(&handle, channel).await;
