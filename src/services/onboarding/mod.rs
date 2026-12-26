@@ -1690,6 +1690,10 @@ fn write_agentdesk_config(
     provider: &str,
     channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
+    use crate::services::channel_roles::config_projection::{
+        binding_provider, find_channel_binding, role_projection_from_channel,
+    };
+    use std::num::NonZeroU64;
     let path = onboarding_config_path(root);
     let mut config = load_onboarding_config(&path)?;
     configure_onboarding_core(
@@ -1701,27 +1705,16 @@ fn write_agentdesk_config(
         config.database = database.clone();
     }
     let bindings: Vec<_> = channels.iter().map(InitChannel::from).collect();
-    let allowed = channels
-        .iter()
-        .map(|c| {
-            let id = c
-                .channel_id
-                .parse::<std::num::NonZeroU64>()
-                .map_err(|_| "invalid channel id")?
-                .get();
-            if let Some((agent, _, _)) =
-                crate::services::channel_roles::config_projection::find_channel_binding(
-                    &config,
-                    poise::serenity_prelude::ChannelId::new(id),
-                    Some(&c.channel_name),
-                )
-                && agent.id != c.role_id
-            {
-                return Err(format!("channel {id} belongs to {}", agent.id));
-            }
-            Ok(id)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let mut requested = Vec::new();
+    for c in channels {
+        let id: NonZeroU64 = c.channel_id.parse().map_err(|_| "invalid channel id")?;
+        if let Some((agent, _, _)) = find_channel_binding(&config, id.into(), Some(&c.channel_name))
+            && agent.id != c.role_id
+        {
+            return Err(format!("channel {id} belongs to {}", agent.id));
+        }
+        requested.push(id.get());
+    }
     let org = crate::runtime_layout::org_schema_path(root);
     let existing = if org.exists() {
         fs::read_to_string(&org).map_err(|e| e.to_string())?
@@ -1738,21 +1731,6 @@ fn write_agentdesk_config(
     let yaml = merge_org_channels(&existing, &bindings, provider)?;
     config.discord.guild_id = Some(channel::runtime_guild_id(body).trim().to_string());
     config.discord.owner_id = parse_owner_id(body.owner_id.as_deref())?;
-    let bot = config
-        .discord
-        .upsert_provider_bot(false, &body.token, provider);
-    if !allowed.is_empty() {
-        bot.auth.allowed_channel_ids = Some(allowed.clone());
-    }
-    if let Some(token) = normalized_optional_text(body.provider_token_2.as_deref()) {
-        config
-            .discord
-            .upsert_provider_bot(true, &token, &secondary_provider(body, provider))
-            .auth
-            .allowed_channel_ids = Some(allowed);
-    } else {
-        config.discord.bots.remove("provider_2");
-    }
     let mut prompts = Vec::new();
     for c in representatives(channels) {
         if ProviderKind::from_str(provider) == Some(ProviderKind::Antigravity) {
@@ -1763,12 +1741,7 @@ fn write_agentdesk_config(
         let prompt = if channel.prompt_file().is_some()
             || crate::config::runtime_root().as_deref() == Some(root)
         {
-            PathBuf::from(
-                crate::services::channel_roles::config_projection::role_projection_from_channel(
-                    agent, provider, &channel,
-                )
-                .prompt_file,
-            )
+            PathBuf::from(role_projection_from_channel(agent, provider, &channel).prompt_file)
         } else {
             crate::runtime_layout::managed_agents_root(root)
                 .join(&agent.id)
@@ -1776,6 +1749,30 @@ fn write_agentdesk_config(
         };
         prompts.push((prompt, c));
         agent.channels.insert(provider, channel);
+    }
+    let mut upsert = |secondary, token: &str, provider: &str| {
+        let discord = &mut config.discord;
+        let bot = discord.upsert_provider_bot(secondary, token, provider);
+        let ids = bot.auth.allowed_channel_ids.get_or_insert_default();
+        ids.extend_from_slice(&requested);
+        let kind = ProviderKind::from_str(provider);
+        for agent in &config.agents {
+            for (key, channel) in agent.channels.iter() {
+                if binding_provider(agent, key, channel) == kind
+                    && let Some(id) = channel.channel_id().and_then(|id| id.parse().ok())
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+    };
+    upsert(false, &body.token, provider);
+    if let Some(token) = normalized_optional_text(body.provider_token_2.as_deref()) {
+        upsert(true, &token, &secondary_provider(body, provider));
+    } else {
+        config.discord.bots.remove("provider_2");
     }
     let rendered =
         crate::config::render_config_for_path(&path, &config).map_err(|e| e.to_string())?;

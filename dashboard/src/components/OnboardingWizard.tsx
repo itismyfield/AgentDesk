@@ -376,7 +376,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       selectedGuild={selectedGuild}
       selectedTemplate={selectedTemplate}
       setAgents={setAgents}
-      setCommandToken={(token) => { setCommandBotInfo(null); setGuilds([]); setCommandToken(token); }}
+      setCommandToken={(token: string) => { setCommandBotInfo(null); setGuilds([]); setCommandToken(token); }}
       setChannelAssignments={setChannelAssignments}
       setProviderBots={setProviderBots}
       setConfirmRerunOverwrite={setConfirmRerunOverwrite}
@@ -387,7 +387,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       setDraftNoticeVisible={setDraftNoticeVisible}
       setExpandedAgent={setExpandedAgent}
       setItemRef={setRailItemRef}
-      setNotifyToken={(token) => { setNotifyBotInfo(null); setNotifyToken(token); }}
+      setNotifyToken={(token: string) => { setNotifyBotInfo(null); setNotifyToken(token); }}
       setOwnerId={setOwnerId}
       setSelectedGuild={setSelectedGuild}
       step={step}

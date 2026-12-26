@@ -230,19 +230,19 @@ fn resume(
 ) -> Option<CompleteBody> {
     let bot = config.discord.bots.get("provider")?;
     let second = config.discord.bots.get("provider_2");
-    let allowed = bot.auth.allowed_channel_ids.as_ref()?;
-    if second
-        .is_some_and(|b| b.token.is_none() || b.auth.allowed_channel_ids.as_ref() != Some(allowed))
-        || bot.provider.as_ref() != Some(&state.provider)
+    if bot.provider.as_ref() != Some(&state.provider)
         || (config.onboarding.effective_guild_id(&config.discord) != Some(state.guild_id.as_str())
             && config.discord.guild_id.as_ref() != Some(&state.guild_id))
-        || state.channels.len() != allowed.len()
-        || !state
-            .channels
-            .iter()
-            .all(|c| c.channel_id.parse().is_ok_and(|id| allowed.contains(&id)))
     {
         return None;
+    }
+    for slot in [Some(bot), second].into_iter().flatten() {
+        slot.token.as_ref()?;
+        let allowed = slot.auth.allowed_channel_ids.as_ref()?;
+        for c in &state.channels {
+            let id = c.channel_id.parse().ok()?;
+            allowed.contains(&id).then_some(())?;
+        }
     }
     let utility = crate::credential::read_utility_bot_token;
     Some(CompleteBody {
@@ -607,10 +607,12 @@ mod tests {
                 .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
             assert_eq!(reply.agents_created, Some(1));
             let config = saved_config().unwrap();
-            assert_eq!(
-                config.discord.bots["provider"].auth.allowed_channel_ids,
-                Some(vec![101, 102])
-            );
+            let allowed = config.discord.bots["provider"]
+                .auth
+                .allowed_channel_ids
+                .as_ref()
+                .unwrap();
+            assert!([101, 102].iter().all(|id| allowed.contains(id)));
             let state = load_onboarding_completion_state(root.path())
                 .unwrap()
                 .unwrap();

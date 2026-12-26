@@ -106,3 +106,75 @@ pub(crate) mod krx_claude_tests;
 mod provider_output_guard_tests;
 
 pub(crate) use adk_runtime::services::session_identity_metadata;
+
+#[cfg(test)]
+mod onboarding_tests {
+    use super::discord::agentdesk_config::{
+        AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
+        load_agent_setup_config,
+    };
+    use super::onboarding::{plan_completion, save_existing_for_test};
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn web_onboarding_keeps_new_agent_channels_authorized_pg() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let body = serde_json::from_value(serde_json::json!({
+            "token": "fixture", "provider": "codex", "guild_id": "100",
+            "provider_token_2": "other", "provider_provider_2": "claude",
+            "channels": [{"role_id":"assistant", "channel_id":"101", "channel_name":"help"}]
+        }))
+        .unwrap();
+        let save = || async {
+            let (config, _, _) = load_agent_setup_config(root.path()).unwrap();
+            let plan =
+                plan_completion(&config, &body).unwrap_or_else(|_| panic!("invalid web request"));
+            save_existing_for_test(&pool, plan)
+                .await
+                .unwrap_or_else(|_| panic!("web save failed"));
+            load_agent_setup_config(root.path()).unwrap()
+        };
+        let (mut config, path, _) = save().await;
+        let input = AgentSetupConfigInput {
+            agent_id: "developer".into(),
+            provider: "codex".into(),
+            channel_id: "202".into(),
+            prompt_file: "developer.md".into(),
+            workspace: "workspaces/developer".into(),
+            display: None,
+        };
+        assert_eq!(
+            ensure_agent_setup_config(&mut config, &input),
+            AgentSetupConfigMutation::Created
+        );
+        let other = &config.discord.bots["provider_2"].auth.allowed_channel_ids;
+        assert!(!other.as_ref().is_some_and(|ids| ids.contains(&202)));
+        let ids = &config.discord.bots["provider"].auth.allowed_channel_ids;
+        assert!(
+            ids.as_ref()
+                .is_none_or(|ids| ids.is_empty() || ids.contains(&202))
+        );
+        config
+            .discord
+            .bots
+            .get_mut("provider")
+            .unwrap()
+            .auth
+            .allowed_channel_ids = Some(vec![303]);
+        crate::config::save_to_path(&path, &config).unwrap();
+        let (saved, _, _) = save().await;
+        let allowed = saved.discord.bots["provider"]
+            .auth
+            .allowed_channel_ids
+            .as_ref()
+            .unwrap();
+        assert!([101, 202, 303].iter().all(|id| allowed.contains(id)));
+        assert_eq!(
+            saved.discord.bots["provider_2"].auth.allowed_channel_ids,
+            Some(vec![101])
+        );
+        pool.close().await;
+        fixture.drop().await;
+    }
+}
