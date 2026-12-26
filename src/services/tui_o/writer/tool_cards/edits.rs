@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashMap};
 
 use tokio::time::Instant;
 
-use super::{Row, UnitKey, WINDOW, payload};
+use super::{CardEntry, CardState, ReplChange, Row, UnitKey, WINDOW, payload};
 
 #[derive(Default)]
 pub(in crate::services::tui_o::writer) struct Edits {
     cards: BTreeMap<UnitKey, Edit>,
     settled: BTreeMap<UnitKey, Edit>,
-    calls: HashMap<String, UnitKey>,
+    calls: HashMap<String, (UnitKey, usize)>,
     due: Option<Instant>,
 }
 
@@ -27,14 +27,21 @@ impl Edit {
         self.rows.iter().map(|row| row.status).collect()
     }
 
+    fn accepts_late_results(&self) -> bool {
+        self.shows('·') || self.rows.iter().any(Row::accepts_inner)
+    }
+
     fn shows(&self, status: char) -> bool {
         self.rows.iter().any(|row| row.status == status)
     }
 }
 
 impl Edits {
-    pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], statuses: &[char]) {
-        if rows.iter().all(|row| !matches!(row.status, '?' | '·')) {
+    pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], state: Option<&CardState>) {
+        if rows
+            .iter()
+            .all(|row| !matches!(row.status, '?' | '·') && !row.accepts_inner())
+        {
             return;
         }
         let original = payload(rows, false);
@@ -42,24 +49,107 @@ impl Edits {
             return;
         }
         let mut rows = rows.to_vec();
-        for (row, status) in rows.iter_mut().zip(statuses) {
-            row.status = *status;
+        let dirty = state.is_some_and(|card| card.dirty);
+        if let Some(card) = state {
+            for (row, status) in rows.iter_mut().zip(&card.edited) {
+                row.status = *status;
+            }
+            for (at, change) in &card.changes {
+                rows[*at].change_repl(change);
+            }
         }
         self.calls.extend(
             rows.iter()
-                .filter(|row| row.status == '?')
-                .map(|row| (row.meta.id.clone(), key.clone())),
+                .enumerate()
+                .filter(|(_, row)| row.status == '?' || row.accepts_inner())
+                .map(|(at, row)| (row.meta.id.clone(), (key.clone(), at))),
         );
         let edit = Edit {
             rows,
             original,
-            dirty: false,
+            dirty,
         };
-        if edit.shows('?') {
+        if dirty {
+            self.schedule();
+        }
+        if dirty || edit.shows('?') {
             self.cards.insert(key, edit);
-        } else {
+        } else if edit.accepts_late_results() {
             self.settled.insert(key, edit);
         }
+    }
+
+    fn schedule(&mut self) {
+        self.due.get_or_insert_with(|| Instant::now() + WINDOW);
+    }
+
+    pub(super) fn change_repl(
+        &mut self,
+        id: &str,
+        change: ReplChange,
+        entries: &mut Vec<CardEntry>,
+    ) -> bool {
+        let Some((key, at)) = self.calls.get(id).cloned() else {
+            return false;
+        };
+        let Some(edit) = self
+            .cards
+            .get_mut(&key)
+            .or_else(|| self.settled.get_mut(&key))
+        else {
+            return false;
+        };
+        let row = &mut edit.rows[at];
+        if !row.change_repl(&change) {
+            return false;
+        }
+        let minimal = row.meta.minimal;
+        if !matches!(change, ReplChange::Dispatch(_)) {
+            if row.status != '?' && !row.accepts_inner() {
+                self.calls.remove(id);
+            }
+            edit.dirty = true;
+            if let Some(entry) = self.settled.remove_entry(&key) {
+                self.cards.extend([entry]);
+            }
+            self.schedule();
+        }
+        entries.push(CardEntry::Repl { key, at, change });
+        minimal
+    }
+
+    pub(super) fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.cards
+            .values()
+            .chain(self.settled.values())
+            .flat_map(|edit| &edit.rows)
+    }
+
+    pub(in crate::services::tui_o::writer) fn retain_visible(
+        &mut self,
+        visible: impl Fn(&UnitKey) -> bool,
+    ) {
+        self.cards.retain(|key, _| visible(key));
+        self.settled.retain(|key, _| visible(key));
+        self.calls.retain(|_, (key, _)| visible(key));
+        self.reset_deadline();
+    }
+
+    pub(super) fn finish_repls(&mut self, entries: &mut Vec<CardEntry>) {
+        for (key, edit) in self.cards.iter_mut().chain(&mut self.settled) {
+            for (at, row) in edit.rows.iter_mut().enumerate() {
+                if row.status != '?' && row.accepts_inner() {
+                    row.meta.repl_eval = None;
+                    self.calls.remove(&row.meta.id);
+                    entries.push(CardEntry::Repl {
+                        key: key.clone(),
+                        at,
+                        change: ReplChange::Dispatch(None),
+                    });
+                }
+            }
+        }
+        self.settled.retain(|_, edit| edit.accepts_late_results());
     }
 
     pub(super) fn forget_settled(&mut self) {
@@ -86,18 +176,20 @@ impl Edits {
     }
 
     pub(super) fn resolve(&mut self, id: &str, status: char) {
-        let Some(key) = self.calls.remove(id) else {
+        let Some((key, at)) = self.calls.get(id) else {
             return;
         };
-        let edit = self.cards.get_mut(&key).expect("indexed tool card");
-        let row = edit
-            .rows
-            .iter_mut()
-            .find(|row| row.meta.id == id)
-            .expect("indexed tool card row");
+        let Some(edit) = self.cards.get_mut(key) else {
+            return;
+        };
+        let row = &mut edit.rows[*at];
+        if row.meta.repl_eval.is_some() {
+            return;
+        }
+        self.calls.remove(id);
         row.status = status;
         edit.dirty = true;
-        self.due.get_or_insert_with(|| Instant::now() + WINDOW);
+        self.schedule();
     }
 
     pub(in crate::services::tui_o::writer) fn deadline(&self) -> Option<Instant> {
@@ -129,10 +221,14 @@ impl Edits {
         edit.dirty = false;
         if !edit.shows('?')
             && let Some(edit) = self.cards.remove(key)
-            && edit.shows('·')
+            && edit.accepts_late_results()
         {
             self.settled.insert(key.clone(), edit);
         }
+        self.reset_deadline();
+    }
+
+    fn reset_deadline(&mut self) {
         if self.cards.values().all(|edit| !edit.dirty) {
             self.due = None;
         }

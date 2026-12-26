@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
 use tokio::time::Instant;
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
@@ -27,14 +26,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 self.owed.push_back(derived);
             }
         }
-        let closed = std::mem::take(&mut cards.closed);
-        let ready = !closed.is_empty();
-        for rows in closed {
-            if self
-                .writer
-                .record(CardEntry::Closed { rows }.into())
-                .is_err()
-            {
+        let entries = std::mem::take(&mut cards.entries);
+        let ready = !entries.is_empty();
+        for entry in entries {
+            if self.writer.record(entry.into()).is_err() {
                 return false;
             }
         }
