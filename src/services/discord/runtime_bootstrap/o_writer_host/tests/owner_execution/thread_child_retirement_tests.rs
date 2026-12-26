@@ -231,7 +231,9 @@ async fn dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg() 
         return;
     }
     use crate::services::discord::{turn_presence::supervisor, turn_retirement::confirm_at_boot};
-    use crate::services::tui_o::store::OStore;
+    use crate::services::tui_o::{
+        shadow::ShadowProvider, store::OStore, writer::input_notices::writer_posts,
+    };
     let root = crate::config::TestRuntimeRootGuard::new();
     let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
     stored(root.path(), parent, child);
@@ -260,6 +262,11 @@ async fn dormant_thread_rejoins_turn_presence_on_first_input_after_restart_pg() 
     for_input_placement("claude", child).await;
     assert!(hosted(&shared, child).await);
     assert_eq!(supervisor::registered(&provider), [parent, child]);
+    assert!(writer_posts(parent, ShadowProvider::Claude));
+    assert!(
+        writer_posts(child, ShadowProvider::Claude),
+        "the woken thread's writer must own terminal input notices like the parent's"
+    );
     pool.close().await;
 }
 
