@@ -128,9 +128,8 @@ pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
         (HookEventKind::PostToolUse, Some(id)) => {
             let call = execution.calls.iter().position(|(known, ..)| known == id);
             if let Some((id, tool, input)) = call.map(|at| execution.calls.remove(at)) {
-                let same = |(asked, _): &(ChoiceRequest, bool)| {
-                    asked.tool == tool && asked.input == input
-                };
+                let same =
+                    |(asked, _): &(ChoiceRequest, bool)| asked.tool == tool && asked.input == input;
                 if let Some(at) = execution.asked.iter().position(same) {
                     execution.asked.remove(at);
                 }
