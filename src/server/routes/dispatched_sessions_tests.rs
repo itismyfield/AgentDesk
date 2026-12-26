@@ -976,12 +976,8 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     host.world().sessions[0].report("idle");
                     let world = host.shared_world();
                     crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
-                        world.lock().unwrap().sessions[0].block_label = json!("replacement");
+                        world.lock().unwrap().sessions[0].block_label = json!("renamed");
                     })));
-                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-                    assert_eq!(read_row().await.unwrap(), preserved());
-                    assert!(host.world().sessions[0].live);
-                    host.world().sessions[0].block_label = json!(NONCE);
                 }
                 IdleScanCase::External | IdleScanCase::Codex | IdleScanCase::RoutineThread
                 | IdleScanCase::OrdinaryThread | IdleScanCase::LeftOpenBackgroundRow

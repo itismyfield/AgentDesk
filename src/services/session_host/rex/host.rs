@@ -53,8 +53,8 @@ fn block_ids<'a>(view: &'a Value, found: &mut BTreeSet<&'a str>) {
     }
 }
 
-fn ours(block: &Value, target: Terminal<'_>, key: &str) -> bool {
-    block["block_id"] == target.block && block["label"] == key
+fn ours(block: &Value, target: Terminal<'_>) -> bool {
+    block["block_id"] == target.block
 }
 
 impl RexHost {
@@ -239,11 +239,11 @@ impl InteractiveSessionHost for RexHost {
     fn terminate_idle(
         &self,
         session: HostSessionRef<'_>,
-        key: &str,
+        _key: &str,
     ) -> Result<TerminateOutcome, HostError> {
         let target = Terminal::of(session.name)?;
         let blocks = self.blocks(target.session)?;
-        if !blocks.is_some_and(|all| all.iter().any(|block| ours(block, target, key))) {
+        if !blocks.is_some_and(|all| all.iter().any(|block| ours(block, target))) {
             return Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing));
         }
         let params = json!({"session_id": target.session, "block_id": target.block});
@@ -258,11 +258,11 @@ impl InteractiveSessionHost for RexHost {
         }
     }
 
-    fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
+    fn left_idle(&self, session: HostSessionRef<'_>, _key: &str) -> Result<bool, HostError> {
         let target = Terminal::of(session.name)?;
         match self.blocks(target.session)?.as_deref() {
             Some([]) => return Ok(true),
-            Some([only]) if ours(only, target, key) => {}
+            Some([only]) if ours(only, target) => {}
             _ => return Ok(false),
         }
         let now = self.processes(session)?;
