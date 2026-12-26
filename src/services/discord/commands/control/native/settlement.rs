@@ -1,3 +1,4 @@
+use crate::services::discord::commands::control::clear_teardown::record_herdr_clear;
 use crate::services::discord::host_defer_gate::host_decision_of;
 use std::sync::Arc;
 
@@ -203,9 +204,7 @@ pub(super) async fn commit_verified_clear_host(
         let ended = if clear.host_result().is_none() {
             ack(&mut state, ClearAck::Host(result.clone())).await?;
             match result {
-                ClearHostResult::ExactEnd(host) if shared.provider == ProviderKind::Codex => {
-                    Some(host.execution)
-                }
+                ClearHostResult::ExactEnd(host) => Some(host.execution),
                 _ => None,
             }
         } else {
@@ -213,10 +212,11 @@ pub(super) async fn commit_verified_clear_host(
         };
         (discarded, superseded, deferred, ended)
     };
-    if let Some(execution) = ended
-        && let Err(error) = codex_end::record_clear(channel.get(), &execution)
-    {
-        warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+    if let Some(execution) = ended {
+        record_herdr_clear(channel.get(), &execution);
+        if let Err(error) = codex_end::record_clear(channel.get(), &execution) {
+            warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+        }
     }
     if let Some(fence) = deferred {
         settle_episode(owner, &fence, true).await?;
