@@ -53,7 +53,7 @@ impl HealthRegistry {
         });
     }
 
-    pub(in crate::services::discord) async fn reply_bot_identity(
+    pub(crate) async fn reply_bot_identity(
         &self,
         name: Option<&str>,
     ) -> Result<Option<u64>, &'static str> {

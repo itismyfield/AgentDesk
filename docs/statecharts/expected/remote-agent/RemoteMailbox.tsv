@@ -3,3 +3,7 @@ remote-agent/RemoteMailboxRetry.cfg	RemoteMailbox	NoResend	-
 remote-agent/RemoteMailboxSplit.cfg	RemoteMailbox	AtomicNotice	-
 remote-agent/RemoteMailboxForeign.cfg	RemoteMailbox	HomeOnly	-
 remote-agent/RemoteMailboxDuplicate.cfg	RemoteMailbox	OneAnswer	-
+remote-agent/RemoteMailboxSkip.cfg	RemoteMailbox	Prefix	-
+remote-agent/RemoteMailboxEarly.cfg	RemoteMailbox	InOrder	-
+remote-agent/RemoteMailboxDouble.cfg	RemoteMailbox	Quota	-
+remote-agent/RemoteMailboxRedirect.cfg	RemoteMailbox	BoundDestination	-

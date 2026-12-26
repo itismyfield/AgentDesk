@@ -73,7 +73,9 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
-    post_stored_notice(http, channel_id, content, nonce, false).await
+    post_stored_notice(http, channel_id, content, nonce, false)
+        .await
+        .map_err(|(_, reason)| ("500 Internal Server Error", reason))
 }
 
 pub async fn post_stored_notice(
@@ -93,21 +95,57 @@ pub async fn post_stored_notice(
         nonce,
     )
     .await
-    .map_err(|error| ("500 Internal Server Error", error))
+}
+
+pub async fn mailbox_receipt(
+    http: std::sync::Arc<serenity::Http>,
+    (channel, bot): (u64, u64),
+    content: &str,
+    nonce: &str,
+    started: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<String, (&'static str, String)> {
+    use super::super::task_notification_delivery::{
+        CardPostReconcile, content_hash, nonce_retry_allowed, reconcile_post,
+    };
+    let Some(start) = started.filter(|t| !nonce_retry_allowed(*t, chrono::Utc::now())) else {
+        return post_stored_notice(http, channel, content, nonce, true).await;
+    };
+    match reconcile_post(
+        &http,
+        channel,
+        nonce,
+        Some(bot),
+        &content_hash(content),
+        start,
+    )
+    .await
+    {
+        CardPostReconcile::Found(id) => Ok(id.to_string()),
+        CardPostReconcile::Ambiguous(reason) | CardPostReconcile::Transient(reason) => {
+            Err(("503 Service Unavailable", reason))
+        }
+        CardPostReconcile::Permanent(reason) => Err(("422 Unprocessable Entity", reason)),
+    }
 }
 
 pub async fn resolve_original_bot_http(
     registry: &impl RuntimeHealth,
     (channel, guild, bot): (u64, u64, u64),
-) -> Result<std::sync::Arc<serenity::Http>, &'static str> {
+    dedicated: bool,
+) -> Result<std::sync::Arc<serenity::Http>, (&'static str, String)> {
+    let unavailable = |reason: &str| ("503 Service Unavailable", reason.to_owned());
+    let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
     if channel == 0 || guild == 0 || bot == 0 {
-        return Err("422 Unprocessable Entity");
+        return Err(refused("invalid mailbox destination"));
     }
     let channel = ChannelId::new(channel);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         use futures::{FutureExt, future::select_ok};
 
         let provider = async {
+            if dedicated {
+                return Err(());
+            }
             for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
                 let Some(http) = shared.serenity_http_or_token_fallback() else {
                     continue;
@@ -124,29 +162,40 @@ pub async fn resolve_original_bot_http(
                     return Ok(http);
                 }
             }
-            Err("503 Service Unavailable")
+            Err(())
         };
-        let named = async {
-            registry
-                .original_reply_http(bot)
-                .await
-                .ok_or("503 Service Unavailable")
-        };
-        let (http, _) = select_ok([named.boxed(), provider.boxed()]).await?;
+        let named = async { registry.original_reply_http(bot).await.ok_or(()) };
+        let (http, _) = select_ok([named.boxed(), provider.boxed()])
+            .await
+            .map_err(|()| unavailable("original mailbox bot unavailable"))?;
         match admitted(channel.to_channel(&http)).await {
             Ok(serenity::Channel::Guild(verified))
                 if verified.id == channel
                     && verified.guild_id.get() == guild
-                    && verified.kind == serenity::ChannelType::Text =>
+                    && verified.kind == serenity::ChannelType::Text
+                    && (!dedicated
+                        || super::super::settings::direct_role_binding(
+                            channel,
+                            Some(&verified.name),
+                        )
+                        .is_none()) =>
             {
                 Ok(http)
             }
-            Ok(_) => Err("422 Unprocessable Entity"),
-            Err(_) => Err("503 Service Unavailable"),
+            Ok(_) => Err(refused("mailbox guild, channel type or role mismatch")),
+            Err(error) => {
+                let error = super::super::http::classify_discord_post_error(error);
+                let status = if error.is_transient() {
+                    "503 Service Unavailable"
+                } else {
+                    "422 Unprocessable Entity"
+                };
+                Err((status, error.to_string()))
+            }
         }
     })
     .await
-    .map_err(|_| "503 Service Unavailable")?
+    .map_err(|_| unavailable("mailbox destination lookup timed out"))?
 }
 
 #[allow(clippy::too_many_arguments)]
