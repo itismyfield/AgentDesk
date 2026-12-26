@@ -8,7 +8,7 @@ fn accuracy_codex_rollout_code_mode_and_spawn_launch_card() {
     let mut derive = UnitDeriver::new(7, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {
         known: BTreeSet::new(),
         recorded_cards: BTreeSet::new(),
-        switch: Arc::new(|| true),
+        switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
     });
     let mut work = Vec::new();
     for value in [
@@ -45,7 +45,7 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
     let cards = ToolCardRun::new(ToolCardInputs {
         known: BTreeSet::new(),
         recorded_cards: BTreeSet::new(),
-        switch: Arc::new(|| true),
+        switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
     });
     for (prefix, command, expected) in [
         ("// 파일 목록 확인", "ls", "Bash · 파일 목록 확인"),
@@ -122,7 +122,7 @@ fn unread_code_mode_calls_show_first_line_description_or_literal_executable() {
     let cards = ToolCardRun::new(ToolCardInputs {
         known: BTreeSet::new(),
         recorded_cards: BTreeSet::new(),
-        switch: Arc::new(|| true),
+        switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
     });
     let shown = |input: &str| {
         let event = json!({"payload":{"type":"custom_tool_call","name":"exec","input":input}});

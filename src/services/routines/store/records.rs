@@ -5,6 +5,8 @@ use serde_json::Value;
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 pub struct RoutineRecord {
+    pub description: Option<String>,
+    pub is_test: bool,
     pub id: String,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,

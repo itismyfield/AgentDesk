@@ -819,7 +819,9 @@ mod public_translations {
                     crate::services::tui_o::writer::pieces::ToolCardInputs {
                         known: Default::default(),
                         recorded_cards: Default::default(),
-                        switch: std::sync::Arc::new(|| true),
+                        switch: std::sync::Arc::new(|| {
+                            crate::services::tui_o::store::tool_card_switch::Level::Detail
+                        }),
                     },
                 );
                 deliver(

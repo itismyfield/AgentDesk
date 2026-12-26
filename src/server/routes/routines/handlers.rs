@@ -104,12 +104,13 @@ pub async fn list_routines(
         .load_execution_definitions(&ids)
         .await
         .map_err(store_error)?;
+    let loader = RoutineScriptLoader::new_shared(&state.config.routines.script_dirs()).ok();
     let routines: Vec<RoutineListItem> = routines
         .into_iter()
         .map(|routine| RoutineListItem {
             last_run: last_runs.remove(&routine.id),
             execution: executions.remove(&routine.id).map(|row| row.projection()),
-            routine: public_record(routine),
+            routine: public_record(&state.config.routines, loader.as_ref(), routine),
         })
         .collect();
     Ok(Json(RoutineListResponse { routines }))
@@ -410,6 +411,8 @@ pub async fn attach_routine(
         .attach_routine_with_choice(
             NewRoutine {
                 agent_id,
+                description: body.description,
+                is_test: body.is_test,
                 fallback_agent_id: None,
                 max_retries: None,
                 script_ref,
@@ -435,7 +438,7 @@ pub async fn attach_routine(
     let discord_log = routine_discord_logger(&state)?
         .log_routine_event_by_id(&store, &routine.id, RoutineLifecycleEvent::Attached)
         .await;
-    let routine = routine_view(&store, routine).await?;
+    let routine = routine_view(&state.config.routines, &store, routine).await?;
     let mut body = json!({ "routine": routine, "discord_log": discord_log });
     let mut headers = HeaderMap::new();
     if let Some(token) = token {
@@ -506,7 +509,7 @@ pub async fn patch_routine(
         .await
         .map_err(definition_store_error)?
         .ok_or_else(|| missing("", &routine_id))?;
-    let routine = routine_view(&store, routine).await?;
+    let routine = routine_view(&state.config.routines, &store, routine).await?;
     Ok(Json(json!({ "routine": routine })))
 }
 

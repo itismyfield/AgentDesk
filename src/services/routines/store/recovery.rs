@@ -259,6 +259,8 @@ mod tests {
             4096,
         );
         let routine = |name: &str| NewRoutine {
+            description: None,
+            is_test: false,
             agent_id: None,
             fallback_agent_id: None,
             max_retries: None,

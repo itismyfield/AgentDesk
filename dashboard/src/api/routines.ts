@@ -84,3 +84,27 @@ export async function getRoutineMetrics(filters?: {
   const data = await request(`/api/routines/metrics${query ? `?${query}` : ""}`, undefined, "RoutineMetricsResponse");
   return data.metrics;
 }
+
+const displayResponse = z.object({
+  routine: z.object({
+    id: z.string(), name: z.string(), description: z.string().nullable(),
+    script_description: z.string().nullable(), is_test: z.boolean(), schedule_timezone: z.string(),
+  }),
+});
+export type RoutineDisplayRecord = z.infer<typeof displayResponse>["routine"];
+export type RoutineDisplayFields = Pick<RoutineRecord, "name" | "description" | "is_test">;
+
+export async function createRoutine(fields: RoutineDisplayFields & {
+  script_ref: string; agent_id: string | null; execution_mode: string; schedule: string | null;
+}) {
+  const response = await request("/api/routines", { ...ROUTINE_MUTATION, body: JSON.stringify(fields) }, displayResponse);
+  return response.routine;
+}
+
+export async function editRoutine(id: string, changes: Partial<RoutineDisplayFields>) {
+  const response = await request(`/api/routines/${encodeURIComponent(id)}`, {
+    ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify(changes),
+  }, displayResponse);
+  if (response.routine.id !== id) throw new Error("루틴이 일치하지 않아요.");
+  return response.routine;
+}

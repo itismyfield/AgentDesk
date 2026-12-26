@@ -542,6 +542,8 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
             runner: RunnerSpec::quickjs(&script_ref),
         };
         let routine = store.attach_routine_with_execution(NewRoutine {
+            description: None,
+            is_test: false,
             agent_id: Some("busy-entry".into()),
             fallback_agent_id: None,
             max_retries: Some(0),

@@ -3,7 +3,7 @@ import { localeName } from "../../i18n";
 import type { Agent } from "../../types";
 import { avatarRoster, botAvatarFor, botAvatarStill, type BotAvatar } from "../agent-avatar/botAvatar";
 import type { TFunction } from "./model";
-import { KST_OFFSET_MS, describeRoutinePurpose, describeRoutineSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
+import { KST_OFFSET_MS, routineDisplay, routineSchedule, seoulSchedule, isRoutineRunning, parseTime, runStatusTone } from "./routineModel";
 
 export type RoutineLanguage = "ko" | "en" | "ja" | "zh";
 export type RoutineBarState = "past" | "upcoming" | "running" | "failed";
@@ -21,6 +21,7 @@ export interface RoutineBar {
 export interface RoutineBoardRow {
   id: string;
   title: string;
+  description: string;
   schedule: string;
   agent: string | null;
   mark: string | null;
@@ -173,43 +174,6 @@ export function resolveRoutineAgent(agentId: string, language: RoutineLanguage, 
   return { name: matched ? localeName(language, matched) : fallback || agentId, mark: botAvatarStill(botAvatarFor(matched?.id ?? agentId, roster)) };
 }
 
-export function buildRoutineDistinguishers(names: readonly string[]): Map<string, string> {
-  const result = new Map<string, string>();
-  if (names.length < 2) return result;
-  const tokenized = names.map((name) => ({ name, tokens: name.split(/[-_\s]+/).filter(Boolean) }));
-  const docFreq = new Map<string, number>();
-  for (const { tokens } of tokenized) {
-    for (const lower of new Set(tokens.map((token) => token.toLowerCase()))) {
-      docFreq.set(lower, (docFreq.get(lower) ?? 0) + 1);
-    }
-  }
-  for (const { name, tokens } of tokenized) {
-    const unique = tokens.filter((token) => docFreq.get(token.toLowerCase()) === 1);
-    const differing = unique.length > 0
-      ? unique
-      : tokens.filter((token) => (docFreq.get(token.toLowerCase()) ?? 0) < tokenized.length);
-    if (differing.length > 0) result.set(name, differing.join("-"));
-  }
-  return result;
-}
-
-function routineTitles(routines: RoutineRecord[], t: TFunction): Map<string, string> {
-  const groups = new Map<string, RoutineRecord[]>();
-  for (const routine of routines) {
-    const purpose = describeRoutinePurpose(routine, t);
-    groups.set(purpose, [...(groups.get(purpose) ?? []), routine]);
-  }
-  const titles = new Map<string, string>();
-  for (const [purpose, members] of groups) {
-    const tags = buildRoutineDistinguishers(members.map((routine) => routine.name));
-    for (const routine of members) {
-      const tag = tags.get(routine.name);
-      titles.set(routine.id, tag ? `${tag} · ${purpose}` : purpose);
-    }
-  }
-  return titles;
-}
-
 export function buildRoutineBoard(
   routines: RoutineRecord[],
   now: number,
@@ -221,12 +185,12 @@ export function buildRoutineBoard(
   const dayStarts = Array.from({ length: BOARD_DAYS }, (_, index) => todayStart + index * DAY_MS);
   const roster = workspaceAgents ? avatarRoster(workspaceAgents) : undefined;
   const enabled = routines.filter((routine) => routine.status === "enabled");
-  const titles = routineTitles(enabled, t);
+
 
   const rows = enabled.map((routine): RoutineBoardRow => {
     const due = parseTime(routine.next_due_at);
     const expires = parseTime(routine.expires_at);
-    const planned = cronSlots(routine.schedule, dayStarts) ?? everySlots(routine.schedule, due, dayStarts) ?? dayStarts.map(() => []);
+    const planned = (seoulSchedule(routine) ? cronSlots(routine.schedule, dayStarts) ?? everySlots(routine.schedule, due, dayStarts) : null) ?? dayStarts.map(() => []);
     const slots = planned.map((minutes, day) => minutes.filter((minute) => {
       const at = dayStarts[day] + minute * 60_000;
       return (expires == null || at < expires) && (at <= now || due == null || at + 60_000 > due);
@@ -239,8 +203,8 @@ export function buildRoutineBoard(
     const agent = routine.agent_id ? resolveRoutineAgent(routine.agent_id, language, workspaceAgents, roster) : null;
     return {
       id: routine.id,
-      title: titles.get(routine.id) ?? routine.name,
-      schedule: describeRoutineSchedule(routine.schedule, language),
+      ...routineDisplay(routine, t),
+      schedule: routineSchedule(routine, language),
       agent: agent?.name ?? null,
       mark: agent?.mark ?? null,
       days: dayStarts.map((start, index) => dayBars(routine, slots[index], start, now, t)),

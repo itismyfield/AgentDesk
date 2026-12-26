@@ -1,7 +1,9 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
+use crate::config::RoutinesConfig;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
 use crate::services::routines::store::RoutineRecord;
 use crate::services::routines::{RoutineStore, is_resume_routine_requires_next_due_at};
@@ -21,14 +23,19 @@ pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
     store_error(error)
 }
 
-pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -> AppResult<Value> {
+pub(super) async fn routine_view(
+    config: &RoutinesConfig,
+    store: &RoutineStore,
+    routine: RoutineRecord,
+) -> AppResult<Value> {
     let execution = store
         .load_execution_definitions(std::slice::from_ref(&routine.id))
         .await
         .map_err(store_error)?
         .remove(&routine.id)
         .map(|row| row.projection());
-    let mut view = json!(public_record(routine));
+    let loader = RoutineScriptLoader::new_shared(&config.script_dirs()).ok();
+    let mut view = json!(public_record(config, loader.as_ref(), routine));
     if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
         && let Value::Object(fields) = json!(execution)
     {
@@ -44,6 +51,10 @@ pub(super) struct PublicRoutineRecord {
     agent_id: Option<String>,
     script_ref: Option<String>,
     name: String,
+    description: Option<String>,
+    script_description: Option<String>,
+    is_test: bool,
+    schedule_timezone: String,
     status: String,
     schedule: Option<String>,
     next_due_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -62,10 +73,28 @@ pub(super) struct PublicRoutineRecord {
     updated_at: chrono::DateTime<chrono::Utc>,
 }
 
-pub(super) fn public_record(routine: RoutineRecord) -> PublicRoutineRecord {
+fn script_description(loader: &RoutineScriptLoader, script_ref: &str) -> Option<String> {
+    let key = crate::services::routines::script_refs::normalize_script_ref(script_ref)?;
+    let script = loader.get_script(&key).ok()??;
+    let text = script.metadata.get("description")?.as_str()?.trim();
+    (!text.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+        && text.chars().any(|ch| ('가'..='힣').contains(&ch)))
+    .then(|| text.to_string())
+}
+
+pub(super) fn public_record(
+    config: &RoutinesConfig,
+    loader: Option<&RoutineScriptLoader>,
+    routine: RoutineRecord,
+) -> PublicRoutineRecord {
     PublicRoutineRecord {
         id: routine.id,
         agent_id: routine.agent_id,
+        script_description: loader
+            .and_then(|loader| script_description(loader, routine.script_ref.as_deref()?)),
+        description: routine.description,
+        is_test: routine.is_test,
+        schedule_timezone: config.default_timezone.clone(),
         script_ref: routine.script_ref,
         name: routine.name,
         status: routine.status,
