@@ -171,7 +171,7 @@ class CellHelpers(unittest.TestCase):
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),
-            {"claude-herdr", "codex-herdr", "antigravity-acp"},
+            {"claude-hc", "codex-hc", "claude-herdr", "codex-herdr", "antigravity-acp"},
         )
 
     def test_cell_provider(self):
@@ -251,11 +251,11 @@ class ScenarioFilter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown scenario"):
             driver.validate_scenario_filter(",".join(sorted(retired)), self.scenarios_dir)
 
-    def test_common_delivery_scenarios_are_selected_only_on_herdr(self):
+    def test_common_delivery_scenarios_include_hc_round_trip(self):
         expected = {"E-1", "E-2", "E-3", "E-5", "E-8", "E-15"}
         for cell in driver.SUPPORTED_CELLS:
             ids = {s["id"] for s in driver.load_scenarios(self.scenarios_dir, cell=cell)}
-            self.assertEqual(ids & expected, expected if cell.endswith("-herdr") else set())
+            self.assertEqual(ids & expected, expected if cell.endswith("-herdr") else {"E-1"} if cell.endswith("-hc") else set())
 
     def test_local_cron_replay_has_no_live_cell(self):
         path = next(self.scenarios_dir.glob("E-24-*.yaml"))
