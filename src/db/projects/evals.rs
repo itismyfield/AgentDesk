@@ -247,13 +247,13 @@ pub async fn proven(pool: &PgPool, rule: &JudgeEval, project: &str, stage: &str)
     let definition = pipelines::current(&mut conn, &project).await?;
     let judge = definition.stage(stage);
     let judge = judge.and_then(|stage| Some((stage, stage.role()?)));
+    let judge = judge.filter(|(stage, role)| !definition.judges_commit(stage, role));
     let gates = judge.into_iter().flat_map(|(stage, role)| {
         let pool = definition.roles.get(role).into_iter().flatten();
         pool.filter_map(move |by| stage.gate(role, by))
     });
-    let gates: Vec<_> = gates.collect();
-    let trusted = trusted(pool, rule).await?;
-    if gates.is_empty() || gates.iter().any(|gate| trusted.contains(gate)) {
+    let gates: BTreeSet<_> = gates.collect();
+    if gates.is_empty() || !gates.is_disjoint(&trusted(pool, rule).await?) {
         return Ok(());
     }
     let rule = "이 판정을 맡을 후보의 일치율 기록이 없거나 기준보다 낮습니다.";
