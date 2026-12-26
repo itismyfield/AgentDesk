@@ -7,6 +7,7 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
+use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 pub(super) async fn discovery_guilds(
@@ -200,6 +201,10 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
     } = context.deps;
     let queued_generation = crate::services::discord::runtime_store::process_generation();
     let source_generation = SourceMessageQueuedGeneration::new(msg.id, queued_generation);
+    let reply_context = match api.discord_http() {
+        Some(http) => router::build_reply_context(http, channel_id, msg).await,
+        None => None,
+    };
     let mut intervention = Intervention {
         author_id: msg.author.id,
         author_is_bot: msg.author.bot,
@@ -215,7 +220,7 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
             context.scan_instant,
             msg.id,
         ),
-        reply_context: None,
+        reply_context: reply_context.and_then(|raw| RetryPromptContext::raw(Some(raw)).encode()),
         has_reply_boundary: msg.message_reference.is_some(),
         merge_consecutive: false,
         pending_uploads: Vec::new(),

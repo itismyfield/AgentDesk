@@ -3,8 +3,8 @@ use std::sync::{Arc, atomic::Ordering};
 use sqlx::PgPool;
 
 use super::{HealthRegistry, SharedData};
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::node_registry::ClusterRuntime;
-use crate::services::provider::ProviderKind;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::provider_choice::ProviderChoice;

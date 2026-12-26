@@ -3,11 +3,11 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 pub(in crate::services::discord) use crate::services::discord::queue_io::resume_intent::{
     record, record_herdr,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::EffortRestart;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 

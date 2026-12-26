@@ -8,7 +8,7 @@ use tokio::time::{Duration, MissedTickBehavior};
 
 use super::super::SharedData;
 use super::super::turn_completion_events::TurnCompletionEvent;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::tui_o::store::agy_delivery::TurnKey;
 
 #[path = "typing_indicator/ownership.rs"]

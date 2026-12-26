@@ -41,9 +41,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
 };
+use crate::domain::provider::ProviderKind;
 #[cfg(unix)]
 use crate::services::herdr_launch::retire::{self, Proof, RetireRefusal, Retired, Scope};
-use crate::services::provider::ProviderKind;
 use crate::services::tui_input::writer_lease;
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);

@@ -1,6 +1,6 @@
 use super::super::super::SharedData;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::previous_provider_session::{self, Selection};
-use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 

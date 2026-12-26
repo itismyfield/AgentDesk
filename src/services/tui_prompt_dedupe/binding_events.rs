@@ -35,7 +35,7 @@ mod log_record;
 mod read_cache;
 pub use environment::log_path;
 pub(crate) fn log_stamp(channel_id: u64) -> Option<Fingerprint> {
-    read_cache::stamp(&log_path(channel_id).ok()??).ok()?
+    read_cache::stamp(&log_path(channel_id).ok()?).ok()?
 }
 #[cfg(any(test, feature = "test-support"))]
 pub use environment::{APPEND_FAULT, set_test_root, test_root};
@@ -272,27 +272,25 @@ fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
 
 pub(crate) fn resume_transcript_paths() -> io::Result<Vec<PathBuf>> {
     let mut paths = claude_fold::thread_resume_transcript_paths()?;
-    if let Some(dir) = events_dir()? {
-        for path in channel_files(&dir, "log")? {
-            let read = parse_log::<Logged>(&path)?;
-            if read.lines != read.records.len() as u64
-                || read
-                    .records
-                    .iter()
-                    .zip(1..)
-                    .any(|(logged, seq)| logged.event.seq != seq)
+    for path in channel_files(&events_dir()?, "log")? {
+        let read = parse_log::<Logged>(&path)?;
+        if read.lines != read.records.len() as u64
+            || read
+                .records
+                .iter()
+                .zip(1..)
+                .any(|(logged, seq)| logged.event.seq != seq)
+        {
+            return Err(io::Error::other("incomplete binding history"));
+        }
+        let writer = Writer::replay(&read);
+        for pane in writer.panes.into_values() {
+            if let Some(BindingTarget::Pending {
+                payload_transcript_path: Some(path),
+                ..
+            }) = pane.pending.map(|event| event.new)
             {
-                return Err(io::Error::other("incomplete binding history"));
-            }
-            let writer = Writer::replay(&read);
-            for pane in writer.panes.into_values() {
-                if let Some(BindingTarget::Pending {
-                    payload_transcript_path: Some(path),
-                    ..
-                }) = pane.pending.map(|event| event.new)
-                {
-                    paths.push(PathBuf::from(path));
-                }
+                paths.push(PathBuf::from(path));
             }
         }
     }
@@ -364,14 +362,11 @@ pub enum CorruptKind {
 }
 
 pub fn records_strict(channel_id: u64) -> io::Result<Result<Vec<BindingEvent>, Corrupt>> {
-    let Some(path) = log_path(channel_id)? else {
-        return Ok(Ok(Vec::new()));
-    };
-    records_strict_at(&path)
+    records_strict_at(&log_path(channel_id)?)
 }
 
 pub(super) fn strict_reader(channel: u64) -> Option<impl FnOnce() -> Option<Vec<BindingEvent>>> {
-    let path = log_path(channel).ok()??;
+    let path = log_path(channel).ok()?;
     Some(move || records_strict_at(&path).ok()?.ok())
 }
 
@@ -403,9 +398,7 @@ fn strict_records(bytes: &[u8]) -> Result<Vec<BindingEvent>, Corrupt> {
 }
 
 pub fn subscribe_binding_events(channel_id: u64) -> io::Result<watch::Receiver<u64>> {
-    let Some(path) = log_path(channel_id)? else {
-        return Ok(watch::channel(0).1);
-    };
+    let path = log_path(channel_id)?;
     let mut logs = lock_logs();
     if let Some(log) = logs.get(&path) {
         return Ok(log.notify.subscribe());
@@ -428,9 +421,7 @@ pub(crate) fn admit_committed_seq<R>(
     expected: u64,
     hand_off: impl FnOnce() -> R,
 ) -> io::Result<Option<R>> {
-    let Some(path) = log_path(channel_id)? else {
-        return Ok(None);
-    };
+    let path = log_path(channel_id)?;
     let mut logs = lock_logs();
     let Some(log) = logs.get_mut(&path) else {
         return Ok(None);
@@ -500,7 +491,7 @@ pub fn record_verified(proposal: &Proposal, source: &SourceId) -> io::Result<Com
 }
 
 pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
-    let committed = commit_with(proposal.channel_id, |writer| {
+    commit_with(proposal.channel_id, |writer| {
         let stat = stat::path(proposal.path).map(|meta| file_identity(&meta));
         Planned::Keep(
             match writer.pin_judgment(proposal, Observation::Stat(stat)) {
@@ -509,10 +500,6 @@ pub(crate) fn judge_moved(proposal: &Proposal) -> io::Result<Committed> {
                 _ => Committed::Stale,
             },
         )
-    })?;
-    Ok(match committed {
-        Committed::Unchanged => Committed::Stale,
-        committed => committed,
     })
 }
 
@@ -525,7 +512,7 @@ pub(crate) fn record_rejected(proposal: &Proposal, reason: &str) -> io::Result<b
 }
 
 pub fn pending_seq(channel_id: u64, tmux_session: &str, session: &str) -> Option<u64> {
-    let path = log_path(channel_id).ok().flatten()?;
+    let path = log_path(channel_id).ok()?;
     let logs = lock_logs();
     let writer = logs.get(&path)?.writer.as_ref()?;
     let pending = writer.panes.get(tmux_session)?.pending.as_ref()?;
@@ -601,9 +588,7 @@ fn commit_with(
     channel_id: u64,
     plan: impl FnOnce(&mut Writer) -> Planned,
 ) -> io::Result<Committed> {
-    let Some(path) = log_path(channel_id)? else {
-        return Ok(Committed::Unchanged);
-    };
+    let path = log_path(channel_id)?;
     let mut logs = lock_logs();
     let log = logs.entry(path.clone()).or_insert_with(|| ChannelLog {
         notify: watch::channel(0).0,
@@ -1055,7 +1040,7 @@ impl Writer {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn forget_channel_for_tests(channel_id: u64) {
-    if let Ok(Some(path)) = log_path(channel_id) {
+    if let Ok(path) = log_path(channel_id) {
         let mut logs = lock_logs();
         logs.remove(&path);
         read_cache::invalidate(&path);

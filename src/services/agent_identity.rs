@@ -1,5 +1,5 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::dashboard_response::AgentIdentityResponse;
-use crate::services::provider::ProviderKind;
 
 const FAMILY_TOKENS: &[&str] = &["luna", "terra", "opus", "sonnet", "haiku"];
 const DEFAULT_MODEL_SHORT: &str = "default-model";

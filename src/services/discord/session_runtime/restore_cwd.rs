@@ -209,14 +209,8 @@ pub async fn persist_session_cwd_to_db(
     if ids.cwd.as_deref() == Some(cwd) && ids.channel_id.is_some() {
         return true;
     }
-    save_cwd_with_source(shared, provider, channel, &ids, deadline, sqlx::query(
-        "UPDATE sessions SET cwd = $1, channel_id = $2
-         WHERE session_key = $3 AND (channel_id = $2 OR channel_id IS NULL) AND provider = $4
-           AND cwd IS NOT DISTINCT FROM $5
-           AND claude_session_id IS NOT DISTINCT FROM $6 AND raw_provider_session_id IS NOT DISTINCT FROM $7",
-    )
-    .bind(cwd).bind(channel_text).bind(&ids.resolved_session_key).bind(provider.as_str()).bind(&ids.cwd)
-    .bind(&ids.claude_session_id).bind(&ids.raw_provider_session_id).execute(pool)).await
+    let update = ids.save_channel_cwd_pg(pool, provider, &channel_text, cwd);
+    save_cwd_with_source(shared, provider, channel, &ids, deadline, update).await
 }
 
 async fn finish_cwd_update(
@@ -395,25 +389,13 @@ pub(super) async fn restore_hosted_cwd(
         channel_key,
         &ids,
         deadline,
-        sqlx::query(
-            "UPDATE sessions SET cwd = $1
-             WHERE id = $2 AND session_key = $3 AND channel_id = $4
-               AND provider = $5 AND discord_token_hash = $6
-               AND hosted_execution = $7 AND cwd IS NOT DISTINCT FROM $8
-               AND claude_session_id IS NOT DISTINCT FROM $9
-               AND raw_provider_session_id IS NOT DISTINCT FROM $10",
-        )
-        .bind(&path)
-        .bind(row.session_id())
-        .bind(row_key)
-        .bind(&channel)
-        .bind(provider.as_str())
-        .bind(&shared.token_hash)
-        .bind(expected)
-        .bind(observed_cwd)
-        .bind(ids.claude_session_id.as_deref())
-        .bind(ids.raw_provider_session_id.as_deref())
-        .execute(pool),
+        ids.save_hosted_cwd_pg(
+            pool,
+            (row.session_id(), row_key),
+            (provider, &channel, &shared.token_hash),
+            &expected,
+            &path,
+        ),
     )
     .await
     {

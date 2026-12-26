@@ -80,18 +80,10 @@ pub fn turn_step<L>(admission: &Admission<L>) -> TurnStep {
 
 #[derive(Debug, Default)]
 pub struct TickReport {
-    #[cfg(any(test, feature = "test-support"))]
     /// Fresh absence evidence, one per piece, for a turn to judge.
     pub ready: Vec<NotFoundEvidence>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    /// Fresh absence evidence, one per piece, for a turn to judge.
-    pub(crate) ready: Vec<NotFoundEvidence>,
-    #[cfg(any(test, feature = "test-support"))]
     /// What recording each probed success returned, by message id.
     pub recorded: Vec<(u64, ReceiptOutcome)>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    /// What recording each probed success returned, by message id.
-    pub(crate) recorded: Vec<(u64, ReceiptOutcome)>,
     /// Pieces left as they were, with why.
     pub(crate) waiting: Vec<(PieceKey, String)>,
     /// Receipts were read and no slot is open, a receipted key's included: no expiry to settle.

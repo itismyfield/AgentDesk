@@ -56,7 +56,7 @@ async fn update_target(
             provider = $4,
             session_info = COALESCE($5, session_info),
             model = COALESCE($6, model),
-            tokens = CASE WHEN $7 IS NOT NULL THEN $7 ELSE tokens END,
+            tokens = CASE WHEN $7::BIGINT IS NOT NULL THEN $7 ELSE tokens END,
             tokens_updated_at = CASE WHEN $7 IS NOT NULL THEN NOW() ELSE tokens_updated_at END,
             cwd = COALESCE($8, cwd),
             agent_id = COALESCE(NULLIF(BTRIM($9), ''), NULLIF(BTRIM(agent_id), '')),

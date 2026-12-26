@@ -5,7 +5,7 @@ use std::{
 };
 
 use crate::config::{BotConfig, Config, DatabaseConfig, session_hosts::configure_onboarding_core};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::utils::discord::parse_owner_id;
 use crate::utils::secret_file::{
     audit_or_harden_secret_file, write_secret_file, write_secret_file_preserving_parent_mode,

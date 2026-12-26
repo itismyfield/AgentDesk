@@ -1,7 +1,7 @@
 use super::{Diagnostics, discord_gateway_lock_id, try_acquire_observing_handback};
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::readiness::{gateway_capable_peer, gateway_execution_reasons};
 use crate::services::discord::runtime_bootstrap::GatewayHandbackBreaker;
-use crate::services::provider::ProviderKind;
 use std::time::Duration;
 
 pub(in crate::services::discord::runtime_bootstrap) async fn try_acquire_standby_gateway(

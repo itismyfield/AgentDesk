@@ -17,8 +17,7 @@ pub fn read_herdr(channel: u64, pane: &str, nonce: &str) -> io::Result<Option<Se
 
 fn settled_log(channel: u64) -> io::Result<std::sync::Arc<LogRead<Logged>>> {
     let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message);
-    let path = log_path(channel)?.ok_or_else(|| invalid("Codex binding log unavailable"))?;
-    let read = read_log::<Logged>(&path)?;
+    let read = read_log::<Logged>(&log_path(channel)?)?;
     if read.lines != read.records.len() as u64 {
         return Err(invalid("unreadable Codex binding history"));
     }

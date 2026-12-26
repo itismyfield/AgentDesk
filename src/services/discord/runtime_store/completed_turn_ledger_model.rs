@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::runtime_store;
-use crate::services::provider::ProviderKind;
 
 const COMPLETED_TURN_LEDGER_DIR: &str = "discord_completed_turn_ledger";
 

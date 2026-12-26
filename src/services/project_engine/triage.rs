@@ -106,8 +106,11 @@ impl Engine {
         for waiting in &plan.waiting {
             let past = open.case.runs.iter().rev();
             let past = past.filter(|run| run.at(&waiting.stage, &waiting.key));
-            let unposted =
-                |run: &&Run| run.executor == Executor::Decision && run.ended(Outcome::Errored);
+            let unposted = |run: &&Run| {
+                run.executor == Executor::Decision
+                    && run.ended(Outcome::Errored)
+                    && !super::decision::owner_review(run)
+            };
             let posts = past.take_while(unposted).count();
             let (about, text) = match waiting.reason {
                 "stuck" => ("stuck", "끝나지 않은 일감에 남은 일이 없습니다."),
