@@ -322,13 +322,10 @@ impl<'a> Place<'a> {
                 .unwrap_or(true)
                 && super::herdr::external_probe::available(self.channel, &self.owner.provider).await
         };
+        let proceed = super::thread_host::registration(self.channel).is_none()
+            || self.runtime.block_on(available);
         let made = match reserved.checked.begin_effect() {
-            Ok(_permit)
-                if super::thread_host::registration(self.channel).is_none()
-                    || self.runtime.block_on(available) =>
-            {
-                make(host, &spec)
-            }
+            Ok(_permit) if proceed => make(host, &spec),
             Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),
             Err(why) => Made::Nothing(why),
         };

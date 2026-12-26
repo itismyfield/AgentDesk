@@ -1,8 +1,6 @@
 use crate::domain::host_observation::{EffortResume, HostKind};
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, Mutex, PoisonError},
-};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Default)]
 pub(super) struct Choices {
