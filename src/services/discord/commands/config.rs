@@ -108,22 +108,23 @@ fn resolve_effective_model(
     }
 }
 
-pub(in crate::services::discord) async fn effective_provider_for_channel(
+pub(in crate::services::discord) async fn channel_target(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
     provider: &ProviderKind,
-    channel_name_hint: Option<&str>,
-) -> ProviderKind {
+    channel_name_hint: Option<String>,
+) -> (ProviderKind, Option<String>) {
     let session_channel_name = {
         let data = shared.core.lock().await;
         data.sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone())
     };
-    let channel_name = session_channel_name.as_deref().or(channel_name_hint);
-    resolve_role_binding(&SettingsChannel::of(channel_id, channel_name))
+    let channel_name = session_channel_name.or(channel_name_hint);
+    let provider = resolve_role_binding(&SettingsChannel::of(channel_id, channel_name.as_deref()))
         .and_then(|binding| binding.provider)
-        .unwrap_or_else(|| provider.clone())
+        .unwrap_or_else(|| provider.clone());
+    (provider, channel_name)
 }
 
 pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: bool) -> &'static str {
@@ -134,12 +135,10 @@ pub(in crate::services::discord) fn session_toggle_reset_line(reset_pending: boo
     }
 }
 
-pub(in crate::services::discord) async fn fallback_channel_name_for_feature_toggle(
-    ctx: Context<'_>,
-    channel_id: serenity::ChannelId,
-) -> Option<String> {
-    super::super::session_runtime::fallback_channel_name(&ctx.serenity_context().http, channel_id)
-        .await
+pub(super) async fn feature_target(ctx: Context<'_>) -> (ProviderKind, Option<String>) {
+    let name = super::autocomplete::routed_name(ctx).await;
+    let data = ctx.data();
+    channel_target(&data.shared, ctx.channel_id(), &data.provider, name).await
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(

@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::services::discord::http::link_preview_flags;
-use adk_runtime::services::discord_http::{Edit, HttpOutbound, admitted};
+use crate::services::discord::http::{dispatch_channel_edit, link_preview_flags, post_message};
+use adk_runtime::services::discord_http::{Edit, HttpOutbound};
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 use sha2::{Digest, Sha256};
@@ -74,7 +74,7 @@ impl SerenityOutboundClient {
             );
         }
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        admitted(channel_id.send_message(&self.http, message))
+        post_message(&self.http, channel_id, message)
             .await
             .map(|message| message.id.get().to_string())
             .map_err(classify_discord_post_error)
@@ -143,21 +143,14 @@ impl DiscordOutboundClient for SerenityOutboundClient {
             DispatchMessagePostError::new(DispatchMessagePostErrorKind::Other, error)
         })?;
         crate::services::discord::rate_limit_wait(&self.shared, channel_id).await;
-        admitted(
-            channel_id.edit_message(
-                &self.http,
-                message_id,
-                serenity::EditMessage::new()
-                    .suppress_embeds(true)
-                    .content(content)
-                    .allowed_mentions(
-                        crate::services::message_outbox::mentions::relay_allowed_mentions(),
-                    ),
-            ),
-        )
-        .await
-        .map(|message| message.id.get().to_string())
-        .map_err(classify_discord_post_error)
+        let edit = serenity::EditMessage::new()
+            .suppress_embeds(true)
+            .content(content)
+            .allowed_mentions(crate::services::message_outbox::mentions::relay_allowed_mentions());
+        dispatch_channel_edit(&self.http, channel_id, message_id, edit)
+            .await
+            .map(|message| message.id.get().to_string())
+            .map_err(classify_discord_post_error)
     }
 }
 
