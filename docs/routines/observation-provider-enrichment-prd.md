@@ -47,7 +47,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
 
 - 이번 작업으로 달성해야 하는 핵심 목표: P0는 저장소/API/provider 병합 계약을 확정하고, P1/P2는 실제 API 보정 후 harvester를 추가한다.
   - P0: recommender에 stable evidence dedup을 추가하고, `routine_runs`를 grouped observation으로 개선하며, source별 fair merge cap을 적용한다. JS harvester 주입 API는 런타임 제약으로 P0 범위 밖이다.
-  - P1: prompt pattern/memento source를 Rust provider 또는 service layer로 설계한다. `GET /api/routines/runs/search` `q` 필수 제약 등 실제 API 제약을 반영한다.
+  - P1: prompt pattern/memento source를 Rust provider 또는 service layer로 설계한다. 실제 API 제약을 반영한다.
   - P2: optional JS quality auditor(`ctx.observations`/checkpoint만 읽는 pure consumer)를 추가하고 category 다양성을 검증한다.
 - 사용자 또는 운영 관점의 기대 효과: 자동화 후보 source가 다양해지고 반복 장애/요청 패턴이 부작용 없이 후보 근거로 축적된다.
   - 새로운 observation source 추가 비용을 Rust 코드 수정에서 JS 루틴 추가로 낮춘다.
@@ -76,7 +76,7 @@ p0_pr: "https://github.com/itismyfield/AgentDesk/pull/1497"
   - `POST /api/routines/observations`와 `routine_observations`는 현재 코드에 없다.
   - 현재 provider 진입점은 `src/services/routines/store/observations.rs`의 `fetch_recent_run_observations`다.
   - `ctx.observations` cap은 `src/services/routines/loader.rs:43`의 100개와 `src/services/routines/runtime.rs:78` 호출 경로에서 적용된다.
-  - `GET /api/routines/runs/search`는 `q`가 필수라 `status=failed&limit=100`만으로는 log-harvester 요구를 만족하지 못한다: `src/server/routes/routines.rs:160`.
+  - 교차 루틴 실패 실행을 조회하는 search API는 은퇴했다. log-harvester의 조회 근거를 별도로 설계해야 한다.
   - `/api/memory/recall`은 현재 memento recall bridge가 TBD이고 local memory fallback을 반환한다: `src/server/routes/memory_api.rs:113`.
   - prompt source 후보는 `/api/agents/:id/transcripts`가 실제 경로다: `src/server/routes/agents.rs` (`agent_transcripts`).
 - 아직 확인이 필요한 가정: P0는 Rust provider 보강으로 결정됐다. P1 설계에서 결정해야 할 사항만 남아 있다.

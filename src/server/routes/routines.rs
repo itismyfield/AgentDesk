@@ -26,15 +26,6 @@ pub struct RoutineMetricsQuery {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SearchRoutineRunResultsQuery {
-    pub q: String,
-    pub agent_id: Option<String>,
-    pub status: Option<String>,
-    pub since: Option<DateTime<Utc>>,
-    pub limit: Option<i64>,
-}
-
-#[derive(Debug, Deserialize)]
 pub struct RoutineRunArchiveQuery {
     pub from: NaiveDate,
     pub to: NaiveDate,
@@ -187,8 +178,7 @@ mod responses;
 
 pub use self::handlers::{
     attach_routine, detach_routine, list_routine_runs, list_routines, patch_routine, pause_routine,
-    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
-    search_routine_run_results, watch_receipt,
+    resume_routine, routine_metrics, routine_run_archive, run_routine_now, watch_receipt,
 };
 
 #[cfg(test)]

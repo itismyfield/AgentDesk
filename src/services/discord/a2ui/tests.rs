@@ -246,11 +246,21 @@ fn korean_two_column_table_uses_mobile_labels() {
     let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
     let rendered = card.card("t", 0, Phase::Live).unwrap();
-    let msg = &rendered.message.components[0]["components"][0]["content"];
-    assert_eq!(
-        msg,
-        "- **ID**: A · **상태**: 완료\n- **ID**: 항목 · **상태**: OK"
-    );
+    let two = super::text(&rendered.message.components[0]["components"][0]["content"]).unwrap();
+    let rows = json!([["A**\nB", "a", "", "b"], ["C", "c", "d\ne", "f"]]);
+    let headers = json!(["구분", "명령", "설명", "시점"]);
+    let four = super::render::table(&headers, &rows).unwrap();
+    let check = |body: &str, title: &str| {
+        assert!(body.starts_with(&format!("-# {title}\n")));
+        for label in title.split(" · ") {
+            assert_eq!(body.matches(label).count(), 1, "{body}");
+        }
+    };
+    check(two, "ID · 상태");
+    check(&four, "구분 · 명령 · 설명 · 시점");
+    assert!(two.contains("**A**\n완료") && two.contains("**항목**\nOK"));
+    assert!(four.contains("**A\\*\\* B**\na · - · b"));
+    assert!(four.contains("**C**\nc · d e · f"));
 }
 
 fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
