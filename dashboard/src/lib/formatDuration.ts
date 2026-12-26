@@ -1,4 +1,3 @@
-/** Formats a duration in seconds as compact localized text (e.g. "1분 30초" / "1m 30s"). */
 export function formatDurationSeconds(seconds: number, isKo: boolean): string {
   const safe = Math.max(0, Math.round(seconds));
   if (safe >= 86_400) {
@@ -22,7 +21,6 @@ export function formatDurationSeconds(seconds: number, isKo: boolean): string {
   return isKo ? `${safe}초` : `${safe}s`;
 }
 
-/** Formats a duration in milliseconds, preserving sub-second precision. */
 export function formatDurationMs(ms: number, isKo: boolean): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0ms";
   if (ms < 1_000) return `${Math.round(ms)}ms`;

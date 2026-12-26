@@ -39,9 +39,6 @@ export {
   onApiError,
   ApiRequestError,
 
-  // #2050 P3 finding 16 — surface helpers some components were importing
-  // from "../api/client" directly. Re-exporting here lets the dashboard
-  // converge on a single import path.
   getRoutines,
   getRoutineRuns,
   getRoutineMetrics,
