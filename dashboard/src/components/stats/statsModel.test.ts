@@ -125,7 +125,6 @@ describe("statsModel", () => {
       share: 70,
       composition: { input: 200, output: 100, cacheRead: 300, cacheWrite: 100 },
     });
-    // Without a no-cache baseline the saving stays unknown instead of zero.
     expect(items[1]).toMatchObject({ id: "qa", savedCost: null, share: 30, cacheHitRate: 0 });
   });
 

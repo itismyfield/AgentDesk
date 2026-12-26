@@ -11,10 +11,6 @@ import { useReturnFocus } from "./useReturnFocus";
 export interface DrawerProps {
   open: boolean;
   onClose: () => void;
-  /**
-   * Visible heading. Prefer plain text; pass ariaLabel for complex titles
-   * that cannot be reduced to readable text.
-   */
   title?: ReactNode;
   children: ReactNode;
   side?: "right" | "left";
@@ -92,7 +88,6 @@ export function Drawer({
     </>
   );
 
-  // Docked: a non-modal pane that fills the page's dock host, so the list beside it stays usable.
   if (dock) {
     if (!dock.host) return null;
     return (
@@ -109,16 +104,13 @@ export function Drawer({
             aria-label={accessibleTitle}
             data-docked=""
             onEscapeKeyDown={(event) => {
-              // Escape closes the pane only from inside it; Escape in the list or a menu beside it is theirs.
               if (!closeOnEsc || !contentRef.current?.contains(event.target as Node)) event.preventDefault();
             }}
             onInteractOutside={(event) => event.preventDefault()}
-            // Like a split view, opening keeps focus in the list; the pane follows it in tab order.
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={returnFocus}
             className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-2)] text-[var(--fg)] outline-none"
           >
-            {/* Drawers opened from inside the pane overlay as usual. */}
             <DrawerDockContext.Provider value={null}>{frame}</DrawerDockContext.Provider>
           </Dialog.Content>
         </Dialog.Portal>

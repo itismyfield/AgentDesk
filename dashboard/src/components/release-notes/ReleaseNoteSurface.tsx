@@ -12,7 +12,6 @@ type Tr = (ko: string, en: string) => string;
 const asRecord = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === "object" ? (value as Record<string, unknown>) : null;
 
-/** Component names the catalog cannot draw; A2UI skips them silently, so the page says so instead. */
 function unknownComponents(messages: unknown[]): string[] {
   const names = new Set<string>();
   for (const message of messages) {
@@ -26,7 +25,6 @@ function unknownComponents(messages: unknown[]): string[] {
   return [...names];
 }
 
-/** Feeds a stored note to a fresh processor. Numbers come only from `data_model`, fed last, so data inside the messages is dropped. */
 export function buildNoteSurfaces(note: Pick<ReleaseNote, "messages" | "data_model">) {
   const messages = note.messages.filter((message) => !asRecord(message)?.updateDataModel);
   const processor = new MessageProcessor([releaseNotesCatalog, basicCatalog]);
@@ -46,13 +44,10 @@ export function buildNoteSurfaces(note: Pick<ReleaseNote, "messages" | "data_mod
   return { surfaces, errorCount: errors.length, unknown: unknownComponents(messages) };
 }
 
-// A2UI's stylesheet is unlayered, so it beats Tailwind's layered utilities: margins need `!`, variables go inline.
 const NoteMarkdown = ({ markdown }: { markdown: string }) => (
   <MarkdownContent content={markdown} allowImages={false} className="break-keep! [&_li+li]:mt-1! [&_ol]:pl-5! [&_p+p]:mt-2.5! [&_ul]:pl-5!" />
 );
 
-// `a2ui-light` makes A2UI re-declare its derived variables on this box so they follow these values;
-// color-scheme stays the dashboard's.
 const A2UI_VARS = {
   colorScheme: "inherit",
   "--a2ui-color-background": "var(--bg)",

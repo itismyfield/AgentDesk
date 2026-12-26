@@ -11,7 +11,6 @@ export interface PromptHeadingNode {
   id: string; level: 1 | 2; title: string; line: number; offset: number; children: PromptHeadingNode[];
 }
 
-/** Extracts `#` and `##` Markdown headings outside fenced code blocks for `TreeView` section jumping. */
 export function parsePromptHeadings(markdown: string): { tree: TreeNode[]; byId: Map<string, { line: number; offset: number }> } {
   const roots: PromptHeadingNode[] = [];
   const byId = new Map<string, { line: number; offset: number }>();
@@ -39,7 +38,6 @@ export function parsePromptHeadings(markdown: string): { tree: TreeNode[]; byId:
   return { tree: toTree(roots), byId };
 }
 
-/** Detects `***` secret-masking placeholders while ignoring Markdown horizontal rules (`***` line) and bold-italic spans (`***text***`). */
 export function hasMaskedPromptValue(text: string): boolean {
   if (!text.includes("***")) return false;
   return text.split("\n").some((line) => {
@@ -59,7 +57,6 @@ interface AgentPromptEditorProps {
   label: string;
   agentId?: string;
   promptPath?: string | null;
-  /** Return `false` to abort navigation (e.g. when user cancels a dirty-form confirmation). */
   onNavigateAudit?: () => boolean | void;
   tr?: (ko: string, en: string) => string;
 }

@@ -92,7 +92,6 @@ export function formatCurrency(value: number): string {
   return `$${value.toFixed(4)}`;
 }
 
-/** Catalog descriptions are markdown; a stats row needs one plain line. */
 export function plainSkillDescription(text: string): string {
   const firstLine = text.split("\n").map((line) => line.trim()).find(Boolean) ?? "";
   return firstLine
@@ -240,14 +239,12 @@ export interface TokenComposition {
   cacheWrite: number;
 }
 
-/** One row of the "where tokens went" list: a model or an agent for the selected period. */
 export interface BreakdownItem {
   id: string;
   category: BreakdownCategory;
   label: string;
   sublabel: string;
   tokens: number;
-  /** Percent of the category total, 0–100. */
   share: number;
   cost: number | null;
   costWithoutCache: number | null;
@@ -310,7 +307,6 @@ export function buildModelItems(
   );
 }
 
-/** Agents by tokens with their prompt volume, cache hit rate and cache savings. */
 export function buildAgentItems(
   data: TokenAnalyticsResponse | null,
 ): BreakdownItem[] {
@@ -353,7 +349,6 @@ export function buildAgentItems(
   );
 }
 
-/** Skill pairs recorded for one agent (matched by role id or display name). */
 export function skillsForAgent(rows: AgentSkillRow[], agent: string): AgentSkillRow[] {
   return rows.filter((row) => row.agentId === agent || row.agentName === agent);
 }
