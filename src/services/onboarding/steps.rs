@@ -301,6 +301,51 @@ fn check_binding(
     Ok(())
 }
 
+struct Progress {
+    saved: Option<OnboardingCompletionState>,
+    draft: Option<OnboardingDraft>,
+    reusing: bool,
+}
+
+impl Progress {
+    fn load(root: &Path) -> Result<Self, String> {
+        let checkpoint = load_onboarding_completion_state(root)?;
+        let reusing = checkpoint
+            .as_ref()
+            .is_some_and(|s| s.partial_apply && s.rerun_policy == "reuse_existing");
+        let saved = checkpoint.filter(|s| s.stage == OnboardingCompletionStage::Completed);
+        let draft = load_onboarding_draft(root)?.filter(|d| {
+            saved
+                .as_ref()
+                .is_none_or(|s| d.updated_at_ms > s.updated_at_ms)
+        });
+        Ok(Self {
+            saved,
+            draft,
+            reusing,
+        })
+    }
+}
+
+fn has_setup(config: &crate::config::Config) -> bool {
+    !config.agents.is_empty() || !config.discord.bots.is_empty()
+}
+
+const FINISH_SETUP: &str = "Finish setup before choosing memory or starting the service";
+
+pub async fn choose_memory(body: memory::MemoryBody) -> memory::OnboardingMemoryResponse {
+    let error = match saved_config() {
+        Ok(config) if has_setup(&config) => return memory::choose(body).await,
+        Ok(_) => FINISH_SETUP,
+        Err(_) => RETRY,
+    };
+    memory::OnboardingMemoryResponse {
+        connected: false,
+        first_message: None,
+        error: Some(error.into()),
+    }
+}
+
 pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let executing = input.is_some();
     if input.as_ref().is_some_and(|v| !v.is_object()) {
@@ -318,13 +363,15 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
     let disk = |_: String| failed("config", RETRY);
     let mut config = saved_config().map_err(disk)?;
-    let checkpoint = load_onboarding_completion_state(&root).map_err(disk)?;
-    let saved = checkpoint
-        .as_ref()
-        .filter(|s| s.stage == OnboardingCompletionStage::Completed);
-    let previous = load_onboarding_draft(&root)
-        .map_err(disk)?
-        .filter(|d| saved.is_none_or(|s| d.updated_at_ms > s.updated_at_ms));
+    let memory_only = memory.is_some()
+        && !(start || apply || install.is_some() || patch.is_some() || database.is_some());
+    if memory_only && has_setup(&config) {
+        let mut channels = config.agents.iter().flat_map(|a| a.channels.iter());
+        let channel = channels.find_map(|(_, c)| c.channel_id());
+        let channel = channel.as_deref().unwrap_or("<CHANNEL_ID>");
+        return Ok((first_reply(channel, memory, None).await?, false));
+    }
+    let progress = Progress::load(&root).map_err(disk)?;
     if let Some(ref id) = install {
         if apply || start || memory.is_some() || patch.is_some() || database.is_some() {
             return Err(invalid("install", "Submit only one installation request"));
@@ -333,7 +380,11 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             return Err(failed("install", &error));
         }
     }
-    let restoring = patch.is_none() && previous.is_none() && saved.is_some();
+    let saved = progress
+        .saved
+        .as_ref()
+        .filter(|_| progress.draft.is_none() && patch.is_none());
+    let restoring = saved.is_some();
     if let Some(db) = database.as_ref() {
         if db.pool_max < 2
             || db.port == 0
@@ -347,14 +398,14 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             ));
         }
     }
-    let mut body = if restoring {
+    let mut body = if let Some(saved) = saved {
         if database.is_some() || apply {
             return Err(invalid(
                 "draft",
                 "Supply a new draft before replacing settings",
             ));
         }
-        resume(&config, saved.unwrap()).ok_or_else(|| {
+        resume(&config, saved).ok_or_else(|| {
             failed(
                 "config",
                 "Restore the saved configuration or submit a new draft",
@@ -362,12 +413,9 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
         })?
     } else {
         if memory.is_some() || start {
-            return Err(invalid(
-                "draft",
-                "Finish setup before choosing memory or starting the service",
-            ));
+            return Err(invalid("draft", FINISH_SETUP));
         }
-        let mut data = json!(previous.unwrap_or_default().redact_secrets());
+        let mut data = json!(progress.draft.unwrap_or_default().redact_secrets());
         data["version"] = json!(ONBOARDING_DRAFT_VERSION);
         data["updated_at_ms"] = json!(now_unix_ms());
 
@@ -391,10 +439,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
         }
         let mut draft: OnboardingDraft =
             serde_json::from_value(data).map_err(|_| invalid("draft", "Check field types"))?;
-        draft.has_existing_setup = init::has_existing_configuration(&root)
-            && !checkpoint
-                .as_ref()
-                .is_some_and(|s| s.partial_apply && s.rerun_policy == "reuse_existing");
+        draft.has_existing_setup = !progress.reusing && has_setup(&config);
         if parse_owner_id(Some(&draft.owner_id)).is_err() {
             return Err(invalid(
                 "owner_id",
@@ -635,6 +680,31 @@ mod tests {
                 )
                 .unwrap();
             check_binding(&config, &state.provider, &db, &mapping).unwrap();
+            let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
+            assert!(choose_memory(skip).await.error.is_none());
+            assert_eq!(saved_config().unwrap().memory.unwrap().backend, "file");
+            let draft: OnboardingDraft = serde_json::from_value(json!({
+                "version": ONBOARDING_DRAFT_VERSION,
+                "updated_at_ms": state.updated_at_ms + 1,
+                "step": 2
+            }))
+            .unwrap();
+            save_onboarding_draft(root.path(), &draft).unwrap();
+            let skip = json!({"choice":"skip"});
+            let web = choose_memory(serde_json::from_value(skip.clone()).unwrap()).await;
+            assert_eq!(web.error, None, "{provider}");
+            let (cli, start) = run(Some(json!({"memory":skip}))).await.unwrap();
+            assert_eq!((&cli["state"], start), (&json!("saved"), false));
+            assert!(cli["action"].as_str().unwrap().contains("read 101"));
+            let (_, reply) = run(Some(json!({"draft":{}, "apply":true})))
+                .await
+                .unwrap_err();
+            assert!(
+                reply["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("confirm_rerun_overwrite"))
+            );
         }
     }
 

@@ -66,7 +66,7 @@ pub async fn status() -> OnboardingMemoryResponse {
     }
 }
 
-pub async fn choose(body: MemoryBody) -> OnboardingMemoryResponse {
+pub(super) async fn choose(body: MemoryBody) -> OnboardingMemoryResponse {
     let choice = body.choice;
     let error = apply(body).await.err();
     let done = |wanted| error.is_none() && choice == wanted;

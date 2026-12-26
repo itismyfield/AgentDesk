@@ -170,7 +170,7 @@ fn b2a_native_bound_health_child() {
                 }
                 panic!("production server never published its actual bound witness");
             });
-            crate::server::run(config, registry, Some(pool))
+            crate::server::run(config, registry, Some(pool), |_| {})
                 .await
                 .expect("production native HTTP server");
             panic!("native HTTP child returned before its original Popen was stopped");

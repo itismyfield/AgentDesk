@@ -72,6 +72,7 @@ pub(crate) async fn run(
     config: Config,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<PgPool>,
+    on_listening: impl FnOnce(std::net::SocketAddr),
 ) -> Result<()> {
     crate::config::validate_config(&config)?;
     crate::services::running_binary::initialize();
@@ -187,12 +188,25 @@ pub(crate) async fn run(
     let (bind_host, bind_decision) = routes::resolve_secure_bind_host(&config);
     bind_security_diagnostics::log_decision(&config, &bind_host, &bind_decision);
     let addr = format!("{}:{}", bind_host, config.server.port);
-    let listener = crate::services::platform::network::bind_tcp_listener(&addr).await?;
-    crate::config::test_instance::lifecycle::bound_listener(listener.local_addr()?)
-        .map_err(anyhow::Error::msg)?;
+    let listener = crate::services::platform::network::bind_tcp_listener(&addr)
+        .await
+        .map_err(|error| {
+            let reason = match error.kind() {
+                std::io::ErrorKind::AddrInUse => "이미 사용 중인 포트입니다",
+                std::io::ErrorKind::PermissionDenied => "포트를 열 권한이 없습니다",
+                _ => "주소를 사용할 수 없습니다",
+            };
+            anyhow::anyhow!(
+                "{addr}에서 HTTP 서버를 시작하지 못했습니다. {reason} ({error}). \
+                 server.host를 확인하고 server.port를 빈 포트로 바꾼 뒤 다시 실행하세요."
+            )
+        })?;
+    let addr = listener.local_addr()?;
+    crate::config::test_instance::lifecycle::bound_listener(addr).map_err(anyhow::Error::msg)?;
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
+    on_listening(addr);
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
