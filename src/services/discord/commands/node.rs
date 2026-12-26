@@ -47,16 +47,7 @@ static NODE_PICKER_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, NodeP
     LazyLock::new(dashmap::DashMap::new);
 
 fn prune_node_picker_pending() {
-    let now = Instant::now();
-    let expired: Vec<_> = NODE_PICKER_PENDING
-        .iter()
-        .filter_map(|entry| {
-            (now.duration_since(entry.updated_at) > NODE_PICKER_TTL).then_some(*entry.key())
-        })
-        .collect();
-    for message_id in expired {
-        NODE_PICKER_PENDING.remove(&message_id);
-    }
+    NODE_PICKER_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= NODE_PICKER_TTL);
 }
 
 fn intake_routing_unavailable_message(effective: &EffectiveIntakeRoutingConfig) -> String {
@@ -74,46 +65,18 @@ pub(in crate::services::discord) async fn channel_node_override(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> Result<Option<String>, sqlx::Error> {
-    let identity = OwnerIdentity::new(provider.as_str(), &channel_id.get().to_string());
+    let policy = inherited_settings_parent(channel_id).map_or_else(
+        || crate::services::tui_o::cutover::writer_policy_channel(channel_id.get()),
+        |(parent, _)| parent.get(),
+    );
+    let identity = OwnerIdentity::new(provider.as_str(), &policy.to_string());
     homes::read(pool, &identity)
         .await
         .map(|row| row.and_then(|preference| preference.home_instance_id))
 }
 
-async fn inherited_node_override(
-    pool: &sqlx::PgPool,
-    provider: &ProviderKind,
-    channel_id: serenity::ChannelId,
-) -> Result<Option<String>, sqlx::Error> {
-    match inherited_settings_parent(channel_id) {
-        Some((parent, _)) => channel_node_override(pool, provider, parent).await,
-        None => Ok(None),
-    }
-}
-
-async fn update_channel_node_override(
-    pool: &sqlx::PgPool,
-    identity: &OwnerIdentity,
-    revision: i64,
-    operation: Uuid,
-    next: Option<&str>,
-) -> Result<WriteOutcome, Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut *tx)
-        .await?;
-    let outcome = homes::write_on_tx(&mut tx, identity, revision, operation, next).await?;
-    tx.commit().await?;
-    let read_back = homes::read(pool, identity).await?;
-    if matches!(&outcome, WriteOutcome::Applied(row) | WriteOutcome::Reused(row)
-        if read_back.as_ref() == Some(row))
-    {
-        Ok(outcome)
-    } else {
-        Ok(WriteOutcome::Conflict(read_back))
-    }
-}
+#[cfg(unix)]
+pub(crate) mod movement;
 
 fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
@@ -128,41 +91,22 @@ pub(in crate::services::discord) fn is_node_picker_custom_id(custom_id: &str) ->
     custom_id == NODE_PICKER_CUSTOM_ID
 }
 
-fn node_labels(node: &serde_json::Value) -> Vec<String> {
-    node.get("labels")
-        .and_then(|value| value.as_array())
-        .map(|labels| {
-            labels
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
-    let instance_id = node
-        .get("instance_id")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    if instance_id.len() > 100 {
+    let instance_id = node["instance_id"].as_str()?.trim();
+    if instance_id.is_empty() || instance_id.len() > 100 {
         return None;
     }
     Some(NodeChoice {
-        instance_id,
-        hostname: node
-            .get("hostname")
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
-        status: node
-            .get("status")
-            .and_then(|value| value.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
+        instance_id: instance_id.to_owned(),
+        hostname: node["hostname"].as_str().map(str::to_owned),
+        status: node["status"].as_str().unwrap_or("unknown").to_owned(),
         session_api_routable: node["session_api_routable"].as_bool() == Some(true),
-        labels: node_labels(node),
+        labels: node["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label.as_str().map(str::to_owned))
+            .collect(),
     })
 }
 
@@ -179,25 +123,16 @@ async fn list_online_node_choices(
         .cluster
         .lease_ttl_secs
         .max(1);
-    let mut nodes =
+    let nodes =
         crate::services::cluster::node_registry::list_worker_nodes(pool, lease_ttl_secs).await?;
-    nodes.sort_by(|left, right| {
-        let left_id = left
-            .get("instance_id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        let right_id = right
-            .get("instance_id")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-        left_id.cmp(right_id)
-    });
-    Ok(nodes
+    let mut choices: Vec<_> = nodes
         .iter()
         .filter(|node| node_supports_intake_provider(node, provider.as_str()))
         .filter_map(node_choice_from_json)
-        .take(NODE_PICKER_MAX_OPTIONS - 1)
-        .collect())
+        .collect();
+    choices.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    choices.truncate(NODE_PICKER_MAX_OPTIONS - 1);
+    Ok(choices)
 }
 
 fn node_selection_rejection(
@@ -210,15 +145,20 @@ fn node_selection_rejection(
     if node.status != "online" || !node.session_api_routable {
         return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
     }
-    if configured_home(provider.as_str(), channel)
-        .is_some_and(|(_, home, _)| home != node.instance_id)
-        || match parent_policy(channel) {
-            PolicyHost::Hosted { endpoint, .. } => endpoint.execution_node != node.instance_id,
-            PolicyHost::Unknown(_) => true,
-            PolicyHost::Unconfigured => false,
+    let home = configured_home(provider.as_str(), channel);
+    if match parent_policy(channel) {
+        PolicyHost::Hosted {
+            endpoint,
+            via_parent,
+        } => {
+            via_parent.is_some()
+                || endpoint.execution_node != node.instance_id
+                    && (home.is_none() || endpoint.on_node(&node.instance_id).is_none())
         }
-    {
-        return Some("이 채널은 현재 지정된 실행 노드에서만 새 세션을 열 수 있습니다.");
+        PolicyHost::Unknown(_) => true,
+        PolicyHost::Unconfigured => home.is_some_and(|(_, h, _)| h != node.instance_id),
+    } {
+        return Some("선택한 컴퓨터에서 이 채널의 세션을 열 수 없습니다.");
     }
     None
 }
@@ -277,22 +217,6 @@ fn build_node_picker_components(
     vec![serenity::CreateActionRow::SelectMenu(menu)]
 }
 
-fn node_summary(
-    nodes: &[NodeChoice],
-    selected_instance_id: Option<&str>,
-    inherited: Option<&str>,
-) -> String {
-    let current = match (selected_instance_id, inherited) {
-        (Some(node), _) => format!("현재 선택: `{node}`"),
-        (None, Some(node)) => format!("부모에서 이어받음: `{node}`"),
-        (None, None) => "현재 선택: `기본 라우팅`".to_owned(),
-    };
-    let count = nodes.len();
-    format!(
-        "{current}\n사용할 수 있는 노드가 {count}개 있어요. 선택한 노드는 다음 일반 메시지부터 적용돼요."
-    )
-}
-
 /// /node — Pick the cluster node that should run this channel's session
 #[poise::command(slash_command, rename = "node")]
 pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(), Error> {
@@ -315,6 +239,14 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     }
 
     let channel_id = ctx.channel_id();
+    if inherited_settings_parent(channel_id).is_some() {
+        text_reply::say(
+            ctx,
+            "스레드는 부모 채널의 노드를 따릅니다. 부모 채널에서 /node를 실행해 주세요.",
+        )
+        .await?;
+        return Ok(());
+    }
     let nodes = match list_online_node_choices(&ctx.data().shared, &ctx.data().provider).await {
         Ok(nodes) => nodes,
         Err(error) => {
@@ -345,19 +277,13 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let preference = homes::read(pool, &identity).await?;
     let revision = preference.as_ref().map_or(0, |row| row.revision);
     let selected = preference.and_then(|row| row.home_instance_id);
-    let inherited = match selected {
-        Some(_) => None,
-        None => inherited_node_override(pool, &ctx.data().provider, channel_id).await?,
-    };
+    let current = selected.as_deref().unwrap_or("기본 라우팅");
+    let count = nodes.len();
     let components = build_node_picker_components(&nodes, selected.as_deref());
     let posted = text_reply::send(
         ctx,
         CreateReply::default()
-            .content(node_summary(
-                &nodes,
-                selected.as_deref(),
-                inherited.as_deref(),
-            ))
+            .content(format!("현재 선택: `{current}` · 노드 {count}개\n선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."))
             .components(components),
     )
     .await?
@@ -399,6 +325,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let message_id = component.message.id;
+    prune_node_picker_pending();
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
         .map(|entry| entry.clone())
@@ -410,15 +337,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         )
         .await;
     };
-    if Instant::now().duration_since(pending.updated_at) > NODE_PICKER_TTL {
-        NODE_PICKER_PENDING.remove(&message_id);
-        return ephemeral_reply(
-            ctx,
-            component,
-            "이 node picker가 만료됐습니다. `/node`를 다시 실행하세요.",
-        )
-        .await;
-    }
     if pending.owner != user_id {
         return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
     }
@@ -476,60 +394,38 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         Some(selected)
     };
 
-    let pool = data
-        .shared
-        .pg_pool
-        .as_ref()
-        .ok_or("shared home requires PG")?;
-    let identity = OwnerIdentity::new(
-        &pending.provider,
-        &pending.target_channel_id.get().to_string(),
-    );
-    let outcome = match update_channel_node_override(
-        pool,
-        &identity,
-        pending.revision,
-        pending.operation,
+    component
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
+    let mut cleared = false;
+    #[cfg(unix)]
+    let result = movement::apply(
+        adk_discord::services::discord::shared_state::IdleClear(&ctx.http, &data.shared),
+        &pending,
         selected_instance.as_deref(),
+        &mut cleared,
     )
-    .await
-    {
-        Ok(outcome) => outcome,
+    .await;
+    #[cfg(not(unix))]
+    let result: anyhow::Result<WriteOutcome> = Err(anyhow::anyhow!("node selection unavailable"));
+    let target = selected_instance.as_deref().unwrap_or("기본 라우팅");
+    let content = match result {
+        Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
-            return ephemeral_reply(
-                ctx,
-                component,
-                format!("저장 여부 미확정입니다: {error}. `/node`로 다시 확인하세요."),
-            )
-            .await;
+            tracing::warn!(%error,"node selection refused");
+            if cleared {
+                "대화는 비웠지만 옮기지 못했어요".to_owned()
+            } else {
+                "지금 답이 끝난 뒤에 다시 골라 주세요.".to_owned()
+            }
         }
     };
-    let target = selected_instance.unwrap_or_else(|| "기본 라우팅".to_string());
-    let content = if let WriteOutcome::Conflict(current) = &outcome {
-        let home = current
-            .as_ref()
-            .and_then(|row| row.home_instance_id.as_deref())
-            .unwrap_or("기본 라우팅");
-        let revision = current.as_ref().map_or(0, |row| row.revision);
-        format!(
-            "{} (현재 `{home}`, revision {revision})",
-            home_write_note(&outcome)
-        )
-    } else {
-        format!(
-            "`/node` {}: 새 세션의 대상은 `{target}` 입니다. 기존 live 세션은 현재 owner 노드에 계속 고정됩니다.",
-            home_write_note(&outcome)
-        )
-    };
-
     component
-        .create_response(
+        .edit_response(
             ctx,
-            serenity::CreateInteractionResponse::UpdateMessage(
-                text_reply::response()
-                    .content(content)
-                    .components(Vec::new()),
-            ),
+            serenity::EditInteractionResponse::new()
+                .content(content)
+                .components(vec![]),
         )
         .await?;
     NODE_PICKER_PENDING.remove(&message_id);
@@ -651,6 +547,11 @@ mod tests {
         };
         assert!(rejection("gateway").is_none());
         assert!(rejection("worker").is_some());
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("gateway"),
+            &[(723400, "gateway"), (723401, "worker")],
+        );
+        assert_eq!(rejection("worker"), None);
     }
 
     #[test]

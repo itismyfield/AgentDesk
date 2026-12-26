@@ -20,6 +20,7 @@ MaxGate == 1 + MaxFail + MaxChange
 Gates == 1..MaxGate
 
 VARIABLES
+    move,
     pg,       \* "none" (unmanaged) | owner: what a successful read returns
     vk,       \* "none" | "ok" | "err": the channel's execution view
     error,    \* "none" | "temporary" | "changed": why a view is held
@@ -33,7 +34,7 @@ VARIABLES
     fails, changes, boot, output, misclassified, recovered_gateway,
     postAdm, postChg, postFail \* admission and environmental counters at raw start
 
-vars == <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+vars == <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail, move>>
 
 \* gateway abstracts the current registered SharedData, active lifecycle and allowed channel.
 \* Lease is the start-decision sample; a later loss keeps existing hosts under the same gate.
@@ -41,7 +42,7 @@ CanStartUnmanaged == Role = "gateway" /\ Lease = "owned"
 CanRecoverUnmanaged == CanStartUnmanaged /\ UniqueGateway
 
 \* run_bot restarts, prepare reads execution authority before either gateway or worker starts.
-Init ==
+BootInit ==
     /\ pg \in {"none", "A"}
     /\ fails = 0 /\ changes = 0 /\ pc = "idle" /\ pend = "none" /\ error = "none"
     /\ vk = "none" /\ vo = "-" /\ vg = 0 /\ ng = 0
@@ -57,14 +58,14 @@ StartWriter ==
     /\ boot = "prepared" /\ vk # "err"
     /\ (vk = "ok" \/ CanStartUnmanaged)
     /\ hk' = "claim" /\ ho' = vo /\ hg' = vg /\ boot' = "running"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* boot_ownership removes a held channel before start_managed can even claim it.
 StartWriterSkipsHeld ==
     /\ boot = "prepared"
     /\ (vk = "err" \/ (vk = "none" /\ ~CanStartUnmanaged))
     /\ boot' = "running"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* Live input is admitted: no held view (cutover claim_for_placement) and a host whose gate is
 \* owned accepts it (host.rs accepts).
@@ -80,11 +81,11 @@ FirstPostBegins ==
     /\ IF hg = 0 THEN pg = "none" ELSE gs[hg] = "owned" /\ pg = ho
     /\ output' = "held"
     /\ postAdm' = Admitted /\ postChg' = changes /\ postFail' = fails
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, misclassified, recovered_gateway>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, misclassified, recovered_gateway>>
 
 FirstPostCompletes ==
     /\ output = "held" /\ output' = "done"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, changes, boot, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 Verified == vk = "ok" \/ (vk = "err" /\ vg # 0)
 
@@ -100,14 +101,14 @@ Install(obs) ==
 Prepare ==
     /\ boot = "restart"
     /\ Install(pg) /\ boot' = "prepared"
-    /\ UNCHANGED <<pg, hk, ho, hg, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, hk, ho, hg, pc, pend, fails, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* The first prepare read can time out before there is a writer or an output effect.
 PrepareFails ==
     /\ boot = "restart" /\ fails < MaxFail
     /\ fails' = fails + 1 /\ boot' = "prepared"
     /\ vk' = "err" /\ error' = "temporary" /\ vo' = "-" /\ vg' = 0
-    /\ UNCHANGED <<pg, gs, ng, hk, ho, hg, pc, pend, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, gs, ng, hk, ho, hg, pc, pend, changes, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* A failed read: suspend_execution(temporary). A verified permit is kept and its gate made
 \* uncertain; with no prior permit the view is held with nothing retained
@@ -122,7 +123,7 @@ TickFails ==
        THEN /\ gs' = [gs EXCEPT ![vg] = IF @ = "closed" THEN @ ELSE "uncertain"]
             /\ vk' = "err" /\ UNCHANGED <<vo, vg, recovered_gateway, postAdm, postChg, postFail>>
        ELSE /\ vk' = "err" /\ vo' = "-" /\ vg' = 0 /\ UNCHANGED gs
-    /\ UNCHANGED <<pg, ng, hk, ho, hg, pc, pend, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, ng, hk, ho, hg, pc, pend, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* resume_execution: the same tuple brings back the verified permit unless its gate was closed.
 Resumable(obs) == Verified /\ obs = vo /\ gs[vg] # "closed"
@@ -159,42 +160,42 @@ TickObserves ==
             ELSE /\ vk' = "err" /\ error' = "changed" /\ vo' = "-" /\ vg' = 0 /\ gs' = closed
                  /\ pc' = "wait" /\ pend' = obs /\ UNCHANGED ng
        ELSE /\ Install(obs) /\ UNCHANGED <<pc, pend, recovered_gateway, postAdm, postChg, postFail>>
-    /\ UNCHANGED <<pg, hk, ho, hg, fails, changes, boot, output, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, hk, ho, hg, fails, changes, boot, output, recovered_gateway, postAdm, postChg, postFail>>
 
 \* The bounded 3 s wait sees the claim released and installs.
 WaitDone ==
     /\ pc = "wait" /\ hk = "none"
     /\ Install(pend) /\ pc' = "idle" /\ pend' = "none"
-    /\ UNCHANGED <<pg, hk, ho, hg, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, hk, ho, hg, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* The wait times out with the host still claiming the channel: `continue`, view stays held.
 WaitTimeout ==
     /\ pc = "wait" /\ hk # "none"
     /\ pc' = "idle" /\ pend' = "none"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, hk, ho, hg, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, hk, ho, hg, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* claim() precedes track(). During this gap hosted_under returns false although a claim exists.
 TrackWriter ==
     /\ hk = "claim" /\ hk' = IF hg = 0 THEN "lease" ELSE "permit"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* An abnormal actor join marks the claim unsettled; its Drop removes Live but keeps hosted.
 \* This is a real extra event, NOT an observed fact in the supplied operational sample.
 HostAbnormalExit ==
     /\ hk \in {"lease", "permit"} /\ hk' = "stale"
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, ho, hg, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* A permit host retires once its execution gate is closed (host.rs execution_retired select).
 HostRetires ==
     /\ hk = "permit" /\ gs[hg] = "closed"
     /\ hk' = "none" /\ ho' = "-" /\ hg' = 0
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* spawn_execution after each refresh: a channel with a verified view gets a permit host.
 SpawnExecution ==
     /\ boot = "running" /\ hk = "none" /\ vk = "ok"
     /\ hk' = "permit" /\ ho' = vo /\ hg' = vg
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 \* Only a current gateway with an owned lease retries a skipped unmanaged start.
 \* vk=none after boot implies prepare/read succeeded; Err observations never enter this action.
@@ -203,14 +204,14 @@ ResumeGatewayWriter ==
     /\ hk = "none" /\ vk = "none" /\ CanRecoverUnmanaged
     /\ hk' = "claim" /\ ho' = "-" /\ hg' = 0
     /\ recovered_gateway' = TRUE
-    /\ UNCHANGED <<pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, pg, vk, error, vo, vg, gs, ng, pc, pend, fails, changes, boot, output, misclassified, postAdm, postChg, postFail>>
 
 \* PG owner rows change. A managed channel never becomes unmanaged: its routed rows remain.
 PgChanges ==
     /\ boot = "running" /\ changes < MaxChange /\ output # "held"
     /\ pg' \in IF pg = "none" THEN Owners ELSE Owners \ {pg}
     /\ changes' = changes + 1
-    /\ UNCHANGED <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ UNCHANGED <<move, vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output, misclassified, recovered_gateway, postAdm, postChg, postFail>>
 
 Next ==
     \/ TickFails \/ TickObserves \/ WaitDone \/ WaitTimeout
@@ -226,6 +227,7 @@ Fairness ==
     /\ WF_vars(Prepare) /\ WF_vars(StartWriter) /\ WF_vars(FirstPostCompletes)
     /\ WF_vars(StartWriterSkipsHeld) /\ WF_vars(ResumeGatewayWriter)
 
+Init == BootInit /\ move = "off"
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 TypeOK ==
@@ -274,4 +276,66 @@ ServingRuntime == CanRecoverUnmanaged \/ pg # "none"
 AdmissionResumes == (IdentityUnchanged /\ [](hk # "stale") /\ []ServingRuntime) => <>[]Admitted
 UnconditionalAdmissionResumes == <>[]Admitted
 
+
+InputStates == {"idle", "busy", "queued", "unknown"}
+MoveInit(family, childOwner) ==
+    /\ BootInit /\ pg = "A"
+    /\ move = [home |-> pg, initialChild |-> childOwner,
+               owner |-> [c \in family |-> IF c = "parent" THEN pg ELSE childOwner],
+               link |-> [c \in family |-> 0], input |-> [c \in family |-> "idle"],
+               frozen |-> FALSE, exact |-> {}, arrived |-> {}, delivered |-> {}]
+
+Targets(family) == {c \in family : move.owner[c] \in {pg, "none"}}
+Executions(family) == {c \in Targets(family) : c = "parent" \/ move.link[c] # MaxChange+1}
+Ready(family) == \A c \in family : move.input[c] = "idle"
+Choose(family) ==
+    /\ ~move.frozen /\ Ready(family) /\ changes < MaxChange
+    /\ move' = [move EXCEPT !.frozen = TRUE]
+    /\ UNCHANGED <<pg, changes>>
+
+ExactEnd(family, c) ==
+    /\ move.frozen /\ c \in Executions(family) \ move.exact
+    /\ move' = [move EXCEPT !.exact = @ \cup {c}]
+    /\ UNCHANGED <<pg, changes>>
+
+CommitMove(family) ==
+    /\ move.frozen /\ move.exact = Executions(family)
+    /\ pg' \in Owners \ {pg} /\ changes' = changes + 1
+    /\ move' = [move EXCEPT !.link = [c \in family |-> IF c \in move.exact THEN MaxChange+1 ELSE move.link[c]],
+                  !.owner = [c \in family |-> IF c \in Targets(family) THEN pg' ELSE move.owner[c]],
+                  !.home = pg',
+                  !.exact = {}, !.frozen = FALSE]
+
+Rollback ==
+    /\ move.frozen /\ move' = [move EXCEPT !.frozen = FALSE, !.exact = {}]
+    /\ UNCHANGED <<pg, changes>>
+
+Input(c) ==
+    /\ UNCHANGED <<pg, changes>>
+    /\ \/ /\ c \notin move.arrived
+          /\ move' = [move EXCEPT !.arrived = @ \cup {c}]
+       \/ /\ ~move.frozen /\ c \in move.arrived \ move.delivered
+          /\ move.input[c] = "idle"
+          /\ move' = [move EXCEPT !.delivered = @ \cup {c}, !.link[c] = changes, !.input[c] = "busy"]
+       \/ /\ ~move.frozen /\ \E state \in InputStates : move' = [move EXCEPT !.input[c] = state]
+
+MoveNext(family) ==
+    /\ UNCHANGED <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output,
+                   misclassified, recovered_gateway, postAdm, postChg, postFail>>
+    /\ \/ Choose(family) \/ CommitMove(family) \/ Rollback
+       \/ \E c \in family : Input(c) \/ ExactEnd(family, c)
+
+Aligned(family) ==
+    /\ move.home = pg /\ (move.frozen => Ready(family))
+    /\ move.delivered \subseteq move.arrived
+    /\ move.exact \subseteq Executions(family)
+    /\ \A c \in family :
+        LET child == c # "parent"
+            other == child /\ move.initialChild \notin {"A", "none"}
+        IN /\ move.owner[c] = (IF child /\ changes = 0 THEN move.initialChild ELSE pg)
+           /\ move.link[c] \in (IF other /\ changes = 1 THEN {0, changes} ELSE {MaxChange+1, changes})
+
+Parent == {"parent"}
+MoveSpec == MoveInit(Parent, "A") /\ [][MoveNext(Parent)]_vars
+MoveAligned == Aligned(Parent)
 ====

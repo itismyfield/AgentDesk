@@ -113,7 +113,7 @@ async fn owner_boot_live_input_waits_in_custody_and_starts_once_after_distinct_g
     let message = 73_369_510_001;
     let selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
     execution::tests::admission(&pool, "claude", channel, "mac-a").await;
-    let permit = execution::read(&pool, "claude", channel, "mac-a", || Ok(false))
+    let permit = execution::read(&pool, "claude", channel, "mac-a")
         .await
         .unwrap()
         .unwrap();
