@@ -434,6 +434,10 @@ allowed_bot_ids: [900003]
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
         self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
+        for key in ("herdr_turn_enabled", "herdr_codex_turn_enabled",
+                    "herdr_cancel_enabled", "herdr_terminate_enabled"):
+            with self.subTest(key=key):
+                self.assertIs(config.get("runtime", {}).get(key), True)
         self.assertTrue(config["cluster"]["intake_routing"]["enabled"])
         self.assertTrue(manifest["preferred_node_seed_required"])
         self.assertEqual({name: bot.get("agent") for name, bot in config["discord"]["bots"].items()},
