@@ -39,7 +39,8 @@ pub struct OnboardingMemoryResponse {
 fn configured(config: &Config) -> Option<(&str, String)> {
     SERVER_NAMES.iter().find_map(|name| {
         let server = config.mcp_servers.get(*name)?;
-        let key = crate::credential::read_secret(server.auth.as_ref()?.token_env_var.as_deref()?)?;
+        let key =
+            crate::runtime_layout::read_secret(server.auth.as_ref()?.token_env_var.as_deref()?)?;
         Some((server.url.as_str(), key))
     })
 }
@@ -110,7 +111,8 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
     crate::config::save_to_path(&path, &config).map_err(|error| format!("{error:#}"))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use axum::{Json, http::HeaderMap, http::StatusCode, response::IntoResponse, routing::post};

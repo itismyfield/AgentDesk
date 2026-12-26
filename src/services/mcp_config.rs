@@ -98,7 +98,7 @@ fn sync_provider_file(
     let access: ServerAccess = (resolved.into_values())
         .filter_map(|server| {
             let key = match server.bearer_token_env_var {
-                Some(name) => Some(crate::credential::read_secret(&name)?),
+                Some(name) => Some(crate::runtime_layout::read_secret(&name)?),
                 None => None,
             };
             Some((server.name, (server.url, key)))
@@ -218,7 +218,7 @@ fn load_runtime_mcp_servers() -> BTreeMap<String, ResolvedMcpServer> {
 
 pub(crate) fn managed_memento_hook_identity() -> Option<(String, String)> {
     let server = load_runtime_mcp_servers().remove(MEMENTO_SERVER_NAME)?;
-    memento_hook_identity(server, crate::credential::read_secret)
+    memento_hook_identity(server, crate::runtime_layout::read_secret)
 }
 
 fn memento_hook_identity(

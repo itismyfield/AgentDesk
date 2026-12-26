@@ -9,12 +9,14 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 pub use paths::boot_id;
+pub(crate) use paths::read_trimmed_token;
 #[allow(unused_imports)]
 pub use paths::{
     config_dir, config_file_path, credential_dir, credential_token_path, expand_user_path,
-    legacy_credential_dir, managed_agents_root, managed_memories_root,
+    is_valid_bot_name, legacy_credential_dir, managed_agents_root, managed_memories_root,
     managed_skills_manifest_path, managed_skills_root, memories_archive_root, memory_backend_path,
-    org_schema_path, resolve_memory_path, shared_agent_knowledge_dir, shared_prompt_path,
+    org_schema_path, read_secret, resolve_memory_path, shared_agent_knowledge_dir,
+    shared_prompt_path,
 };
 
 pub const REPO_ROOT: &str = env!("ADK_REPO_ROOT");
