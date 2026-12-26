@@ -8,7 +8,7 @@ use crate::services::turn_orchestrator::restart_operation::Operation;
 type Key = (String, u64);
 static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<std::time::Instant>>>> =
     LazyLock::new(Default::default);
-const SLOW: std::time::Duration = std::time::Duration::from_secs(120);
+use super::drive::WARN_AFTER as SLOW;
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
 static CHANGED: LazyLock<tokio::sync::Notify> = LazyLock::new(Default::default);
 

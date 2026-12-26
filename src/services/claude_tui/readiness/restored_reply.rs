@@ -5,7 +5,6 @@ use crate::services::tui_turn_state::claude_closed_compactions;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
 pub(super) fn current(source: &Source, stamp: &Stamp) -> bool {
     checked(source, stamp).is_some()
@@ -88,22 +87,6 @@ fn records(source: &Source, stamp: &Stamp) -> Option<Vec<Value>> {
     if !source::same_file(&file, &source.path, stamp) {
         return None;
     }
-    let start = stamp.len.saturating_sub(256 * 1024);
-    file.seek(SeekFrom::Start(start)).ok()?;
-    let mut reader = BufReader::new((&mut file).take(stamp.len - start));
-    let mut line = Vec::new();
-    if start > 0 {
-        reader.read_until(b'\n', &mut line).ok()?;
-        line.clear();
-    }
-    let mut records = Vec::new();
-    while reader.read_until(b'\n', &mut line).ok()? > 0 {
-        if !line.ends_with(b"\n") {
-            return None;
-        }
-        records.push(serde_json::from_slice(&line).ok()?);
-        line.clear();
-    }
-    drop(reader);
+    let records = closed_turn::tail_records(&mut file, stamp.len)?;
     source::same_file(&file, &source.path, stamp).then_some(records)
 }
