@@ -314,9 +314,6 @@ pub(crate) fn parse() -> ParseOutcome {
 }
 
 #[cfg(test)]
-#[path = "removed_channel_home_tests.rs"]
-mod removed_channel_home_tests;
-#[cfg(test)]
 mod tests {
     use super::*;
     use clap::{CommandFactory, Parser, error::ErrorKind};
@@ -1035,7 +1032,7 @@ mod tests {
     #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
-        for name in [
+        for command in [
             "tmux-wrapper",
             "codex-tmux-wrapper",
             "review-recover-target",
@@ -1055,15 +1052,21 @@ mod tests {
             "force-kill",
             "channel-settings",
             "channel-home",
+            "channel-home status",
+            "channel-home delegate",
+            "channel-home reclaim",
+            "channel-home force",
+            "channel-home abort-release",
             "global-stop",
             "intake-outbox",
             "o",
             "deploy",
             "docs",
         ] {
-            match Cli::try_parse_from(["agentdesk", name]) {
+            let args = std::iter::once("agentdesk").chain(command.split_whitespace());
+            match Cli::try_parse_from(args) {
                 Err(error) if error.kind() == ErrorKind::InvalidSubcommand => {}
-                _ => recognized.push(name),
+                _ => recognized.push(command),
             }
         }
         assert!(recognized.is_empty(), "still recognized: {recognized:?}");

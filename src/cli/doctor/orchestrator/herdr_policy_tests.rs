@@ -126,15 +126,15 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
         std::fs::create_dir_all(fixture.path.parent().unwrap()).unwrap();
         for (contents, expected, channel_type) in [
             (
-                "agents:\n  - id: fixture\n    name: Fixture\n    channels: 3\n",
+                "agents:\n  - id: fixture\n    name: Fixture\n    channels: 314159265\n",
                 "agents[0].channels",
-                Some("integer 3"),
+                Some("invalid type: integer"),
             ),
             ("agents: [\n", "Failed to parse config", None),
             (
                 "agents:\n  - id: fixture\n    name: Fixture\n    channels: fixture-hidden-value\n",
                 "agents[0].channels",
-                Some("string"),
+                Some("invalid type: string"),
             ),
         ] {
             std::fs::write(&fixture.path, contents).unwrap();
@@ -146,7 +146,11 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
             if let Some(actual) = channel_type {
                 assert!(check.detail.contains(actual), "{}", check.detail);
                 assert!(check.detail.contains("expected a map"), "{}", check.detail);
-                assert!(check.detail.contains("line 4 column 15"), "{}", check.detail);
+                assert!(
+                    check.detail.contains("line 4 column 15"),
+                    "{}",
+                    check.detail
+                );
             }
             assert!(doctor_profile_includes_check(DoctorProfile::Quick, &check));
             let options = DoctorOptions {
@@ -169,6 +173,7 @@ fn doctor_config_file_reports_malformed_and_valid_candidates_without_server() {
             assert_eq!(report.summary.failed, 1);
             assert_eq!(report.summary.total, 2);
             let output = serde_json::to_string(&report).unwrap();
+            assert!(!output.contains("314159265"));
             assert!(!output.contains("fixture-hidden-value"));
         }
 

@@ -2208,6 +2208,7 @@ adk-runtime services::turn_summary_line::tests::claude_record_rate_limit_precede
 adk-store cancel_tombstones::tests::concurrent_consumers_suppress_a_cancel_only_once_pg | removed | #7651: 쓰는 곳이 없는 취소 묘비와 함께 지웠다.
 adk-store cancel_tombstones::tests::consume_respects_session_and_inclusive_output_boundary_pg | removed | #7651: 쓰는 곳이 없는 취소 묘비와 함께 지웠다.
 adk-store cancel_tombstones::tests::old_rows_are_not_consumed_and_expiry_prunes_only_expired_rows_pg | removed | #7651: 쓰는 곳이 없는 취소 묘비와 함께 지웠다.
+agentdesk cli::args::removed_channel_home_tests::channel_home_is_not_a_cli_subcommand | removed | #11513: Removing status retired the positive control. removed_top_level_commands_are_rejected_by_clap checks rejection of status, channel-home and all five former subcommands.
 agentdesk cli::args::tests::config_set_help_preserves_json_value_name | removed | #11513: removed config set parser and help
 agentdesk cli::args::tests::config_set_parses_json_value | removed | #11513: removed config set parser; PUT/PATCH runtime-config API remains
 agentdesk cli::args::tests::force_kill_loopback_requires_full_and_encodes_session_as_one_segment | removed | #11513: removed Process-only CLI force-kill wrapper; regular authenticated force-kill API and its owner proof remain
