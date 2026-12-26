@@ -51,7 +51,11 @@ fn policy_missing_or_foreign_grant_refuses_before_any_exact_probe() {
         admitted(&rig, NONCE, SERVER + 1),
     ] {
         let target = policy_target(&rig, evidence, launched_os(&rig));
-        for mutation in [Mutation::Input, Mutation::Cancel, Mutation::Terminate] {
+        for mutation in [
+            Mutation::Input,
+            Mutation::Cancel(Duration::ZERO),
+            Mutation::Terminate,
+        ] {
             assert_eq!(
                 target.pin(mutation),
                 Err(HerdrGateRefusal::PolicyUnverified(Unverified::Identity)),
@@ -77,7 +81,11 @@ fn policy_grant_does_not_adopt_replaced_root_or_provider() {
         (replaced_provider as Os, HerdrGateRefusal::ProviderReplaced),
     ] {
         let target = policy_target(&rig, admitted(&rig, NONCE, SERVER), os(&rig));
-        for mutation in [Mutation::Input, Mutation::Cancel, Mutation::Terminate] {
+        for mutation in [
+            Mutation::Input,
+            Mutation::Cancel(Duration::ZERO),
+            Mutation::Terminate,
+        ] {
             assert_eq!(
                 target.pin(mutation),
                 Err(refusal),
