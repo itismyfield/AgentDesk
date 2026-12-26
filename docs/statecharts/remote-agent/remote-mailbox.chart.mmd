@@ -39,3 +39,18 @@ stateDiagram-v2
   class s5 teal
   class s6 tan
   class s7 teal
+  s8: Publication enabled
+  s9: Ready for next part
+  s10: Awaiting receipt or history
+  s11: All parts confirmed
+  [*] --> s8
+  s8 --> s9: reserve whole publication
+  s5 --> s9: original destination
+  s9 --> s10: persist attempt
+  s10 --> s10: restart or missing evidence
+  s10 --> s9: confirm next receipt
+  s10 --> s11: confirm final receipt
+  class s8 blue
+  class s9 blue
+  class s10 tan
+  class s11 teal

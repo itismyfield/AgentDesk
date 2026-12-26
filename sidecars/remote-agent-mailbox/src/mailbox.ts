@@ -1,6 +1,6 @@
 import { Store, type Job, unknown } from './store.js'
 import { DotEvents, Locks } from './events.js'
-import { replyPost, type Hooks } from './transport.js'
+import { contract, replyPost, type Hooks } from './transport.js'
 import { timeout } from './config.js'
 
 const pendingNotice = 'The remote wake could not be confirmed. The request remains open until its deadline.'
@@ -32,20 +32,23 @@ export class Mailbox {
     if (!j) return 404
     if (j.result) return j.result
     const now = this.hooks.now(),
-      b = this.s.box(j.rid)
-    if (!b || b.phase) return this.finish(j, 410, false)
-    if (b.expires <= now) {
+      publish = j.kind === 'publish',
+      b = publish ? undefined : this.s.box(j.rid),
+      expires = publish ? Number.MAX_SAFE_INTEGER : b?.expires ?? 0,
+      table = j.extended ? 'outgoing' : 'jobs'
+    if (!publish && (!b || b.phase)) return this.finish(j, 410, false)
+    if (expires <= now) {
       this.s.expire(now)
       return this.s.job(id)?.result ?? 410
     }
     if (j.due > now || !this.s.one('SELECT id FROM ready WHERE id=?', id)) return 202
     const notify = j.kind === 'wake'
     if (notify && j.tries > delays.length) return this.finish(j, unknown, true)
-    const ms = Math.min(timeout, b.expires - now),
+    const ms = Math.min(timeout, expires - now),
       wait = delays[j.tries] ?? (notify ? 0 : delays[delays.length - 1])
     const claim = this.s.run(
-      'UPDATE jobs SET tries=tries+1,due=? WHERE id=? AND result=0 AND tries=? AND due<=?',
-      Math.min(b.expires, now + ms + wait),
+      `UPDATE ${table} SET tries=tries+1,due=? WHERE id=? AND result=0 AND tries=? AND due<=?`,
+      Math.min(expires, now + ms + wait),
       id,
       j.tries,
       now,
@@ -53,32 +56,38 @@ export class Mailbox {
     if (!claim.changes) return 202
     let status: number
     try {
-      status =
-        notify
-          ? await this.events.send(b, j.id)
-          : (
-              await replyPost(
-                this.s.cfg,
-                JSON.stringify({ request_id: b.id, kind: j.kind, text: this.s.open(id, j.body!) }),
-                ms,
-              )
-            ).status
+      if (notify) status = await this.events.send(b!, j.id)
+      else {
+        const text = this.s.open(id, j.body!)
+        const cfg = this.s.cfg
+        const compatible = async () => {
+          const peer = await contract(cfg)
+          return publish ? peer.publish : text.length <= peer.maxLength
+        }
+        const extended = publish || text.length > 1600
+        if (extended && !(await compatible())) throw new Error('waiting for compatible mailbox')
+        const body = publish ? { publication_id: j.rid.slice(4), text } : { request_id: j.rid, kind: j.kind, text }
+        const remaining = Math.min(ms, expires - this.hooks.now())
+        if (remaining <= 0) return this.finish(j, 410, false)
+        status = (await replyPost(cfg, JSON.stringify(body), remaining, publish ? '/publish' : '/replies')).status
+        if (extended && [400, 403, 404, 413].includes(status) && !(await compatible())) status = 503
+      }
     } catch {
       status = 0
     }
     if (notify ? status >= 200 && status < 300 : status === 204) return this.finish(j, 204, false)
     const timedOut = status === 0 || (notify && status === 408)
     const retry = timedOut || (notify ? status >= 500 && status < 600 : status === 503)
-    if (retry && (!notify || j.tries < delays.length) && this.hooks.now() < b.expires) {
+    if (retry && (!notify || j.tries < delays.length) && this.hooks.now() < expires) {
       this.s.atom(() => {
-        this.s.run('UPDATE jobs SET due=? WHERE id=?', Math.min(b.expires, this.hooks.now() + wait), id)
+        this.s.run(`UPDATE ${table} SET due=? WHERE id=?`, Math.min(expires, this.hooks.now() + wait), id)
         if (notify && timedOut) this.notice(j.rid)
       })
       return 202
     }
     return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
   }
-  async write(rid: string, kind: 'progress' | 'final', text: string) {
+  async write(rid: string, kind: 'progress' | 'final' | 'publish', text: string) {
     return this.locks.run(rid, async () => {
       const intent = this.s.atom(() => this.s.intent(rid, kind, text, this.hooks.now()))
       const result = typeof intent === 'number' ? intent : await this.send(intent.id)
@@ -93,8 +102,7 @@ export class Mailbox {
     this.cleaning ??= this.events.clean().finally(() => { this.cleaning = undefined })
     const pending: Promise<number>[] = []
     const jobs = this.s.db.prepare(
-      `SELECT j.id,j.rid,j.due FROM ready j JOIN boxes b ON b.id=j.rid
-       WHERE b.owner=?
+      `SELECT j.id,j.rid,j.due FROM ready j WHERE j.owner=?
        ORDER BY j.due,j.seq`,
     )
     let due = this.s.one<{ at: number | null }>(

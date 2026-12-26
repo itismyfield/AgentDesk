@@ -149,26 +149,13 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        match adk_runtime::services::remote_agent_mailbox::destination(
-            pg_pool,
-            row.id,
-            &row.content,
-        )
-        .await
-        {
-            Ok(Some(owner)) => {
-                return routing_notice::deliver_owned(registry, pg_pool, row, owner)
-                    .await
-                    .into();
-            }
-            Ok(None) => (),
-            Err(error) => {
-                return DeliveryAttempt::BeforePost(
-                    "503 Service Unavailable".into(),
-                    error.to_string(),
-                );
-            }
-        }
+        return match routing_notice::deliver_owned(registry, pg_pool, row).await {
+            Ok(message) => message.into(),
+            Err(_) => DeliveryAttempt::Attempted(
+                "503 Service Unavailable".into(),
+                "mailbox delivery unconfirmed".into(),
+            ),
+        };
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
