@@ -98,7 +98,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
     } catch { show(tr("복사할 수 없어요.", "Could not copy.")); }
   };
   return (
-    <section aria-label={tr("프로젝트 제어", "Project controls")} className="grid min-w-0 gap-2 text-[13px] [overflow-wrap:anywhere]">
+    <section aria-label={tr("프로젝트 제어", "Project controls")} className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center gap-2">
         <select className={inputClass + " max-w-full sm:max-w-72"} aria-label={tr("작업 편집", "Edit task")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
           <option value="">{tr("작업 선택", "Select task")}</option>
