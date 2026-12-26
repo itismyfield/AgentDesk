@@ -226,6 +226,9 @@ export type ProjectStopMode = "immediate" | "finish";
 export type ProjectStopResponse = { project: ProjectCard, cancel: Array<string>, };
 export type ProjectStoredArtifact = { hash: string, node_id: string, bytes: number, media_type: string, name: string, };
 export type ProjectTaskState = { id: string, title: string, number: number | null, revision: number, status: ProjectItemStatus, waiting: ProjectItemWaiting | null, pending: ProjectItemPending | null, run_state: string | null, retryable: boolean, depends_on: Array<string>, ready_after: string | null, };
+export type ProjectTimelineItem = { project_id: string, id: string, title: string, issue_number: number | null, status: ProjectItemStatus, first_at: string | null, last_at: string | null, runs: Array<ProjectTimelineRun>, };
+export type ProjectTimelineResponse = { items: Array<ProjectTimelineItem>, };
+export type ProjectTimelineRun = { id: string, name: string, round: number, repeats: boolean, had_failure: boolean, automatic: boolean, decision: boolean, start: string, end: string | null, outcome: ProjectRunOutcome | null, returned: boolean, };
 export type ProjectToolCall = { tool: string, with: { [key in string]: JsonValue }, };
 export type ProjectWorkspace = { id: string, name: string, order: number, project_count: number, decision_agent: string | null, nodes: Array<string>, tools: Array<string>, };
 export type ProjectWorkspacesResponse = { workspaces: Array<ProjectWorkspace>, };
@@ -403,6 +406,7 @@ export interface DashboardResponses {
   ProjectItemMoveResponse: ProjectItemMoveResponse;
   ProjectItemActionResponse: ProjectItemActionResponse;
   ProjectRunResponse: ProjectRunResponse;
+  ProjectTimelineResponse: ProjectTimelineResponse;
   ProjectRunsResponse: ProjectRunsResponse;
   ProjectRunDetailResponse: ProjectRunDetailResponse;
   ProjectNextRunsResponse: ProjectNextRunsResponse;

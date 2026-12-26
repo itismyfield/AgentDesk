@@ -89,6 +89,7 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/channels/123/watcher-state"),
             ("GET", "/project-artifacts/sha256:00000000"),
             ("PUT", "/project-artifacts"),
+            ("GET", "/project-timeline"),
             ("GET", "/project-runs"),
             ("GET", "/project-runs/00000000-0000-0000-0000-000000000000"),
             (
