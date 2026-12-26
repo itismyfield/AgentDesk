@@ -13,6 +13,7 @@ mod service_manager;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -506,16 +507,10 @@ fn health_detail_endpoint(base: &str) -> String {
 }
 
 fn highest_reason_severity(reasons: &[health::ClassifiedReason]) -> Severity {
-    let mut result = Severity::Info;
-    for reason in reasons {
-        result = match (result, reason.severity) {
-            (Severity::Critical, _) | (_, Severity::Critical) => Severity::Critical,
-            (Severity::Error, _) | (_, Severity::Error) => Severity::Error,
-            (Severity::Warning, _) | (_, Severity::Warning) => Severity::Warning,
-            _ => Severity::Info,
-        };
-    }
-    result
+    [Severity::Critical, Severity::Error, Severity::Warning]
+        .into_iter()
+        .find(|level| reasons.iter().any(|reason| reason.severity == *level))
+        .unwrap_or(Severity::Info)
 }
 
 fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety {
@@ -565,16 +560,50 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
         .collect()
 }
 
-fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
-    let mut checks = build_core_checks(cfg, snapshot);
-    checks.extend(build_provider_checks(cfg, snapshot));
-    checks.extend(core_engine_checks(cfg));
-    checks.extend(optional_connector_checks::build_optional_connector_checks());
-    checks
+type CheckStage<'a> = (&'a str, Box<dyn FnOnce() -> Vec<Check> + Send + 'a>);
+
+fn check_stages<'a>(cfg: &'a config::Config, snapshot: &'a HealthSnapshot) -> [CheckStage<'a>; 4] {
+    [
+        (
+            "server, configuration, disk usage",
+            Box::new(move || build_core_checks(cfg, snapshot)),
+        ),
+        (
+            "providers",
+            Box::new(move || build_provider_checks(cfg, snapshot)),
+        ),
+        ("session engines", Box::new(move || core_engine_checks(cfg))),
+        (
+            "connectors",
+            Box::new(optional_connector_checks::build_optional_connector_checks),
+        ),
+    ]
 }
 
-fn print_group(title: &str, checks: &[Check]) {
-    if checks.is_empty() {
+fn run_stages<const N: usize>(
+    options: &DoctorOptions,
+    interactive: bool,
+    announce: impl Fn(&str),
+    stages: [CheckStage<'_>; N],
+) -> Vec<Check> {
+    std::thread::scope(|scope| {
+        let running = stages.map(|(target, run)| {
+            if interactive && !options.json {
+                announce(target);
+            }
+            scope.spawn(run)
+        });
+        let finish = |stage: std::thread::ScopedJoinHandle<'_, _>| stage.join().expect("checks");
+        running.map(finish).into_iter().flatten().collect()
+    })
+}
+
+fn print_group(title: &str, group: CheckGroup, checks: &[Check]) {
+    let mut checks = checks
+        .iter()
+        .filter(|check| check.group == group)
+        .peekable();
+    if checks.peek().is_none() {
         return;
     }
     println!("{title}");
@@ -721,19 +750,10 @@ fn print_fix_actions(actions: &[FixAction]) {
 
     println!("Applying safe fixes");
     for action in actions {
-        let label = if action.skipped {
-            "SKIPPED"
-        } else if action.ok {
-            "APPLIED"
-        } else {
-            "FAILED"
-        };
-        let icon = if action.skipped {
-            "!"
-        } else if action.ok {
-            "✓"
-        } else {
-            "✗"
+        let (icon, label) = match (action.skipped, action.ok) {
+            (true, _) => ("!", "SKIPPED"),
+            (_, true) => ("✓", "APPLIED"),
+            _ => ("✗", "FAILED"),
         };
         println!("  {icon} [{label}] {}: {}", action.name, action.detail);
         if let Some(reason) = &action.skipped_reason {
@@ -743,13 +763,9 @@ fn print_fix_actions(actions: &[FixAction]) {
     println!();
 }
 
-fn report_config() -> config::Config {
-    config::runtime_config()
-}
-
 pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, String> {
     config::test_instance::environment::refuse_service_management()?;
-    let cfg = report_config();
+    let cfg = config::runtime_config();
     let mut actions = Vec::new();
     if options.fix {
         actions = fix_apply::apply_safe_fixes(&cfg);
@@ -759,7 +775,12 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     }
 
     let snapshot = fetch_health_snapshot(&options);
-    let mut checks = build_all_checks(&cfg, &snapshot);
+    let mut checks = run_stages(
+        &options,
+        std::io::stderr().is_terminal(),
+        |target| eprintln!("Checking {target}..."),
+        check_stages(&cfg, &snapshot),
+    );
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
     }
@@ -784,11 +805,7 @@ fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool 
 
 pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
     let json_output = options.json;
-    if options.fix {
-        if !json_output {
-            println!("AgentDesk Doctor v{}\n", env!("CARGO_PKG_VERSION"));
-        }
-    } else if !json_output {
+    if !json_output {
         println!("AgentDesk Doctor v{}\n", env!("CARGO_PKG_VERSION"));
     }
 
@@ -808,13 +825,7 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
             (CheckGroup::ProviderRuntime, "Provider Runtime"),
             (CheckGroup::OptionalConnectors, "Optional Connectors"),
         ] {
-            let group_checks: Vec<Check> = report
-                .checks
-                .iter()
-                .filter(|check| check.group == group)
-                .cloned()
-                .collect();
-            print_group(label, &group_checks);
+            print_group(label, group, &report.checks);
         }
 
         println!(
@@ -826,11 +837,9 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
         );
     }
 
-    if report.summary.failed > 0 {
-        Err(format!(
-            "{} diagnostic check(s) failed",
-            report.summary.failed
-        ))
+    let failed = report.summary.failed;
+    if failed > 0 {
+        Err(format!("{failed} diagnostic check(s) failed"))
     } else {
         Ok(())
     }
@@ -988,6 +997,40 @@ mod profile_filter_tests {
                 ],
             ]
         );
+    }
+
+    #[test]
+    fn interactive_doctor_names_each_stage_before_its_checks_finish() {
+        for (json, interactive, shown) in
+            [(false, true, "slow;"), (true, true, ""), (false, false, "")]
+        {
+            let options = DoctorOptions {
+                fix: false,
+                json,
+                allow_restart: false,
+                allow_remote: false,
+                profile: None,
+                run_context: RunContext::ManualCli,
+                artifact_path: None,
+            };
+            let output = std::sync::Mutex::new(String::new());
+            let checks = super::run_stages(
+                &options,
+                interactive,
+                |target| *output.lock().unwrap() += &format!("{target};"),
+                ["slow", "next"].map(|id| -> super::CheckStage<'_> {
+                    let seen = || output.lock().unwrap().clone();
+                    let run = move || vec![Check::ok(id, CheckGroup::Core, id, seen())];
+                    (id, Box::new(run))
+                }),
+            );
+            assert_eq!(
+                checks.iter().map(|c| c.id).collect::<Vec<_>>(),
+                ["slow", "next"]
+            );
+            assert!(checks[0].detail.starts_with(shown));
+            assert_eq!(output.lock().unwrap().is_empty(), shown.is_empty());
+        }
     }
 
     #[cfg(not(unix))]
