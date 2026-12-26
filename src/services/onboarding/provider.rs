@@ -37,6 +37,13 @@ pub enum OnboardingProviderCheckResponse {
     },
 }
 
+async fn claude_setup_complete() -> Option<bool> {
+    let path = adk_runtime::services::mcp_config::claude_config_path()?;
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let config: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    config["hasCompletedOnboarding"].as_bool()
+}
+
 pub async fn check_provider(
     body: CheckProviderBody,
 ) -> (StatusCode, Json<OnboardingProviderCheckResponse>) {
@@ -65,7 +72,11 @@ pub async fn check_provider(
     let installed = resolution.resolved_path.is_some();
     let version = probe.version_output;
 
+    let first_run = version.is_some()
+        && provider == ProviderKind::Claude
+        && claude_setup_complete().await != Some(true);
     let logged_in = version.is_some()
+        && !first_run
         && provider_login_status(&provider, &resolution).await == ProgramState::Ready;
 
     (
@@ -74,7 +85,11 @@ pub async fn check_provider(
             installed,
             logged_in,
             install: setup.install,
-            login: setup.manual,
+            login: if first_run {
+                "Claude 첫 설정 완료를 확인할 수 없습니다. 터미널에서 claude 명령을 한 번 실행해 첫 설정을 마친 뒤 다시 확인하세요."
+            } else {
+                setup.manual
+            },
             version,
             path: resolution.resolved_path,
             canonical_path: resolution.canonical_path,
@@ -117,9 +132,7 @@ pub async fn require_provider(provider: &str) -> Result<(), String> {
             installed: true,
             login,
             ..
-        } => Err(format!(
-            "{provider}: CLI 응답과 로그인을 확인하세요. {login}"
-        )),
+        } => Err(format!("{provider}: CLI 준비가 필요합니다. {login}")),
         Checked { install, login, .. } => Err(format!(
             "{provider}: CLI 설치가 필요합니다. {} / {login}",
             super::dependencies::install_hint(install)
@@ -231,6 +244,10 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let dir = tempfile::tempdir().unwrap();
+        let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "CLAUDE_CONFIG_DIR",
+            dir.path(),
+        );
         for (provider, variable, args) in [
             ("claude", "AGENTDESK_CLAUDE_PATH", "auth status"),
             ("codex", "AGENTDESK_CODEX_PATH", "login status"),
@@ -246,6 +263,15 @@ mod tests {
                 let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
                     variable, &cli,
                 );
+                if provider == "claude" && expected {
+                    let config = dir.path().join(".claude.json");
+                    let action = require_provider(provider).await.unwrap_err();
+                    assert!(action.contains("터미널에서 claude") && action.contains("첫 설정"));
+                    assert!(!config.exists());
+                    std::fs::write(&config, r#"{"hasCompletedOnboarding":false}"#).unwrap();
+                    assert_eq!(require_provider(provider).await.unwrap_err(), action);
+                    std::fs::write(config, r#"{"hasCompletedOnboarding":true}"#).unwrap();
+                }
                 let (status, Json(response)) = check_provider(CheckProviderBody {
                     provider: provider.into(),
                 })
