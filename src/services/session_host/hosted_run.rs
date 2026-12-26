@@ -26,6 +26,9 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 pub trait HostedRun: CodexPane {
     fn nonce(&self) -> &str;
     fn rests(&self) -> bool;
+    fn working(&self) -> bool {
+        false
+    }
     fn ended(&self) -> bool;
     fn cancel_wait(&self) -> Duration {
         super::herdr_gate::HERDR_MUTATION_WAIT
@@ -162,6 +165,11 @@ impl HostedRun for CoreExecution {
             HostStatusObservation::Reported(now) => now.rests(),
             seen => seen == HostStatusObservation::Silent,
         }
+    }
+
+    fn working(&self) -> bool {
+        matches!(self.host().observe_status(self.session()),
+            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
     }
 
     fn ended(&self) -> bool {
