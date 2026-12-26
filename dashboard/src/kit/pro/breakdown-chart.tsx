@@ -155,7 +155,7 @@ function Picker({ label, value, options, onChange, disabled, unconfiguredLabel, 
   }
   return <div className="aui-breakdown-chart-picker">
     <span id={id + '-label'} title={label}>{label}</span>
-    <button ref={trigger} data-hit-slop="5" className="aui-breakdown-chart-picker-button" type="button" aria-labelledby={id + '-label ' + id + '-value'} aria-haspopup="listbox" aria-controls={open ? id + '-panel' : undefined} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
+    <button ref={trigger} className="aui-breakdown-chart-picker-button" type="button" aria-labelledby={id + '-label ' + id + '-value'} aria-haspopup="listbox" aria-controls={open ? id + '-panel' : undefined} aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
       <span id={id + '-value'} dir="auto" title={options.find(option => option.id === value)?.label ?? value}>{(options.find(option => option.id === value)?.label ?? value) || unconfiguredLabel}</span><ChevronDown size={14} strokeWidth={1.5} aria-hidden="true" />
     </button>
     {open && createPortal(<div className={'aui-breakdown-chart aui-breakdown-chart-overlay' + (mobile ? ' aui-breakdown-chart-overlay-mobile' : '')} style={themeStyle} onKeyDown={keyDown}>
@@ -223,8 +223,11 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
   const details = active ? visible.filter(value => active.values[value.id] !== 0).sort((a, b) => active.values[b.id] - active.values[a.id]) : [];
   const clear = () => { setSelected(null); setPinned(false); };
   useEffect(() => {
-    const outside = (event: PointerEvent) => { if (!(event.target as Element).closest('[data-breakdown-target], .aui-breakdown-chart-readout')) clear(); };
-    const keyboard = () => { lastPointer.current = 'keyboard'; };
+    const outside = (event: PointerEvent) => { if (!(event.target as Element).closest('[data-breakdown-target], .aui-breakdown-chart-readout, .aui-breakdown-chart-tooltip')) clear(); };
+    const keyboard = (event: globalThis.KeyboardEvent) => {
+      lastPointer.current = 'keyboard';
+      if (event.key === 'Escape') clear();
+    };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', keyboard, true);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboard, true); };
@@ -266,7 +269,6 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
   });
   const toggleTarget = (rowId: string) => { if (pinned && selected === rowId) clear(); else { setSelected(rowId); setPinned(true); } };
   function moveBar(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    if (event.key === 'Escape') { clear(); return; }
     let next = index;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = Math.min(rows.length - 1, index + 1);
     else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = Math.max(0, index - 1);
@@ -292,9 +294,9 @@ function BreakdownChartBody({ records, dimensions, measures, title: titleProp, d
           {!records.length && <p className="aui-breakdown-chart-zero-note">{text.zeroRecordsNote}</p>}
           <div className="aui-breakdown-chart-chart">
             <div className="aui-breakdown-chart-scroll">
-              <div className="aui-breakdown-chart-plot" ref={plot} style={{ minWidth: (rows.length * 44 + Math.max(0, rows.length - 1) * 4) + 'px' }}>
+              <div className="aui-breakdown-chart-plot" ref={plot} onPointerLeave={() => { if (!pinned) setSelected(null); }} style={{ minWidth: (rows.length * 44 + Math.max(0, rows.length - 1) * 4) + 'px' }}>
                 <div className="aui-breakdown-chart-grid" aria-hidden="true">{Array.from({ length: 6 }, (_, index) => <span key={index} style={{ top: (index * 20) + '%' }} />)}</div>
-                <div className="aui-breakdown-chart-bars" onPointerLeave={() => { if (!pinned) setSelected(null); }}>
+                <div className="aui-breakdown-chart-bars">
                   {rows.map((row, index) => {
                     const height = Math.max(0, row.total / ceiling * 200);
                     const pieces = segment ? visible.filter(value => row.values[value.id] > 0) : [{ id: '', color: 'var(--aui-breakdown-chart-solid, var(--aui-breakdown-chart-accent))' }].filter(() => row.total > 0);
@@ -382,7 +384,7 @@ const styles = `
 .aui-breakdown-chart-axis-pill { position:absolute; z-index:2; left:0; top:0; display:flex; align-items:center; gap:6px; max-width:min(220px,80cqw); height:24px; padding:0 10px 0 7px; border-radius:999px; background:var(--aui-breakdown-chart-float); color:var(--aui-breakdown-chart-fg); box-shadow:0 0 0 1px var(--aui-breakdown-chart-border),var(--aui-breakdown-chart-pill-shadow); font-size:12px; font-weight:500; white-space:nowrap; animation:aui-breakdown-chart-pill-in 200ms var(--aui-breakdown-chart-ease); }
 .aui-breakdown-chart-icon { display:inline-flex; flex:none; align-items:center; justify-content:center; width:15px; height:15px; }
 .aui-breakdown-chart-icon svg { width:15px; height:15px; stroke-width:1.4px; }
-.aui-breakdown-chart-tooltip { position:absolute; z-index:4; top:0; left:0; width:max-content; min-width:150px; max-width:min(260px,100%); padding:9px 11px 10px; border:1px solid var(--aui-breakdown-chart-border); border-radius:calc(var(--aui-breakdown-chart-r) - 4px); background:var(--aui-breakdown-chart-float); box-shadow:var(--aui-breakdown-chart-shadow); pointer-events:none; transition:left 200ms var(--aui-breakdown-chart-ease); animation:aui-breakdown-chart-tooltip-in 160ms var(--aui-breakdown-chart-ease); }
+.aui-breakdown-chart-tooltip { position:absolute; z-index:4; top:0; left:0; width:max-content; min-width:150px; max-width:min(260px,100%); padding:9px 11px 10px; border:1px solid var(--aui-breakdown-chart-border); border-radius:calc(var(--aui-breakdown-chart-r) - 4px); background:var(--aui-breakdown-chart-float); box-shadow:var(--aui-breakdown-chart-shadow); animation:aui-breakdown-chart-tooltip-in 160ms var(--aui-breakdown-chart-ease); }
 .aui-breakdown-chart-detail-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; font-size:13px; font-weight:500; line-height:20px; color:var(--aui-breakdown-chart-fg); }
 .aui-breakdown-chart-detail-heading > span { display:flex; align-items:center; gap:6px; min-width:0; }
 .aui-breakdown-chart-detail-heading strong { flex:none; font-weight:700; }
@@ -405,13 +407,13 @@ const styles = `
 .aui-breakdown-chart-table thead th[data-hidden] > span, .aui-breakdown-chart-table thead th:not(:first-child) > span { max-width:160px; margin-left:auto; }
 .aui-breakdown-chart-table tbody tr, .aui-breakdown-chart-table tbody th { transition:background 140ms ease; }
 .aui-breakdown-chart-table tbody tr[data-active="true"], .aui-breakdown-chart-table tbody tr[data-active="true"] th { background:var(--aui-breakdown-chart-row); }
-.aui-breakdown-chart [data-hidden="true"] { opacity:.35; }
+.aui-breakdown-chart [data-hidden="true"] { color:var(--fg-muted); text-decoration:line-through; }
 .aui-breakdown-chart-mobile-rows { display:none; }
 .aui-breakdown-chart-footer { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; min-height:44px; padding:6px 10px 7px; }
 .aui-breakdown-chart-legend { display:flex; flex-wrap:wrap; gap:2px; min-width:0; }
 .aui-breakdown-chart-legend button, .aui-breakdown-chart-restore { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:28px; max-width:100%; padding:5px 9px; border:0; border-radius:calc(var(--aui-breakdown-chart-s) + 1px); background:transparent; font-size:12.5px!important; transition:background 140ms ease,opacity 160ms ease; }
 .aui-breakdown-chart-legend button:hover { background:var(--aui-breakdown-chart-legend-hover); }
-.aui-breakdown-chart-legend button[aria-pressed="false"] { opacity:.45; text-decoration:line-through; }
+.aui-breakdown-chart-legend button[aria-pressed="false"] { color:var(--fg-muted); text-decoration:line-through; }
 .aui-breakdown-chart-restore { flex:none; padding-inline:10px; color:var(--aui-breakdown-chart-accent)!important; font-weight:500!important; }
 .aui-breakdown-chart-restore:hover { background:var(--aui-breakdown-chart-restore-hover); }
 .aui-breakdown-chart-hint { padding:5px 8px; color:var(--aui-breakdown-chart-muted); font-size:12.5px; }
@@ -444,8 +446,10 @@ const styles = `
 @container (max-width:380px) {
  .aui-breakdown-chart-mobile-row dl { grid-template-columns:minmax(0,1fr); }
 }
-@media (pointer:coarse) and (min-width:900px) { .aui-breakdown-chart-picker-button { position:relative; z-index:2; min-width:44px; } .aui-breakdown-chart-picker-button::before { content:''; position:absolute; inset:-7px 0; } .aui-breakdown-chart-option { min-width:44px; min-height:44px; } .aui-breakdown-chart-legend button, .aui-breakdown-chart-restore { min-width:44px; min-height:44px; margin-block:-8px; } }
-@media (max-width:899.98px) { .aui-breakdown-chart-picker-button, .aui-breakdown-chart-option, .aui-breakdown-chart-legend button, .aui-breakdown-chart-restore { min-width:44px; min-height:44px; } .aui-breakdown-chart-picker-button { font-size:16px!important; } .aui-breakdown-chart-table th, .aui-breakdown-chart-table td { height:44px; padding-block:12px; } }
+@media (pointer:coarse), (max-width:899.98px) {
+ .aui-breakdown-chart-picker-button, .aui-breakdown-chart-option, .aui-breakdown-chart-legend button, .aui-breakdown-chart-restore { min-width:44px; min-height:44px; }
+}
+@media (max-width:899.98px) { .aui-breakdown-chart-picker-button { font-size:16px!important; } .aui-breakdown-chart-table th, .aui-breakdown-chart-table td { height:44px; padding-block:12px; } }
 .aui-breakdown-chart-overlay-mobile { pointer-events:auto; }
 .aui-breakdown-chart-backdrop { position:absolute; inset:0; background:var(--aui-breakdown-chart-backdrop,#0006); }
 .aui-breakdown-chart-overlay-mobile .aui-breakdown-chart-menu { top:auto; left:max(8px,env(safe-area-inset-left)); right:max(8px,env(safe-area-inset-right)); bottom:0; max-height:calc(100dvh - env(safe-area-inset-top) - 24px); padding:8px 8px max(12px,env(safe-area-inset-bottom)); border-radius:18px 18px 0 0; }

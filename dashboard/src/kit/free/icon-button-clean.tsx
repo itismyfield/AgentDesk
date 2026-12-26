@@ -198,18 +198,6 @@ const css = /* css */ `
   cursor: default;
 }
 
-/* Touch screens: the look stays, an invisible ring around it takes the tap (36 × 36 at least) */
-@media (pointer: coarse) {
-  .aui-icon-button-clean::after {
-    content: "";
-    position: absolute;
-    inset: -4px;
-  }
-  .aui-icon-button-clean[data-size="sm"]::after {
-    inset: -6px;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .aui-icon-button-clean {
     transition-duration: 1ms;

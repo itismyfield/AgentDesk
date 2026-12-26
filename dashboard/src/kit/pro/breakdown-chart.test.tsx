@@ -53,6 +53,18 @@ describe("BreakdownChart picker option focus visibility", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the readout under the pointer and dismisses it with Escape without bar focus", async () => {
+    await act(async () => { root.render(<BreakdownChart records={RECORDS} dimensions={DIMENSIONS} measures={MEASURES} title="Tokens" />); });
+    const bar = container.querySelector("button[data-breakdown-target]")!;
+    await act(async () => { bar.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); });
+    const tip = container.querySelector(".aui-breakdown-chart-tooltip")!;
+    expect(tip).toBeTruthy();
+    await act(async () => { bar.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: tip })); });
+    expect(tip.isConnected).toBe(true);
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+    expect(tip.isConnected).toBe(false);
+  });
+
   it("does not suppress focus outlines on picker options and defines an inset 2px focus-visible ring", async () => {
     await act(async () => {
       root.render(

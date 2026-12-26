@@ -312,6 +312,10 @@ describe("WCAG 2.2 theme token contrast", () => {
 
       const bg1 = resolveColorToSrgb("var(--bg-1)", tokens);
       const bg2 = resolveColorToSrgb("var(--bg-2)", tokens);
+      const edge = resolveColorToSrgb("var(--th-input-border)", tokens);
+      for (const surface of [bg1, bg2, resolveColorToSrgb("var(--bg-3)", tokens)]) {
+        expect(contrastRatio(edge, surface)).toBeGreaterThanOrEqual(3);
+      }
       const accentColor = resolveColorToSrgb("var(--accent)", tokens);
       const accentInk = resolveColorToSrgb("var(--accent-ink)", tokens);
       const accentSoft = resolveColorToSrgb("var(--accent-soft)", tokens);

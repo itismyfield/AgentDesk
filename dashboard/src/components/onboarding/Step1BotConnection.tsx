@@ -1,5 +1,5 @@
 import { ArrowUpRight, ChevronRight, Plus } from "lucide-react";
-import type { Dispatch, RefObject, SetStateAction } from "react";
+import { useId, type Dispatch, type RefObject, type SetStateAction } from "react";
 
 import { Cap, StatusDot, cn } from "../common/KitPrimitives";
 import type { BotInfo, ProviderBotEntry } from "../onboardingDraft";
@@ -96,6 +96,23 @@ export function Step1BotConnection({
   validateStep1,
   goToStep,
 }: Step1BotConnectionProps) {
+  const id = useId();
+  const tokenField = (key: string, label: string, placeholder: string, value: string, info: BotInfo | null, set: (value: string) => void) => {
+    const problem = !value.trim()
+      ? key === "notify" ? null : tr("설정을 마치려면 토큰을 입력해 주세요.", "Enter a token to finish setup.")
+      : info?.valid === false ? tr("토큰이 맞지 않아요. 다시 확인해 주세요.", "Invalid token. Check it and try again.") : null;
+    const messageId = `${id}-${key}`;
+    return (
+      <>
+        <input type="password" disabled={validating} {...TOKEN_INPUT_SEMANTICS}
+          aria-label={label} placeholder={placeholder} value={value} onChange={(event) => set(event.target.value)}
+          aria-invalid={problem ? true : undefined} aria-describedby={problem ? messageId : undefined}
+          className={inputStyle} style={{ borderColor: borderInput }} />
+        {problem && <Cap id={messageId} aria-live="polite" className="text-[var(--err-fg)]">{problem}</Cap>}
+      </>
+    );
+  };
+  const notifyLabel = tr("알림 봇 토큰 (선택)", "Notification bot token (optional)");
   const flow = [
     ["Discord"],
     [tr("AgentDesk 허브", "AgentDesk Hub")],
@@ -185,22 +202,9 @@ export function Step1BotConnection({
                 </button>
               )}
             </div>
-            <input
-              type="password" disabled={validating}
-              {...TOKEN_INPUT_SEMANTICS}
-              aria-label={tr(`AI 서비스 봇 ${i + 1} 토큰`, `Provider bot ${i + 1} token`)}
-              placeholder={tr("봇 토큰 붙여넣기", "Paste bot token")}
-              value={bot.token}
-              onChange={(event) => {
-                setProviderBots((prev) => {
-                  const copy = [...prev];
-                  copy[i] = { ...copy[i], token: event.target.value, botInfo: null };
-                  return copy;
-                });
-              }}
-              className={inputStyle}
-              style={{ borderColor: borderInput }}
-            />
+            {tokenField(`provider-${i}`, tr(`AI 서비스 봇 ${i + 1} 토큰`, `Provider bot ${i + 1} token`),
+              tr("봇 토큰 붙여넣기", "Paste bot token"), bot.token, bot.botInfo, (token) =>
+                setProviderBots((bots) => bots.map((item, index) => index === i ? { ...item, token, botInfo: null } : item)))}
             {bot.botInfo?.valid ? (
               <VerifiedBot info={bot.botInfo} inviteUrl={makeInviteUrl(bot.botInfo.bot_id!, permissions.provider)} inviteLabel={tr("서버에 초대", "Invite to server")} />
             ) : null}
@@ -240,16 +244,8 @@ export function Step1BotConnection({
             "Messages from this bot become agent input and start a turn. Agents use it to hand work to each other.",
           )}
         </p>
-        <input
-          type="password" disabled={validating}
-          {...TOKEN_INPUT_SEMANTICS}
-          aria-label={tr("커맨드 봇 토큰", "Command bot token")}
-          placeholder={tr("커맨드 봇 토큰 붙여넣기", "Paste command bot token")}
-          value={commandToken}
-          onChange={(event) => setCommandToken(event.target.value)}
-          className={inputStyle}
-          style={{ borderColor: borderInput }}
-        />
+        {tokenField("command", tr("커맨드 봇 토큰", "Command bot token"),
+          tr("커맨드 봇 토큰 붙여넣기", "Paste command bot token"), commandToken, commandBotInfo, setCommandToken)}
         {commandBotInfo?.valid ? (
           <VerifiedBot info={commandBotInfo} inviteUrl={makeInviteUrl(commandBotInfo.bot_id!, permissions.command)} inviteLabel={tr("서버에 초대 (관리자 권한)", "Invite to server (Admin)")} />
         ) : null}
@@ -272,16 +268,7 @@ export function Step1BotConnection({
             "Sends status and error notices only. Its messages never start a turn.",
           )}
         </p>
-        <input
-          type="password" disabled={validating}
-          {...TOKEN_INPUT_SEMANTICS}
-          aria-label={tr("알림 봇 토큰 (선택)", "Notification bot token (optional)")}
-          placeholder={tr("알림 봇 토큰 (선택)", "Notification bot token (optional)")}
-          value={notifyToken}
-          onChange={(event) => setNotifyToken(event.target.value)}
-          className={inputStyle}
-          style={{ borderColor: borderInput }}
-        />
+        {tokenField("notify", notifyLabel, notifyLabel, notifyToken, notifyBotInfo, setNotifyToken)}
         {notifyBotInfo?.valid ? (
           <VerifiedBot info={notifyBotInfo} inviteUrl={makeInviteUrl(notifyBotInfo.bot_id!, permissions.notify)} inviteLabel={tr("서버에 초대", "Invite to server")} />
         ) : null}
@@ -294,12 +281,12 @@ export function Step1BotConnection({
         <div className={actionRow}>
           <button type="button"
             onClick={() => void validateStep1()}
-            disabled={!providerBots[0]?.token || !commandToken || validating}
+            disabled={providerBots.some((bot) => !bot.token.trim()) || !commandToken.trim() || validating}
             className={btnSecondary}
           >
             {validating ? tr("검증 중…", "Validating...") : tr("토큰 검증", "Validate Tokens")}
           </button>
-          {providerBots[0]?.botInfo?.valid && commandBotInfo?.valid ? (
+          {providerBotsReady && commandReady ? (
             <button type="button" onClick={() => goToStep(2)} className={btnPrimary}>
               {tr("다음", "Next")}
             </button>

@@ -400,7 +400,7 @@ describe("active provider resolution, connections and setup", () => {
     expect(counterSpan?.textContent).toBe("#채널 · ...000202");
   });
 
-  it("suppresses premature Step 1/2 errors and hides retired grouping in AgentSetupWizard", async () => {
+  it("links role and channel errors to their fields after trying Next in AgentSetupWizard", async () => {
     setViewport(false);
     const ko = (k: string) => k;
     act(() => {
@@ -423,10 +423,14 @@ describe("active provider resolution, connections and setup", () => {
     const roleIdInput = wizard.querySelector<HTMLInputElement>("#wizard-role-id")!;
     expect(roleIdInput).not.toBeNull();
     expect(document.activeElement).toBe(roleIdInput);
-    expect(wizard.textContent).not.toContain("역할 ID는 영문·숫자·_·- 2자 이상이어야 해요.");
+    expect(roleIdInput.hasAttribute("aria-invalid")).toBe(false);
     expect(Array.from(wizard.querySelectorAll("label"), (l) => l.textContent)).not.toContain("부서");
     const nextBtn = () => Array.from(wizard.querySelectorAll<HTMLButtonElement>("button")).find((b) => b.textContent === "다음")!;
-    expect(nextBtn().disabled).toBe(true);
+    const problem = (el: HTMLInputElement) => document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent;
+    act(() => nextBtn().click());
+    await flush();
+    expect(roleIdInput.isConnected).toBe(true);
+    expect(problem(roleIdInput)).toContain("역할 ID");
 
     const inputByPlaceholder = (ph: string) => wizard.querySelector<HTMLInputElement>(`input[placeholder="${ph}"]`)!;
     const setInput = (el: HTMLInputElement, val: string) => {
@@ -438,19 +442,24 @@ describe("active provider resolution, connections and setup", () => {
 
     act(() => setInput(inputByPlaceholder("adk-researcher"), "a"));
     await flush();
-    expect(wizard.textContent).toContain("역할 ID는 영문·숫자·_·- 2자 이상이어야 해요.");
+    expect(problem(roleIdInput)).toContain("2~64");
+    expect(problem(inputByPlaceholder("Researcher"))).toContain("표시 이름");
 
     act(() => {
       setInput(inputByPlaceholder("adk-researcher"), "adk-researcher");
       setInput(inputByPlaceholder("Researcher"), "Researcher");
     });
     await flush();
-    expect(wizard.textContent).not.toContain("역할 ID는 영문·숫자·_·- 2자 이상이어야 해요.");
+    expect(roleIdInput.hasAttribute("aria-invalid")).toBe(false);
     expect(nextBtn().disabled).toBe(false);
 
     act(() => nextBtn().click());
     await flush();
-    expect(wizard.textContent).not.toContain("채널 ID는 숫자여야 해요.");
+    const channel = inputByPlaceholder("123456789012345678");
+    expect(channel.hasAttribute("aria-invalid")).toBe(false);
+    act(() => nextBtn().click());
+    await flush();
+    expect(problem(channel)).toContain("10~32");
   });
 
   it("uses sm segmented tabs with the same state names on Korean mobile and deduplicates AgentFormModal personality label", async () => {

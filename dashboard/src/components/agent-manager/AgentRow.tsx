@@ -71,8 +71,7 @@ export default function AgentRow({ entry, line, warn, locale, tr, selected, onSe
       {warn ? (
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--fg-dim)]" title={checkLabel}>
           <StatusDot tone="warn" />
-          <span className="sr-only">{checkLabel}</span>
-          <span aria-hidden className="@max-lg:hidden">{checkLabel}</span>
+          {checkLabel}
         </span>
       ) : null}
       <span className="hidden w-20 shrink-0 text-right text-xs whitespace-nowrap text-[var(--fg-dim)] @lg:block">{provider}</span>

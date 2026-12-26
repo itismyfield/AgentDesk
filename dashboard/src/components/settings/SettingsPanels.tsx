@@ -62,7 +62,7 @@ export function ItemValue({ item, tr }: { item: CatalogItem; tr: Tr }) {
   return (
     <Num className="inline-flex min-w-0 items-center gap-2 text-left text-[13px] leading-5 break-keep text-[var(--fg-dim)]" style={{ color: status ? toneText(status) : undefined }}>
       {status ? <StatusDot tone={status} /> : null}
-      {formatSettingValue(item.saved, item, tr)}
+      {status === "warn" && tr("주의 · ", "Warning · ")}{formatSettingValue(item.saved, item, tr)}
     </Num>
   );
 }
