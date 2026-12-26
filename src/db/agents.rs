@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use sqlx::{PgConnection, PgPool, Row as SqlxRow};
+use sqlx::{PgConnection, PgPool, Postgres, Row as SqlxRow, Transaction};
 
 use crate::db::normalized_opt;
 use crate::domain::provider::ProviderKind;
@@ -214,30 +214,6 @@ pub struct AgentChannelColumns {
     pub cdx: Option<String>,
 }
 
-fn non_blank(value: Option<String>) -> Option<String> {
-    value
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-impl AgentChannelColumns {
-    pub fn mirrored(
-        id: Option<String>,
-        alt: Option<String>,
-        cc: Option<String>,
-        cdx: Option<String>,
-    ) -> Self {
-        let cc = non_blank(cc).or_else(|| non_blank(id));
-        let cdx = non_blank(cdx).or_else(|| non_blank(alt));
-        Self {
-            id: cc.clone(),
-            alt: cdx.clone(),
-            cc,
-            cdx,
-        }
-    }
-}
-
 pub struct AgentDefinition<'a> {
     pub id: &'a str,
     pub name: &'a str,
@@ -247,6 +223,16 @@ pub struct AgentDefinition<'a> {
     pub channels: AgentChannelColumns,
     pub provider_channels: serde_json::Value,
     pub preferred_intake_node_labels: Option<serde_json::Value>,
+}
+
+pub async fn begin_definition_edit_pg(
+    pool: &PgPool,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent_definition'))")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 
 pub async fn insert_agent_row_pg(
@@ -305,15 +291,10 @@ pub(crate) async fn store_agent_definition_pg(
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AgentPatch {
-    pub name: Option<String>,
-    pub name_ko: Option<String>,
-    pub provider: Option<String>,
-    pub avatar_emoji: Option<String>,
     pub sprite_number: Option<i64>,
     pub status: Option<String>,
     pub description: Option<String>,
     pub system_prompt: Option<String>,
-    pub channels: Option<AgentChannelColumns>,
 }
 
 pub async fn patch_agent_pg(
@@ -321,41 +302,20 @@ pub async fn patch_agent_pg(
     id: &str,
     patch: &AgentPatch,
 ) -> Result<bool, sqlx::Error> {
-    let channels = patch.channels.as_ref();
-    let column = |pick: fn(&AgentChannelColumns) -> &Option<String>| {
-        channels.and_then(|c| pick(c).as_deref())
-    };
     let updated = sqlx::query(
         "UPDATE agents SET
-             name = COALESCE($2, name),
-             name_ko = COALESCE($3, name_ko),
-             provider = COALESCE($4, provider),
-             avatar_emoji = COALESCE($5, avatar_emoji),
-             sprite_number = COALESCE($6::BIGINT, sprite_number),
-             status = COALESCE($7, status),
-             description = COALESCE($8, description),
-             system_prompt = COALESCE($9, system_prompt),
-             discord_channel_id = CASE WHEN $10::BOOLEAN THEN $11 ELSE discord_channel_id END,
-             discord_channel_alt = CASE WHEN $10::BOOLEAN THEN $12 ELSE discord_channel_alt END,
-             discord_channel_cc = CASE WHEN $10::BOOLEAN THEN $13 ELSE discord_channel_cc END,
-             discord_channel_cdx = CASE WHEN $10::BOOLEAN THEN $14 ELSE discord_channel_cdx END,
+             sprite_number = COALESCE($2::BIGINT, sprite_number),
+             status = COALESCE($3, status),
+             description = COALESCE($4, description),
+             system_prompt = COALESCE($5, system_prompt),
              updated_at = NOW()
           WHERE id = $1",
     )
     .bind(id)
-    .bind(&patch.name)
-    .bind(&patch.name_ko)
-    .bind(&patch.provider)
-    .bind(&patch.avatar_emoji)
     .bind(patch.sprite_number)
     .bind(&patch.status)
     .bind(&patch.description)
     .bind(&patch.system_prompt)
-    .bind(channels.is_some())
-    .bind(column(|c| &c.id))
-    .bind(column(|c| &c.alt))
-    .bind(column(|c| &c.cc))
-    .bind(column(|c| &c.cdx))
     .execute(connection)
     .await?;
     Ok(updated.rows_affected() > 0)

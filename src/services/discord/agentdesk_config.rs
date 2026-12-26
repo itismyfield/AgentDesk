@@ -95,16 +95,20 @@ impl AgentDefinitionEdit {
         &mut self.config.agents[self.index]
     }
 
-    pub fn set_provider(&mut self, provider: &str) -> Result<(), String> {
-        let provider = ProviderKind::from_str(provider)
-            .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
-        self.agent().provider = provider.as_str().to_string();
-        Ok(())
-    }
-
-    pub fn set_channels(&mut self, [id, alt, cc, cdx]: [Option<&str>; 4]) -> Result<(), String> {
+    pub fn rebind(
+        &mut self,
+        provider: Option<&str>,
+        [id, alt, cc, cdx]: [Option<&str>; 4],
+    ) -> Result<(), String> {
         let agent = self.agent();
-        let primary = match ProviderKind::from_str(&agent.provider) {
+        let previous = agent.provider.clone();
+        if let Some(provider) = provider {
+            let provider = ProviderKind::from_str(provider)
+                .ok_or_else(|| format!("unsupported provider '{provider}'"))?;
+            agent.provider = provider.as_str().to_string();
+        }
+        let kind = ProviderKind::from_str(&agent.provider);
+        let primary = match &kind {
             Some(ProviderKind::Claude | ProviderKind::Codex) | None => "claude".to_string(),
             Some(provider) => provider.as_str().to_string(),
         };
@@ -142,11 +146,33 @@ impl AgentDefinitionEdit {
             }
             agent.channels.insert(key, channel);
         }
+        let targets: HashSet<_> = (agent.channels.iter())
+            .map(|(_, channel)| channel.target())
+            .collect();
+        let foreign = (agent.channels.iter())
+            .find(|(key, channel)| effective_channel_provider(key, channel) != kind);
+        if agent.provider != previous
+            && targets.len() == 1
+            && let Some((_, channel)) = foreign
+        {
+            let mut channel = channel.clone();
+            channel.provider = channel.provider.and(Some(agent.provider.clone()));
+            channel.model = None;
+            channel.reasoning_effort = None;
+            agent.channels = AgentChannels::default();
+            agent.channels.insert(&agent.provider, channel);
+        }
         Ok(())
     }
 
+    pub fn remove(mut self) -> Result<(), String> {
+        self.config.agents.remove(self.index);
+        self.save()
+    }
+
     pub fn save(self) -> Result<(), String> {
-        crate::config::save_to_path(&self.path, &self.config)
+        crate::config::validate_config(&self.config)
+            .and_then(|()| crate::config::save_to_path(&self.path, &self.config))
             .map_err(|error| format!("write config '{}': {error}", self.path.display()))
     }
 }
