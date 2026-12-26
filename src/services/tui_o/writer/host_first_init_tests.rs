@@ -87,7 +87,7 @@ async fn restart_posts_nothing(harness: &Harness, tasks: Hosts, source: &SourceI
     assert!(ready.is_ready(channel), "{:?}", io.alarms.halted());
     assert_eq!(harness.port.posts(), posts, "a restart posts nothing new");
     assert!(
-        !io.calls().contains(&("facts", channel)),
+        !io.calls().contains(&("facts", channel)) && !io.calls().contains(&("adopted", channel)),
         "a restart recovers, it does not activate"
     );
     assert_eq!(std::fs::read(init_path(harness, channel)).unwrap(), written);

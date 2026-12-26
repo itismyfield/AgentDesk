@@ -666,7 +666,6 @@ async fn host_channel<I: HostIo>(
         }
         Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
-    io.adopted(channel, provider);
     claim.stop_prioritizing();
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
@@ -772,6 +771,10 @@ impl<I: HostIo> Hosted<'_, I> {
         };
         let watched = (gate.subscribe(), resumed, self.stopping.clone());
         let input_ready = || {
+            if cutover::with_boot_channels(|boot| boot.is_some_and(|b| b.take_first_wake(channel)))
+            {
+                self.io.adopted(channel, self.provider);
+            }
             if let Some(reply) = cleared.take() {
                 let _ = reply.send(Ok(()));
             }

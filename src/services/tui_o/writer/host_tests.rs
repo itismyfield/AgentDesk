@@ -70,7 +70,7 @@ fn a_recovered_channel_knows_its_newest_post_while_the_gateway_is_down() {
         polls(3).await;
         assert_eq!(
             io.calls(),
-            [("adopted", CHANNEL), ("port", 0)],
+            [("port", 0)],
             "the actor still waits for its gateway"
         );
         assert!(deliver::last_posted(CHANNEL) >= Some(posted));
