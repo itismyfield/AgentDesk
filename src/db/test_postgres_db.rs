@@ -100,14 +100,29 @@ impl TestPostgresDb {
         let admin = postgres::connect_test_pool(&self.admin_url, "fixture session census")
             .await
             .expect("connect to fixture admin database");
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname = $1")
+        let result = crate::test_support::wait::poll_within(
+            async || {
+                let sessions: Vec<String> = sqlx::query_scalar(
+                    "SELECT format('application_name=%L state=%L query=%L',
+                            application_name, state, left(query, 80))
+                     FROM pg_stat_activity WHERE datname = $1",
+                )
                 .bind(&self.database_name)
-                .fetch_one(&admin)
+                .fetch_all(&admin)
                 .await
-                .expect("count remaining fixture sessions");
+                .expect("list remaining fixture sessions");
+                if sessions.is_empty() {
+                    Ok(())
+                } else {
+                    Err(format!("{} remaining: {sessions:?}", sessions.len()))
+                }
+            },
+            std::time::Duration::from_secs(5),
+            "open sessions before fixture DROP",
+        )
+        .await;
         admin.close().await;
-        assert_eq!(count, 0, "open sessions before fixture DROP");
+        result.unwrap_or_else(|error| panic!("{error}"));
     }
 
     pub async fn drop(mut self) {
