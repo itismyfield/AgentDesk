@@ -546,6 +546,11 @@ mod tests {
         };
         assert!(rejection("gateway").is_none());
         assert!(rejection("worker").is_some());
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("gateway"),
+            &[(723400, "gateway"), (723401, "worker")],
+        );
+        assert_eq!(rejection("worker"), None);
     }
 
     #[test]

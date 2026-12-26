@@ -7,6 +7,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::AppState;
+#[cfg(unix)]
+use super::auth::tailnet_peer::from_registered_node;
 use super::respond::{self, Reply, error as refusal};
 use crate::api_caller_observability::RequestPrincipal;
 use crate::services::discord::commands::channel_settings::{ChannelSetting, SettingOutcome};
@@ -53,23 +55,18 @@ pub async fn clear_channel(
             return unavailable();
         };
         let local = state.cluster_instance_id.as_deref();
-        if !state.from_registered_node(peer, &headers).await
+        if !from_registered_node((&state).into(), peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
             || family(channel_id.get()).ok().as_ref() != Some(&ids)
         {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
-        let Ok((http, shared)) = registry
-            .channel_runtime(channel_id, body.provider.as_deref())
-            .await
-        else {
+        let runtime = registry.channel_runtime(channel_id, body.provider.as_deref());
+        let Ok((http, shared)) = runtime.await else {
             return unavailable();
         };
-        let Ok(_gate) = shared
-            .dispatch
-            .admission_gate(channel_id.get())
-            .try_write_owned()
-        else {
+        let gate = shared.dispatch.admission_gate(channel_id.get());
+        let Ok(_gate) = gate.try_write_owned() else {
             return unavailable();
         };
         let result = IdleClear(&http, &shared).run(&ids, &actor).await;

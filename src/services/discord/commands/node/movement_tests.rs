@@ -120,7 +120,17 @@ async fn exercise(
         provider: provider.as_str().into(),
         updated_at: Instant::now(),
     };
-    let mut cleared = false;
+    let refused = async |shared: &Arc<SharedData>, pick: &NodePickerPending| {
+        let mut cleared = false;
+        assert!(
+            movement::apply(IdleClear(&http, shared), pick, Some(B), &mut cleared)
+                .await
+                .is_err()
+        );
+        assert!(!cleared);
+        let id = OwnerIdentity::new(&pick.provider, &parent.to_string());
+        assert!(homes::read(&rig.pool, &id).await.unwrap().is_none());
+    };
     if provider == Codex {
         let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
         Arc::get_mut(&mut agy).unwrap().provider = ProviderKind::Antigravity;
@@ -128,22 +138,7 @@ async fn exercise(
             provider: agy.provider.as_str().into(),
             ..pick.clone()
         };
-        let shared = agy;
-        assert!(
-            movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared)
-                .await
-                .is_err()
-        );
-        assert!(!cleared);
-        assert!(
-            homes::read(
-                &rig.pool,
-                &OwnerIdentity::new(&pick.provider, &parent.to_string())
-            )
-            .await
-            .unwrap()
-            .is_none()
-        );
+        refused(&agy, &pick).await;
     }
     assert!(
         discord::mailbox_try_start_turn(
@@ -155,21 +150,7 @@ async fn exercise(
         )
         .await
     );
-    assert!(
-        movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared)
-            .await
-            .is_err()
-    );
-    assert!(!cleared);
-    assert!(
-        homes::read(
-            &rig.pool,
-            &OwnerIdentity::new(&pick.provider, &parent.to_string())
-        )
-        .await
-        .unwrap()
-        .is_none()
-    );
+    refused(&shared, &pick).await;
     shared
         .mailbox(channel.into())
         .finish_turn(shared.queue_persistence_context(&provider))
@@ -189,6 +170,7 @@ async fn exercise(
         }
     };
     {
+        let mut cleared = false;
         let outbound = pick.clone();
         let moving = movement::apply(IdleClear(&http, &shared), &outbound, Some(B), &mut cleared);
         tokio::pin!(moving);
