@@ -31,6 +31,11 @@ pub enum IssueDependencyInput {
 pub struct CreateIssueBody {
     pub repo: String,
     pub title: String,
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    #[serde(default)]
+    pub dod_summaries: std::collections::BTreeMap<usize, String>,
     pub background: String,
     pub content: Vec<String>,
     pub dod: Vec<String>,
@@ -44,7 +49,7 @@ pub struct CreateIssueBody {
     pub dry_run: Option<bool>,
 }
 
-const ISSUE_FORMAT_VERSION: u32 = 1;
+const ISSUE_FORMAT_VERSION: u32 = 2;
 const ISSUE_CREATE_UNSUPPORTED_FEATURES: &[&str] = &["auto_dispatch"];
 
 fn trim_non_empty(value: &str) -> Option<String> {
@@ -95,86 +100,6 @@ fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
     }
 }
 
-struct IssueBodyParts {
-    background: String,
-    content: Vec<String>,
-    dod: Vec<String>,
-    block_on: Vec<i64>,
-}
-
-fn validate_issue_body(body: &CreateIssueBody) -> Result<IssueBodyParts, Vec<String>> {
-    let mut errors = Vec::new();
-    let background = trim_non_empty(&body.background);
-    if background.is_none() {
-        errors.push("background is required".to_string());
-    }
-    let content = normalize_string_list(&body.content);
-    if content.is_empty() {
-        errors.push("content must contain at least one item".to_string());
-    }
-    let dod = normalize_string_list(&body.dod);
-    if dod.is_empty() {
-        errors.push("dod must contain at least one item".to_string());
-    } else if dod.len() > 10 {
-        errors.push("dod items must be 10 or fewer".to_string());
-    }
-    let block_on = normalize_block_on_issue_numbers(body)
-        .map_err(|error| errors.push(error))
-        .ok();
-    match (background, block_on) {
-        (Some(background), Some(block_on)) if errors.is_empty() => Ok(IssueBodyParts {
-            background,
-            content,
-            dod,
-            block_on,
-        }),
-        _ => Err(errors),
-    }
-}
-
-fn render_issue_body(body: &CreateIssueBody, parts: &IssueBodyParts) -> String {
-    let mut dependencies: Vec<String> = body
-        .dependencies
-        .iter()
-        .flatten()
-        .filter_map(render_dependency_line)
-        .collect();
-    dependencies.extend(parts.block_on.iter().map(|issue| format!("- #{issue}")));
-    let bullets = |items: Option<&[String]>| {
-        normalize_string_list(items.unwrap_or_default())
-            .into_iter()
-            .map(|item| format!("- {item}"))
-            .collect::<Vec<_>>()
-    };
-    let mut lines = vec![
-        "## 배경".to_string(),
-        parts.background.clone(),
-        String::new(),
-        "## 내용".to_string(),
-    ];
-    lines.extend(parts.content.iter().map(|item| format!("- {item}")));
-
-    for (heading, items) in [
-        ("## 의존성", dependencies),
-        ("## 리스크", bullets(body.risks.as_deref())),
-        (
-            "## 착수 힌트\n> ⚠️ 이 힌트는 참고용이며 전적으로 의존하지 마세요. 반드시 직접 코드를 확인한 후 작업하세요.\n",
-            bullets(body.hints.as_deref()),
-        ),
-    ] {
-        if !items.is_empty() {
-            lines.extend([String::new(), heading.to_owned()]);
-            lines.extend(items);
-        }
-    }
-
-    lines.push(String::new());
-    lines.push("## DoD".to_string());
-    lines.extend(parts.dod.iter().map(|item| format!("- [ ] {item}")));
-
-    lines.join("\n")
-}
-
 fn issue_create_capabilities() -> Value {
     json!({
         "auto_dispatch": false,
@@ -218,41 +143,78 @@ pub async fn create_issue(
         })));
     }
     let agent_id = body.agent_id.as_deref().and_then(trim_non_empty);
-    let applied_labels: Vec<String> = agent_id.iter().map(|id| format!("agent:{id}")).collect();
     let announcement_channel_id = body
         .announcement_channel_id
         .as_deref()
         .and_then(trim_non_empty);
-
-    if dry_run {
-        let mut validation_warnings = Vec::new();
-        let repo = state
-            .config
-            .github
-            .issue_repo(&body.repo)
-            .map_err(|error| validation_warnings.push(error))
-            .ok();
-        if trim_non_empty(&body.title).is_none() {
-            validation_warnings.push("title is required".to_string());
+    let mut validation_warnings = Vec::new();
+    let repo = state
+        .config
+        .github
+        .issue_repo(&body.repo)
+        .map_err(|e| validation_warnings.push(e))
+        .ok();
+    let block_on_issue_numbers = normalize_block_on_issue_numbers(&body)
+        .map_err(|e| validation_warnings.push(e))
+        .unwrap_or_default();
+    let mut dependencies: Vec<_> = body
+        .dependencies
+        .iter()
+        .flatten()
+        .filter_map(render_dependency_line)
+        .collect();
+    dependencies.extend(
+        block_on_issue_numbers
+            .iter()
+            .map(|issue| format!("- #{issue}")),
+    );
+    let labels = agent_id
+        .iter()
+        .map(|id| format!("agent:{id}"))
+        .chain(body.labels)
+        .collect();
+    let prepared = github::issue_format::IssueDraft {
+        title: body.title,
+        summary: body.summary,
+        background: body.background,
+        content: body.content,
+        dod: body.dod,
+        dod_summaries: body.dod_summaries,
+        details: vec![
+            ("의존성", dependencies),
+            (
+                "리스크",
+                normalize_string_list(body.risks.as_deref().unwrap_or_default()),
+            ),
+            (
+                "착수 힌트",
+                normalize_string_list(body.hints.as_deref().unwrap_or_default()),
+            ),
+        ],
+        labels,
+    }
+    .prepare()
+    .map_err(|errors| validation_warnings.extend(errors))
+    .ok();
+    let mut reply = json!({
+        "dry_run": true,
+        "capabilities": issue_create_capabilities(),
+        "unsupported_features": unsupported_features,
+        "block_on": block_on_issue_numbers,
+    });
+    let (None, Some(repo), Some(issue)) = (validation_warnings.first(), repo, prepared) else {
+        if !dry_run {
+            return Ok(respond::error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                validation_warnings.remove(0),
+            ));
         }
-        let parts = validate_issue_body(&body)
-            .map_err(|errors| validation_warnings.extend(errors))
-            .ok();
-        let block_on_issue_numbers = normalize_block_on_issue_numbers(&body).unwrap_or_default();
-        let mut reply = json!({
-            "dry_run": true,
-            "capabilities": issue_create_capabilities(),
-            "unsupported_features": unsupported_features,
-            "block_on": block_on_issue_numbers,
-        });
-        let (None, Some(parts)) = (validation_warnings.first().cloned(), parts) else {
-            validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
-            reply["error"] = json!(validation_warnings.first());
-            reply["validation_warnings"] = json!(validation_warnings);
-            return Ok(unprocessable(reply));
-        };
-
-        let issue_body = render_issue_body(&body, &parts);
+        validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
+        reply["error"] = json!(validation_warnings.first());
+        reply["validation_warnings"] = json!(validation_warnings);
+        return Ok(unprocessable(reply));
+    };
+    if dry_run {
         if let (Some(pool), Some(agent_id)) = (state.pg_pool_ref(), agent_id.as_deref()) {
             match resolve_known_agent_id_pg(pool, Some(agent_id)).await {
                 Ok(Some(_)) => {}
@@ -268,8 +230,8 @@ pub async fn create_issue(
             "announcement_channel_id": announcement_channel_id,
             "announcement_message_id": null,
             "announcement_sync_error": null,
-            "applied_labels": applied_labels,
-            "rendered_body": issue_body,
+            "applied_labels": issue.labels(),
+            "rendered_body": issue.body(),
             "validation_warnings": validation_warnings,
             "issue_format_version": ISSUE_FORMAT_VERSION,
             "pmd_format_version": ISSUE_FORMAT_VERSION,
@@ -280,23 +242,8 @@ pub async fn create_issue(
         return Ok(respond::ok(reply));
     }
 
-    let validated = (|| {
-        Ok::<_, String>((
-            state.config.github.issue_repo(&body.repo)?,
-            trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
-            validate_issue_body(&body).map_err(|mut errors| errors.swap_remove(0))?,
-        ))
-    })();
-    let (repo, title, parts) = match validated {
-        Ok(validated) => validated,
-        Err(error) => return Ok(respond::error(StatusCode::UNPROCESSABLE_ENTITY, error)),
-    };
-    let issue_body = render_issue_body(&body, &parts);
-    let block_on_issue_numbers = parts.block_on;
-
     let issue_create_request =
-        GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
-            .with_labels(applied_labels)
+        GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), issue)
             .with_announcement(IssueAnnouncementSync::enabled(
                 IssueAnnouncementSyncOptions {
                     agent_id,
@@ -393,6 +340,9 @@ mod tests {
         CreateIssueBody {
             repo: "ADK".to_string(),
             title: "Test issue".to_string(),
+            labels: Vec::new(),
+            summary: None,
+            dod_summaries: Default::default(),
             background: "Background".to_string(),
             content: vec!["Do the thing".to_string()],
             dod: vec!["It works".to_string()],
@@ -432,7 +382,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             r#"
 param([Parameter(ValueFromRemainingArguments=$true)][string[]]$Rest)
 if ($Rest[0] -eq "--version") { Write-Output "gh version 2.0.0"; exit 0 }
-if ($Rest[0] -eq "issue" -and $Rest[1] -eq "create") { Write-Output "https://github.com/itismyfield/AgentDesk/issues/4242"; exit 0 }
+if ($Rest[0] -eq "issue" -and $Rest[1] -eq "create") { Copy-Item $Rest[7] (Join-Path $PSScriptRoot "posted.md"); Write-Output "https://github.com/itismyfield/AgentDesk/issues/4242"; exit 0 }
 Write-Error "unexpected gh args: $Rest"; exit 2
 "#
         };
@@ -440,7 +390,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let script = if fail_create {
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"create\" ]; then echo 'boom' >&2; exit 7; fi\necho \"unexpected gh args: $*\" >&2\nexit 2\n"
         } else {
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"create\" ]; then echo 'https://github.com/itismyfield/AgentDesk/issues/4242'; exit 0; fi\necho \"unexpected gh args: $*\" >&2\nexit 2\n"
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'gh version 2.0.0'; exit 0; fi\nif [ \"$1\" = \"issue\" ] && [ \"$2\" = \"create\" ]; then cp \"$8\" \"$(dirname \"$0\")/posted.md\" || exit 2; echo 'https://github.com/itismyfield/AgentDesk/issues/4242' ; exit 0; fi\necho \"unexpected gh args: $*\" >&2\nexit 2\n"
         };
         std::fs::write(&path, script).expect("write fake gh script");
         #[cfg(unix)]
@@ -585,23 +535,51 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let temp = tempfile::TempDir::new().expect("tempdir");
         let fake_gh = install_fake_gh(temp.path(), false);
         let _gh_guard = EnvVarGuard::set("AGENTDESK_GH_PATH", &fake_gh);
-        let mut body = base_issue_body();
-        body.agent_id = Some("project-agentdesk".to_string());
-        body.block_on = Some(vec![7, 42]);
-
-        let (status, Json(response)) = create_issue(State(test_state()), Json(body))
-            .await
-            .expect("create issue response");
-
+        let request = json!({
+            "repo":"ADK", "title":"필터를 복원한다", "background":"매번 다시 설정한다",
+            "content":["조건을 저장한다"], "dod":["가".repeat(95)], "dod_summaries":{"1":"저장한 조건이 표시된다."},
+            "agent_id":"project-agentdesk", "labels":["내 부탁","agent:project-agentdesk"], "block_on":[42,7,7]
+        });
+        let posted = temp.path().join("posted.md");
+        let mut invalid = request.clone();
+        invalid["dod_summaries"] = json!({});
+        let (status, Json(response)) = create_issue(
+            State(test_state()),
+            Json(serde_json::from_value(invalid).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(response["error"].as_str().unwrap().contains("dod[0]"));
+        assert!(!posted.exists());
+        let mut body: CreateIssueBody = serde_json::from_value(request.clone()).unwrap();
+        body.dry_run = Some(true);
+        let (status, Json(preview)) = create_issue(State(test_state()), Json(body)).await.unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(!posted.exists());
+        let (status, Json(response)) = create_issue(
+            State(test_state()),
+            Json(serde_json::from_value(request).unwrap()),
+        )
+        .await
+        .unwrap();
         assert_eq!(status, StatusCode::CREATED, "{response}");
+        assert_eq!(
+            std::fs::read_to_string(posted).unwrap(),
+            preview["rendered_body"].as_str().unwrap()
+        );
+        for result in [&preview, &response] {
+            assert_eq!(result["issue_format_version"], 2);
+            assert_eq!(result["pmd_format_version"], 2);
+            assert_eq!(
+                result["applied_labels"],
+                json!(["agent:project-agentdesk", "내 부탁"])
+            );
+        }
         assert_eq!(response["issue"]["number"], json!(4242));
         assert_eq!(
             response["issue"]["url"],
             json!("https://github.com/itismyfield/AgentDesk/issues/4242")
-        );
-        assert_eq!(
-            response["applied_labels"],
-            json!(["agent:project-agentdesk"])
         );
         assert_eq!(response["block_on"], json!([7, 42]));
         assert_eq!(

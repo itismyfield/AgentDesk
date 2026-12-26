@@ -12,6 +12,7 @@
 
 ## API
 - `agentdesk guide api` lists API groups and categories; open a category for its endpoints and parameters.
+- Preview issues with `dry_run` on `POST /api/github/issues/create`.
 - Search your past conversations across channels: `GET /api/agents/{id}/transcripts?q=<term>`.
 - Report a missing or misleading API via `API_FRICTION` (see `agentdesk guide api-friction`). Never change lane, campaign, or card status manually; see `agentdesk guide ops`.
 

@@ -52,7 +52,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | Verify | `force_kill.rs:160,178,235,259`. 두 등록, 기존 인증, 요청 범위와 서명을 검증한다. 모델의 valid는 이 검사의 합성 결과다. |
 | Consume, Replay | `force_kill.rs:265,273,274`. 만료 시각 전까지 ID를 보관하고 재사용을 거절한다. |
 | Replace | `src/db/dispatched_sessions/termination.rs:54,190`, `src/services/turn_lifecycle.rs:212`, `src/services/discord/health/recovery/stop_judgement.rs:116,129`. 선택, 행 잠금, 실행 직전의 교체를 거절한다. |
-| Apply | `src/services/dispatched_sessions/termination.rs`, `src/db/dispatched_sessions/termination.rs:220,278`. 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
+| Apply | `src/services/dispatched_sessions/termination.rs`, `src/db/dispatched_sessions/termination.rs` (`LockedExecution::disconnect`). 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
 
 ### 검증 기록
 

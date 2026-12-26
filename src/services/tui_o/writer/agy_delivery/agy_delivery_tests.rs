@@ -2126,8 +2126,46 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
-    let footer = recover_permission_turn(None, &Effects::default()).await;
+    let (footer, _) = recover_permission_turn(None, &Effects::default()).await;
     assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
+}
+
+#[tokio::test]
+async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_turn() {
+    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+    use chrono::{Duration, Utc};
+
+    let started = Utc::now() - Duration::minutes(8);
+    let source = TranscriptSource {
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: started.to_rfc3339(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: false,
+    };
+    let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
+    assert_eq!(
+        footer,
+        render(
+            Outcome::Completed,
+            Footer {
+                elapsed_ms: Some((ended - started).num_milliseconds().try_into().unwrap()),
+                started: Some(started),
+                ended: Some(ended),
+                model: Model {
+                    name: Some("Gemini"),
+                    effort: Some("high"),
+                    fast: false,
+                },
+                context_pct: Some(37),
+                quota: None,
+            }
+        )
+    );
 }
 
 #[tokio::test]
@@ -2190,7 +2228,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             channel_context: true,
             default_usage_profile,
         };
-        let footer = recover_permission_turn(Some(source), &effects).await;
+        let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
         assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
         assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
@@ -2912,7 +2950,10 @@ async fn recover_recorded_turn(
     messages[1].content.clone()
 }
 
-async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
+async fn recover_permission_turn(
+    source: Option<TranscriptSource>,
+    effects: &Effects,
+) -> (String, chrono::DateTime<chrono::Utc>) {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -2999,11 +3040,13 @@ esac"#])
             tokio::task::yield_now().await;
         }
         running.await.unwrap().unwrap();
+        let ended = output::recorded_prompt(&relay_dir, &header, lease.key)
+            .unwrap().unwrap().terminal_at.expect("recorded prompt terminal time");
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
         assert_eq!(effects.releases.get(), releases + 1);
-        messages[1].content.clone()
+        (messages[1].content.clone(), ended)
     }, WAIT_CAP).await
 }
 
