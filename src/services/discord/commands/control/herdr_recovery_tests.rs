@@ -190,11 +190,16 @@ mod retired_selector {
     impl Seeded {
         async fn bind_source(&self) -> crate::config::TestEnvVarGuard {
             let (_, record) = self.record().await;
+            let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                std::ffi::OsStr::new(&record.owner.owner_node),
+            );
             let path = crate::config::runtime_root()
                 .unwrap()
                 .join("transcript.jsonl");
             std::fs::write(&path, "{}\n").unwrap();
-            herdr::bind_claude_source(&record, SELECTOR, &path)
+            herdr::bind_claude_source(&record, SELECTOR, &path);
+            host
         }
 
         fn assert_ends(&self, expected: &[&str]) {

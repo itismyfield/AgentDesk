@@ -1411,8 +1411,14 @@ mod work_dispatch {
         } else {
             None
         };
-        let _bound =
-            joined_case.then(|| herdr::bind_claude_source(&record, selected, &source.transcript));
+        let _host = joined_case.then(|| {
+            let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                std::ffi::OsStr::new(&record.owner.owner_node),
+            );
+            herdr::bind_claude_source(&record, selected, &source.transcript);
+            host
+        });
         let end_check = (!executed).then(|| rig.pause_end_check());
         begin_reaction_cleanup_recording();
         let clear = tokio::spawn({

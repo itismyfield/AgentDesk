@@ -565,15 +565,7 @@ pub fn claude_launch(record: &HostedExecution, session: &str) -> PreparedIncarna
     .unwrap()
 }
 
-pub fn bind_claude_source(
-    record: &HostedExecution,
-    session: &str,
-    transcript: &std::path::Path,
-) -> crate::config::TestEnvVarGuard {
-    let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID",
-        std::ffi::OsStr::new(&record.owner.owner_node),
-    );
+pub fn bind_claude_source(record: &HostedExecution, session: &str, transcript: &std::path::Path) {
     let channel = record.owner.channel_id.parse().unwrap();
     p5::set_test_root(Some(&crate::config::runtime_root().unwrap()));
     let source =
@@ -598,7 +590,6 @@ pub fn bind_claude_source(
     let log = p5::log_path(channel).unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
-    host
 }
 
 pub fn held() -> bool {
