@@ -4,6 +4,22 @@ use std::process::{Child, Command, ExitStatus, Output};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+pub async fn quiet_status(mut command: Command, args: &[&str], timeout: Duration) -> Option<i32> {
+    use std::process::Stdio;
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    tokio::time::timeout(timeout, command.status())
+        .await
+        .ok()?
+        .ok()?
+        .code()
+}
+
 fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> std::sync::mpsc::Receiver<io::Result<Vec<u8>>> {

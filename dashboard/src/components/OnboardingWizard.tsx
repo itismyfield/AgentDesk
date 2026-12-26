@@ -91,7 +91,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   const primaryProvider = providerBots[0]?.provider ?? "claude";
   const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
-  const engineSetup = useEngineSetup(draftSyncReady && step >= 2 && uniqueProviders.some((provider) => provider === "claude" || provider === "codex"), engine, setEngine);
+  const dependenciesEnabled = draftSyncReady && step >= 2;
+  const engineSetup = useEngineSetup(dependenciesEnabled, engine, setEngine);
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
     providerBots.length > 0 &&
@@ -101,7 +102,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const providersReady =
     uniqueProviders.length > 0 &&
     uniqueProviders.every(
-      (provider) => providerStatuses[provider]?.installed && providerStatuses[provider]?.logged_in,
+      (provider) => providerStatuses[provider]?.installed && providerStatuses[provider]?.logged_in && providerStatuses[provider]?.install && providerStatuses[provider]?.login,
     );
   const agentsReady =
     agents.length > 0 &&
@@ -121,7 +122,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = !hasExistingSetup || confirmRerunOverwrite;
   const completionReady =
-    draftSyncReady && !engineSetup?.busy &&
+    draftSyncReady && Boolean(engineSetup?.ready) && !checkingProviders &&
     providerBotsReady &&
     commandReady &&
     providersReady &&
@@ -264,8 +265,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   }, [step]);
 
   useEffect(() => {
-    if (step === 2) void checkProviders();
-  }, [step, checkProviders]);
+    if (dependenciesEnabled) void checkProviders();
+  }, [dependenciesEnabled, checkProviders]);
 
   useEffect(() => {
     if (step === 4 && guilds.length === 0) void fetchChannels();
@@ -317,6 +318,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     completionChecklist,
     completionReady,
     customAgentsReady,
+    requiredProgramsReady: Boolean(engineSetup?.ready),
     hasExistingSetup,
     hasSelectedGuild,
     isKo,
