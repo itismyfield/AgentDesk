@@ -24,36 +24,24 @@ impl Root {
     }
 }
 
-struct Environment {
-    root: fn() -> Root,
-    append_fault: fn() -> Option<&'static str>,
+fn root() -> Root {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(root) = TEST_ROOT.try_with(|slot| slot.borrow().clone()) {
+        return root.map_or(Root::Disabled, |path| Root::Required(Some(path)));
+    }
+    Root::Required(crate::config::runtime_root())
 }
 
-const ENVIRONMENT: Environment = if cfg!(any(test, feature = "test-support")) {
-    Environment {
-        root: || match test_root() {
-            Some(path) => Root::Required(Some(path)),
-            None => Root::Disabled,
-        },
-        append_fault: || APPEND_FAULT.get(),
-    }
-} else {
-    Environment {
-        root: || Root::Required(crate::config::runtime_root()),
-        append_fault: || None,
-    }
-};
-
 pub(super) fn events_dir() -> io::Result<Option<PathBuf>> {
-    (ENVIRONMENT.root)().events_dir()
+    root().events_dir()
 }
 
 pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
-    (ENVIRONMENT.root)().log_path(channel_id)
+    root().log_path(channel_id)
 }
 
 pub(super) fn fault(step: &str) -> io::Result<()> {
-    check_fault(step, (ENVIRONMENT.append_fault)())
+    check_fault(step, APPEND_FAULT.get())
 }
 
 fn check_fault(step: &str, injected: Option<&str>) -> io::Result<()> {

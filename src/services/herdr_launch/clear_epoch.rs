@@ -118,10 +118,7 @@ mod scope {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use scope::Scope;
-#[cfg(any(test, feature = "test-support"))]
-pub use scope::Scope;
 
 impl Scope {
     fn register(key: Key) -> Result<Arc<Self>, String> {
@@ -193,10 +190,7 @@ mod effect_permit {
     pub struct EffectPermit(pub(super) Arc<Cell>);
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use effect_permit::EffectPermit;
-#[cfg(any(test, feature = "test-support"))]
-pub use effect_permit::EffectPermit;
 
 impl Checked {
     pub(crate) fn begin_effect(&self) -> Result<EffectPermit, String> {

@@ -8,19 +8,14 @@ mod transition_log;
 pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall};
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
-#[cfg(not(test))]
-static STALL_LOG: std::sync::LazyLock<TransitionLog> =
-    std::sync::LazyLock::new(TransitionLog::default);
-#[cfg(test)]
-thread_local! {
-    static STALL_LOG: TransitionLog = TransitionLog::default();
-}
-
 fn with_stall_log<R>(read: impl FnOnce(&TransitionLog) -> R) -> R {
-    #[cfg(not(test))]
-    return read(&STALL_LOG);
+    static STALL_LOG: std::sync::LazyLock<TransitionLog> =
+        std::sync::LazyLock::new(TransitionLog::default);
     #[cfg(test)]
-    STALL_LOG.with(read)
+    thread_local! { static LOCAL: TransitionLog = Default::default(); }
+    #[cfg(test)]
+    let read = |_: &TransitionLog| LOCAL.with(read);
+    read(&STALL_LOG)
 }
 
 pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
