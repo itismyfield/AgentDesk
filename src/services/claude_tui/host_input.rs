@@ -4,8 +4,7 @@ pub mod busy;
 pub use busy::{BusyOperation, BusyOutcome};
 
 use super::input::{
-    PASTE_STEP, POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, TuiInputAction,
-    literal_action_needs_post_settle,
+    POST_LITERAL_SETTLE, POST_PASTE_BUFFER_SETTLE, TuiInputAction, literal_action_needs_post_settle,
 };
 #[cfg(any(test, feature = "test-support"))]
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
@@ -13,11 +12,10 @@ use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::herdr_endpoints;
 use crate::services::session_host::{
-    AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
-    HostKind, SubmitPayload,
+    AuthorizedHostTarget, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey, HostKind,
+    SendFailure, SubmitPayload,
 };
 use crate::services::tui_input::plan::execute;
-use std::process::Output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputRefusal {
@@ -64,7 +62,7 @@ pub enum InputRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StopCause {
     Refused(InputRefusal),
-    Send(String),
+    Send(SendFailure),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,19 +78,6 @@ pub(crate) enum Step<'a> {
     Paste(&'a str),
     Key(HostKey),
     EmptyComposer,
-}
-
-impl Step<'_> {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Literal(_) => "literal",
-            Self::Paste(_) => PASTE_STEP,
-            Self::Key(HostKey::Enter) => "enter",
-            Self::Key(HostKey::Escape) => "escape",
-            Self::Key(HostKey::CtrlS) => "set-draft-aside",
-            Self::Key(HostKey::CtrlU) | Self::EmptyComposer => "empty-composer",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,14 +160,13 @@ impl Plan<'_> {
 
     fn apply(&mut self, step: Step<'_>) -> Result<(), InputRun> {
         self.check_cancel()?;
-        let name = step.label();
         match step {
-            Step::Literal(text) => self.write(name, None, SubmitPayload::Literal(text))?,
+            Step::Literal(text) => self.write(None, SubmitPayload::Literal(text))?,
             Step::Paste(text) => {
                 admit_after(self.gate, self.session, self.confirmed, false)?;
-                self.send(name, SubmitPayload::LoadText)?;
+                self.send(SubmitPayload::LoadText)?;
                 self.check_cancel()?;
-                self.write(name, None, SubmitPayload::BracketedText(text))?;
+                self.write(None, SubmitPayload::BracketedText(text))?;
                 if let Protocol::Claude { post_paste_settle } = self.protocol {
                     std::thread::sleep(post_paste_settle);
                     self.check_cancel()?;
@@ -193,10 +177,9 @@ impl Plan<'_> {
                     std::thread::sleep(PROMPT_INPUT_BEFORE_ENTER_SETTLE);
                     self.check_cancel()?;
                 }
-                self.write(name, Some(key), SubmitPayload::Keys(&[key]))?;
+                self.write(Some(key), SubmitPayload::Keys(&[key]))?;
             }
             Step::EmptyComposer => self.write(
-                name,
                 Some(HostKey::CtrlU),
                 SubmitPayload::Keys(&[HostKey::CtrlU; EMPTY_COMPOSER_KEYS]),
             )?,
@@ -208,22 +191,16 @@ impl Plan<'_> {
         check_cancel(self.cancel_token, self.confirmed)
     }
 
-    fn send(&mut self, name: &str, payload: SubmitPayload<'_>) -> Result<(), InputRun> {
+    fn send(&mut self, payload: SubmitPayload<'_>) -> Result<(), InputRun> {
         self.authority
             .submit_plan(payload)
-            .and_then(|output| ensure_named_success(output, name))
             .map_err(|error| InputRun::Indeterminate {
                 confirmed: self.confirmed,
                 cause: StopCause::Send(error),
             })
     }
 
-    fn write(
-        &mut self,
-        name: &str,
-        key: Option<HostKey>,
-        payload: SubmitPayload<'_>,
-    ) -> Result<(), InputRun> {
+    fn write(&mut self, key: Option<HostKey>, payload: SubmitPayload<'_>) -> Result<(), InputRun> {
         let enter = key == Some(HostKey::Enter);
         let claude = matches!(self.protocol, Protocol::Claude { .. });
         if claude && enter {
@@ -251,7 +228,7 @@ impl Plan<'_> {
         if claude {
             self.written = self.gate.writes() + 1;
         }
-        self.send(name, payload)?;
+        self.send(payload)?;
         self.outcome.composer_mutated |= key.is_none();
         self.confirmed += 1;
         Ok(())
@@ -330,18 +307,6 @@ fn refused_after(refusal: InputRefusal, confirmed: usize) -> InputRun {
     }
 }
 
-fn ensure_named_success(output: Output, name: &str) -> Result<(), String> {
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    if stderr.is_empty() {
-        Err(format!("pane write {name} failed: {}", output.status))
-    } else {
-        Err(format!("pane write {name} failed: {stderr}"))
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputTarget {
     Herdr(HerdrTarget),
@@ -395,7 +360,7 @@ impl HerdrTarget {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub fn prepare_for_test(target: &HerdrTarget) -> Result<Output, String> {
+pub fn prepare_for_test(target: &HerdrTarget) -> Result<(), SendFailure> {
     AuthorizedHostTarget::herdr(target).submit_plan(SubmitPayload::LoadText)
 }
 
@@ -405,8 +370,8 @@ impl InputRun {
             Self::Refused(_) => true,
             Self::Indeterminate {
                 confirmed: 0,
-                cause: StopCause::Send(error),
-            } => error.starts_with(HERDR_UNSENT),
+                cause: StopCause::Send(failure),
+            } => failure.unsent,
             _ => false,
         }
     }
@@ -462,7 +427,7 @@ impl LegacyInput {
             InputRun::Indeterminate {
                 cause: StopCause::Send(error),
                 ..
-            } => Err(error),
+            } => Err(error.detail),
             InputRun::Refused(_) | InputRun::Indeterminate { .. } => Err(self.refusal(&run)),
         }
     }

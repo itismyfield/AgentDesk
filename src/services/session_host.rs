@@ -72,7 +72,7 @@ mod source_fence;
 mod submit;
 #[cfg(unix)]
 pub mod terminal_switch;
-pub(crate) use submit::{HERDR_UNSENT, herdr_written};
+pub(crate) use submit::herdr_written;
 pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -152,5 +152,5 @@ pub use source_fence::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests};
-pub use submit::{AuthorizedHostTarget, InputSource, SubmitPayload};
+pub use submit::{AuthorizedHostTarget, InputSource, SendFailure, SubmitPayload};
 pub use traits::{HostOscEventStream, InteractiveSessionHost};

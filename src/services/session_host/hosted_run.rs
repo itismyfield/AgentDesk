@@ -233,7 +233,7 @@ pub(super) fn taken(sent: Result<HostMutation, HostError>) -> InputRun {
 pub(super) fn unclear(why: String) -> InputRun {
     InputRun::Indeterminate {
         confirmed: 1,
-        cause: StopCause::Send(why),
+        cause: StopCause::Send(why.into()),
     }
 }
 

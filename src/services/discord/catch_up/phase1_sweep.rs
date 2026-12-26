@@ -350,7 +350,7 @@ async fn fetch_messages<A: CatchUpDiscordApi + ?Sized>(
             {
                 incomplete_recent_channels.insert(channel_id);
             }
-            if e.contains("Missing Access") || e.contains("Unknown Channel") {
+            if e.channel_gone {
                 scan_progress::remove(provider, channel_id);
                 if let Some(path) = candidate.checkpoint_path.as_ref() {
                     let _ = fs::remove_file(path);

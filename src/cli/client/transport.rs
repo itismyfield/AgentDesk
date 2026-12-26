@@ -1,10 +1,34 @@
 use super::*;
 
-pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
-    request_json_at(&api_base(), method, path, body, Caller::Client)
+#[derive(Clone, Debug)]
+pub(crate) enum ApiError {
+    Status(u16, String),
+    RemoteToken,
+    Failed(String),
 }
 
-pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, String> {
+impl From<String> for ApiError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Status(_, message) | Self::Failed(message) => message,
+            Self::RemoteToken => {
+                "non-loopback AGENTDESK_API_URL with configured auth token requires --allow-remote"
+            }
+        })
+    }
+}
+
+pub(super) fn request_json(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
+    request_json_at(&api_base(), method, path, body, Caller::Client).map_err(|e| e.to_string())
+}
+
+pub(crate) fn get_json_at(base: &str, path: &str) -> Result<Value, ApiError> {
     request_json_at(base, "GET", path, None, Caller::Client)
 }
 
@@ -14,7 +38,8 @@ pub fn cmd_api(
     body: Option<&str>,
     agent: Option<&str>,
 ) -> Result<(), String> {
-    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))?;
+    let value = request_json_at(&api_base(), method, path, body, Caller::Api(agent))
+        .map_err(|e| e.to_string())?;
     print_json(&value);
     Ok(())
 }
@@ -30,7 +55,7 @@ fn request_json_at(
     path: &str,
     body: Option<&str>,
     caller: Caller<'_>,
-) -> Result<Value, String> {
+) -> Result<Value, ApiError> {
     config::test_instance::environment::validate_api_target(base)?;
     let url = if path.starts_with('/') {
         format!("{base}{path}")
@@ -49,7 +74,7 @@ fn request_json_at(
         "PATCH" => a.patch(&url),
         "PUT" => a.put(&url),
         "DELETE" => a.delete(&url),
-        other => return Err(format!("Unsupported method: {other}")),
+        other => return Err(format!("Unsupported method: {other}").into()),
     };
     if let Some(token) = auth_token() {
         req = req.set("Authorization", &format!("Bearer {token}"));
@@ -77,23 +102,25 @@ fn request_json_at(
                 && let Ok(json) = serde_json::from_str::<Value>(&body)
                 && let Some(context) = json.get("context")
             {
-                return Err(format!("{message}\n{context}"));
+                return Err(ApiError::Status(code, format!("{message}\n{context}")));
             }
-            return Err(message);
+            return Err(ApiError::Status(code, message));
         }
         Err(ureq::Error::Transport(err)) => {
             return Err(connection_error_hint(
                 &format!("Request failed: {err}"),
                 base,
                 "AGENTDESK_API_URL",
-            ));
+            )
+            .into());
         }
     };
 
     if config::test_instance::requested() && (300..400).contains(&resp.status()) {
-        return Err("test instance API redirect rejected".to_string());
+        return Err("test instance API redirect rejected".to_string().into());
     }
-    resp.into_json().map_err(|e| format!("Parse error: {e}"))
+    resp.into_json()
+        .map_err(|e| format!("Parse error: {e}").into())
 }
 
 #[derive(Debug, PartialEq, Eq)]

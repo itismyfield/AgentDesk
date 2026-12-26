@@ -63,7 +63,7 @@ pub(super) async fn scan_channel<A: CatchUpDiscordApi + ?Sized>(
                 tracing::warn!(target: "agentdesk::services::discord::catch_up",
                     "  [{ts}] ⚠ catch-up phase2: failed to fetch recent messages for channel {channel_id}: {e}"
                 );
-                if e.contains("Missing Access") || e.contains("Unknown Channel") {
+                if e.channel_gone {
                     scan_progress::remove(provider, channel_id);
                     if let Some(path) = candidate.checkpoint_path.as_ref() {
                         let _ = fs::remove_file(path);

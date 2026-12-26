@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use poise::serenity_prelude as serenity;
 
-use super::api::{CatchUpFetchCursor, CatchUpFetchRequest};
+use super::api::{CatchUpFetchCursor, CatchUpFetchRequest, FetchError};
 #[path = "i7441_tests.rs"]
 pub(in crate::services::discord) mod i7441_tests;
 use super::{
@@ -364,7 +364,7 @@ fn write_role_map(root: &std::path::Path, provider: &ProviderKind, channel_id: C
     );
 }
 
-type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, String>>>;
+type ScriptedHistoryFetches = Mutex<VecDeque<Result<Vec<serenity::Message>, FetchError>>>;
 
 struct TestCatchUpApi {
     http: Option<Arc<serenity::Http>>,
@@ -430,7 +430,7 @@ impl TestCatchUpApi {
 
     fn with_scripted_fetches(
         mut self,
-        fetches: Vec<Result<Vec<serenity::Message>, String>>,
+        fetches: Vec<Result<Vec<serenity::Message>, FetchError>>,
     ) -> Self {
         self.scripted_fetches = Some(Mutex::new(fetches.into()));
         self
@@ -466,7 +466,7 @@ impl CatchUpDiscordApi for TestCatchUpApi {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             if self.http.is_some() {
                 return Ok(self
@@ -660,7 +660,7 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
     let first_api = TestCatchUpApi::new(Vec::new());
     let first_api = first_api.with_scripted_fetches(vec![
         Ok(vec![newest_terminal.clone()]),
-        Err("transient page 2 failure".to_string()),
+        Err("transient page 2 failure".to_string().into()),
         Ok(Vec::new()),
     ]);
     run_catch_up_sweep(CatchUpDeps::new(&first_api, &shared, &provider)).await;
@@ -980,7 +980,7 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
     };
     let unavailable = if phase2 {
         TestCatchUpApi::new(Vec::new()).with_scripted_fetches(vec![
-            Err("phase 1 fetch unavailable".into()),
+            Err("phase 1 fetch unavailable".to_string().into()),
             Ok(vec![notify_reply.clone(), anchor()]),
         ])
     } else {

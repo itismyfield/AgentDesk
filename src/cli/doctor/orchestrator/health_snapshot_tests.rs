@@ -18,13 +18,13 @@ fn legacy_doctor_fetches_no_checker_evidence_and_user_default_uses_only_doctor_r
         },
     );
     let evidence = json!({"user": {"stdout": "raw stdout", "stderr": "raw stderr"}});
-    attach_checker_evidence(&cfg, &mut body, || Ok(json!({"herdr_checker": evidence})));
+    attach_checker_evidence(&cfg, &mut body, || Some(json!({"herdr_checker": evidence})));
     assert_eq!(
         body["herdr_checker"], evidence,
         "doctor_fetch_preserves_only_the_doctor_checker_evidence_contract"
     );
     let mut unavailable = original.clone();
-    attach_checker_evidence(&cfg, &mut unavailable, || Err("doctor unavailable".into()));
+    attach_checker_evidence(&cfg, &mut unavailable, || None);
     assert_eq!(
         unavailable, original,
         "doctor_evidence_failure_does_not_erase_health_contract"

@@ -1,12 +1,13 @@
 use poise::serenity_prelude::{ChannelId, Message};
 
+use super::api::FetchError;
 use super::{CATCH_UP_FETCH_LIMIT, CatchUpDiscordApi, CatchUpFetchRequest};
 
 pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
     api: &A,
     channel_id: ChannelId,
     mut messages: Vec<Message>,
-) -> Result<Vec<Message>, String> {
+) -> Result<Vec<Message>, FetchError> {
     if messages.len() < usize::from(CATCH_UP_FETCH_LIMIT) {
         return Ok(messages);
     }
@@ -36,7 +37,9 @@ pub(super) async fn complete<A: CatchUpDiscordApi + ?Sized>(
             break;
         };
         if next <= cursor {
-            return Err("held range After page made no cursor progress".to_owned());
+            return Err("held range After page made no cursor progress"
+                .to_owned()
+                .into());
         }
         cursor = next;
         messages.extend(page);

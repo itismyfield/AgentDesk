@@ -34,7 +34,7 @@ pub async fn resolve_utility_bot_http(
         None => Err((
             "503 Service Unavailable",
             [
-                r#"{"ok":false,"error":""#,
+                r#"{"ok":false,"code":"bot_not_configured","error":""#,
                 role.alias(),
                 " bot not configured (missing ",
                 role.credential_label(),

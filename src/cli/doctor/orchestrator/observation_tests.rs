@@ -360,7 +360,7 @@ fn observations_gate_stale_mailbox_posts() {
                 &HealthSnapshot {
                     base: "injected".into(),
                     body: None,
-                    error: Some("offline".into())
+                    error: Some("offline".to_string().into())
                 },
                 &options,
                 |_, _| panic!("unavailable snapshot must not POST")

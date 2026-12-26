@@ -123,7 +123,7 @@ fn mainline_issue_numbers_for_repo(repo: &str) -> Vec<i64> {
             return Vec::new();
         }
         Err(error) => {
-            if crate::services::git::is_no_repo_mapping_error(&error) {
+            if matches!(error, crate::services::git::RepoDirError::NoMapping(_)) {
                 let warned = REPO_MAPPING_WARN_SENT.get_or_init(dashmap::DashSet::new);
                 if warned.insert(repo.to_string()) {
                     tracing::warn!(

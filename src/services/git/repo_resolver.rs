@@ -124,14 +124,23 @@ fn ensure_git_worktree(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-const NO_REPO_MAPPING_ERROR_PREFIX: &str = "No local repo mapping for";
-
-pub fn is_no_repo_mapping_error(error: &str) -> bool {
-    error.starts_with(NO_REPO_MAPPING_ERROR_PREFIX)
+#[derive(Debug)]
+pub enum RepoDirError {
+    NoMapping(String),
+    Invalid(String),
 }
 
-pub fn resolve_repo_dir_for_id(repo_id: Option<&str>) -> Result<Option<String>, String> {
-    resolve_repo_mapping(repo_id, false)
+impl From<String> for RepoDirError {
+    fn from(detail: String) -> Self {
+        Self::Invalid(detail)
+    }
+}
+
+impl std::fmt::Display for RepoDirError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::NoMapping(detail) | Self::Invalid(detail)) = self;
+        f.write_str(detail)
+    }
 }
 
 pub(crate) fn verified_repo_dir(id: &str) -> bool {
@@ -143,7 +152,7 @@ pub(crate) fn verified_repo_dir(id: &str) -> bool {
 fn resolve_repo_mapping(
     repo_id: Option<&str>,
     require_origin: bool,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, RepoDirError> {
     let requested = repo_id.map(str::trim).filter(|value| !value.is_empty());
     let Some(requested) = requested else {
         return Ok(resolve_repo_dir());
@@ -156,7 +165,8 @@ fn resolve_repo_mapping(
                 return Err(format!(
                     "Configured repo dir '{}' resolves to '{}' instead of requested '{}'",
                     mapped_dir, actual_repo_id, requested
-                ));
+                )
+                .into());
             }
         } else if require_origin {
             return Ok(None);
@@ -170,13 +180,14 @@ fn resolve_repo_mapping(
         }
     }
 
-    Err(format!(
-        "{NO_REPO_MAPPING_ERROR_PREFIX} '{}'; configure github.repo_dirs.{} in agentdesk config",
-        requested, requested
-    ))
+    Err(RepoDirError::NoMapping(format!(
+        "No local repo mapping for '{requested}'; configure github.repo_dirs.{requested} in agentdesk config"
+    )))
 }
 
-pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<String>, String> {
+pub fn resolve_repo_dir_for_target(
+    target_repo: Option<&str>,
+) -> Result<Option<String>, RepoDirError> {
     let requested = target_repo.map(str::trim).filter(|value| !value.is_empty());
     let Some(requested) = requested else {
         return Ok(resolve_repo_dir());
@@ -197,36 +208,7 @@ pub fn resolve_repo_dir_for_target(target_repo: Option<&str>) -> Result<Option<S
         return Ok(Some(canonical_str));
     }
 
-    resolve_repo_dir_for_id(Some(requested))
-}
-
-#[cfg(test)]
-mod no_repo_mapping_classification_tests {
-    use super::{NO_REPO_MAPPING_ERROR_PREFIX, is_no_repo_mapping_error};
-
-    #[test]
-    fn classifies_the_no_mapping_error_as_suppressible() {
-        let err = format!(
-            "{NO_REPO_MAPPING_ERROR_PREFIX} 'owner/repo'; configure github.repo_dirs.owner/repo in agentdesk config"
-        );
-        assert!(is_no_repo_mapping_error(&err));
-    }
-
-    #[test]
-    fn keeps_persistent_misconfiguration_errors_as_real_warns() {
-        assert!(!is_no_repo_mapping_error(
-            "'/some/dir' is not a git worktree"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "Configured repo dir '/some/dir' resolves to 'a/b' instead of requested 'c/d'"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "git rev-parse failed for '/some/dir': boom"
-        ));
-        assert!(!is_no_repo_mapping_error(
-            "cannot resolve repo path 'rel/path': boom"
-        ));
-    }
+    resolve_repo_mapping(Some(requested), false)
 }
 
 #[cfg(test)]

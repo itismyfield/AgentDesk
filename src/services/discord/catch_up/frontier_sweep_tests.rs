@@ -137,7 +137,7 @@ impl CatchUpDiscordApi for StrictApi {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, super::api::FetchError>> {
         Box::pin(async move {
             let before = {
                 let mut pending = self.before_fetch.lock().unwrap();
@@ -162,7 +162,7 @@ impl CatchUpDiscordApi for StrictApi {
             if let Some((recent_only, error)) = &self.fetch_failure
                 && (!recent_only || request.cursor.is_none())
             {
-                return Err(error.clone());
+                return Err(error.clone().into());
             }
             let mut fetches = self.fetches.lock().unwrap();
             let call = fetches.len();
@@ -679,14 +679,14 @@ pub(super) mod exhausted_recovery_tests {
             &self,
             channel_id: ChannelId,
             request: CatchUpFetchRequest,
-        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+        ) -> BoxFuture<'_, Result<Vec<serenity::Message>, super::api::FetchError>> {
             Box::pin(async move {
                 if self
                     .fail_after_cursor
                     .is_some_and(|cursor| request.cursor == Some(CatchUpFetchCursor::After(cursor)))
                 {
                     self.failed_fetches.lock().unwrap().push(request);
-                    return Err("temporary held-gap fetch failure".to_owned());
+                    return Err("temporary held-gap fetch failure".to_owned().into());
                 }
                 if let Some((call, entered)) = &self.blocked_fetch
                     && self.strict.fetch_log().len() == *call

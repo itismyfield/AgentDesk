@@ -223,7 +223,7 @@ fn a_server_changed_after_the_gate_gets_no_byte() {
         &[TuiInputAction::Literal("x".into()), TuiInputAction::Enter],
     );
     assert!(
-        matches!(&stopped, InputRun::Indeterminate { confirmed: 0, cause: StopCause::Send(e) } if e.contains("server changed")),
+        matches!(&stopped, InputRun::Indeterminate { confirmed: 0, cause: StopCause::Send(e) } if e.detail.contains("server changed")),
         "{stopped:?}"
     );
     assert!(rig.server.sends().is_empty());

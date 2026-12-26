@@ -488,7 +488,7 @@ pub(crate) struct DoctorReport {
 struct HealthSnapshot {
     base: String,
     body: Option<Value>,
-    error: Option<String>,
+    error: Option<crate::cli::client::ApiError>,
 }
 
 fn dcserver_log_hint() -> String {

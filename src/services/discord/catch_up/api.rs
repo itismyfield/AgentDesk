@@ -57,6 +57,42 @@ impl CatchUpFetchRequest {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct FetchError {
+    pub(super) channel_gone: bool,
+    detail: String,
+}
+
+impl From<serenity::Error> for FetchError {
+    fn from(error: serenity::Error) -> Self {
+        let code = match &error {
+            serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response)) => {
+                response.error.code
+            }
+            _ => 0,
+        };
+        Self {
+            channel_gone: matches!(code, 10_003 | 50_001),
+            detail: error.to_string(),
+        }
+    }
+}
+
+impl From<String> for FetchError {
+    fn from(detail: String) -> Self {
+        Self {
+            channel_gone: false,
+            detail,
+        }
+    }
+}
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
 pub(super) trait CatchUpDiscordApi: Sync {
     fn discord_http(&self) -> Option<&Arc<serenity::Http>> {
         None
@@ -74,7 +110,7 @@ pub(super) trait CatchUpDiscordApi: Sync {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>>;
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>>;
 
     fn cleanup_recovered_catch_up_hourglass(
         &self,
@@ -195,11 +231,11 @@ impl CatchUpDiscordApi for SerenityCatchUpDiscordApi<'_> {
         &self,
         channel_id: ChannelId,
         request: CatchUpFetchRequest,
-    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, String>> {
+    ) -> BoxFuture<'_, Result<Vec<serenity::Message>, FetchError>> {
         Box::pin(async move {
             admitted(channel_id.messages(self.http, request.into_get_messages()))
                 .await
-                .map_err(|err| err.to_string())
+                .map_err(FetchError::from)
         })
     }
 }

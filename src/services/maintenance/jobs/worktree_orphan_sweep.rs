@@ -8,7 +8,8 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 use crate::services::git::worktree_cleanup::{
-    Preservation, PreservedCounts, Removal, RemovalResult, cleanup, log_preserved, record_preserved,
+    Preservation, PreservedCounts, Removal, RemovalRefusal, RemovalResult, cleanup, log_preserved,
+    record_preserved,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -222,7 +223,7 @@ fn cleanup_managed_candidate(path: &Path) -> RemovalResult {
         "backstop_age"
     };
     log_preserved(path, reason);
-    Err(reason)
+    Err(reason.into())
 }
 
 async fn fetch_resumable_cwds(pool: &PgPool) -> Result<HashSet<String>> {
@@ -329,9 +330,9 @@ pub(super) fn record_removal(
 ) {
     match outcome {
         Ok(Ok(())) => *removed += 1,
-        Ok(Err(reason)) => {
-            *preserved.entry(reason).or_default() += 1;
-            *errors += u64::from(reason.ends_with("_remove_failed"));
+        Ok(Err(refusal)) => {
+            *preserved.entry(refusal.reason).or_default() += 1;
+            *errors += u64::from(refusal.failed);
         }
         Err(_) => {
             record_preserved(preserved, path, "worker_failed");
@@ -675,7 +676,7 @@ mod blocking_directory_walk_tests {
             cleanup_managed_candidate_off_runtime(candidate)
                 .await
                 .unwrap(),
-            Err("backstop_age")
+            Err("backstop_age".into())
         );
         assert_ne!(observed_thread(observer), runtime_thread);
     }
@@ -685,7 +686,7 @@ mod blocking_directory_walk_tests {
         let mut report = SweepReport::default();
         record_removal(
             std::path::Path::new("/managed/worktree"),
-            Ok(Err("git_remove_failed")),
+            Ok(Err(RemovalRefusal::failed("git_remove_failed"))),
             &mut report.managed_removed,
             &mut report.errors,
             &mut report.preserved,
@@ -842,7 +843,7 @@ mod managed_root_recursion_tests {
                 wt.to_str().unwrap(),
             );
             assert_eq!(cleanup.removed, 0);
-            assert_eq!(cleanup.preserved, Some("cwd_query_failed"));
+            assert_eq!(cleanup.preserved, Some("cwd_query_failed".into()));
             assert!(wt.is_dir());
             assert!(worktrees_root.is_dir());
         });
@@ -931,11 +932,14 @@ mod git_pointer_fallback_tests {
         let marker = dir.join("file");
         std::fs::write(&marker, b"keep").unwrap();
 
-        assert_eq!(cleanup(&dir, Removal::Plain), Err("cwd_query_failed"));
+        assert_eq!(
+            cleanup(&dir, Removal::Plain),
+            Err("cwd_query_failed".into())
+        );
         assert_eq!(std::fs::read(marker).unwrap(), b"keep");
         assert_eq!(
             cleanup(&tmp.path().join("missing"), Removal::Plain),
-            Err("path_unavailable")
+            Err("path_unavailable".into())
         );
     }
 
@@ -1076,7 +1080,7 @@ mod git_pointer_fallback_tests {
                 };
                 let (result, events) = capture_cleanup_events(&path);
 
-                assert_eq!(result, Err(reason));
+                assert_eq!(result.map_err(|refusal| refusal.reason), Err(reason));
                 assert!(path.is_dir());
                 assert!(events.is_empty(), "{reason}: {events:?}");
                 drop(child);
@@ -1092,7 +1096,7 @@ mod git_pointer_fallback_tests {
             std::fs::write(&file, b"user work").unwrap();
             assert_eq!(
                 remove_orphan_worktree_blocking(&path),
-                Err("git_remove_failed")
+                Err(RemovalRefusal::failed("git_remove_failed"))
             );
             assert_eq!(std::fs::read(file).unwrap(), b"user work");
         });
@@ -1110,7 +1114,7 @@ mod git_pointer_fallback_tests {
             std::fs::write(&file, b"modified").unwrap();
             assert_eq!(
                 remove_orphan_worktree_blocking(&path),
-                Err("git_remove_failed")
+                Err(RemovalRefusal::failed("git_remove_failed"))
             );
             assert_eq!(std::fs::read(&file).unwrap(), b"modified");
 
@@ -1119,7 +1123,7 @@ mod git_pointer_fallback_tests {
             git(&repo, &["worktree", "lock", path.to_str().unwrap()]);
             assert_eq!(
                 remove_orphan_worktree_blocking(&path),
-                Err("git_remove_failed")
+                Err(RemovalRefusal::failed("git_remove_failed"))
             );
             assert!(path.is_dir());
             assert!(git(&repo, &["worktree", "list", "--porcelain"]).contains("\nlocked"));
@@ -1138,12 +1142,18 @@ mod git_pointer_fallback_tests {
                 .stdout(Stdio::null())
                 .spawn_reaping()
                 .unwrap();
-            assert_eq!(remove_orphan_worktree_blocking(&path), Err("live_cwd"));
+            assert_eq!(
+                remove_orphan_worktree_blocking(&path),
+                Err("live_cwd".into())
+            );
             assert!(nested.is_dir());
 
             let alias = path.with_file_name("claude-alias");
             symlink(&path, &alias).unwrap();
-            assert_eq!(remove_orphan_worktree_blocking(&alias), Err("live_cwd"));
+            assert_eq!(
+                remove_orphan_worktree_blocking(&alias),
+                Err("live_cwd".into())
+            );
             assert!(alias.is_symlink());
             assert!(nested.is_dir());
             drop(child);
@@ -1167,7 +1177,7 @@ mod git_pointer_fallback_tests {
             assert!(git(&path, &["for-each-ref", "--contains=HEAD"]).is_empty());
             assert_eq!(
                 remove_orphan_worktree_blocking(&path),
-                Err("unreachable_head")
+                Err("unreachable_head".into())
             );
             assert!(path.is_dir());
         });
@@ -1181,7 +1191,7 @@ mod git_pointer_fallback_tests {
             git(&path, &["update-ref", "refs/worktree/keep", "HEAD"]);
             assert_eq!(
                 remove_orphan_worktree_blocking(&path),
-                Err("unreachable_head")
+                Err("unreachable_head".into())
             );
             assert!(path.is_dir());
         });

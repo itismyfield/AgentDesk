@@ -1,6 +1,4 @@
 //! Typed input effects retain the original transport evidence for existing callers.
-use std::process::Output;
-
 use super::{HerdrTarget, HostError, HostKey, HostMutation};
 
 #[derive(Clone, Copy, Debug)]
@@ -15,7 +13,7 @@ pub struct AuthorizedHostTarget<'a> {
 }
 
 impl<'a> AuthorizedHostTarget<'a> {
-    pub(crate) fn submit_plan(&self, payload: SubmitPayload<'_>) -> Result<Output, String> {
+    pub(crate) fn submit_plan(&self, payload: SubmitPayload<'_>) -> Result<(), SendFailure> {
         let owner = crate::services::claude_tui::owner_input::original_identity();
         let result = match payload {
             SubmitPayload::Literal(text) => self.target.send_text(text),
@@ -38,7 +36,20 @@ impl<'a> AuthorizedHostTarget<'a> {
     }
 }
 
-pub(crate) const HERDR_UNSENT: &str = "herdr input not sent";
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendFailure {
+    pub(crate) unsent: bool,
+    pub(crate) detail: String,
+}
+
+impl From<String> for SendFailure {
+    fn from(detail: String) -> Self {
+        Self {
+            unsent: false,
+            detail,
+        }
+    }
+}
 
 pub enum SubmitPayload<'a> {
     Literal(&'a str),
@@ -47,18 +58,17 @@ pub enum SubmitPayload<'a> {
     Keys(&'a [HostKey]),
 }
 
-pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<Output, String> {
-    match result {
-        Ok(HostMutation::Confirmed) => Ok(Output {
-            status: Default::default(),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        }),
-        Ok(HostMutation::Refused(refusal)) => Err(format!("{HERDR_UNSENT}: refused {refusal:?}")),
-        Ok(HostMutation::Indeterminate(detail)) => {
-            Err(format!("herdr input may have landed: {detail}"))
+pub(crate) fn herdr_written(result: Result<HostMutation, HostError>) -> Result<(), SendFailure> {
+    let (unsent, detail) = match result {
+        Ok(HostMutation::Confirmed) => return Ok(()),
+        Ok(HostMutation::Refused(refusal)) => {
+            (true, format!("herdr input not sent: refused {refusal:?}"))
         }
-        Err(HostError::Transport(error)) => Err(format!("{HERDR_UNSENT}: {error}")),
-        Err(error) => Err(format!("herdr input failed: {error:?}")),
-    }
+        Ok(HostMutation::Indeterminate(detail)) => {
+            (false, format!("herdr input may have landed: {detail}"))
+        }
+        Err(HostError::Transport(error)) => (true, format!("herdr input not sent: {error}")),
+        Err(error) => (false, format!("herdr input failed: {error:?}")),
+    };
+    Err(SendFailure { unsent, detail })
 }

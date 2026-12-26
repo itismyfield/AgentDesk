@@ -1,4 +1,5 @@
 use super::*;
+use crate::cli::client::ApiError;
 
 pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
     let cfg = config::runtime_config();
@@ -19,26 +20,23 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
         return HealthSnapshot {
             base,
             body: None,
-            error: Some(
-                "non-loopback AGENTDESK_API_URL with configured auth token requires --allow-remote"
-                    .to_string(),
-            ),
+            error: Some(ApiError::RemoteToken),
         };
     }
 
-    match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(|detail_error| {
-        if detail_error.contains("(404)") {
-            crate::cli::client::get_json_at(&base, "/api/health")
-        } else {
-            Err(detail_error)
-        }
-    }) {
+    match crate::cli::client::get_json_at(&base, "/api/health/detail").or_else(
+        |error| match error {
+            ApiError::Status(404, _) => crate::cli::client::get_json_at(&base, "/api/health"),
+            error => Err(error),
+        },
+    ) {
         Ok(mut body) => {
             attach_checker_evidence(&cfg, &mut body, || {
                 crate::cli::client::get_json_at(
                     &base,
                     crate::cli::doctor::contract::LATEST_STARTUP_DOCTOR_ENDPOINT,
                 )
+                .ok()
             });
             HealthSnapshot {
                 base,
@@ -49,7 +47,7 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
         Err(e) => HealthSnapshot {
             base,
             body: None,
-            error: Some(e.to_string()),
+            error: Some(e),
         },
     }
 }
@@ -57,12 +55,12 @@ pub(super) fn fetch_health_snapshot(options: &DoctorOptions) -> HealthSnapshot {
 fn attach_checker_evidence(
     cfg: &config::Config,
     body: &mut Value,
-    fetch: impl FnOnce() -> Result<Value, String>,
+    fetch: impl FnOnce() -> Option<Value>,
 ) {
     if cfg.session_hosts.herdr.endpoints.is_empty() {
         return;
     }
-    if let Ok(doctor) = fetch()
+    if let Some(doctor) = fetch()
         && let Some(evidence) = doctor.get("herdr_checker")
     {
         body["herdr_checker"] = evidence.clone();

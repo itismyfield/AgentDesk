@@ -12,7 +12,32 @@ pub enum Removal<'a> {
 }
 
 pub type Preservation = &'static str;
-pub type RemovalResult = Result<(), Preservation>;
+pub type RemovalResult = Result<(), RemovalRefusal>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemovalRefusal {
+    pub reason: Preservation,
+    pub failed: bool,
+}
+
+impl RemovalRefusal {
+    pub const fn failed(reason: Preservation) -> Self {
+        Self {
+            reason,
+            failed: true,
+        }
+    }
+}
+
+impl From<Preservation> for RemovalRefusal {
+    fn from(reason: Preservation) -> Self {
+        Self {
+            reason,
+            failed: false,
+        }
+    }
+}
+
 pub type PreservedCounts = BTreeMap<Preservation, u64>;
 
 pub fn log_preserved(path: &Path, reason: Preservation) {
@@ -33,7 +58,7 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
                 .args(["worktree", "prune"])
                 .run_output()
                 .map(|_| ("pruned_metadata", metadata))
-                .map_err(|_| "prune_failed");
+                .map_err(|_| "prune_failed".into());
         }
         let target = path.canonicalize().map_err(|_| "path_unavailable")?;
         let command = if let Removal::Git(repo, force, dropping_branch) = removal {
@@ -67,7 +92,7 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
                         name.strip_prefix(b"refs/heads/") != Some(branch.as_bytes())
                     })
             }) {
-                return Err("unreachable_head");
+                return Err("unreachable_head".into());
             }
             metadata = (branch.to_owned(), head.to_owned());
             let mut command = GitCommand::new().repo(repo).args(["worktree", "remove"]);
@@ -78,20 +103,23 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
         } else {
             if !matches!(target.join(".git").symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound)
             {
-                return Err("git_pointer_present_or_unreadable");
+                return Err("git_pointer_present_or_unreadable".into());
             }
             None
         };
         if cwd::has_live_cwd(&target).map_err(|_| "cwd_query_failed")? {
-            return Err("live_cwd");
+            return Err("live_cwd".into());
         }
         if let Some(command) = command {
-            command.run_output().map_err(|_| "git_remove_failed")?;
+            command
+                .run_output()
+                .map_err(|_| RemovalRefusal::failed("git_remove_failed"))?;
         } else {
-            std::fs::remove_dir_all(path).map_err(|_| "plain_remove_failed")?;
+            std::fs::remove_dir_all(path)
+                .map_err(|_| RemovalRefusal::failed("plain_remove_failed"))?;
         }
         if !matches!(target.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound) {
-            return Err("removal_unconfirmed");
+            return Err("removal_unconfirmed".into());
         }
         Ok(("removed_unowned", metadata))
     })();
@@ -99,7 +127,7 @@ pub fn cleanup(path: &Path, removal: Removal<'_>) -> RemovalResult {
         Ok((reason, (branch, head))) => {
             tracing::info!(path = %path.display(), reason, branch, head, "worktree cleanup completed");
         }
-        Err(reason) => log_preserved(path, reason),
+        Err(refusal) => log_preserved(path, refusal.reason),
     }
     result.map(|_| ())
 }

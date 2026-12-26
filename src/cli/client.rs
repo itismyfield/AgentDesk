@@ -3,8 +3,8 @@ use serde_json::Value;
 
 pub(super) mod transport;
 pub use transport::cmd_api;
-pub(crate) use transport::get_json_at;
 use transport::request_json;
+pub(crate) use transport::{ApiError, get_json_at};
 pub(crate) use transport::{LOCAL_POST_READ, get_local_with, post_local_with};
 pub(crate) use transport::{LocalPostError, post_local};
 pub(crate) use transport::{post_full, post_json_local_at};

@@ -3,6 +3,7 @@ use super::{
     SecurityExposure, Severity, Value, dcserver_log_hint, health, health_detail_endpoint,
     health_endpoint, highest_reason_fix_safety, highest_reason_severity, json, observation_checks,
 };
+use crate::cli::client::ApiError;
 
 pub(super) fn check_runtime_path() -> Check {
     let tmpl = CheckTemplate::new("runtime_path", CheckGroup::ProviderRuntime, "Runtime PATH");
@@ -95,30 +96,27 @@ pub(super) fn check_server_running(snapshot: &HealthSnapshot) -> Check {
             }
         }
         None => {
-            let error = snapshot
-                .error
-                .clone()
-                .unwrap_or_else(|| "unknown error".to_string());
-            let (status, severity, guidance) = if error.contains("(401)") || error.contains("(403)")
-            {
-                (
+            let (status, severity, guidance) = match &snapshot.error {
+                Some(ApiError::Status(401 | 403, _)) => (
                     "unauthorized",
                     Severity::Error,
                     "check the auth token or /api/health/detail permissions.",
-                )
-            } else if error.contains("--allow-remote") {
-                (
+                ),
+                Some(ApiError::RemoteToken) => (
                     "blocked_remote_token",
                     Severity::Critical,
                     "non-loopback URL에 token을 보내려면 명시적으로 --allow-remote를 사용하세요.",
-                )
-            } else {
-                (
+                ),
+                _ => (
                     "unreachable",
                     Severity::Error,
                     "Check if the dcserver/axum server is running and if the firewall/port is accessible.",
-                )
+                ),
             };
+            let error = snapshot
+                .error
+                .as_ref()
+                .map_or_else(|| "unknown error".to_string(), ToString::to_string);
             tmpl.fail(format!("{status} — {} ({error})", snapshot.base), guidance)
                 .with_subsystem("server")
                 .with_severity(severity)

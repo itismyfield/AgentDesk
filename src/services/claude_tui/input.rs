@@ -9,8 +9,6 @@ pub use preparation_hold::PreparationHold;
 
 pub use crate::services::tui_input::prompt_plan::{TuiInputAction, plan_prompt_submit};
 
-pub(crate) const PASTE_STEP: &str = "paste-buffer";
-
 pub(super) const POST_LITERAL_SETTLE: Duration = Duration::from_millis(200);
 pub(super) const POST_PASTE_BUFFER_SETTLE: Duration = Duration::from_millis(200);
 

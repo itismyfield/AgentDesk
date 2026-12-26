@@ -581,24 +581,18 @@ fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let lowered = error.to_ascii_lowercase();
-
     let detail = error.strip_prefix("Discord send failed:").map(str::trim);
     if status == StatusCode::CONFLICT {
         if let Some(detail) = detail {
             body["error"] = json!(detail);
         }
-    } else if lowered.contains("command bot not configured") {
+    } else if body["code"] == "bot_not_configured" {
         return AgentHandoffError::command_bot_not_configured();
-    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
-        && lowered.contains("discord send failed")
+    } else if let Some(detail) = detail
+        && (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
     {
-        return AgentHandoffError::discord_send_failed(
-            detail
-                .filter(|value| !value.is_empty())
-                .unwrap_or(&error)
-                .to_string(),
-        );
+        let detail = if detail.is_empty() { &error } else { detail };
+        return AgentHandoffError::discord_send_failed(detail.to_string());
     }
 
     AgentHandoffError::upstream(status, body)
@@ -827,7 +821,7 @@ mod tests {
         }
         let error = map_send_failure(
             StatusCode::SERVICE_UNAVAILABLE,
-            json!({"ok":false,"error":"command bot not configured"}),
+            json!({"ok":false,"code":"bot_not_configured","error":"command bot not configured"}),
         );
         assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(error.body(), json!({"error":"command bot not configured"}));
