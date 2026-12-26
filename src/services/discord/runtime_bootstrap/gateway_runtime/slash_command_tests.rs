@@ -2138,6 +2138,6 @@ fn command_bot_default_does_not_start_a_gateway() {
         config.discord.guild_id = Some(discord_mock::GUILD_ID.to_string());
         let registry = Arc::new(health::HealthRegistry::new());
         let cluster = ClusterRuntime::test_node("desk-A", true);
-        assert!(start_command_bot(&registry, &cluster, &config).is_none());
+        assert!(registry.start_command_bot(&cluster, &config).is_none());
     });
 }

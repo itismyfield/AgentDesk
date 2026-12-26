@@ -214,8 +214,8 @@ use settings::{channel_upload_dir, cleanup_old_uploads, direct_role_binding, loa
 pub(super) use skills_scan::scan_skills;
 
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
+pub(crate) use runtime_bootstrap::run_bot;
 pub(crate) use runtime_bootstrap::{ReconcileBarrier, RunBotContext};
-pub(crate) use runtime_bootstrap::{run_bot, start_command_bot};
 
 #[cfg(test)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;

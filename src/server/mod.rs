@@ -73,15 +73,6 @@ pub(crate) async fn run(
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<PgPool>,
 ) -> Result<()> {
-    run_with_cluster(config, health_registry, pg_pool, |_, _, _| {}).await
-}
-
-pub(crate) async fn run_with_cluster(
-    config: Config,
-    health_registry: Option<Arc<HealthRegistry>>,
-    pg_pool: Option<PgPool>,
-    on_ready: impl FnOnce(&Arc<HealthRegistry>, &node_registry::ClusterRuntime, &Config),
-) -> Result<()> {
     crate::config::validate_config(&config)?;
     crate::services::running_binary::initialize();
     let modules = config.cluster.runtime_profile.modules();
@@ -137,7 +128,7 @@ pub(crate) async fn run_with_cluster(
 
     let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     if let Some(registry) = &health_registry {
-        on_ready(registry, &cluster_runtime, &config);
+        drop(registry.start_command_bot(&cluster_runtime, &config));
     }
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
     drop(startup_pg_pool);
