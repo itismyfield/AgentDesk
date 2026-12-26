@@ -504,11 +504,25 @@ mod tests {
 
         let tail_token = token.clone();
         let tail_path = rollout.clone();
+        let (eof, ready) = mpsc::channel();
         let handle = std::thread::spawn(move || {
-            tail_rollout_file_from_offset(&tail_path, 0, None, tx, Some(tail_token), || true, None)
+            tail_rollout_file_from_offset(
+                &tail_path,
+                0,
+                None,
+                tx,
+                Some(tail_token),
+                || {
+                    let _ = eof.send(());
+                    true
+                },
+                None,
+            )
         });
 
-        std::thread::sleep(Duration::from_millis(50));
+        ready
+            .recv_timeout(Duration::from_millis(50))
+            .expect("initial rollout consumed");
 
         token
             .cancelled

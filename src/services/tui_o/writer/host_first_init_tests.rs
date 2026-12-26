@@ -221,11 +221,14 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
             let at = std::time::Instant::now();
             asked_tx.send(()).unwrap();
             changing.lost();
+            let _ = asked_tx.send(());
             at.elapsed()
         });
         asked.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        let waited = !lost.is_finished();
+        let waited = matches!(
+            asked.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
         go_tx.send(()).unwrap();
         (locked, waited, lost.join().unwrap())
     });
