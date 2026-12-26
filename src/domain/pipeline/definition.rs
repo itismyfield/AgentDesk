@@ -153,7 +153,7 @@ pub struct Gate {
     pub value: Value,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub enum Op {
     #[serde(rename = ">=")]
     AtLeast,
@@ -478,6 +478,17 @@ impl Stage {
 }
 
 impl Definition {
+    pub fn comparisons() -> Value {
+        let options = [
+            (Op::Equal, "같음", "기준값과 같으면 통과해요."),
+            (Op::AtMost, "이하", "기준값과 같거나 작으면 통과해요."),
+            (Op::AtLeast, "이상", "기준값과 같거나 크면 통과해요."),
+        ];
+        Value::Array(options.map(|(value, label, description)| {
+            json!({ "value": value, "label": label, "description": description })
+        }).into())
+    }
+
     pub fn parse(source: &Value) -> Result<Self, Vec<Problem>> {
         let whole = match Self::deserialize(source) {
             Ok(mut definition) => {
