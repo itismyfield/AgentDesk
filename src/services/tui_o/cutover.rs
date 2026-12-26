@@ -83,7 +83,7 @@ fn child_held(channel: u64) -> bool {
     })
 }
 
-fn child_dormant(channel: u64) -> bool {
+pub fn child_dormant(channel: u64) -> bool {
     test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child_dormant(channel)))
 }
 

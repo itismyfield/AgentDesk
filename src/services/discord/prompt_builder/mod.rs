@@ -260,7 +260,7 @@ pub fn build_system_prompt_with_manifest(
         profile: profile_name,
         docs,
     }
-    .render(view_model.cards);
+    .render();
     let mut system_prompt_owned = String::new();
     if let Some(base) = base.filter(|base| !base.text.is_empty()) {
         let mut layer = prompt_manifest_layer(

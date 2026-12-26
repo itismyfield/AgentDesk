@@ -584,3 +584,217 @@ async fn routine_gc_reply(restart: bool) {
     drop(restart);
     fixture.finish().await;
 }
+
+async fn bound_child(
+    pool: &sqlx::PgPool,
+    shared: &SharedData,
+    child: u64,
+    session: &str,
+    state: crate::db::dispatched_sessions::hosted_execution::HostedState,
+) -> (String, String) {
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
+    let mut owner = owner(&child.to_string());
+    owner.logical_key = format!("AgentDesk-claude-bind-t{child}");
+    owner.discord_token_hash = shared.token_hash.clone();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    sqlx::query(
+        "INSERT INTO sessions (
+             session_key, instance_id, provider, identity_kind, discord_token_hash, channel_id,
+             status, thread_channel_id, last_heartbeat, hosted_execution, claude_session_id
+         ) VALUES ($1, 'mac-a', 'claude', 'discord_channel', $2, $3,
+                   'idle', $3, NOW() - INTERVAL '2 hours', $4, $5)",
+    )
+    .bind(format!("test-host:{}", owner.logical_key))
+    .bind(&shared.token_hash)
+    .bind(child.to_string())
+    .bind(wire(&record(&owner, &nonce, state)))
+    .bind(session)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO external_threads(thread_id, bind_state) VALUES ($1, 'managed')")
+        .bind(child.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    (owner.logical_key, nonce)
+}
+
+async fn settled_bind_state(pool: &sqlx::PgPool, shared: &Arc<SharedData>) -> Value {
+    use crate::services::discord::external_adopt;
+    external_adopt::settle_ended(shared, pool, &ProviderKind::Claude).await;
+    external_adopt::list(pool).await.unwrap()["bindings"][0]["bind_state"].clone()
+}
+
+#[tokio::test]
+async fn unbind_finishes_after_gc_retired_the_ended_childs_writer_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::unbind_finishes_after_gc_retired_the_ended_childs_writer_pg"
+    )) {
+        return;
+    }
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::external_adopt::binding;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (73_369_681, 733_696_820_000_001_u64);
+    booted(root.path(), parent, child);
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_channel(parent);
+    api.allow_channel(child);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    let session = uuid::Uuid::new_v4().to_string();
+    bound_child(&pool, &shared, child, &session, HostedState::Retired).await;
+    gc_stale_thread_sessions_pg(&pool, &host::ChildStores).await;
+    assert_eq!(host::process_readiness().hosted_by(child), None);
+
+    binding::request(&pool, &child.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    let kept: Option<String> =
+        sqlx::query_scalar("SELECT claude_session_id FROM sessions WHERE channel_id = $1")
+            .bind(child.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, None, "the conversation can be bound to a new thread");
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::unbind_typed_in_the_window_posts_its_last_answer_before_release_pg"
+    )) {
+        return;
+    }
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::external_adopt::binding;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::session_host::adopted;
+    use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    use crate::services::tui_prompt_dedupe::binding_events as events;
+    use std::io::Write;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _binding =
+        crate::services::discord::turn_presence::activity::tests::BindingRoot::enter(root.path());
+    let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (73_369_691, 733_696_920_000_001_u64);
+    let session = uuid::Uuid::new_v4().to_string();
+    let transcript = root.path().join(format!("{session}.jsonl"));
+    let append = |rows: &[Value]| {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&transcript)
+            .unwrap();
+        for row in rows {
+            writeln!(file, "{row}").unwrap();
+        }
+    };
+    append(&[json!({"type":"user","uuid":"earlier","sessionId":session,
+        "message":{"role":"user","content":"before the bind"}})]);
+    stored(root.path(), parent, child);
+    let pin = adopted::pin_transcript(&session, &transcript).unwrap();
+    let init = root.path().join(format!("o_store/{child}/init"));
+    let mut registered: Value = serde_json::from_slice(&std::fs::read(&init).unwrap()).unwrap();
+    registered["sources"] = json!([InitSource {
+        source_id: adopted::source_id(&pin),
+        delivery_start: pin.delivery_start,
+        prefix_hash: pin.prefix_hash,
+    }]);
+    registered["initial_binding_seq"] = json!(0);
+    std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
+    install(parent);
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_channel(parent);
+    api.allow_channel(child);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    let (name, nonce) = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
+    let marker = crate::services::session_host::session_temp_path(&name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &nonce).unwrap();
+    let launched = PreparedIncarnation::prepare("claude", &name, Some(child), Some(&session), true);
+    let mut launched = launched.unwrap().context;
+    launched.execution_nonce = nonce;
+    let _launched = PreparedIncarnation::create(launched).unwrap();
+    append(&[
+        json!({"type":"user","uuid":"ask","sessionId":session,
+            "message":{"role":"user","content":"/unbind-agentdesk"}}),
+        json!({"type":"assistant","uuid":"call","sessionId":session,"apiBlockIndex":0,
+            "message":{"id":"call","role":"assistant","stop_reason":"tool_use","content":[
+                {"type":"tool_use","id":"tool-1","name":"Bash",
+                 "input":{"command":"agentdesk unbind"}}]}}),
+        json!({"type":"user","uuid":"result","sessionId":session,"message":{"role":"user",
+            "content":[{"type":"tool_result","tool_use_id":"tool-1","content":"ok"}]}}),
+    ]);
+    let path = transcript.to_str().unwrap();
+    let hook = events::HookSignal::from_payload_for_test(
+        "SessionStart",
+        &json!({"source":"resume","session_id":session,"transcript_path":path}),
+    );
+    let bound = events::record_source(&events::Proposal {
+        channel_id: child,
+        provider: "claude",
+        tmux_session: &name,
+        session_id: Some(&session),
+        path,
+        replaced: None,
+        cause: events::CauseSource::Launch,
+        hook: Some(&hook),
+    })
+    .unwrap();
+    assert!(matches!(bound, events::Committed::Appended));
+
+    binding::request(&pool, &child.to_string())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled_bind_state(&pool, &shared).await, "managed");
+
+    append(&[
+        json!({"type":"assistant","uuid":"unbind-final","sessionId":session,"apiBlockIndex":0,
+            "message":{"id":"unbind-final","role":"assistant","stop_reason":"end_turn",
+                "content":[{"type":"text","text":"release is scheduled"}]}}),
+        json!({"type":"system","subtype":"turn_duration","uuid":"end","sessionId":session}),
+    ]);
+    assert_eq!(settled_bind_state(&pool, &shared).await, "released");
+    let store = OStore::existing(root.path()).unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    let own = store.open_channel(&era, child).unwrap().unwrap();
+    let posted = (0..own.ledger().next_serial())
+        .filter_map(|serial| own.ledger().piece(serial))
+        .filter(|piece| {
+            piece.unit_key.native_key.contains("unbind-final")
+                && matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
+        })
+        .count();
+    assert_eq!(
+        posted, 1,
+        "the answer that asked for the release is posted once"
+    );
+    pool.close().await;
+}

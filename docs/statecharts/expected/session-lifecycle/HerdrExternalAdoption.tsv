@@ -4,3 +4,6 @@ session-lifecycle/HerdrExternalAdoptionNoClaimLock.cfg	HerdrExternalAdoption	Sin
 session-lifecycle/HerdrExternalAdoptionNoFence.cfg	HerdrExternalAdoption	NoWriteAfterClosing,RetiredDrained	-
 session-lifecycle/HerdrExternalAdoptionNoOwnership.cfg	HerdrExternalAdoption	NeverTerminated	-
 session-lifecycle/HerdrExternalAdoptionNoRetiredCheck.cfg	HerdrExternalAdoption	NoRelaunch	-
+session-lifecycle/HerdrExternalAdoptionBind.cfg	HerdrExternalAdoption	-	-
+session-lifecycle/HerdrExternalAdoptionBindBusy.cfg	HerdrExternalAdoption	ReleasedQuiet	-
+session-lifecycle/HerdrExternalAdoptionBindReopen.cfg	HerdrExternalAdoption	NoOldThread	-

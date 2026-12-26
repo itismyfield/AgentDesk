@@ -132,7 +132,7 @@ async fn retire_child(
 pub async fn no_debt(
     channel: u64,
     exited: &[crate::domain::human_input::native_source::Source],
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let owed = process_readiness()
         .undelivered_after(channel, OWED_READ_LIMIT)
         .await
@@ -160,10 +160,10 @@ pub async fn no_debt(
     if debt.iter().any(|count| *count != 0) {
         return Err(format!("the child writer still owes output: {debt:?}"));
     }
-    Ok(())
+    Ok(owed.unresolved)
 }
 
-pub async fn drained(channel: u64, limit: Duration) -> Result<(), String> {
+pub async fn drained(channel: u64, limit: Duration) -> Result<usize, String> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
         match no_debt(channel, &[]).await {

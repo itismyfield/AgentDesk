@@ -20,20 +20,8 @@ pub enum PolicyHost {
     Unknown(&'static str),
 }
 
-#[derive(Default)]
-struct Choices {
-    #[cfg(unix)]
-    orders: HashMap<u64, std::sync::Weak<tokio::sync::Mutex<()>>>,
-    saved: HashMap<u64, HostKind>,
-    switching: HashMap<u64, (HostKind, Option<EffortResume>)>,
-    live: HashMap<u64, HostKind>,
-}
-
-static CHOICES: LazyLock<Mutex<Choices>> = LazyLock::new(Default::default);
-
-fn choices() -> std::sync::MutexGuard<'static, Choices> {
-    CHOICES.lock().unwrap_or_else(PoisonError::into_inner)
-}
+use super::terminal_choice::{Choices, choices};
+pub use super::terminal_choice::{registration, switch_resume};
 
 #[cfg(unix)]
 pub async fn order(channel: u64) -> tokio::sync::OwnedMutexGuard<()> {
@@ -54,10 +42,6 @@ pub fn install_choices(saved: HashMap<u64, HostKind>) {
 
 pub fn begin_switch(channel: u64, host: HostKind, resume: Option<EffortResume>) {
     choices().switching.insert(channel, (host, resume));
-}
-
-pub fn switch_resume(channel: u64) -> Option<EffortResume> {
-    choices().switching.get(&channel)?.1.clone()
 }
 
 pub fn switching(channel: u64) -> Option<HostKind> {

@@ -327,6 +327,13 @@ impl LedgerState {
         self.anchor
     }
 
+    pub fn unresolved_count(&self) -> usize {
+        self.pieces
+            .values()
+            .filter(|p| matches!(p.outcome, Some(PieceOutcome::Unresolved(_))))
+            .count()
+    }
+
     pub fn next_serial(&self) -> u64 {
         self.next_serial
     }
