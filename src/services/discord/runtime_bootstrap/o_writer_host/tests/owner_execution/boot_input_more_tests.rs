@@ -70,7 +70,7 @@ impl Fixture {
     }
     fn disk(&self) -> Vec<crate::services::turn_orchestrator::PendingQueueItem> {
         crate::services::turn_orchestrator::read_channel_queue(
-            &ProviderKind::Claude,
+            &self.shared.provider,
             &self.shared.token_hash,
             serenity::ChannelId::new(self.channel),
         )
@@ -148,6 +148,11 @@ fn assert_one_custody(f: &Fixture) {
 }
 
 async fn release_and_assert_one_effect(f: &Fixture) {
+    run_once_when_ready(f).await;
+    assert_eq!(f.checkpoint(), Some(f.message));
+}
+
+async fn run_once_when_ready(f: &Fixture) {
     f.release.add_permits(1);
     tokio::time::timeout(Duration::from_secs(5), async {
         while f.effects.load(Ordering::SeqCst) == 0 || !f.disk().is_empty() {
@@ -162,7 +167,6 @@ async fn release_and_assert_one_effect(f: &Fixture) {
         1,
         "one input effect after readiness"
     );
-    assert_eq!(f.checkpoint(), Some(f.message));
 }
 
 async fn during_preflight(change: impl Future<Output = ()>, intake: impl Future<Output = ()>) {
@@ -292,6 +296,27 @@ async fn scenario_with(
     native: bool,
     run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
+    provider_scenario(
+        test,
+        channel,
+        None,
+        (ProviderKind::Claude, &[owner]),
+        lock_timeout,
+        native,
+        run,
+    )
+    .await;
+}
+
+async fn provider_scenario(
+    test: &'static str,
+    channel: u64,
+    parent: Option<u64>,
+    (provider, owners): (ProviderKind, &[&str]),
+    lock_timeout: Option<&str>,
+    native: bool,
+    run: impl for<'a> FnOnce(&'a mut Fixture) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
+) {
     if !cutover::test_override::isolated_binding_case(&format!("{}::{test}", module_path!())) {
         return;
     }
@@ -301,12 +326,15 @@ async fn scenario_with(
         std::ffi::OsStr::new("disabled"),
     );
     let config_path = root.path().join("isolated-boot.json");
-    std::fs::write(&config_path, serde_json::to_vec(&json!({
+    let policy = parent.unwrap_or(channel);
+    let config = json!({
         "server": {},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-a"},
-        "agents": [{"id": "custody-agent", "name": "fixture", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [channel]}}
-    })).unwrap()).unwrap();
+        "agents": [{"id": "custody-agent", "name": "fixture", "channels": {(provider.as_str()): {"id": policy.to_string(), "runtime": "tui"}}}],
+        "tui_o": {"writer": {"channels": [policy]}}
+    });
+    std::fs::write(&config_path, serde_json::to_vec(&config).unwrap()).unwrap();
+    let config = serde_json::from_value(config).unwrap();
     let config_guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_CONFIG",
         &config_path,
@@ -329,9 +357,72 @@ async fn scenario_with(
     } else {
         migrated
     };
-    let selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
-    execution::tests::admission(&pool, "claude", channel, owner).await;
-    let result = execution::read(&pool, "claude", channel, "mac-a").await;
+    use crate::services::cluster::intake_router_hook::owner_record;
+    let name = provider.as_str();
+    for channel in parent.into_iter().chain([channel]) {
+        if let Some(owner) = owners.first() {
+            execution::tests::admission(&pool, name, channel, owner).await;
+        }
+        let id = owner_record::OwnerIdentity::new(name, &channel.to_string());
+        for (generation, pair) in owners.windows(2).enumerate() {
+            let mut tx = pool.begin().await.unwrap();
+            owner_record::custody::lock(&mut tx, &id).await.unwrap();
+            assert!(matches!(
+                owner_record::transfer_owner_in_tx(
+                    &mut tx,
+                    &id,
+                    pair[0],
+                    generation as i64,
+                    pair[1]
+                )
+                .await
+                .unwrap(),
+                owner_record::TransferOutcome::Transferred { .. }
+            ));
+            tx.commit().await.unwrap();
+        }
+    }
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
+        .unwrap()
+        .unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    let surface = parent.map(|parent| {
+        use crate::services::session_host::surface_policy::VerifiedSurface;
+        let thread = serde_json::from_value(json!({
+            "id":channel.to_string(), "parent_id":parent.to_string(), "type":11, "name":"thread"
+        }))
+        .unwrap();
+        VerifiedSurface::from_discord_for_test(&thread, boot.kind(parent).unwrap()).unwrap()
+    });
+    store
+        .begin_era_as_for_test(
+            &Initialized {
+                initial_binding_seq: None,
+                policy_parent: parent,
+                channel,
+                sources: vec![],
+                initial_anchor: 100,
+                build_digest: "boot-more-test".into(),
+                at: chrono::Utc::now(),
+            },
+            Default::default(),
+            &boot.init_scope_view_for_test(),
+            surface.as_ref(),
+        )
+        .unwrap();
+    let selection = if provider == ProviderKind::Codex {
+        crate::services::tui_o::channel_policy::install(&config).unwrap();
+        None
+    } else {
+        let boot = if parent.is_some() || owners.is_empty() {
+            BootChannels::reboot_from_store_for_test(&config, root.path()).unwrap()
+        } else {
+            boot
+        };
+        Some(cutover::test_override::force_boot(boot))
+    };
+    assert_eq!(cutover::writer_policy_channel(channel), policy);
+    let result = execution::read(&pool, name, channel, "mac-a").await;
     let local = result
         .as_ref()
         .ok()
@@ -341,38 +432,25 @@ async fn scenario_with(
     match result {
         Ok(Some(permit)) => snapshot.install_execution(channel, Some(Ok(permit))),
         Err(reason) => snapshot.install_execution(channel, Some(Err(reason))),
-        Ok(None) => panic!("fixture must be a managed PG channel"),
+        Ok(None) => assert!(owners.is_empty()),
     }
-    let global = crate::services::tui_o::ownership::gate("claude");
+    let global = crate::services::tui_o::ownership::gate(name);
     global.acquired();
     if let Some(local) = &local {
         assert!(!Arc::ptr_eq(local, &global));
         assert!(local.current().epoch().is_some());
     }
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root.path())
-        .unwrap()
-        .unwrap();
-    store
-        .begin_fixture_era(&[channel], chrono::Utc::now(), |channel| {
-            Ok(Initialized {
-                initial_binding_seq: None,
-                policy_parent: None,
-                channel,
-                sources: vec![],
-                initial_anchor: 100,
-                build_digest: "boot-more-test".into(),
-                at: chrono::Utc::now(),
-            })
-        })
-        .unwrap();
-    let (registry, shared) = runtime(&pool, ProviderKind::Claude, channel, "gateway").await;
+    let (registry, shared) = runtime(&pool, provider.clone(), channel, "gateway").await;
     if native {
         #[cfg(unix)]
         native_boot(&shared);
     }
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     let gateway_posts = discord_mock::DiscordMockState::new();
-    gateway_posts.allow_guild_channel(channel, BOOT_GATEWAY);
+    gateway_posts.allow_guild_channel(policy, BOOT_GATEWAY);
+    if let Some(parent) = parent {
+        gateway_posts.add_thread(channel, parent);
+    }
     let (proxy, gateway, server) = discord_mock::start(gateway_posts.clone()).await;
     let context = crate::services::discord::test_fixtures::gateway_context_for_test(
         Arc::new(
@@ -397,16 +475,14 @@ async fn scenario_with(
         }
     }
     let release_on_panic = Release(release.clone());
-    let parts = parts_with_rest(
-        &shared,
-        &ProviderKind::Claude,
-        None,
-        Some(discord.http.clone()),
-    );
+    let parts = parts_with_rest(&shared, &provider, None, Some(discord.http.clone()));
     let handles = host::start_managed(
-        ShadowProvider::Claude,
+        ShadowProvider::parse(name).unwrap(),
         true,
-        cutover::boot_ownership(),
+        cutover::boot_ownership()
+            .into_iter()
+            .filter(|(id, _, _)| *id == channel)
+            .collect(),
         || host::HostParts {
             io: Arc::new(Paused {
                 io: parts.io,
@@ -419,7 +495,7 @@ async fn scenario_with(
             readiness: ready.clone(),
         },
     );
-    if local.is_some() {
+    if local.is_some() || owners.is_empty() {
         assert_eq!(handles.len(), 1);
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
@@ -468,6 +544,86 @@ async fn scenario_with(
     pool.close().await;
 }
 
+async fn first_after_clear(f: &mut Fixture) {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        self as hosted, test_support as fixture,
+    };
+    use crate::services::discord::runtime_bootstrap::owner_execution;
+    let provider = &f.shared.provider;
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let mut owner = fixture::owner(&f.channel.to_string());
+    owner.provider = provider.as_str().into();
+    owner.owner_node = "mac-a".into();
+    let mut bound = fixture::record(&owner, "before-clear", hosted::HostedState::Bound);
+    bound.location.as_mut().unwrap().execution_node = owner.owner_node.clone();
+    bound.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+    fixture::insert_session(pool, &bound).await;
+    owner_execution::refresh(provider, Some(pool)).await;
+    let rows = hosted::load_channel_hosted_executions_pg(
+        pool,
+        provider.as_str(),
+        fixture::TOKEN,
+        &[f.channel],
+    )
+    .await;
+    let hosted::HostedLookup::Found(row) = &rows[&f.channel] else {
+        panic!("missing session")
+    };
+    assert_eq!(
+        hosted::retire_pg(pool, row, &owner, &bound.execution_nonce)
+            .await
+            .unwrap(),
+        hosted::HostedCasOutcome::Written
+    );
+    owner_execution::refresh(provider, Some(pool)).await;
+    f.live(provider.clone()).await.unwrap();
+    assert!(f.discord.posts.lock().unwrap().is_empty());
+    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+    assert_eq!(f.disk().len(), 1);
+    assert_eq!(f.disk()[0].message_id, f.message);
+    run_once_when_ready(f).await;
+    assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn i9307_codex_first_input_after_return_and_clear_runs_once_pg() {
+    provider_scenario(
+        "i9307_codex_first_input_after_return_and_clear_runs_once_pg",
+        crate::services::codex_tui::canary::CANARY_CHANNEL,
+        None,
+        (ProviderKind::Codex, &["mac-a", "mac-b", "mac-a"]),
+        None,
+        true,
+        |f| Box::pin(first_after_clear(f)),
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn i9307_claude_first_input_after_clear_runs_once_with_or_without_move_pg() {
+    const CASE: &str = "i9307_claude_first_input_after_clear_runs_once_with_or_without_move_pg";
+    if !cutover::test_override::isolated_binding_case(&format!("{}::{CASE}", module_path!())) {
+        return;
+    }
+    let moved = &["mac-a", "mac-b", "mac-a"][..];
+    for (channel, parent, owners) in [
+        (73_369_591, None, moved),
+        (73_369_592, None, &[][..]),
+        (73_369_593, Some(73_369_594), moved),
+    ] {
+        provider_scenario(
+            CASE,
+            channel,
+            parent,
+            (ProviderKind::Claude, owners),
+            None,
+            true,
+            |f| Box::pin(first_after_clear(f)),
+        )
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_lease_lost_refuses_live_without_custody_or_checkpoint_pg() {
     scenario(
@@ -501,6 +657,15 @@ async fn writer_boot_provider_mismatch_refuses_live_without_custody_or_checkpoin
                 other.acquired();
                 f.live(ProviderKind::Codex).await.unwrap();
                 f.assert_refused();
+                let posts = f.discord.posts.lock().unwrap();
+                let notice = posts[0]["content"].as_str().unwrap();
+                assert_eq!(notice.lines().count(), 1);
+                assert!(!notice.contains(&f.channel.to_string()));
+                assert!(
+                    !notice.contains("writer")
+                        && !notice.contains("turn")
+                        && !notice.contains("provider")
+                );
                 assert!(f.disk().is_empty());
                 other.lost();
             })
