@@ -29,11 +29,14 @@ const roles = { writer: [
   { lane: "build", provider: "agy", model: "c", level: "small" },
 ] };
 const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
+const models = [...roles.writer, { lane: "spare", provider: "codex", model: "d", effort: "low" }].map(({ lane, provider, model, effort }) => {
+  const name = { claude: "Claude", codex: "Codex" }[provider] ?? provider;
+  return { ...choice(["", lane, provider, model, effort].join("/"), `${name} · ${model}`), provider: name, by: { lane, provider, model, effort } };
+});
 const options = () => ({
   actions: [choice("", "에이전트에게 맡기기"), { ...choice("verify", "결과 검사"), measures: [choice("errors", "오류 수"), choice("warnings", "경고 수")] },
     { ...choice("combine", "합성"), outputs: { video: "data" } }],
-  roles: [{ ...choice("writer", "제작"), models: ["Claude", "Codex", "agy"].map((provider, i) =>
-    ({ ...choice(String(i), provider + " · " + roles.writer[i].model), provider, slot: roles.writer[i].level ?? "기본" })) }],
+  roles: [{ ...choice("writer", "제작"), models }],
   stages: server.stages.map(s => choice(String(s.id), String(s.name))),
   failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
 });
@@ -221,8 +224,10 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   expect(field("시간 제한 (분)").value).toBe("90");
   expect(combo("맡을 역할").textContent).toContain("제작");
   expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
-  const models = await pick("모델 · 기본", "Codex");
-  expect(models).toEqual(["Claude · a", "Codex · b", "agy · c"].map(label => label + label + " 설명"));
+  expect([...container.querySelectorAll('[role="combobox"][aria-label^="모델"]')].map(el => [el.getAttribute("aria-label"), el.textContent]))
+    .toEqual([["모델 · 가장 어려운 일감", "Claude · a"], ["모델 · 기본", "Codex · b"], ["모델 · small", "agy · c"]]);
+  expect(await pick("모델 · 기본", "Codex · d")).toEqual(models.map(({ label, description }) => label + description));
+  expect(combo("모델 · 기본").textContent).toBe("Codex · d");
   await fill("표시 이름", "만들기");
   await fill("지시문", "바꾸고 확인해요");
   await click(card("review"));
@@ -236,8 +241,9 @@ it("saves a stage name, brief and threshold while keeping the rest of the defini
   await click(button("저장"));
   await settle();
   const [make, check] = stages();
+  const [top, , small] = roles.writer;
   expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
-  expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles: { writer: [top, models[3].by, small] }, stages: [
     { ...make, name: "만들기", run: { agent: "writer", brief: "바꾸고 확인해요" } },
     { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
   ] });

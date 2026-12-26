@@ -1291,6 +1291,45 @@ async fn a_refused_save_leaves_the_revision_pg() {
     site.close().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_replaced_model_stays_offered_while_its_lane_is_registered_pg() {
+    let mut source = serde_yaml::from_str(FIXTURE).unwrap();
+    world::also_codex(&mut source);
+    let site = Site::of(&source).await;
+    let (lane, thread) = (world::headless(), world::thread());
+    let unused = json!({"lane": "lane", "provider": "claude", "model": "opus"});
+    let mut definition = pipeline("reviewed");
+    definition["roles"]["judge"] = json!([lane, thread]);
+    definition["roles"]["judge"][0]["level"] = json!("top");
+    let project = json!({"id": "doc", "workspace_id": "lab", "name": "문서"});
+    let body = json!({"project": project, "pipeline": definition});
+    site.done("POST", "/projects", body).await;
+    let path = "/projects/doc/pipeline";
+    definition["roles"]["judge"] = json!([world::codex(), world::codex()]);
+    let save = json!({"definition": definition, "expected_revision": 1, "reason": "교체"});
+    site.done("PUT", path, save).await;
+    let models = async || site.get(path).await["options"]["roles"][0]["models"].take();
+    let offers = |models: &Value, by: &Value| {
+        let mut listed = models.as_array().unwrap().iter();
+        listed.any(|model| model["by"] == *by)
+    };
+    let listed = models().await;
+    for by in [&lane, &thread, &unused, &world::codex()] {
+        assert!(offers(&listed, by), "{by} is not in {listed}");
+    }
+
+    let mut config = (*site.config).clone();
+    let lab = config.workspaces.get_mut("lab").unwrap();
+    lab.tools.get_mut("lane").unwrap().lane = vec!["codex".to_owned()];
+    crate::config_live_reload::install(config);
+    let listed = models().await;
+    for (by, offered) in [(&lane, false), (&unused, false), (&thread, true)] {
+        assert_eq!(offers(&listed, by), offered, "{by} in {listed}");
+    }
+    site.close().await;
+}
+
 #[tokio::test]
 async fn only_old_files_that_nothing_points_at_are_removed_pg() {
     let root = tempfile::tempdir().unwrap();
