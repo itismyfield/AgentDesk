@@ -6,8 +6,7 @@ use std::sync::Arc;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, HydratePendingQueueResult,
-    TokenFinish,
+    ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, TokenFinish,
 };
 
 use super::{
@@ -303,40 +302,6 @@ async fn settle_clear(
         handle.recovery_done().mark_done();
     }
     result
-}
-
-pub async fn restitution<Fut>(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
-) -> HydratePendingQueueResult
-where
-    Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
-{
-    try_restitution(shared, channel_id, op)
-        .await
-        .unwrap_or_else(legacy_restitution_refusal)
-}
-
-pub async fn try_restitution<Fut>(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
-) -> Result<HydratePendingQueueResult, MailboxRefusal>
-where
-    Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
-{
-    shared.mailboxes.with_current_mailbox(channel_id, op).await
-}
-
-pub fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueueResult {
-    match refusal {
-        MailboxRefusal::Closed => HydratePendingQueueResult {
-            persistence_error: Some("mailbox refused restitution after purge".to_string()),
-            ..Default::default()
-        },
-        MailboxRefusal::Unreachable => HydratePendingQueueResult::default(),
-    }
 }
 
 #[cfg(test)]

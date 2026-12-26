@@ -6,7 +6,7 @@ pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
+pub use router_ports::{PortFuture, PromoteBlockedFuture, RouterPorts};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -67,7 +67,9 @@ mod shared_state_rest_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_rest {
     pub(super) use super::shared_state_rest_hook_tests::current;
-    pub use super::shared_state_rest_hook_tests::{Guard, install, recording_mock};
+    pub use super::shared_state_rest_hook_tests::{
+        Guard, install, recording_mock, recording_mock_for_provider,
+    };
 }
 
 pub struct SessionOverrideState {

@@ -184,7 +184,10 @@ async fn admit(
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             }
             Some(Intake::Pending(_)) => return Admission::Pending,
-            Some(Intake::Rejected(reason)) => return Admission::Rejected(reason),
+            Some(Intake::Rejected(reason) | Intake::Unpublished(reason)) => {
+                return Admission::Rejected(reason);
+            }
+            Some(Intake::Refused(reason)) => return Admission::Rejected(reason.as_str().into()),
             None => return Admission::Rejected("owner does not take this start".into()),
         }
     }

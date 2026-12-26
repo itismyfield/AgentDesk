@@ -809,16 +809,15 @@ async fn waiting_input(
         }
     }
     let snapshot = super::super::mailbox_snapshot(shared, channel).await;
-    let head = snapshot.intervention_queue.first().map(|i| i.message_id);
-    let waiting = head.or(snapshot.pending_user_dispatch).or_else(|| {
-        let load = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker;
-        load(provider, &shared.token_hash, channel).map(|(marker, _)| marker.message_id)
-    });
-    (
-        snapshot.cancel_token.is_some(),
-        waiting.map(|id| id.get()),
-        false,
+    let waiting = crate::services::turn_orchestrator::read_channel_queue(
+        provider,
+        &shared.token_hash,
+        channel,
     )
+    .ok()
+    .flatten()
+    .and_then(|snapshot| snapshot.items.first().map(|item| item.message_id));
+    (snapshot.cancel_token.is_some(), waiting, false)
 }
 
 pub struct LiveEffects {

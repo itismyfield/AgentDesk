@@ -193,7 +193,6 @@ async fn deliver(
         let mailbox = load_waiting_queue(&shared, &provider, target).await?;
         decision_drain::note_open();
         decision_drain::settle_channel(pool, &mailbox, target.get()).await;
-        decision_drain::queued::end_removed(pool, &mailbox, &open).await;
     }
     if worker.restart.input_grants.stopped() {
         return Ok(());

@@ -29,14 +29,6 @@ async fn u_active_entrypoints_collect_real_unbound_evidence_pg() {
     for site in [Site::Collect, Site::Scope, Site::Verdict] {
         assert!(observer.calls(site) > 0, "actual adapter missed {site:?}");
     }
-    assert!(
-        crate::services::discord::mailbox_take_next_automatic_intervention(
-            &shared, &provider, channel
-        )
-        .await
-        .intervention
-        .is_none()
-    );
     let registry = HealthRegistry::new();
     turn_deliver::set_human_input_auth_for_tests(&shared, Some(1), vec![], false).await;
     shared.settings.write().await.allowed_channel_ids = vec![CHANNEL];

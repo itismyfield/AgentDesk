@@ -6,7 +6,6 @@ use super::*;
 
 #[derive(Default)]
 pub struct BackstopSlot {
-    pub wake: tokio::sync::Notify,
     pending_request: std::sync::atomic::AtomicBool,
     #[cfg(any(test, feature = "test-support"))]
     request_acks: std::sync::Mutex<cancel_backstop_test_support::DeferredRequestAcks>,
@@ -17,7 +16,7 @@ impl BackstopSlot {
         Self::default()
     }
 
-    fn request(&self, immediate: bool, _channel: ChannelId) {
+    fn request(&self, _channel: ChannelId) {
         #[cfg(any(test, feature = "test-support"))]
         let _registration = {
             let mut acks = self.request_acks.lock().unwrap();
@@ -29,9 +28,6 @@ impl BackstopSlot {
         };
         self.pending_request
             .store(true, std::sync::atomic::Ordering::Release);
-        if immediate {
-            self.wake.notify_one();
-        }
     }
 
     fn consume_requests(&self) {
@@ -67,17 +63,6 @@ struct DeferredHookBacklogGuard {
     slot: Arc<BackstopSlot>,
 }
 
-const DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY: std::time::Duration = std::time::Duration::from_secs(60);
-pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
-    std::time::Duration::from_secs(2);
-pub fn deferred_idle_queue_initial_presleep(immediate: bool) -> std::time::Duration {
-    if immediate {
-        std::time::Duration::ZERO
-    } else {
-        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
-    }
-}
-
 impl Drop for DeferredHookBacklogGuard {
     fn drop(&mut self) {
         if self
@@ -100,10 +85,10 @@ impl Drop for DeferredHookBacklogGuard {
 }
 
 impl DeferredHookBacklogGuard {
-    fn claim(shared: &Arc<SharedData>, channel_id: ChannelId, immediate: bool) -> Option<Self> {
+    fn claim(shared: &Arc<SharedData>, channel_id: ChannelId) -> Option<Self> {
         let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
             dashmap::mapref::entry::Entry::Occupied(entry) => {
-                entry.get().request(immediate, channel_id);
+                entry.get().request(channel_id);
                 return None;
             }
             dashmap::mapref::entry::Entry::Vacant(entry) => {
@@ -147,7 +132,7 @@ pub fn schedule_deferred_idle_queue_kickoff(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, false);
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason);
 }
 
 pub fn schedule_deferred_idle_queue_kickoff_immediate(
@@ -156,7 +141,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     channel_id: ChannelId,
     reason: &'static str,
 ) {
-    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
+    schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason);
 }
 
 pub struct QueueReleaseWatch {
@@ -247,122 +232,70 @@ pub(in crate::services::discord) fn schedule_recovered_queue_kick(
     );
 }
 
-async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
-    #[cfg(unix)]
-    return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, channel_id);
-        false
-    }
-}
-
-pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
+async fn reconcile_all_ready_idle_queues(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     reason: &'static str,
-) -> usize {
-    let Some(transport) = QueueTransport::from_runtime(shared) else {
-        tracing::debug!(
-            provider = provider.as_str(),
-            reason,
-            "Idle queue completion listener: Discord REST credentials unavailable; queued inputs retained"
-        );
-        return 0;
-    };
-
+) {
     tracing::debug!(
         provider = provider.as_str(),
         reason,
-        "Idle queue completion listener: reconciling all queued channels from mailbox snapshots"
+        "reconciling queued channel owners"
     );
-    super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await
+    queue_dispatch::kickoff::kickoff_idle_queues(shared, provider).await;
 }
 
 pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provider: ProviderKind) {
     let mut rx = super::turn_completion_events::subscribe_turn_completion_events(shared.as_ref());
     super::task_supervisor::spawn_observed("turn_completion_idle_queue_listener", async move {
-        let sweep = async {
-            let period = DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY;
-            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                ticks.tick().await;
-                for channel in queue_dispatch::kickoff::idle_channels(&shared, &provider).await {
-                    schedule_deferred_idle_queue_kickoff_immediate(
-                        shared.clone(),
-                        provider.clone(),
-                        channel,
-                        "idle_queue_backstop",
-                    );
-                }
-            }
-        };
-        let completions = async {
-            let _ = reconcile_all_ready_idle_queues(
-                &shared,
-                &provider,
-                "turn_completion_listener_start",
-            )
-            .await;
-            #[cfg(any(test, feature = "test-support"))]
-            for (channel_id, _) in shared.mailboxes.snapshot_all().await {
-                cancel_backstop_test_support::set_listener_ready(channel_id);
-            }
-            loop {
-                match rx.recv().await {
-                    Ok(event) => {
-                        if !event.queue_is_eligible() {
-                            tracing::debug!(
-                                target: "agentdesk::discord::turn_completion_events",
-                                provider = provider.as_str(),
-                                channel_id = event.channel_id.get(),
-                                "mailbox release observed before terminal projection settled; queue kick withheld"
-                            );
-                            continue;
-                        }
+        reconcile_all_ready_idle_queues(&shared, &provider, "turn_completion_listener_start").await;
+        #[cfg(any(test, feature = "test-support"))]
+        for (channel_id, _) in shared.mailboxes.snapshot_all().await {
+            cancel_backstop_test_support::set_listener_ready(channel_id);
+        }
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if !event.queue_is_eligible() {
                         tracing::debug!(
                             target: "agentdesk::discord::turn_completion_events",
                             provider = provider.as_str(),
                             channel_id = event.channel_id.get(),
-                            "queue-eligible completion event received; kicking idle queue channel"
+                            "mailbox release observed before terminal projection settled; queue kick withheld"
                         );
-                        kick_idle_queue_channel_if_context_available(
-                            &shared,
-                            &provider,
-                            event.channel_id,
-                            "turn_completion_event",
-                        )
-                        .await;
-                        #[cfg(any(test, feature = "test-support"))]
-                        cancel_backstop_test_support::listener_event_completed(event.channel_id);
+                        continue;
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                        tracing::warn!(
-                            skipped,
-                            "Queue completion listener missed events; reconciling queued channels"
-                        );
-                        let _ = reconcile_all_ready_idle_queues(
-                            &shared,
-                            &provider,
-                            "turn_completion_event_lagged",
-                        )
-                        .await;
-                        #[cfg(any(test, feature = "test-support"))]
-                        for (channel, _) in shared.mailboxes.snapshot_all().await {
-                            cancel_backstop_test_support::set_listener_ready(channel);
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        tracing::error!("turn completion bus closed");
-                        break;
+                    tracing::debug!(
+                        target: "agentdesk::discord::turn_completion_events",
+                        provider = provider.as_str(),
+                        channel_id = event.channel_id.get(),
+                        "queue-eligible completion event received; kicking idle queue channel"
+                    );
+                    queue_dispatch::kickoff::wake_owner(&shared, &provider, event.channel_id).await;
+                    #[cfg(any(test, feature = "test-support"))]
+                    cancel_backstop_test_support::listener_event_completed(event.channel_id);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        skipped,
+                        "Queue completion listener missed events; reconciling queued channels"
+                    );
+                    reconcile_all_ready_idle_queues(
+                        &shared,
+                        &provider,
+                        "turn_completion_event_lagged",
+                    )
+                    .await;
+                    #[cfg(any(test, feature = "test-support"))]
+                    for (channel, _) in shared.mailboxes.snapshot_all().await {
+                        cancel_backstop_test_support::set_listener_ready(channel);
                     }
                 }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tracing::error!("turn completion bus closed");
+                    break;
+                }
             }
-        };
-        tokio::select! {
-            _ = sweep => {},
-            () = completions => {},
         }
     });
 }
@@ -372,37 +305,18 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     provider: ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-    immediate: bool,
 ) {
-    let Some(backlog_guard) = DeferredHookBacklogGuard::claim(&shared, channel_id, immediate)
-    else {
+    let Some(backlog_guard) = DeferredHookBacklogGuard::claim(&shared, channel_id) else {
         return;
     };
     let slot = backlog_guard.slot.clone();
     #[cfg(any(test, feature = "test-support"))]
     slot.observe_initial_request(channel_id);
     super::task_supervisor::spawn_observed("deferred_idle_queue_kickoff", async move {
-        let delay = deferred_idle_queue_initial_presleep(immediate);
-        if !delay.is_zero() && !owned(&shared, channel_id).await {
-            tokio::select! {
-                _ = tokio::time::sleep(delay) => {}
-                _ = slot.wake.notified() => {}
-            }
-        }
         loop {
             slot.consume_requests();
-            let owner = owned(&shared, channel_id).await;
-            #[cfg(any(test, feature = "test-support"))]
-            hook_tests::owner_answered_for_tests(channel_id, owner).await;
-            if owner {
-                #[cfg(unix)]
-                (shared.router_ports.owner_wake)(&shared, channel_id);
-            } else {
-                kick_idle_queue_channel_if_context_available(
-                    &shared, &provider, channel_id, reason,
-                )
-                .await;
-            }
+            tracing::debug!(channel_id = channel_id.get(), reason, "queued owner wake");
+            queue_dispatch::kickoff::wake_owner(&shared, &provider, channel_id).await;
             #[cfg(any(test, feature = "test-support"))]
             slot.complete_requests();
             #[cfg(any(test, feature = "test-support"))]

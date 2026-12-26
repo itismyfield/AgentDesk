@@ -10,7 +10,6 @@ pub(crate) use adk_discord::services::discord::external_adopt;
 pub(crate) use adk_discord::services::discord::herdr_terminate;
 use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
-pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 mod catch_up;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
@@ -170,8 +169,7 @@ pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_owner::ingress::{
-    ADOPTS as OWNER_ADOPTS_FOR_TEST, execution as owner_execution_for_test,
-    installed as input_owner_installed_for_test,
+    execution as owner_execution_for_test, installed as input_owner_installed_for_test,
 };
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_owner::origin::Execution as OwnerExecutionForTest;
@@ -210,13 +208,6 @@ use poise::serenity_prelude as serenity;
 use prompt_builder::build_system_prompt_with_manifest;
 pub(in crate::services::discord) use prompt_builder::load_channel_recent_context;
 pub(in crate::services::discord) use queue_dispatch::MailboxEnqueueOutcome;
-use queue_dispatch::mailbox_restore_dequeued_head;
-#[cfg(test)]
-use queue_dispatch::mailbox_take_next_soft_intervention;
-#[cfg(test)]
-use queue_dispatch::{
-    mailbox_abandon_unclaimed_dispatch_after_success, mailbox_take_next_automatic_intervention,
-};
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
 use session_status_hook::post_channel_turn as post_adk_session_status_for_channel;
@@ -232,10 +223,7 @@ use crate::services::turn_orchestrator::QueuePersistenceContext;
 pub(super) use crate::services::turn_orchestrator::{
     ChannelMailboxRegistry, Intervention, InterventionMode,
 };
-use crate::services::turn_orchestrator::{
-    ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,
-    warn_legacy_pending_queue_files,
-};
+use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, FinishTurnResult};
 pub use discord_io::{send_file_to_channel, send_message_to_channel};
 pub(crate) use settings::direct_role_binding as direct_channel_role_binding;
 pub use settings::{
@@ -250,7 +238,6 @@ pub(super) use bot_runtime::Context;
 use bot_runtime::DEFERRED_RESTART_POLL_INTERVAL;
 pub(super) use bot_runtime::Data;
 pub(super) use bot_runtime::Error;
-pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
 use bot_runtime::RESTART_REPORT_FLUSH_INTERVAL;
 use bot_runtime::UPLOAD_CLEANUP_INTERVAL;
 use bot_runtime::UPLOAD_MAX_AGE;
@@ -301,13 +288,8 @@ pub(crate) use shared_data::SharedData;
 use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
-#[cfg(test)]
-use mailbox_ops::idle_queue_take_next_soft_if_ready;
 use mailbox_ops::mailbox_enqueue_intervention;
 use mailbox_ops::mailbox_has_pending_soft_queue;
-use mailbox_ops::mailbox_hydrate_pending_queue_from_disk;
-use mailbox_ops::mailbox_merge_restored_dispatch_marker;
-use mailbox_ops::mailbox_merge_restored_queue_items;
 use mailbox_ops::mailbox_queue_snapshots;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
@@ -323,8 +305,6 @@ use queue_exit::apply_queue_exit_feedback;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 
-#[cfg(test)]
-use queue_dispatch::kickoff::kickoff_idle_queue_channel;
 use queue_dispatch::kickoff::kickoff_idle_queues;
 
 use discord_io::{check_auth, check_owner, rate_limit_wait};

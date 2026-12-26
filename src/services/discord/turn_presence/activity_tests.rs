@@ -666,67 +666,6 @@ fn effect_point_errors_resume_typed_blocks_and_halt_broken_json() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let provider = ProviderKind::Claude;
-    let (turn_mode, ordinary) = (6_100_011_u64, 6_100_012_u64);
-    let rig = Rig::hosted_for(turn_mode, &provider).await;
-    let shared = rig.shared.clone();
-    let path = rig.root.path().join("parent.jsonl");
-    write(&path, &[prompt("a")]);
-    let _confirmed = rig.bind_transcript(&provider, &path).await;
-    assert_eq!(settled_reason(&shared, &provider, turn_mode).await, "open");
-    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
-        let channel = ChannelId::new(channel);
-        let queued = crate::services::turn_orchestrator::Intervention {
-            author_id: poise::serenity_prelude::UserId::new(7),
-            author_is_bot: false,
-            message_id: poise::serenity_prelude::MessageId::new(6_100_020 + id),
-            queued_generation: 1,
-            source_message_ids: Vec::new(),
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: format!("queued {id}"),
-            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        };
-        let context =
-            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![queued], context)
-            .await;
-    }
-    shared.settings.write().await.allowed_channel_ids = vec![6_100_019];
-    let mock = discord_mock::DiscordMockState::new();
-    let (proxy, gateway, _server) = discord_mock::start(mock).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let started = crate::services::discord::kickoff_idle_queues(&ctx, &shared, "", &provider).await;
-    let armed = |channel: u64| {
-        let hooks = &shared.restart.deferred_hook_channels;
-        hooks.contains_key(&ChannelId::new(channel))
-    };
-    assert_eq!(
-        (started, armed(turn_mode), armed(ordinary)),
-        (0, false, false)
-    );
-    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
-        let snapshot =
-            crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-        assert_eq!(snapshot.intervention_queue.len(), 1, "channel {channel}");
-        assert_eq!(
-            snapshot.intervention_queue[0].message_id.get(),
-            6_100_020 + id
-        );
-        assert!(snapshot.pending_user_dispatch.is_none());
-    }
-}
-
 #[test]
 fn a_replaced_or_shrunk_transcript_reads_facts_halted() {
     for replace in [false, true] {
@@ -860,14 +799,16 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         "{delivered:?}"
     );
     let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
-    let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
-        &shared,
-        &provider,
-        ChannelId::new(channel),
-    )
-    .await;
+    crate::services::discord::kickoff_idle_queues(&shared, &provider).await;
     assert_eq!(held, None);
-    assert!(taken.intervention.is_none());
+    assert_eq!(
+        shared
+            .mailbox(ChannelId::new(channel))
+            .snapshot()
+            .await
+            .queue_depth(),
+        0
+    );
     assert!(!lock(&WATCHES).contains_key(&channel), "the probe ran");
 }
 

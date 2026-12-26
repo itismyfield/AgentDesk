@@ -2,12 +2,13 @@ use super::super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, test_support::record,
 };
-use crate::services::discord::mailbox_snapshot;
 use crate::services::discord::recovery_engine::herdr_reader::{
     PASSES, reconnect_restarted_herdr_with_shared,
 };
 use crate::services::discord::turn_presence::activity::{activity_now, reading_now};
+use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 
@@ -31,7 +32,8 @@ impl RetiredCodex {
             false,
             live,
         )
-        .await;
+        .await
+        .with_owner_wake_probe();
         let socket = HerdrRig::start();
         rig.config
             .session_hosts
@@ -166,17 +168,12 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
     );
     let input = queued_input();
     runtime.block_on(async {
-        rig.shared
-            .mailbox(channel)
-            .replace_queue(
-                vec![input.clone()],
-                crate::services::discord::queue_persistence_context(
-                    &rig.shared,
-                    &provider,
-                    channel,
-                ),
-            )
-            .await;
+        let mailbox = rig.shared.mailbox(channel);
+        let context =
+            crate::services::discord::queue_persistence_context(&rig.shared, &provider, channel);
+        admit_v2_fixture(&mailbox, channel, input.clone(), &context)
+            .await
+            .unwrap();
         let before = settled_owner_observation(
             "i8069 before restart presence",
             || reading_now(&rig.shared, &provider, channel),
@@ -189,21 +186,10 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
             before.notice_observation().hold_leaf,
             Some("hosted_active_or_unknown")
         );
-        let held = crate::services::discord::mailbox_take_next_automatic_intervention(
-            &rig.shared,
-            &provider,
-            channel,
-        )
-        .await;
-        assert!(held.intervention.is_none() && held.dispatch_lease.is_none());
-        assert!(held.persistence_error.is_none());
-        assert_eq!(
-            mailbox_snapshot(&rig.shared, channel)
-                .await
-                .intervention_queue
-                .len(),
-            1
-        );
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), channel.get());
+        supervisor.tick().await;
+        assert_eq!(supervisor.woken_head(), None);
+        assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
     });
     let passes = PASSES.with(std::cell::Cell::get);
     {
@@ -232,33 +218,27 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
             fixture.current().await,
             HostedRecord::Known(Box::new(fixture.execution.clone()))
         );
-        let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
-            &rig.shared,
-            &provider,
-            channel,
-        )
-        .await;
-        assert!(taken.persistence_error.is_none());
-        assert!(!taken.has_more);
-        let dequeued = taken
-            .intervention
-            .as_ref()
-            .expect("the original queued input was released");
-        assert_eq!(dequeued.message_id, input.message_id);
-        assert_eq!(dequeued.text, input.text);
-        assert_eq!(dequeued.source_message_ids, input.source_message_ids);
-        assert!(taken.dispatch_lease.is_some());
-        let snapshot = mailbox_snapshot(&rig.shared, channel).await;
-        assert_eq!(snapshot.pending_user_dispatch, Some(input.message_id));
-        assert!(snapshot.intervention_queue.is_empty());
-        let (durable, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+        let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), channel.get());
+        supervisor.tick().await;
+        assert_eq!(supervisor.woken_head(), Some(input.message_id.get()));
+        let durable = crate::services::turn_orchestrator::read_channel_queue(
             &provider,
             &rig.shared.token_hash,
             channel,
-        );
-        assert!(
-            durable.is_empty(),
-            "the drained input must leave the durable queue"
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(durable.items.len(), 1);
+        let queued = &durable.items[0];
+        assert_eq!(queued.message_id, input.message_id.get());
+        assert_eq!(queued.text, input.text);
+        assert_eq!(
+            queued.source_message_ids,
+            input
+                .source_message_ids
+                .iter()
+                .map(|id| id.get())
+                .collect::<Vec<_>>()
         );
     });
     let logical = &fixture.execution.owner.logical_key;
@@ -316,31 +296,21 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
         .unwrap();
     let provider = ProviderKind::Codex;
     let input = queued_input();
-    rig.shared
-        .mailbox(rig.channel)
-        .replace_queue(
-            vec![input.clone()],
-            crate::services::discord::queue_persistence_context(
-                &rig.shared,
-                &provider,
-                rig.channel,
-            ),
-        )
-        .await;
-    let take = || {
-        crate::services::discord::mailbox_take_next_automatic_intervention(
-            &rig.shared,
-            &provider,
-            rig.channel,
-        )
-    };
+    let mailbox = rig.shared.mailbox(rig.channel);
+    let context =
+        crate::services::discord::queue_persistence_context(&rig.shared, &provider, rig.channel);
+    admit_v2_fixture(&mailbox, rig.channel, input.clone(), &context)
+        .await
+        .unwrap();
+    let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), rig.channel.get());
     assert_eq!(
         activity_now(&rig.shared, &provider, rig.channel)
             .await
             .activity,
         Activity::Unknown
     );
-    assert!(take().await.intervention.is_none());
+    supervisor.tick().await;
+    assert_eq!(supervisor.woken_head(), None);
     std::fs::remove_file(marker_path(
         &fixture.execution.owner.logical_key,
         tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
@@ -352,7 +322,7 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
         (Activity::Idle, "no_session")
     );
     assert_eq!(ready.publish_if_current(|| ()).await, Some(()));
-    let taken = take().await;
-    assert!(taken.dispatch_lease.is_some());
-    assert_eq!(taken.intervention.unwrap().message_id, input.message_id);
+    supervisor.tick().await;
+    assert_eq!(supervisor.woken_head(), Some(input.message_id.get()));
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
 }

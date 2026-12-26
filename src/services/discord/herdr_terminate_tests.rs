@@ -372,13 +372,15 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                 std::time::SystemTime::now(),
                 std::time::Instant::now(),
             );
-            assert!(
-                shared
-                    .mailbox(channel)
-                    .enqueue(item, persistence.clone())
-                    .await
-                    .enqueued
-            );
+            let mailbox = shared.mailbox(channel);
+            crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                &mailbox,
+                channel,
+                item,
+                &persistence,
+            )
+            .await
+            .unwrap();
             begin_reaction_cleanup_recording();
             assert_eq!(
                 settle_captured(&shared, &provider, Some(old)).await,
@@ -405,14 +407,22 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                 eligible += usize::from(event.queue_is_eligible());
             }
             assert_eq!((released, eligible), (1, 1));
-            let taken = shared.mailbox(channel).take_next_soft(persistence).await;
-            assert_eq!(
-                taken.intervention.as_ref().unwrap().message_id.get(),
-                next_id
-            );
-            assert_eq!(taken.intervention.as_ref().unwrap().text, "next input");
+            let taken = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().expect("next input");
+                    assert!(owner.grant_front(&front)?);
+                    assert!(owner.claim_turn(front.1.message_id, &front).is_some());
+                    owner
+                        .hand_off_claimed((&front, owner.claim_number()), owner.followers().len())
+                        .map_err(String::from)?;
+                    Ok(front.1)
+                })
+                .await
+                .unwrap();
+            assert_eq!(taken.message_id, next_id);
+            assert_eq!(taken.text, "next input");
             let next = start_rowless(&shared, channel, next_id, None).await;
-            drop(taken);
             begin_reaction_cleanup_recording();
             assert_eq!(
                 settle_captured(&shared, &provider, duplicate).await,

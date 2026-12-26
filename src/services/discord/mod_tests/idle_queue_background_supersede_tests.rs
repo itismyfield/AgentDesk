@@ -1,348 +1,236 @@
 use super::*;
-use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
-use std::sync::atomic::Ordering;
-use std::time::Instant;
+use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use std::time::Duration;
 
-const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
-
-struct EnvGuard;
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
-    }
+fn runtime() -> Arc<SharedData> {
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake =
+        |_, channel| wakes::record_owner_wake(channel);
+    shared
 }
 
-fn user_intervention(message_id: u64, text: &str) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
-        source_message_ids: vec![MessageId::new(message_id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: text.to_string(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
+async fn add(shared: &SharedData, channel: ChannelId, ids: &[u64]) -> ChannelMailboxHandle {
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_ensure_channel(
+            &shared.queue_persistence_context(&ProviderKind::Claude),
+            channel,
+        )
+        .await
+        .unwrap();
+    for id in ids {
+        let item: PendingQueueItem = serde_json::from_value(serde_json::json!({
+            "author_id":7,"message_id":id,"channel_id":channel.get(),
+            "source_message_ids":[id],"queued_generation":1,"text":format!("original {id}")
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(item, format!("ticket-{id}"))
+            .await
+            .unwrap();
     }
+    mailbox
+}
+
+async fn front_ids(mailbox: &ChannelMailboxHandle) -> Vec<u64> {
+    mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect())
+        })
+        .await
+        .unwrap()
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn session_transition_preserves_queued_head_order_until_release() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _env_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_794_200);
-    let first = user_intervention(4_794_201, "first");
-    let second = user_intervention(4_794_202, "second");
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![first.clone(), second.clone()],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    let transition_guard = shared
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = runtime();
+    let channel = ChannelId::new(4_794_200);
+    let mailbox = add(&shared, channel, &[4_794_201, 4_794_202]).await;
+    let transition = shared
         .session_transition_locks
-        .lock(channel_id)
+        .lock(channel)
         .lock_owned()
         .await;
-    let blocked = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
-    assert!(
-        blocked.intervention.is_none(),
-        "transition ownership must defer kickoff before dequeue"
+    let done = wakes::KickoffCompletion::install(channel);
+    queue_io::kick_after_transition(
+        &shared,
+        &ProviderKind::Claude,
+        channel,
+        channel,
+        "transition_release",
     );
-    let blocked_snapshot = mailbox_snapshot(&shared, channel_id).await;
-    assert_eq!(
-        blocked_snapshot
-            .intervention_queue
-            .iter()
-            .map(|item| item.message_id)
-            .collect::<Vec<_>>(),
-        vec![first.message_id, second.message_id],
-        "deferred kickoff must preserve FIFO without tail requeue"
-    );
-    assert_eq!(blocked_snapshot.pending_user_dispatch, None);
-
-    drop(transition_guard);
-    let released = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
-    assert_eq!(
-        released.intervention.as_ref().map(|item| item.message_id),
-        Some(first.message_id),
-        "the original head must dequeue first after transition release"
-    );
-    assert_eq!(
-        mailbox_snapshot(&shared, channel_id)
-            .await
-            .intervention_queue
-            .iter()
-            .map(|item| item.message_id)
-            .collect::<Vec<_>>(),
-        vec![second.message_id]
-    );
+    tokio::task::yield_now().await;
+    assert_eq!(wakes::owner_wakes(channel), 0);
+    assert_eq!(front_ids(&mailbox).await, [4_794_201, 4_794_202]);
+    drop(transition);
+    #[cfg(unix)]
+    crate::test_support::wait::poll_within(
+        async || {
+            (wakes::owner_wakes(channel) == 1)
+                .then_some(())
+                .ok_or_else(|| "owner wake missing".into())
+        },
+        Duration::from_secs(1),
+        "transition release",
+    )
+    .await
+    .unwrap();
+    done.processed(0, Duration::from_secs(1)).await;
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            assert_eq!(front.1.message_id, 4_794_201);
+            assert!(owner.grant_front(&front)?);
+            assert!(owner.claim_turn(front.1.message_id, &front).is_some());
+            owner
+                .complete_claimed_locally((&front, owner.claim_number()), 0)
+                .map_err(String::from)
+        })
+        .await
+        .unwrap();
+    assert_eq!(front_ids(&mailbox).await, [4_794_202]);
 }
 
-#[allow(clippy::await_holding_lock)]
 #[tokio::test]
 async fn queued_user_message_is_kickable_under_background_turn_and_cancels_token() {
-    let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-    let tmp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-    let _env_guard = EnvGuard;
-
-    let shared = make_shared_data_for_tests();
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = runtime();
     let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(3_167_900);
+    for (channel, kind, should_cancel) in [
+        (ChannelId::new(3_167_900), ActiveTurnKind::Background, true),
+        (
+            ChannelId::new(3_167_901),
+            ActiveTurnKind::UserOrAgent,
+            false,
+        ),
+    ] {
+        let token = Arc::new(CancelToken::new());
+        assert!(
+            mailbox_ops::mailbox_try_start_turn_kinded(
+                &shared,
+                channel,
+                token.clone(),
+                UserId::new(1),
+                MessageId::new(1),
+                kind
+            )
+            .await
+        );
+        let mailbox = add(&shared, channel, &[900]).await;
+        queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+        assert_eq!(
+            token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
+            should_cancel && cfg!(unix)
+        );
+        assert_eq!(front_ids(&mailbox).await, [900]);
+        if should_cancel {
+            assert_eq!(wakes::owner_wakes(channel), 0);
+            let result = mailbox
+                .finish_turn(shared.queue_persistence_context(&provider))
+                .await;
+            assert!(result.removed_token.is_some() && result.has_pending);
+            queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+            assert_eq!(wakes::owner_wakes(channel), usize::from(cfg!(unix)));
+        }
+    }
+}
 
-    let background_token = Arc::new(CancelToken::new());
-    assert!(
-        mailbox_ops::mailbox_try_start_turn_kinded(
-            &shared,
-            channel_id,
-            background_token.clone(),
-            UserId::new(1),
-            MessageId::new(1),
-            ActiveTurnKind::Background,
-        )
+#[tokio::test]
+async fn residual_v1_marker_does_not_create_an_owner_or_wake() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = runtime();
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(3_167_902);
+    let marker = crate::services::turn_orchestrator::pending_queue_file_path(
+        &provider,
+        &shared.token_hash,
+        channel,
+    )
+    .unwrap()
+    .with_extension("dispatch");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let raw = b"residual marker";
+    std::fs::write(&marker, raw).unwrap();
+    queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+    assert!(shared.mailbox_peek(channel).is_none());
+    assert_eq!(wakes::owner_wakes(channel), 0);
+    assert_eq!(std::fs::read(marker).unwrap(), raw);
+}
+
+#[tokio::test]
+async fn local_completion_releases_claim_and_unblocks_next_head() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = runtime();
+    let channel = ChannelId::new(3_167_903);
+    let mailbox = add(&shared, channel, &[902, 903]).await;
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            assert_eq!(front.1.message_id, 902);
+            assert!(owner.grant_front(&front)?);
+            assert!(owner.claim_turn(902, &front).is_some());
+            owner
+                .complete_claimed_locally((&front, owner.claim_number()), 0)
+                .map_err(String::from)?;
+            assert!(!owner.front_outstanding());
+            assert_eq!(owner.front().unwrap().1.message_id, 903);
+            Ok(())
+        })
         .await
-    );
-
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![user_intervention(900, "user reply while loop runs")],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    let snapshot = mailbox_snapshot(&shared, channel_id).await;
-    assert!(
-        idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot),
-        "#3167: a queued user message must be kickable under a background turn"
-    );
-
-    let outcome = idle_queue_take_next_soft_if_ready(&shared, &provider, channel_id).await;
-    assert!(
-        outcome.intervention.is_none(),
-        "#3167: the supersede pass defers the dequeue until the background slot releases"
-    );
-    assert!(
-        background_token.cancelled.load(Ordering::Relaxed),
-        "#3167: the background token must be cancelled so the slot is released"
-    );
+        .unwrap();
+    let (path, namespace) = crate::services::turn_orchestrator::v2_queue(
+        &shared.queue_persistence_context(&ProviderKind::Claude),
+        channel,
+    )
+    .unwrap();
+    mailbox
+        .v2_request(|slot| {
+            slot.take();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    mailbox.v2_ensure(path, namespace).await.unwrap();
+    assert_eq!(front_ids(&mailbox).await, [903]);
 }
 
-#[test]
-fn stale_marker_only_dispatch_reservation_is_kickable() {
-    let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-    let tmp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-    let _env_guard = EnvGuard;
-
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(3_167_901);
-            let head = user_intervention(901, "task died before claim");
-            shared
-                .mailbox(channel_id)
-                .replace_queue(
-                    vec![head],
-                    queue_persistence_context(&shared, &provider, channel_id),
-                )
-                .await;
-            let taken = shared
-                .mailbox(channel_id)
-                .take_next_soft(queue_persistence_context(&shared, &provider, channel_id))
-                .await;
-            assert_eq!(
-                taken.intervention.as_ref().map(|item| item.message_id),
-                Some(MessageId::new(901))
-            );
-            drop(taken);
-            shared
-                .mailbox(channel_id)
-                .age_inbound_waits_for_test(
-                    PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
-                        + std::time::Duration::from_secs(1),
-                )
-                .await;
-
-            let snapshot = mailbox_snapshot(&shared, channel_id).await;
-
-            assert!(
-                idle_queue_snapshot_has_kickable_backlog(
-                    &shared, &provider, channel_id, &snapshot
-                ),
-                "stale marker-only reservations must wake the drain loop so TakeNextSoft can self-heal"
-            );
-        });
-}
-
-#[test]
-fn consume_without_claim_cleanup_clears_marker_and_unblocks_next_head() {
-    let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-    let tmp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-    let _env_guard = EnvGuard;
-
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(3_167_902);
-            let consumed = user_intervention(902, "/goal done");
-            let next = user_intervention(903, "next queued user reply");
-            shared
-                .mailbox(channel_id)
-                .replace_queue(
-                    vec![consumed.clone(), next.clone()],
-                    queue_persistence_context(&shared, &provider, channel_id),
-                )
-                .await;
-            let mut first = shared
-                .mailbox(channel_id)
-                .take_next_soft(queue_persistence_context(&shared, &provider, channel_id))
-                .await;
-            let dispatch_lease = first
-                .dispatch_lease
-                .take()
-                .expect("dequeued consumed head should carry a lease");
-            assert_eq!(
-                first.intervention.as_ref().map(|item| item.message_id),
-                Some(consumed.message_id)
-            );
-            assert_eq!(
-                load_channel_pending_dispatch_marker(&provider, &shared.token_hash, channel_id)
-                    .map(|(marker, _)| marker.message_id),
-                Some(consumed.message_id)
-            );
-
-            mailbox_abandon_unclaimed_dispatch_after_success(
-                &shared,
-                &provider,
-                channel_id,
-                consumed.message_id,
-                dispatch_lease.clone(),
-            )
-            .await;
-
-            let snapshot = mailbox_snapshot(&shared, channel_id).await;
-            assert_eq!(snapshot.pending_user_dispatch, None);
-            assert!(
-                load_channel_pending_dispatch_marker(&provider, &shared.token_hash, channel_id)
-                    .is_none(),
-                "consumed-without-claim head marker must be cleared"
-            );
-            let hydrate = shared
-                .mailbox(channel_id)
-                .hydrate_pending_queue_from_disk(queue_persistence_context(
-                    &shared, &provider, channel_id,
-                ))
-                .await;
-            assert_eq!(hydrate.absorbed, 0);
-            let second = shared
-                .mailbox(channel_id)
-                .take_next_soft(queue_persistence_context(&shared, &provider, channel_id))
-                .await;
-            assert_eq!(
-                second.intervention.as_ref().map(|item| item.message_id),
-                Some(next.message_id),
-                "next queued head should dispatch instead of starving behind consumed head"
-            );
-            assert_eq!(
-                load_channel_pending_dispatch_marker(&provider, &shared.token_hash, channel_id)
-                    .map(|(marker, _)| marker.message_id),
-                Some(next.message_id),
-                "next head receives the only remaining marker"
-            );
-        });
-}
-
-#[test]
-fn stale_success_cleanup_cannot_abandon_same_identity_successor_lease() {
-    let _lock = crate::services::turn_orchestrator::test_support::lock_test_env();
-    let tmp = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var(AGENTDESK_ROOT_DIR_ENV, tmp.path().to_str().unwrap()) };
-    let _env_guard = EnvGuard;
-
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            let shared = make_shared_data_for_tests();
-            let provider = ProviderKind::Claude;
-            let channel_id = ChannelId::new(4_797_904);
-            let intervention = user_intervention(4_797_905, "same identity successor");
-            let persistence = queue_persistence_context(&shared, &provider, channel_id);
-            shared
-                .mailbox(channel_id)
-                .replace_queue(vec![intervention.clone()], persistence.clone())
-                .await;
-
-            let first = shared
-                .mailbox(channel_id)
-                .take_next_soft(persistence.clone())
-                .await;
-            let stale_lease = first
-                .dispatch_lease
-                .expect("first dequeue must carry lease L1");
-            let restored = shared
-                .mailbox(channel_id)
-                .restore_dequeued_head(
-                    first.intervention.expect("first dequeue must return head"),
-                    persistence.clone(),
-                    stale_lease.clone(),
-                )
-                .await;
-            assert!(restored.enqueued);
-
-            let second = shared.mailbox(channel_id).take_next_soft(persistence).await;
-            let successor_lease = second
-                .dispatch_lease
-                .expect("successor dequeue must carry lease L2");
-            assert_eq!(
-                second.intervention.as_ref().map(|item| item.message_id),
-                Some(intervention.message_id)
-            );
-
-            mailbox_abandon_unclaimed_dispatch_after_success(
-                &shared,
-                &provider,
-                channel_id,
-                intervention.message_id,
-                stale_lease,
-            )
-            .await;
-
-            let snapshot = mailbox_snapshot(&shared, channel_id).await;
-            assert!(snapshot.pending_user_dispatch_lease_held_by_caller);
-            assert_eq!(
-                snapshot.pending_user_dispatch,
-                Some(intervention.message_id)
-            );
-            assert_eq!(
-                load_channel_pending_dispatch_marker(&provider, &shared.token_hash, channel_id)
-                    .map(|(marker, _)| marker.message_id),
-                Some(intervention.message_id),
-                "stale L1 cleanup must preserve L2's durable marker"
-            );
-            drop(successor_lease);
-        });
+#[tokio::test]
+async fn stale_success_cleanup_cannot_abandon_same_identity_successor_claim() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = runtime();
+    let channel = ChannelId::new(4_797_904);
+    let mailbox = add(&shared, channel, &[4_797_905]).await;
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            assert!(owner.grant_front(&front)?);
+            assert!(owner.claim_turn(front.1.message_id, &front).is_some());
+            let stale = owner.claim_number();
+            owner.hold_front(&front)?;
+            assert!(owner.grant_front(&front)?);
+            assert!(owner.claim_turn(front.1.message_id, &front).is_some());
+            let successor = owner.claim_number();
+            assert_ne!(stale, successor);
+            assert!(owner.complete_claimed_locally((&front, stale), 0).is_err());
+            assert!(owner.owns_claim(&front, successor));
+            assert_eq!(owner.snapshot.items.len(), 1);
+            owner
+                .complete_claimed_locally((&front, successor), 0)
+                .map_err(String::from)
+        })
+        .await
+        .unwrap();
+    assert!(front_ids(&mailbox).await.is_empty());
 }

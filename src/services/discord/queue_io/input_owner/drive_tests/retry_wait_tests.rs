@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
+use crate::services::discord::queue_io::input_owner::delay_notice::{
+    DelayNotice, Request, SendFailure, Sender,
+};
 use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
@@ -513,7 +515,7 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     assert_eq!(kept["disposition"], "known_not_sent", "capped: {after}");
 }
 
-type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;
+type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, SendFailure>> + Send>>;
 
 fn recorded(
     answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
@@ -539,7 +541,11 @@ fn recorded_with(
 }
 
 fn answered(answer: Result<Option<u64>, String>) -> Answer {
-    Box::pin(async move { answer.map(|id| id.map(MessageId::new)) })
+    Box::pin(async move {
+        answer
+            .map(|id| id.map(MessageId::new))
+            .map_err(|_| SendFailure::Other)
+    })
 }
 
 async fn waiting_drive(
@@ -1291,4 +1297,34 @@ async fn a_completed_input_gets_no_delay_notice_pg() {
         .collect();
     assert_eq!(told, [waiting]);
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn only_confirmed_missing_replaces_bound_busy_notice_4888() {
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_899;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let start = NOTICE_START;
+    let (notice, calls) = recorded(|n| match n {
+        0 => answered(Ok(Some(9889))),
+        1 => answered(Err("unconfirmed edit".into())),
+        2 => Box::pin(async { Err(SendFailure::ConfirmedMissing) }),
+        _ => answered(Ok(Some(9890))),
+    });
+    let (drive, mailbox) = waiting_drive(&registry, channel, start, notice).await;
+    wake(drive.clone());
+    at(channel, start, 120_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
+    assert_eq!(patches(&calls), [9889]);
+    at(channel, start, 135_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
+    assert_eq!(patches(&calls), [9889, 9889]);
+    at(channel, start, 155_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1"), format!("{start}:2")]);
+    assert_eq!(patches(&calls), [9889, 9889]);
+    at(channel, start, 300_000).await;
+    assert_eq!(posts(&calls), [format!("{start}:1"), format!("{start}:2")]);
+    let kept = snapshot(&mailbox).await;
+    assert_eq!(kept["hold_notices"][0]["message_id"], 9890);
 }
