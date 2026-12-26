@@ -513,6 +513,28 @@ test('publication requires its own grant and negotiated credential, never select
   assert.deepEqual(f.events, [])
 })
 
+test('only an immediate publication refusal releases the ID, a pending publication survives 429 and restart', async (t) => {
+  const f = await fixture(t, { modern: true })
+  f.claims.scope = 'mailbox:publish'
+  const pending = { publication_id: randomUUID(), text: 'retain this notice' }
+  const send = (args) => f.call('publish_message', args)
+  f.setReply(429)
+  assert.match((await send(pending)).content[0].text, /429/)
+  f.setReply(503)
+  assert.match((await send(pending)).content[0].text, /pending/)
+  f.setReply(429)
+  f.advance(2000)
+  await f.flush()
+  await f.restart()
+  f.setReply(204)
+  f.advance(3_599_000)
+  await f.flush()
+  assert.deepEqual(f.delivered, [])
+  f.advance(1000)
+  await f.flush()
+  assert.deepEqual(f.delivered, [pending])
+})
+
 test('a long progress report and final survive a legacy peer and resume in order', async (t) => {
   const f = await fixture(t, { modern: true }), request_id = randomUUID()
   const progress = '한'.repeat(4000), text = '😀'.repeat(4000)

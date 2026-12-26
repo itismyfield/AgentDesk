@@ -599,6 +599,20 @@ use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_le
 #[cfg(test)]
 pub(crate) mod mailbox_fixture {
     use super::*;
+    pub(crate) async fn stop_before_post(pool: &PgPool) {
+        let rows = claim_pending_message_outbox_batch_pg(pool, "stopped").await;
+        let [row] = rows.as_slice() else {
+            panic!("expected one publication")
+        };
+        outbox_actionable_delivery::routing_notice::checkpoint(pool, row, 0, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE message_outbox SET claimed_at=now()-interval '46 seconds' WHERE id=$1")
+            .bind(row.id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     pub(crate) async fn interrupted(pool: &PgPool, registry: &HealthRegistry, worker: &str) {
         let batch = claim_pending_message_outbox_batch_pg(pool, worker).await;
         assert_eq!(batch.len(), 1);

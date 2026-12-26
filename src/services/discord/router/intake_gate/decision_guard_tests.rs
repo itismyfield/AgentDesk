@@ -137,6 +137,11 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let visible = history.clone();
         let expose = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let readable = expose.clone();
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        let refuse = Arc::new(AtomicBool::new(false));
+        let refused = refuse.clone();
+        let lose_ack = Arc::new(AtomicBool::new(false));
+        let lost = lose_ack.clone();
         let api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "AGENTDESK_DISCORD_API_BASE_URL", std::ffi::OsStr::new(&proxy),
         );
@@ -154,18 +159,28 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             axum::routing::post(move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<serde_json::Value>| {
                 let recorded=recorded.clone();
                 let history=history.clone();
+                let refuse=refused.load(SeqCst);
+                let lose_ack=lost.clone();
                 async move {
                     if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Bot fixture-a") {
                         return StatusCode::FORBIDDEN.into_response();
                     }
+                    if refuse {
+                        return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"message":"offline","code":0}))).into_response();
+                    }
                     let mut messages = history.lock().unwrap();
+                    let mut posts = recorded.lock().unwrap();
+                    if payload["enforce_nonce"] == true
+                        && let Some(i) = posts.iter().position(|p| p["nonce"] == payload["nonce"]) {
+                        return axum::Json(messages[messages.len()-1-i].clone()).into_response();
+                    }
                     let mut reply=discord_mock::user_message(940_632_609_100_002+messages.len() as u64,payload["content"].as_str().unwrap());
                     reply.author.id=serenity::UserId::new(reply_a);
                     reply.author.bot=true;
                     reply.channel_id=serenity::ChannelId::new(940_632_609_000_000);
-                    recorded.lock().unwrap().push(payload);
+                    posts.push(payload);
                     messages.insert(0,reply.clone());
-                    if messages.len()==7 { return StatusCode::NO_CONTENT.into_response(); }
+                    if messages.len()==7 || lose_ack.swap(false,SeqCst) { return StatusCode::NO_CONTENT.into_response(); }
                     axum::Json(reply).into_response()
                 }
             }).get(move || {
@@ -434,6 +449,8 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         use crate::server::mailbox_fixture::interrupted;
         interrupted(&pool,&registry,"lost-ack").await;
         assert_eq!(posts.lock().unwrap().len(),7);
+        sqlx::query("UPDATE remote_agent_delivery_batches SET started_at=now()-interval '121 seconds' WHERE publication_id=$1")
+            .bind(publication).execute(&pool).await.unwrap();
         interrupted(&pool,&delivery,"missing-history").await;
         assert_eq!(posts.lock().unwrap().len(),7);
         expose.store(true,std::sync::atomic::Ordering::SeqCst);
@@ -470,6 +487,43 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         statuses.sort();
         assert_eq!(statuses,[StatusCode::NO_CONTENT,StatusCode::TOO_MANY_REQUESTS]);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM message_outbox WHERE reason_code='remote_agent.publish'").fetch_one(&pool).await.unwrap(),2);
+        use crate::server::outbox_worker::drain_message_outbox_once as drain;
+        let held:uuid::Uuid=sqlx::query_scalar("SELECT publication_id FROM remote_agent_delivery_batches WHERE part_count=6")
+            .fetch_one(&pool).await.unwrap();
+        expose.store(false,SeqCst);
+        crate::server::mailbox_fixture::stop_before_post(&pool).await;
+        sqlx::query("UPDATE remote_agent_delivery_batches SET started_at=now()-interval '121 seconds' WHERE publication_id=$1")
+            .bind(held).execute(&pool).await.unwrap();
+        for _ in 0..5 {
+            drain(&outbox_pool,&delivery,"past-window").await;
+            sqlx::query("UPDATE message_outbox SET next_attempt_at=now() WHERE status='pending'")
+                .execute(&pool).await.unwrap();
+        }
+        let retained:String=sqlx::query_scalar("SELECT content FROM message_outbox JOIN remote_agent_delivery_batches ON id=outbox_id WHERE publication_id=$1 AND status='held'")
+            .bind(held).fetch_one(&pool).await.unwrap();
+        assert_eq!(retained,large);
+        assert_eq!(publish(held,&large).send().await.unwrap().status(),StatusCode::NO_CONTENT);
+        for _ in 0..2 { drain(&outbox_pool,&delivery,"notice").await; }
+        let notices:Vec<_>=posts.lock().unwrap()[8..].iter().map(|post|post["content"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(race().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
+        let retry=uuid::Uuid::new_v4();
+        assert_eq!(publish(retry,"recover after refusal").send().await.unwrap().status(),StatusCode::NO_CONTENT);
+        refuse.store(true,SeqCst);
+        interrupted(&pool,&registry,"refused").await;
+        refuse.store(false,SeqCst);
+        lose_ack.store(true,SeqCst);
+        interrupted(&pool,&delivery,"ack-lost-on-retry").await;
+        drain(&outbox_pool,&delivery,"short-restart").await;
+        let recovered:Vec<String>=sqlx::query_scalar("SELECT content FROM message_outbox WHERE reason_code='remote_agent.publish' AND status='sent' AND content='recover after refusal'")
+            .fetch_all(&pool).await.unwrap();
+        let visible=posts.lock().unwrap().iter().filter(|p|p["content"].as_str().unwrap().contains("recover after refusal")).count();
+        sqlx::query("UPDATE remote_agent_delivery_batches SET accepted_at=accepted_at-interval '61 minutes', confirmed_at=confirmed_at-interval '61 minutes'")
+            .execute(&pool).await.unwrap();
+        let next=publish(uuid::Uuid::new_v4(),&large).send().await.unwrap().status();
+        let another=publish(uuid::Uuid::new_v4(),&large).send().await.unwrap().status();
+        assert_eq!((notices.len(),recovered,visible,next,another),
+            (1,vec!["recover after refusal".to_owned()],1,StatusCode::NO_CONTENT,StatusCode::NO_CONTENT));
+        assert!(notices[0].contains(&held.to_string()) && !notices[0].contains('😀') && !notices[0].contains('\n'));
         worker.abort();
         let mut next = discord_mock::user_message(id + 12, "second channel");
         next.channel_id = second;

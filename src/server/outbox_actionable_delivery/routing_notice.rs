@@ -60,7 +60,7 @@ pub(super) async fn deliver(
     }
 }
 
-async fn checkpoint(
+pub(in crate::server) async fn checkpoint(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
     index: usize,

@@ -13,7 +13,7 @@ pub(super) mod routine_incident;
 #[path = "outbox_actionable_delivery/routine_incident_pg_tests.rs"]
 mod routine_incident_pg_tests;
 #[path = "outbox_actionable_delivery/routing_notice.rs"]
-mod routing_notice;
+pub(super) mod routing_notice;
 #[path = "outbox_actionable_delivery/session_notice.rs"]
 mod session_notice;
 
