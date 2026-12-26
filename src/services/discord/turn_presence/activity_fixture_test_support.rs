@@ -471,17 +471,11 @@ pub async fn exercise_tail_switch_entry_order(
         settled_reason(&rig.shared, &provider, channel).await,
         "closed"
     );
-    write(&path, &[prompt("C")]);
-    assert_eq!(
-        settled_reason(&rig.shared, &provider, channel).await,
-        "open"
-    );
-    write(&path, &[end()]);
-    assert_eq!(
-        settled_reason(&rig.shared, &provider, channel).await,
-        "closed",
-        "Tail off stopped installed Full growth"
-    );
+    for (row, expected_reason) in [(prompt("C"), "open"), (end(), "closed")] {
+        write(&path, &[row]);
+        let reason = settled_reason(&rig.shared, &provider, channel).await;
+        assert_eq!(reason, expected_reason);
+    }
     let full_pool = rig.pool().clone();
     drop(turn);
     drop(limits);

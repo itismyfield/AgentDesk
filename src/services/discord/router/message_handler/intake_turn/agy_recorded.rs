@@ -3573,6 +3573,7 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let released = steering_tests::controller_released(&relay);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&dir, &header).await.unwrap();
         let cause = controller
@@ -3634,7 +3635,7 @@ mod tests {
         };
         let projection = AgyProjection(shared.clone());
         let leases = ChannelLeases::from_shared(shared.clone());
-        let finish = recover_custody(
+        let recovery = recover_custody(
             root,
             channel.get(),
             (
@@ -3649,8 +3650,9 @@ mod tests {
             &projection,
         );
         let finish = async {
+            released.await;
             assert!(
-                finish.await.unwrap(),
+                recovery.await.unwrap(),
                 "active agy recovery ended without settling the turn"
             );
         };
