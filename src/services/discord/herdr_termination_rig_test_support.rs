@@ -28,6 +28,8 @@ use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
 use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
+use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
 use super::herdr_termination_rig_socket::{
@@ -541,6 +543,53 @@ impl LiveSwitches {
 pub struct EndCheckPause {
     pub arrived: tokio::sync::oneshot::Receiver<()>,
     pub release: std::sync::mpsc::Sender<()>,
+}
+
+pub fn claude_launch(record: &HostedExecution, session: &str) -> PreparedIncarnation {
+    PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: record.execution_nonce.clone(),
+        tmux_session: record.owner.logical_key.clone(),
+        channel_id: Some(record.owner.channel_id.parse().unwrap()),
+        owner_runtime_root: record.owner.runtime_root.clone(),
+        host: Some(record.owner.owner_node.clone()),
+        expected_native_session_id: Some(session.into()),
+        launch_mode: "fresh".into(),
+        provider_root: None,
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap()
+}
+
+pub fn bind_claude_source(record: &HostedExecution, session: &str, transcript: &std::path::Path) {
+    let channel = record.owner.channel_id.parse().unwrap();
+    p5::set_test_root(Some(&crate::config::runtime_root().unwrap()));
+    let source =
+        crate::services::tui_o::shadow::binding_reader::source_id_for(session, transcript).unwrap();
+    let now = chrono::Utc::now();
+    let event = p5::BindingEvent {
+        seq: 1,
+        channel_id: channel,
+        provider: "claude".into(),
+        tmux_session: record.owner.logical_key.clone(),
+        execution_nonce: Some(record.execution_nonce.clone()),
+        old: None,
+        new: p5::BindingTarget::Source(source),
+        cause: p5::BindingCause::Startup,
+        parent_hint: None,
+        evidence: p5::BindingEvidence {
+            hook_event: Some("SessionStart".into()),
+            received_at: now,
+        },
+        committed_at: now,
+    };
+    let log = p5::log_path(channel).unwrap();
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
 }
 
 pub fn held() -> bool {
