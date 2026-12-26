@@ -210,12 +210,13 @@ async fn enqueue_intervention(
 ) -> MailboxEnqueueOutcome {
     let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
     let arrival = match observed {
-        Some(_) => Arrival::Recovered {
+        Some(observed) => Arrival::Recovered {
             restarting: history,
+            observed,
         },
         None => Arrival::Queued,
     };
-    if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
+    let outcome = super::input_owner::ingress::enqueue_ordered(
         shared,
         provider,
         channel_id,
@@ -223,50 +224,15 @@ async fn enqueue_intervention(
         arrival,
         &mut custody,
     )
-    .await
-    {
-        if let Some(tx) = custody {
-            tx.release().await;
-        }
-        return outcome;
+    .await;
+    if let Some(tx) = custody {
+        tx.release().await;
     }
-    let persistence = queue_persistence_context(shared, provider, channel_id);
-    let result = shared
-        .mailboxes
-        .with_current_mailbox(channel_id, |mailbox| {
-            commit_in_custody(custody, async move {
-                mailbox
-                    .enqueue_ordered(intervention, persistence, observed, history)
-                    .await
-            })
-        })
-        .await;
-    let Ok(result) = result else {
-        return MailboxEnqueueOutcome {
-            enqueued: false,
-            merged: false,
-            refusal_reason: None,
-            persistence_error: Some("writer custody enqueue unconfirmed".into()),
-            owner_pending: true,
-        };
-    };
-    apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
-    if let Some(error) = result.persistence_error.as_ref() {
-        tracing::error!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            error = %error,
-            "mailbox enqueue failed durable pending-queue persistence"
-        );
-    }
-    if result.enqueued && result.persistence_error.is_none() {
-        schedule_post_enqueue_idle_queue_kick(shared.clone(), provider.clone(), channel_id);
-    }
-    MailboxEnqueueOutcome {
-        enqueued: result.enqueued,
-        merged: result.merged,
-        refusal_reason: result.refusal_reason,
-        persistence_error: result.persistence_error,
+    outcome.unwrap_or_else(|| MailboxEnqueueOutcome {
+        enqueued: false,
+        merged: false,
+        refusal_reason: None,
+        persistence_error: Some("input owner unavailable".into()),
         owner_pending: false,
-    }
+    })
 }

@@ -289,8 +289,6 @@ impl Place {
             && match self.shared.mailbox_peek(thread) {
                 Some(mailbox) => mailbox.try_snapshot().await.is_ok_and(|s| {
                     s.cancel_token.is_none()
-                        && s.pending_user_dispatch.is_none()
-                        && s.intervention_queue.is_empty()
                         && s.v2_queue.is_none_or(|(depth, held)| depth == 0 && !held)
                 }),
                 None => true,

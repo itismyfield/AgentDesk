@@ -23,7 +23,6 @@ fn request(channel: u64, message: u64) -> IntakeRequest {
         channel_id: ChannelId::new(channel),
         user_msg_id: MessageId::new(message),
         source_message_ids: vec![],
-        busy_followup_retry_user_msg_id: MessageId::new(message),
         request_owner: UserId::new(7),
         request_owner_name: "author".into(),
         user_text: "raw\r\n_ WIP literal".into(),
@@ -48,7 +47,10 @@ async fn adopt(shared: &SharedData, channel: u64) -> (ChannelMailboxHandle, std:
         .join(format!("{channel}.json"));
     let handle = shared.mailbox(ChannelId::new(channel));
     handle
-        .v2_adopt(path.clone(), shared.token_hash.clone())
+        .v2_ensure_channel(
+            &shared.queue_persistence_context(&shared.provider),
+            ChannelId::new(channel),
+        )
         .await
         .unwrap();
     (handle, path)
@@ -99,7 +101,10 @@ async fn real_enqueue_keeps_pending_raw_and_reuses_the_source_after_restart() {
     );
     drop(watch);
     handle
-        .v2_adopt(path.clone(), shared.token_hash.clone())
+        .v2_ensure_channel(
+            &shared.queue_persistence_context(&shared.provider),
+            ChannelId::new(channel),
+        )
         .await
         .unwrap();
     let mut replay = raw.clone();
@@ -133,7 +138,12 @@ async fn real_enqueue_keeps_pending_raw_and_reuses_the_source_after_restart() {
     );
     assert_eq!(state["admission_sequence"], 1);
     assert_eq!(state["admission_receipts"].as_array().unwrap().len(), 1);
-    assert!(enter().await.enqueued);
+    let duplicate = enter().await;
+    assert!(!duplicate.enqueued && duplicate.persistence_error.is_none());
+    assert_eq!(
+        duplicate.refusal_reason,
+        Some(crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued)
+    );
     let mut after = snapshot(&handle).await["items"].clone();
     let mut before = state["items"].clone();
     for items in [&mut after, &mut before] {
@@ -233,7 +243,10 @@ async fn two_identical_synthetic_originals_keep_their_own_tickets_through_pendin
     assert!(matches!(first.admit(&handle).await, Admission::Pending(_)));
     drop(watch);
     handle
-        .v2_adopt(path, shared.token_hash.clone())
+        .v2_adopt(
+            path,
+            format!("{}/{}", shared.provider.as_str(), shared.token_hash),
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -271,7 +284,10 @@ async fn cancelled_source_is_not_reenqueued_by_its_committed_ticket() {
     .await;
     assert!(removed.removed.is_some());
     handle
-        .v2_adopt(path, shared.token_hash.clone())
+        .v2_adopt(
+            path,
+            format!("{}/{}", shared.provider.as_str(), shared.token_hash),
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -390,22 +406,9 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
         .extension(crate::server::routes::auth::loopback_peer())
         .body(Body::from(json!({ "prompt": prompt }).to_string()))
         .unwrap();
-    let takes_start = || ingress::takes_start(&ProviderKind::Claude, channel);
-    assert!(!takes_start());
-    let response = ingress::DEFAULT_ADOPTION
-        .scope((), async {
-            ingress::ADOPTS
-                .scope(false, async {
-                    assert!(!takes_start());
-                    let adopted = ingress::adopt(&shared, &ProviderKind::Claude, channel_id).await;
-                    assert_eq!(adopted, Ok(false));
-                })
-                .await;
-            assert!(ingress::takes_start(&ProviderKind::Antigravity, channel));
-            app.clone().oneshot(request).await.unwrap()
-        })
-        .await;
-    assert!(!takes_start());
+    assert!(ingress::takes_start(&ProviderKind::Claude, channel));
+    assert!(ingress::takes_start(&ProviderKind::Antigravity, channel));
+    let response = app.clone().oneshot(request).await.unwrap();
     let code = response.status();
     let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();

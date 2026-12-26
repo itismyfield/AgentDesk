@@ -8,17 +8,14 @@ use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use super::super::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 use super::super::{
     ChannelMailboxHandle, ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
-    load_channel_pending_dispatch_marker, load_channel_pending_queue_for_tests,
-    save_channel_pending_dispatch_marker, turn_finished_signal,
+    turn_finished_signal,
 };
 use super::MailboxPurgeOutcome;
 use crate::services::provider::{CancelToken, ProviderKind};
 
 const TOKEN_HASH: &str = "c3t0g-closed-gate";
 const QUEUED: u64 = 11;
-const MARKER: u64 = 12;
 const ACTIVE: u64 = 13;
-const OFFERED: u64 = 14;
 
 type Request = fn(ChannelMailboxHandle) -> Pin<Box<dyn Future<Output = ()>>>;
 
@@ -33,22 +30,12 @@ macro_rules! row {
     }};
 }
 
-fn rows() -> [(&'static str, Request); 16] {
+fn rows() -> [(&'static str, Request); 11] {
     [
         row!("Clear", |old| old.clear(p())),
         row!("PurgeQueue", |old| old.purge_queue(p(), false)),
         row!("RestartDrain", |old| old.restart_drain(p())),
-        row!("RequeueFront", |old| old.requeue_front(item(OFFERED), p())),
-        row!("TakeNextSoft", |old| old.take_next_soft(p())),
-        row!("MergeQueueItems", |old| old
-            .merge_restored_queue_items(vec![item(OFFERED)], p())),
-        row!("MergeDispatchMarker", |old| {
-            old.merge_restored_dispatch_marker(item(MARKER), p())
-        }),
-        row!("Hydrate", |old| old.hydrate_pending_queue_from_disk(p())),
-        row!("AbandonPendingDispatch", |old| {
-            old.abandon_pending_dispatch(MessageId::new(MARKER), p())
-        }),
+        row!("Injection", |old| old.v2_request(|slot| Ok(slot.is_none()))),
         row!("FinishTurn", |old| old.finish_turn(p())),
         row!("HardStop", |old| old.hard_stop()),
         row!("FinishTurnIfMatches", |old| old
@@ -71,10 +58,6 @@ fn item(message_id: u64) -> Intervention {
     super::tests::make_intervention(message_id, "c3t0g")
 }
 
-fn ids(queue: &[Intervention]) -> Vec<u64> {
-    queue.iter().map(|item| item.message_id.get()).collect()
-}
-
 async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
     let registry = ChannelMailboxRegistry::default();
     let old = registry.handle(channel);
@@ -90,23 +73,44 @@ async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
             .try_start_turn(turn, user, MessageId::new(ACTIVE))
             .await
     );
-    assert!(successor.enqueue(item(QUEUED), p()).await.enqueued);
-    let provider = ProviderKind::Claude;
-    save_channel_pending_dispatch_marker(&provider, TOKEN_HASH, channel, &item(MARKER), None)
+    let (path, namespace) = super::super::queued_head::v2_queue(&p(), channel).unwrap();
+    successor.v2_adopt(path.clone(), namespace).await.unwrap();
+    let original = super::super::pending_queue_persistence::pending_queue_item_from_intervention(
+        &item(QUEUED),
+        channel,
+        None,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    successor
+        .v2_admit_ticket(original, "closed-gate".into())
+        .await
         .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let marker = path.with_extension("dispatch");
+    std::fs::write(&marker, b"unsupported").unwrap();
 
     request(old.clone()).await;
 
     let mut broken = Vec::new();
     let memory = successor.snapshot().await;
-    let (disk, _) = load_channel_pending_queue_for_tests(&provider, TOKEN_HASH, channel);
-    for (place, queue) in [("memory", &memory.intervention_queue), ("disk", &disk)] {
-        if ids(queue) != [QUEUED] {
-            broken.push(format!("{place}={:?}", ids(queue)));
-        }
+    let queue = successor
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect::<Vec<_>>())
+        })
+        .await
+        .unwrap();
+    if queue != [QUEUED] || std::fs::read(&path).unwrap() != before {
+        broken.push(format!("queue={queue:?}"));
     }
-    let marker = load_channel_pending_dispatch_marker(&provider, TOKEN_HASH, channel);
-    if marker.map(|(marker, _)| marker.message_id.get()) != Some(MARKER) {
+    if std::fs::read(&marker).unwrap() != b"unsupported" {
         broken.push("marker removed".to_string());
     }
     if turn_finished_signal(channel)
@@ -119,10 +123,10 @@ async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
     if memory.cancel_token.is_none() {
         broken.push("active turn released".to_string());
     }
-    let closed = old.snapshot().await;
-    if !closed.intervention_queue.is_empty() || closed.pending_user_dispatch.is_some() {
+    if old.v2_request(|slot| Ok(slot.is_none())).await.is_ok() {
         broken.push("closed actor took work".to_string());
     }
+    std::fs::remove_file(marker).unwrap();
     let _ = successor.hard_stop().await;
     let _ = successor.purge_queue(p(), false).await;
     broken

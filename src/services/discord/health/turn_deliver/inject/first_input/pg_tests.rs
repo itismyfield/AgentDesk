@@ -11,10 +11,6 @@ async fn completion_clock_keeps_retained_a_fence_without_touching_active_b_pg() 
     let mailbox = f
         .shared
         .mailbox(poise::serenity_prelude::ChannelId::new(f.channel));
-    mailbox
-        .v2_adopt(f.disk_path(), "completion-clock".into())
-        .await
-        .unwrap();
     let (key,original)=mailbox.v2_request(|s| {
         let owner=s.as_mut().unwrap();let original=serde_json::to_value(&owner.snapshot.items[0]).map_err(|e|e.to_string())?;
         let attempt=serde_json::from_value(json!({"nonce":"clock-a","provider":"codex","target":{"host":"tmux","owner":"clock-target","root":"/test","execution_nonce":"execution"},"source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}})).unwrap();

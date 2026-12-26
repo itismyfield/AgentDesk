@@ -1,12 +1,8 @@
-use poise::serenity_prelude as serenity;
-use serenity::MessageId;
-
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryKnownIdArm {
     Queued,
-    PendingDispatch,
     AbsorbedActiveTurn,
     ActiveTurn,
     Dispatched,
@@ -15,47 +11,10 @@ pub enum RecoveryKnownIdArm {
     InjectedUnconfirmed,
 }
 
-pub fn queued_message_ids(snapshot: &ChannelMailboxSnapshot) -> std::collections::HashSet<u64> {
-    let mut ids = std::collections::HashSet::new();
-    for item in &snapshot.intervention_queue {
-        ids.insert(item.message_id.get());
-        ids.extend(
-            item.source_message_ids
-                .iter()
-                .map(|message_id| message_id.get()),
-        );
-    }
-    ids
-}
-
-fn live_pending_dispatch_message_ids(snapshot: &ChannelMailboxSnapshot) -> Vec<MessageId> {
-    let Some(reserved_id) = snapshot.pending_user_dispatch else {
-        return Vec::new();
-    };
-    let Some(orphaned_at) = snapshot.pending_user_dispatch_orphaned_at else {
-        return Vec::new();
-    };
-    let live = snapshot.pending_user_dispatch_lease_held_by_caller
-        || std::time::Instant::now() < orphaned_at;
-    if !live {
-        return Vec::new();
-    }
-    let mut ids = Vec::with_capacity(snapshot.pending_user_dispatch_source_ids.len() + 1);
-    ids.push(reserved_id);
-    ids.extend(snapshot.pending_user_dispatch_source_ids.iter().copied());
-    ids
-}
-
 fn recovery_known_id_arms(
     snapshot: &ChannelMailboxSnapshot,
 ) -> std::collections::HashMap<u64, RecoveryKnownIdArm> {
-    let mut arms: std::collections::HashMap<u64, RecoveryKnownIdArm> = queued_message_ids(snapshot)
-        .into_iter()
-        .map(|id| (id, RecoveryKnownIdArm::Queued))
-        .collect();
-    for reserved_id in live_pending_dispatch_message_ids(snapshot) {
-        arms.insert(reserved_id.get(), RecoveryKnownIdArm::PendingDispatch);
-    }
+    let mut arms = std::collections::HashMap::new();
     for absorbed in &snapshot.active_absorbed_source_ids {
         arms.insert(absorbed.get(), RecoveryKnownIdArm::AbsorbedActiveTurn);
     }
@@ -85,160 +44,55 @@ pub fn recovery_known_arms_and_ids(
 
 #[cfg(test)]
 mod recovery_known_message_ids_tests {
-    use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
-    use std::time::Instant;
-
     use super::*;
+    use poise::serenity_prelude::MessageId;
 
-    const RESERVED: u64 = 1_567_184_533_400_000_014;
-    const MERGED_SOURCE: u64 = 1_567_184_533_400_000_000;
-
-    fn queued_intervention(message_id: u64) -> crate::services::turn_orchestrator::Intervention {
-        crate::services::turn_orchestrator::Intervention {
-            author_id: poise::serenity_prelude::UserId::new(4_162_001),
-            author_is_bot: false,
-            message_id: MessageId::new(message_id),
-            queued_generation: 0,
-            source_message_ids: vec![MessageId::new(message_id)],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: "queued".to_string(),
-            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        }
-    }
-
-    fn live_until() -> Instant {
-        Instant::now() + PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER
-    }
-
-    fn snapshot_with_reservation(
-        orphaned_at: Option<Instant>,
-        lease_held: bool,
-    ) -> ChannelMailboxSnapshot {
-        snapshot_with_reservation_sources(orphaned_at, lease_held, Vec::new())
-    }
-
-    fn snapshot_with_reservation_sources(
-        orphaned_at: Option<Instant>,
-        lease_held: bool,
-        source_ids: Vec<MessageId>,
-    ) -> ChannelMailboxSnapshot {
-        ChannelMailboxSnapshot {
-            pending_user_dispatch: Some(MessageId::new(RESERVED)),
-            pending_user_dispatch_source_ids: source_ids,
-            pending_user_dispatch_orphaned_at: orphaned_at,
-            pending_user_dispatch_lease_held_by_caller: lease_held,
-            ..ChannelMailboxSnapshot::default()
-        }
-    }
-
-    #[test]
-    fn live_dequeue_to_claim_reservation_is_known() {
-        let snapshot = snapshot_with_reservation(Some(live_until()), false);
-        assert!(recovery_known_message_ids(&snapshot).contains(&RESERVED));
-    }
-
-    #[test]
-    fn held_lease_keeps_reservation_known_past_the_orphan_window() {
-        let snapshot = snapshot_with_reservation(Some(Instant::now()), true);
-        assert!(recovery_known_message_ids(&snapshot).contains(&RESERVED));
-    }
-
-    #[test]
-    fn orphaned_reservation_does_not_suppress_recovery() {
-        let snapshot = snapshot_with_reservation(Some(Instant::now()), false);
-        assert!(!recovery_known_message_ids(&snapshot).contains(&RESERVED));
-    }
-
-    #[test]
-    fn reservation_without_timestamp_does_not_suppress_recovery() {
-        let snapshot = snapshot_with_reservation(None, true);
-        assert!(!recovery_known_message_ids(&snapshot).contains(&RESERVED));
-    }
-
-    #[test]
-    fn live_reservation_covers_merged_source_ids_not_just_the_primary() {
-        let snapshot = snapshot_with_reservation_sources(
-            Some(live_until()),
-            false,
-            vec![MessageId::new(MERGED_SOURCE), MessageId::new(RESERVED)],
-        );
-        let known = recovery_known_message_ids(&snapshot);
-        assert!(known.contains(&RESERVED), "primary must stay known");
-        assert!(
-            known.contains(&MERGED_SOURCE),
-            "an absorbed source id must not be re-exposed to recovery"
-        );
-    }
+    const ACTIVE: u64 = 1_567_184_533_400_000_014;
+    const ABSORBED: u64 = 1_567_184_533_400_000_000;
 
     #[test]
     fn each_source_reports_its_own_arm() {
-        const QUEUED: u64 = 1_564_166_000_000_000_000;
-        const ACTIVE: u64 = 1_564_166_000_000_000_001;
         let snapshot = ChannelMailboxSnapshot {
-            intervention_queue: vec![queued_intervention(QUEUED)],
             active_user_message_id: Some(MessageId::new(ACTIVE)),
-            pending_user_dispatch: Some(MessageId::new(RESERVED)),
-            pending_user_dispatch_orphaned_at: Some(live_until()),
-            ..ChannelMailboxSnapshot::default()
+            active_absorbed_source_ids: vec![MessageId::new(ABSORBED)],
+            ..Default::default()
         };
         let arms = recovery_known_id_arms(&snapshot);
-        assert_eq!(arms.get(&QUEUED), Some(&RecoveryKnownIdArm::Queued));
         assert_eq!(arms.get(&ACTIVE), Some(&RecoveryKnownIdArm::ActiveTurn));
         assert_eq!(
-            arms.get(&RESERVED),
-            Some(&RecoveryKnownIdArm::PendingDispatch)
+            arms.get(&ABSORBED),
+            Some(&RecoveryKnownIdArm::AbsorbedActiveTurn)
         );
     }
 
     #[test]
     fn known_ids_are_exactly_the_arm_map_keys() {
-        const QUEUED: u64 = 1_564_166_000_000_000_002;
         let snapshot = ChannelMailboxSnapshot {
-            intervention_queue: vec![queued_intervention(QUEUED)],
-            active_user_message_id: Some(MessageId::new(RESERVED)),
-            ..ChannelMailboxSnapshot::default()
+            active_user_message_id: Some(MessageId::new(ACTIVE)),
+            active_absorbed_source_ids: vec![MessageId::new(ABSORBED)],
+            ..Default::default()
         };
         let (arms, ids) = recovery_known_arms_and_ids(&snapshot);
-        assert_eq!(arms, recovery_known_id_arms(&snapshot));
         assert_eq!(ids, recovery_known_message_ids(&snapshot));
         assert_eq!(
             arms.keys()
                 .copied()
-                .collect::<std::collections::HashSet<u64>>(),
+                .collect::<std::collections::HashSet<_>>(),
             ids
         );
     }
 
     #[test]
     fn active_turn_outranks_a_stale_queue_entry_for_the_same_id() {
-        const BOTH: u64 = 1_564_166_000_000_000_003;
         let snapshot = ChannelMailboxSnapshot {
-            intervention_queue: vec![queued_intervention(BOTH)],
-            active_user_message_id: Some(MessageId::new(BOTH)),
-            ..ChannelMailboxSnapshot::default()
+            active_user_message_id: Some(MessageId::new(ACTIVE)),
+            active_absorbed_source_ids: vec![MessageId::new(ACTIVE)],
+            ..Default::default()
         };
         assert_eq!(
-            recovery_known_id_arms(&snapshot).get(&BOTH),
+            recovery_known_id_arms(&snapshot).get(&ACTIVE),
             Some(&RecoveryKnownIdArm::ActiveTurn)
         );
-    }
-
-    #[test]
-    fn orphaned_reservation_does_not_suppress_merged_source_ids() {
-        let snapshot = snapshot_with_reservation_sources(
-            Some(Instant::now()),
-            false,
-            vec![MessageId::new(MERGED_SOURCE)],
-        );
-        let known = recovery_known_message_ids(&snapshot);
-        assert!(!known.contains(&RESERVED));
-        assert!(!known.contains(&MERGED_SOURCE));
     }
 }
 
@@ -247,6 +101,6 @@ mod relay_state_contract_refs {
     #[test]
     fn contract_symbols_exist() {
         let _ = super::recovery_known_arms_and_ids;
-        let _ = super::live_pending_dispatch_message_ids;
+        let _ = crate::services::turn_orchestrator::queued_head::v2_types::SnapshotV2::held_sources;
     }
 }

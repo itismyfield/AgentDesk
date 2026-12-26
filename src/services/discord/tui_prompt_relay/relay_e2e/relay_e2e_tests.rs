@@ -419,7 +419,9 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let hosting = (!unbound).then(|| {
-            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str())
+            crate::services::provider_hosting::ForcedHosting::install(
+                &crate::config::Config::default(),
+            )
         });
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
@@ -563,13 +565,38 @@ impl RelayE2eHarness {
         mailbox_snapshot(&self.shared, self.channel_id).await
     }
 
+    pub(super) async fn queue_items(&self) -> Vec<orchestrator::Intervention> {
+        let mailbox = self.shared.mailbox(self.channel_id);
+        let items = mailbox
+            .v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .map_or_else(Vec::new, |owner| owner.snapshot.items.clone()))
+            })
+            .await
+            .expect("queue owner responds");
+        let (now, at) = (std::time::SystemTime::now(), std::time::Instant::now());
+        items
+            .into_iter()
+            .map(|item| orchestrator::pending_queue_item_to_intervention(item, now, at))
+            .collect()
+    }
+
     pub(super) fn durable_queue(&self) -> Vec<orchestrator::Intervention> {
-        orchestrator::load_channel_pending_queue_for_tests(
+        let Some(snapshot) = orchestrator::read_channel_queue(
             &self.data.provider,
             &self.shared.token_hash,
             self.channel_id,
         )
-        .0
+        .expect("V2 test queue") else {
+            return Vec::new();
+        };
+        let (now, at) = (std::time::SystemTime::now(), std::time::Instant::now());
+        snapshot
+            .into_items()
+            .into_iter()
+            .map(|item| orchestrator::pending_queue_item_to_intervention(item, now, at))
+            .collect()
     }
 
     pub(super) fn checkpoint(&self) -> Option<u64> {

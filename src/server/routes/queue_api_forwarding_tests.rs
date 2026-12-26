@@ -266,7 +266,14 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
         &crate::services::provider::ProviderKind::Claude,
         channel,
     );
-    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &mailbox,
+        channel,
+        queued,
+        &persistence,
+    )
+    .await
+    .unwrap();
 
     let other = app_with(
         crate::config::Config::default(),
@@ -277,7 +284,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     let path = format!("/channels/{}/queued-inputs/cancel", channel.get());
     let request = serde_json::json!({"message_id": message.get().to_string()});
     let (status, body) = call_queued_inputs(&other, "POST", &path, Some(request)).await;
-    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["owner_instance_id"], "holder-b", "{body}");
     pool.close().await;
@@ -514,7 +521,14 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         &crate::services::provider::ProviderKind::Antigravity,
         channel,
     );
-    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &mailbox,
+        channel,
+        queued,
+        &persistence,
+    )
+    .await
+    .unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -767,9 +781,12 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let cancelled =
         json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":conversation}});
     assert_eq!(cancels, vec![cancelled; 4]);
-    let survivors = mailbox.snapshot().await.intervention_queue;
+    let survivors = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+        .await
+        .unwrap();
     assert_eq!(survivors.len(), 1);
-    assert_eq!(survivors[0].message_id.get(), message);
+    assert_eq!(survivors[0].message_id, message);
     assert_eq!(survivors[0].text, "waiting ACP input");
     server.abort();
     relay_task.abort();

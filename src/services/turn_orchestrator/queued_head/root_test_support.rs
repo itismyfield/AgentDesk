@@ -56,35 +56,93 @@ pub fn plant_head(
     phase: HeadPhase,
     submitted: &[Intervention],
 ) {
-    let (provider, token) = (&persistence.provider, &persistence.token_hash);
-    save_channel_queue(provider, token, channel, items, None).unwrap();
-    let file = pending_queue_file_path(provider, token, channel).unwrap();
-    let saved = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    let meta = SnapshotMeta {
-        head_injection: Some(PersistedHeadInjection {
-            identity: QueueIdentity::of(&items[0]),
-            original: canonical_item(&items[0], channel),
-            phase,
-            attempt: None,
-        }),
-        terminal_identities: submitted.iter().map(QueueIdentity::of).collect(),
+    use super::v2_types::{AttemptIdentity, AttemptSource, PreparedPayload, TargetIdentity};
+    let (file, namespace) = v2_queue(persistence, channel).unwrap();
+    let mut owner = v2::Owner::adopt(file, namespace).unwrap();
+    let add = |owner: &mut v2::Owner, input: &Intervention| {
+        let now = std::time::SystemTime::now();
+        let original =
+            super::super::pending_queue_persistence::pending_queue_item_from_intervention(
+                input,
+                channel,
+                None,
+                now,
+                input.created_at,
+            );
+        assert!(owner.enqueue_fixture(&original).unwrap());
     };
-    std::fs::write(file, snapshot_json(saved, Some(&meta)).unwrap()).unwrap();
+    let attempt = |owner: &mut v2::Owner, input: &Intervention| {
+        owner
+            .reserve(
+                AttemptIdentity {
+                    nonce: format!("fixture-{}", input.message_id),
+                    provider: persistence.provider.as_str().into(),
+                    target: TargetIdentity {
+                        host: "tmux".into(),
+                        owner: format!("fixture-{channel}"),
+                        root: "/test".into(),
+                        execution_nonce: "fixture-execution".into(),
+                    },
+                    source: AttemptSource::Existing {
+                        session_id: "fixture".into(),
+                        transcript: "/test/fixture".into(),
+                        file: [1, 2],
+                        offset: 0,
+                    },
+                },
+                PreparedPayload {
+                    frame: input.text.clone(),
+                    digest: "digest".into(),
+                    attribution: serde_json::json!({}),
+                    followers: Vec::new(),
+                },
+            )
+            .unwrap()
+    };
+    let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
+    for input in submitted {
+        add(&mut owner, input);
+        let key = attempt(&mut owner, input);
+        drop(owner.arm(&key, now).unwrap());
+        owner.settle(&key, true, now).unwrap();
+    }
+    for input in items {
+        add(&mut owner, input);
+    }
+    let key = attempt(&mut owner, &items[0]);
+    if phase == HeadPhase::MayHaveSent {
+        drop(owner.arm_bootstrap(&key, now).unwrap());
+    } else if phase == HeadPhase::Unknown {
+        drop(owner.arm(&key, now).unwrap());
+        owner.settle(&key, false, now).unwrap();
+    }
 }
 
-pub async fn hydrate(handle: &ChannelMailboxHandle, persistence: QueuePersistenceContext) {
-    let hydrated = handle.hydrate_pending_queue_from_disk(persistence).await;
-    assert_eq!(hydrated.persistence_error, None);
+pub async fn hydrate(
+    handle: &ChannelMailboxHandle,
+    persistence: QueuePersistenceContext,
+    channel: ChannelId,
+) {
+    handle
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
 }
 
 pub async fn queue(handle: &ChannelMailboxHandle) -> Vec<(u64, String)> {
     handle
-        .snapshot()
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .ok_or("no V2 owner")?
+                .snapshot
+                .items
+                .iter()
+                .map(|item| (item.message_id, item.text.clone()))
+                .collect())
+        })
         .await
-        .intervention_queue
-        .into_iter()
-        .map(|item| (item.message_id.get(), item.text))
-        .collect()
+        .unwrap()
 }
 
 impl ChannelMailboxRegistry {
