@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  expectedRateLimitPct,
   formatRateLimitResetLabel,
   normalizeMiniRateLimitProviderLabel,
-  projectRateLimitBucketAtReset,
   transformRLProviders,
 } from "./MiniRateLimitBarModel";
 
@@ -70,7 +70,7 @@ describe("MiniRateLimitBar model helpers", () => {
     });
   });
 
-  it("keeps 5h/7d bucket labels and projects reset utilization from window pace", () => {
+  it("keeps 5h/7d bucket labels and reads the elapsed share of each window", () => {
     const nowMs = Date.UTC(2026, 5, 25, 0, 0, 0);
     const rows = transformRLProviders(
       [
@@ -101,14 +101,12 @@ describe("MiniRateLimitBar model helpers", () => {
     expect(rows[0]?.buckets[0]).toMatchObject({
       label: "5h",
       utilization: 50,
-      projectedUtilization: 63,
-      projectedLevel: "normal",
+      expectedUtilization: 80,
     });
     expect(rows[0]?.buckets[1]).toMatchObject({
       label: "7d",
       utilization: 25,
-      projectedUtilization: 29,
-      projectedLevel: "normal",
+      expectedUtilization: 86,
     });
   });
 
@@ -120,18 +118,19 @@ describe("MiniRateLimitBar model helpers", () => {
     expect(label).toContain("1시간 30분 후");
   });
 
-  it("does not project unsupported bucket windows", () => {
+  it("has no expected share for unknown windows or windows that have not started", () => {
     const nowMs = Date.UTC(2026, 5, 25, 0, 0, 0);
+    const resetAtMs = nowMs + 5 * 3_600_000;
 
-    expect(
-      projectRateLimitBucketAtReset(
-        {
-          label: "requests",
-          utilization: 50,
-          resetAtMs: nowMs + 3_600_000,
-        },
-        nowMs,
-      ),
-    ).toBeNull();
+    expect(expectedRateLimitPct({ label: "requests", resetAtMs }, nowMs)).toBeNull();
+    expect(expectedRateLimitPct({ label: "5h", resetAtMs }, nowMs)).toBeNull();
+    expect(expectedRateLimitPct({ label: "7d Gemini", resetAtMs }, nowMs)).toBe(97);
+  });
+
+  it("names the tracker's Opus window after the Fable limit it measures", () => {
+    const [row] = transformRLProviders([
+      { provider: "claude", buckets: [{ name: "7d Opus", limit: 100, used: 0, remaining: 100, reset: 0 }], stale: false },
+    ]);
+    expect(row?.buckets[0]?.label).toBe("7d Fable");
   });
 });
