@@ -3975,7 +3975,7 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         let mut file = File::create(&source.transcript).unwrap();
         writeln!(file, "{}", user("own", FRAME)).unwrap();
         source.offset = file.metadata().unwrap().len();
-        let frame = "[User: discord:7 (ID: 7) · abcd1234] follow up";
+        let frame = "[아이메시지 요청 · 시험]\nfollow up";
         let (attempt, key) =
             reserve_receipt(&shared, channel, channel + 2, &source, frame, false).await;
         r3_keyed(&shared, channel, &attempt, &key).await;
