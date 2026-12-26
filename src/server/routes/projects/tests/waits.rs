@@ -1718,6 +1718,43 @@ async fn an_agent_decides_about_a_stuck_run_only_after_its_evaluation_pg() {
 }
 
 #[tokio::test]
+async fn a_judge_sees_item_acceptance_but_answers_only_listed_criteria_pg() {
+    let world = World::open().await;
+    let server = world.serve(SOON);
+    let criteria = json!([{"id": "proof", "text": "완료 기준마다 코드나 시험 근거가 있다"}]);
+    let acceptance = json!([
+        {"id": "log", "text": "지우기 전에 지울 대상 목록을 로그로 남긴다"},
+        {"id": "keep", "text": "보호된 파일은 남긴다"}
+    ]);
+    let judged = |body: &mut Value| {
+        body["pipeline"]["roles"]["reviewer"] = json!([headless()]);
+        body["pipeline"]["stages"][1] = json!({
+            "id": "check", "name": "검사", "judges": "make", "criteria": criteria,
+            "run": {"agent": "reviewer", "brief": "근거를 확인한다"}});
+    };
+    world.shaped("code", thread(), judged).await;
+    let sample = json!({
+        "item": {"title": "정리", "body": "오래된 파일을 지운다", "acceptance": acceptance},
+        "reports": {"make": {"status": "ok", "outputs": {"doc": {"text": "삭제"}}}},
+        "expected": "fail"});
+    let asked = json!({"stage": "check", "candidate": headless(), "samples": [sample]});
+    let batch = world.site.done("POST", "/projects/code/evals", asked).await;
+    let lane = format!("lane-eval-{}-0", &batch["batch"].as_str().unwrap()[..8]);
+    let calls = world.called(&lane, 1).await;
+    let run = &calls[0]["runs"][0];
+    let id = run["run_id"].as_str().unwrap();
+    let (_, shown) = world.cli(&format!("agentdesk project run show {id}")).await;
+    for work in [run, &shown["work"]] {
+        assert_eq!(work["item"]["acceptance"], acceptance);
+        assert_eq!(work["criteria"], criteria);
+        let marks = work["submit"]["criteria"].as_array().unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0]["id"], "proof");
+    }
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn a_judge_works_only_after_its_evaluation_pg() {
     let rule = |source: &mut Value| {
         source["projects"]["judge_eval"] = json!({"min_samples": 6});
