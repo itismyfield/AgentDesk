@@ -59,7 +59,26 @@ pub fn stored_options(asked: &[AskOption], multiple: bool) -> Result<Vec<OptionR
 }
 
 pub fn fits(texts: [&str; 4], asked: &[AskOption]) -> bool {
+    remaining(texts, asked).is_some()
+}
+
+pub fn remaining(texts: [&str; 4], asked: &[AskOption]) -> Option<usize> {
     let options = asked.iter().flat_map(|o| [o.label.as_str(), &o.detail]);
     let units = |text: &str| text.encode_utf16().count();
-    options.chain(texts).map(units).sum::<usize>() <= ASKED_LIMIT
+    ASKED_LIMIT.checked_sub(options.chain(texts).map(units).sum())
+}
+
+pub fn shorten(
+    asked: &str,
+    every: usize,
+    text: impl Fn(&str, bool, usize) -> String,
+    fits: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let whole = fits(&text(asked, true, every)) || fits(&text(asked, true, 0));
+    let mut kept = (0..=every).rev().map(|kept| text(asked, whole, kept));
+    kept.find(|text| fits(text)).or_else(|| {
+        let cuts = asked.char_indices().rev();
+        let mut cut = cuts.map(|(end, _)| text(&asked[..end], whole, 0));
+        cut.find(|text| fits(text))
+    })
 }
