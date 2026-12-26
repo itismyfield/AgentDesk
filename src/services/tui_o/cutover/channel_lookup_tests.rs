@@ -156,6 +156,7 @@ async fn checked_thread_relation_is_independent_of_writer_selection() {
 
 #[test]
 fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() {
+    use crate::services::cluster::intake_router_hook::TransientIntake::ExecutionRead;
     use crate::services::tui_o::{ownership::GatewayOwnership::*, writer::host::WriterState};
     use intake_route::{Claim, Observed};
     let owned = Owned { epoch: 1 };
@@ -190,17 +191,21 @@ fn every_writer_observation_refuses_only_lost_custody_and_intake_checks_agree() 
                     writer,
                     claim,
                 };
+                let reading = matches!(claim, Claim::Reading | Claim::Permitted(Unknown));
                 let entitled = gateway != Lost
                     && !matches!(writer, WriterState::Down | WriterState::Failed)
-                    && matches!(
-                        claim,
-                        Claim::Home
-                            | Claim::Prelaunch
-                            | Claim::Reading
-                            | Claim::Permitted(Owned { .. } | ExecutionOwned { .. } | Unknown)
-                    );
+                    && (reading
+                        || matches!(
+                            claim,
+                            Claim::Home
+                                | Claim::Prelaunch
+                                | Claim::Permitted(Owned { .. } | ExecutionOwned { .. })
+                        ));
                 let (wait, hold) = (seen.wait(), seen.hold());
-                if hold.is_ok() != entitled || wait.is_some() != entitled {
+                if hold.is_ok() != entitled
+                    || wait.is_some() != entitled
+                    || (reading && entitled && wait != Some(ExecutionRead))
+                {
                     wrong.push(format!("{seen:?} wait={wait:?} hold={hold:?}"));
                 }
             }

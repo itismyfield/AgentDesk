@@ -252,10 +252,9 @@ mod movement_tests {
         let row = spawn(pool, node, shared.provider.as_str()).await;
         assert_eq!(row.id, delivery);
         let request = crate::services::cluster::intake_worker::test_executor::request(&row);
-        assert!(
-            worker_replay_admission(shared, &request, false)
-                .await
-                .is_none(),
+        assert_eq!(
+            worker_replay_admission(shared, &request, false).await,
+            None,
             "worker refused its own spawned delivery"
         );
         reply();

@@ -533,15 +533,12 @@ async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::
     use crate::db::intake_outbox as outbox;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let row = spawn_pending(f, local).await;
-    assert!(matches!(
-        run_worker(f, &row).await,
-        IntakeExecution::Executed
-    ));
+    assert_eq!(run_worker(f, &row).await, IntakeExecution::Executed);
     assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
-    assert!(matches!(
+    assert_eq!(
         run_worker(f, &row).await,
         IntakeExecution::ConsumedProtected
-    ));
+    );
     row
 }
 
