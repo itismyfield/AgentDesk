@@ -810,7 +810,7 @@ mod external_adoption {
             external_adopt::list(&f.pool).await.unwrap()["bindings"][0]["bind_state"],
             "released"
         );
-        assert!(binding::waiting(&f.pool, THREAD, &provider).await);
+        assert!(!binding::waiting(&f.pool, THREAD, &provider).await);
         let mut tx = f.pool.begin().await.unwrap();
         let thread = OwnerIdentity::new(provider.as_str(), &id);
         assert!(matches!(

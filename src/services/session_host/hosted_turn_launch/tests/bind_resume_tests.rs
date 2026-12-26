@@ -132,6 +132,32 @@ async fn reopened_conversation_waits() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_waits_while_the_original_window_runs() {
+    use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+    use crate::services::session_host::thread_host::{begin_switch, registration};
+    for (kind, channel) in CORES.into_iter().zip(1141440..) {
+        let (rig, _) = outside(ProviderKind::Codex, kind, channel).await;
+        let mut window = std::process::Command::new("/bin/cat")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut intent = registration(channel).unwrap();
+        let process = &mut intent.original.as_mut().unwrap().process;
+        process.pid = window.id();
+        process.start = start_text(HostOs.start(window.id()).unwrap().identity);
+        begin_switch(channel, kind, Some(intent));
+        let refused = rig.turn();
+        drop(window.stdin.take());
+        window.wait().unwrap();
+        assert!(refused.is_err());
+        assert!(rig.core(kind).world().sessions.is_empty());
+        assert_eq!(rig.turn(), Ok(()));
+        assert_eq!(rig.conversation(), ID);
+        assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_create_keeps_id() {
     for (kind, provider, channel) in everywhere(1141430) {
         let (rig, _) = outside(provider, kind, channel).await;

@@ -2,9 +2,11 @@ use super::*;
 use crate::services::tui_o::cutover::intake_route::{IntakeRoute, for_input_placement};
 
 #[cfg(unix)]
+#[path = "bind_window_tests.rs"]
+mod bind_window_tests;
+#[cfg(unix)]
 #[path = "park_missing_tests.rs"]
 mod park_missing_tests;
-#[cfg(unix)]
 #[path = "thread_child_retirement_tests.rs"]
 mod thread_child_retirement_tests;
 #[cfg(unix)]
