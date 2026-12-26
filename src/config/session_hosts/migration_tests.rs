@@ -577,6 +577,7 @@ fn migration_file_store_round_trips_user_default_and_recognizes_newer_schema() {
     let candidate = fixture();
     let path = temp.path().join("current.json");
     let mut old: serde_json::Value = serde_json::from_slice(&snapshot(1, &candidate)).unwrap();
+    old["projection"]["hosts"]["herdr"]["idle_workspace_minutes"] = serde_json::json!(360);
     old["projection"]["local_node"] = serde_json::json!(" test-node ");
     std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
     let (decoded, warning) = known(store.load());
