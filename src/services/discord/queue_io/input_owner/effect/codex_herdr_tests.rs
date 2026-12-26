@@ -439,8 +439,14 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
                 let claim = drive::claim_turn(&m, front.1.message_id, &front)
                     .await?
                     .ok_or("missing front")?;
-                let completion =
-                    pump::submit_front(&m, Some(claim), payload, Arc::new(|| 10_000), leaf).await?;
+                let completion = pump::submit_front(
+                    &m,
+                    Some(claim),
+                    payload,
+                    Arc::new(move || drive::wall_ms(channel)),
+                    leaf,
+                )
+                .await?;
                 observed.store(true, Ordering::SeqCst);
                 completion.for_handoff()
             })
@@ -484,7 +490,12 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
                 if done["items"] == json!([]) && done["head_injection"].is_null() {
                     assert_eq!(done["admission_receipts"].as_array().unwrap().len(), 1);
                     assert_eq!(done["admission_receipts"][0]["ticket"], ticket);
-                    assert_eq!(done["terminal_identities"].as_array().unwrap().len(), 1);
+                    assert_eq!(done["retained_inputs"], json!([]), "{done}");
+                    assert_eq!(
+                        done["terminal_identities"].as_array().unwrap().len(),
+                        1,
+                        "{done}"
+                    );
                     break;
                 }
                 assert!(

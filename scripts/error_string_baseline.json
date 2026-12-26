@@ -15,9 +15,6 @@
   "src/services/claude_tui/host_input.rs": {
     "starts_with": 1
   },
-  "src/services/codex_tui/busy_inject.rs": {
-    "==": 1
-  },
   "src/services/discord/agent_handoff.rs": {
     "contains": 2
   },
