@@ -182,14 +182,14 @@ fn skill_connector() -> OptionalConnectorStatus {
 }
 
 fn obsidian_agent_prompts_status() -> OptionalConnectorStatus {
-    OptionalConnectorStatus::new(OBSIDIAN_AGENT_PROMPTS_CONNECTOR, "Obsidian agent prompts").configured(
+    OptionalConnectorStatus::new(OBSIDIAN_AGENT_PROMPTS_CONNECTOR, "Obsidian agent prompts").with_env_dir(
         "AGENTDESK_OBSIDIAN_AGENTS_SRC",
         "Set AGENTDESK_OBSIDIAN_AGENTS_SRC to an existing prompts directory, or run scripts/operator-init-portable.py --with-obsidian-stubs to create starter directories.",
     )
 }
 
 fn obsidian_skill_root_status() -> OptionalConnectorStatus {
-    skill_connector().configured(
+    skill_connector().with_env_dir(
         "AGENTDESK_OBSIDIAN_SKILL_ROOT",
         "Set AGENTDESK_OBSIDIAN_SKILL_ROOT to an existing skill directory containing at least one <skill>/SKILL.md, or run scripts/operator-init-portable.py --with-obsidian-stubs before syncing real skills.",
     )
@@ -213,7 +213,7 @@ impl OptionalConnectorStatus {
         }
     }
 
-    fn configured(mut self, env: &'static str, hint: &str) -> Self {
+    fn with_env_dir(mut self, env: &'static str, hint: &str) -> Self {
         self.env_var = env;
         let Some(source) = std::env::var_os(env)
             .filter(|v| !v.is_empty())
