@@ -292,6 +292,17 @@ mod tests {
         let reply = choose(body(MemoryChoice::Connect, &url, "replacement")).await;
         assert!(reply.connected && status().await.connected);
         assert!(crate::config::read_secret(name).is_none());
+
+        let handmade = "file:anchormind-prod";
+        let file = crate::runtime_layout::credential_dir(root.path()).join("anchormind-prod");
+        crate::utils::secret_file::write_secret_file(&file, key).unwrap();
+        let mut config = load_onboarding_config(&path).unwrap();
+        let server = config.mcp_servers.values_mut().next().unwrap();
+        server.auth.as_mut().unwrap().token_env_var = Some(handmade.into());
+        crate::config::save_to_path(&path, &config).unwrap();
+        let reply = choose(body(MemoryChoice::Connect, &url, "replacement")).await;
+        assert!(reply.connected);
+        assert!(crate::config::read_secret(handmade).as_deref() == Some(key));
     }
 
     #[tokio::test(flavor = "current_thread")]
