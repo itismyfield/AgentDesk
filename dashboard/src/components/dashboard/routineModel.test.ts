@@ -161,6 +161,17 @@ describe("routine helpers", () => {
     expect(routineDisplay(undefined, koT)).toEqual({ title: "이름을 정하지 않은 루틴", description: "설명을 입력해 주세요" });
   });
 
+  it("explains detection skips in both run history and the latest result", () => {
+    const run = lastRun("watch", "skipped", 0);
+    const reason = "not_detected: exited 1";
+    const row = routineFixture({ id: "watch", name: "밀린 결정 확인", last_run: run, last_result: reason });
+    expect(skipReason(run, row, koT)).toBe("실행 조건에 맞는 항목을 찾지 못했어요");
+    const history = (reason: string) => skipReason({ id: "past", result_json: { reason } }, row, koT);
+    expect(history(reason)).toBe("실행 조건에 맞는 항목을 찾지 못했어요");
+    expect(history("not_detected: timed_out none")).toBe("실행 조건을 확인하지 못했어요");
+    expect(history("same_detection")).toBe("새로 감지된 내용이 없어요");
+  });
+
   it("keeps a missing historical reason separate from the latest skip", () => {
     const run = lastRun("daily", "skipped", 0);
     const row = routineFixture({ id: "daily", name: "확인", last_run: run, last_result: "already_triggered_today" });
