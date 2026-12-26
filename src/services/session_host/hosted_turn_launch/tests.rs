@@ -1092,7 +1092,7 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
 async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
     use std::process::{Command, Stdio};
 
-    let cases = ["busy", "beside", "idle", "closed", "refused"];
+    let cases = ["busy", "beside", "idle", "closed", "refused", "exited"];
     for (case, channel) in cases.into_iter().zip(7_583_181..) {
         let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, channel).await;
         rig.answers();
@@ -1121,13 +1121,16 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
             block_in_place(|| core.end()).unwrap();
             assert!(!world().sessions[0].live, "{case}");
         }
+        if case == "exited" {
+            world().sessions[0].end(Some(0));
+        }
         let mut retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
         if case == "refused" {
             assert!(retired.is_err() && rig.record().state == HostedState::Bound);
             world().refuse_destroy = false;
             retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
         }
-        let kept = world().sessions[0].live;
+        let kept = !world().sessions[0].destroyed;
         drop(shell.stdin.take());
         shell.wait().unwrap();
         assert!(retired.is_ok(), "{case}: {retired:?}");
