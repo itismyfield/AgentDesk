@@ -1,7 +1,7 @@
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 pub use crate::config::channel_snowflake;
-use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
+use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_on};
 use crate::domain::provider::ProviderKind;
 
 pub use super::execution_mode::ProviderChoice;
@@ -29,13 +29,13 @@ pub struct AgentProviderChannels {
 }
 
 impl AgentProviderChannels {
-    pub async fn load(pool: &PgPool, agent_id: &str) -> Result<Self, ProviderRouteError> {
-        let bindings = load_agent_channel_bindings_pg(pool, agent_id)
+    pub async fn load<'e>(db: impl PgExecutor<'e>, id: &str) -> Result<Self, ProviderRouteError> {
+        let bindings = load_agent_channel_bindings_on(db, id)
             .await
-            .map_err(|error| {
-                ProviderRouteError::Database(format!("load agent bindings for {agent_id}: {error}"))
+            .map_err(|e| {
+                ProviderRouteError::Database(format!("load agent bindings for {id}: {e}"))
             })?
-            .ok_or_else(|| ProviderRouteError::AgentNotFound(agent_id.into()))?;
+            .ok_or_else(|| ProviderRouteError::AgentNotFound(id.into()))?;
         Ok(Self { bindings })
     }
 
