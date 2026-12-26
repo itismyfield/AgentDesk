@@ -212,7 +212,7 @@ function buildTokenBudgetLabels(tr: TranscriptTranslator): TokenBudgetLabels {
     limitPrefix: tr("기준 한도", "Ref. limit"),
     withinLimit: tr("모든 턴이 기준 한도 이내 (추정)", "All turns within est. limit"),
     unknownModel: tr("미지정", "Unassigned"),
-    empty: tr("집계된 턴 토큰 기록이 없습니다.", "No turn token estimates available."),
+    empty: tr("모아 둔 토큰 기록이 없어요.", "No turn token estimates available."),
     chartAria: tr(
       "턴별 추정 토큰 사용량 막대 차트 (글자수/4 기준)",
       "Per-turn estimated token usage bar chart (chars/4)",
@@ -354,7 +354,7 @@ export function TurnTraceViewsSection({
               title={tr("실행 순서", "Execution timing")}
               labels={{
                 title: tr("실행 순서", "Execution timing"),
-                idle: tr("대기", "Idle"),
+                idle: tr("쉬는 중", "Idle"),
                 active: tr("진행 중", "Running"),
               }}
               actors={timing.actors}

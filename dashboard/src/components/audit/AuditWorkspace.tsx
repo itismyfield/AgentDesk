@@ -2,7 +2,6 @@ import { ArrowLeft, ChevronRight, CloudOff, FileQuestion, Search, Unplug } from 
 import { useState, type ReactNode } from "react";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
-import { Checkbox } from "../../kit/free/checkbox-clean";
 import { EmptyState } from "../../kit/free/empty-state-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -11,7 +10,7 @@ import { useWorkspaceAgentsRetry } from "../../contexts/WorkspaceContext";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import AgentPersona from "../AgentPersona";
 import { Cap, CardNote, CardSkeleton, KitCard, RowButton, StatusDot } from "../common/KitPrimitives";
-import { matchesAgent, type AuditState } from "./auditModel";
+import { isAuditTestAgent, matchesAgent, type AuditState } from "./auditModel";
 import type { AuditSelection } from "./useAuditSelection";
 
 type Tr = (ko: string, en: string) => string;
@@ -33,8 +32,7 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
     <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
   );
   const { list, agent } = selection;
-  const testCount = selection.testCount ?? 0;
-  if (list.length === 0 && testCount === 0) {
+  if (list.length === 0) {
     return (
       <EmptyState
         icon={<Unplug aria-hidden />}
@@ -46,7 +44,7 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
   }
   if (phone && agent) return <>{children}</>;
 
-  const rows = list.filter((item) => matchesAgent(item, query));
+  const rows = list.filter((item) => (query.trim() ? matchesAgent(item, query) : !isAuditTestAgent(item)));
   const picker = (
     <nav
       aria-label={tr("에이전트", "Agents")}
@@ -65,16 +63,6 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
-          {testCount > 0 ? (
-            <div className="mt-2 flex items-center">
-              <Checkbox
-                data-testid="audit-include-tests"
-                checked={Boolean(selection.includeTests)}
-                onChange={(event) => selection.setIncludeTests?.(event.target.checked)}
-                label={tr(`테스트 ${testCount}`, `Tests ${testCount}`)}
-              />
-            </div>
-          ) : null}
         </div>
         <ul className="m-0 min-h-0 list-none overflow-y-auto p-0">
           {rows.map((item) => {
@@ -101,11 +89,7 @@ export function AuditWorkspace({ selection, phone, isKo, tr, caption, warning, c
           })}
         </ul>
         {rows.length === 0 ? (
-          <CardNote className="border-t-0">
-            {list.length === 0 && testCount > 0
-              ? tr("테스트 에이전트만 있어요. 테스트 포함을 켜면 보여요.", "Only test agents are bound; enable Tests above.")
-              : tr("맞는 에이전트가 없어요.", "No matching agents.")}
-          </CardNote>
+          <CardNote className="border-t-0">{tr("맞는 에이전트가 없어요.", "No matching agents.")}</CardNote>
         ) : null}
       </KitCard>
     </nav>

@@ -114,6 +114,12 @@ function applyKitFixes(relPath, source) {
       ".aui-command-menu-search input:focus,.aui-command-menu-search input:focus-visible{outline:none}.aui-command-menu-search input{",
     );
   }
+  if (relPath === "pro/breakdown-chart.tsx") {
+    next = next.replace(
+      "/** Table, total and tooltip numbers: grouping, at most one decimal, and <0.1 for tiny positives. */\nconst format = (value: number) => value > 0 && value < 0.05 ? '<0.1' : oneDecimal.format(value);",
+      "const format = (value: number) => value > 0 && value < 0.05 ? '<0.1' : value > 100_000 ? shortScale.format(value) : oneDecimal.format(value);",
+    );
+  }
   if (relPath === "pro/usage-meter.tsx") {
     // Avoid initial mount 0% -> 60% -> 100% interpolation illusion; render true snapshot at mount and animate updates only.
     next = next.replace(

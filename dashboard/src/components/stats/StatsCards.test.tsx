@@ -76,13 +76,11 @@ describe("DailyTokenCompositionCard", () => {
     expect(container.querySelector('[data-testid="stats-daily-token-chart"]')).not.toBeNull();
     const scrollWrap = container.querySelector<HTMLElement>('[data-testid="stats-daily-token-scroll"]')!;
     expect(scrollWrap.querySelector(".aui-breakdown-chart")).not.toBeNull();
-    expect(scrollWrap.className).toContain("min-[560px]:[&_.aui-breakdown-chart-picker>span]:shrink-0!");
-    expect(scrollWrap.className).toContain("min-[560px]:[&_.aui-breakdown-chart-picker-button]:w-auto!");
-    expect(scrollWrap.className).toContain("min-[560px]:[&_.aui-breakdown-chart-picker-button]:min-w-0!");
-    expect(scrollWrap.className).toContain("min-[560px]:[&_.aui-breakdown-chart-picker-button]:flex-1!");
-    expect(
-      Array.from(scrollWrap.querySelectorAll(".aui-breakdown-chart-picker > span"), (el) => el.textContent),
-    ).toEqual(["집계 방식", "가로축 분류", "누적 구분"]);
+    expect(scrollWrap.querySelector(".aui-breakdown-chart-picker > span")?.textContent).toBe("보는 값");
+    const numbers = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect([numbers.textContent, numbers.getAttribute("aria-expanded")]).toEqual(["숫자로 보기", "false"]);
+    await act(async () => numbers.click());
+    expect([numbers.textContent, numbers.getAttribute("aria-expanded")]).toEqual(["숫자 숨기기", "true"]);
     expect(container.querySelector('[role="tablist"]')).toBeNull();
     expect(container.textContent).not.toContain("미터링");
     expect(Array.from(scrollWrap.querySelectorAll("tbody th"), (cell) => cell.textContent)).toEqual(["11-23", "11-24"]);
@@ -143,9 +141,7 @@ describe("DailyTokenCompositionCard", () => {
     });
     const scrollWrap = container.querySelector<HTMLElement>('[data-testid="stats-daily-token-scroll"]')!;
     expect(scrollWrap.className).toContain("min-[900px]:[&_.aui-breakdown-chart-picker-button]:h-7!");
-    expect(
-      Array.from(scrollWrap.querySelectorAll(".aui-breakdown-chart-picker > span"), (el) => el.textContent),
-    ).toEqual(["Measure", "X-axis", "Stack by"]);
+    expect(scrollWrap.querySelector(".aui-breakdown-chart-picker > span")?.textContent).toBe("Measure");
   });
 });
 

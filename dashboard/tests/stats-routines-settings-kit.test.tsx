@@ -123,10 +123,10 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
 
     const view = await render(<StatsAccountLimits t={koT} allowSwitch />);
 
-    expect(view.textContent).toContain("#1 · 사용 중");
+    expect(view.textContent).toContain("1번 · 사용 중");
     expect(view.querySelector("[data-testid='stats-claude-mask-toggle']")).toBeNull();
     expect(view.textContent).toContain("7일 상위 모델 (Fable)");
-    expect(view.textContent).toContain("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요");
+    expect(view.textContent).toContain("쓰지 않는 계정 · 전환하거나 새로고침하면 측정돼요");
 
     // Measured spare account (#3, 25%) sorts ahead of unmeasured account (#2, null -> Infinity)
     const switchButtons = Array.from(view.querySelectorAll("button[data-testid^='stats-claude-switch-']"))
@@ -135,7 +135,7 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
 
     const switchBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-3']")!;
     await act(async () => switchBtn.click());
-    expect(view.querySelector("[data-testid='stats-claude-switch-confirm']")?.textContent).toContain("#3");
+    expect(view.querySelector("[data-testid='stats-claude-switch-confirm']")?.textContent).toContain("3번");
     const confirmBtn = view.querySelector<HTMLButtonElement>("[data-testid='stats-claude-switch-submit']")!;
     await act(async () => confirmBtn.click());
     await settle();
@@ -143,8 +143,8 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
     const switchCalls = calls.filter((c) => c.key === "POST /api/claude-accounts/switch");
     expect(switchCalls).toHaveLength(1);
     expect(switchCalls[0].body).toEqual({ account: "3" });
-    expect(view.textContent).toContain("#3 · 사용 중");
-    expect(view.querySelector("[data-testid='stats-claude-switch-feedback']")?.textContent).toContain("계정 #3로 전환했어요.");
+    expect(view.textContent).toContain("3번 · 사용 중");
+    expect(view.querySelector("[data-testid='stats-claude-switch-feedback']")?.textContent).toContain("3번 계정으로 전환했어요.");
   });
 
   it("shows the range totals once and the daily breakdown without the receipt or the metering view", async () => {
@@ -418,7 +418,7 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
 
     expect(calls.some((c) => c.key.includes("/api/skills/ranking"))).toBe(true);
     expect(view.querySelector("[data-testid='stats-retry-button']")).toBeNull();
-    expect(view.querySelector("[data-testid='stats-skill-error']")?.textContent).toContain("스킬 랭킹을 불러오지 못했습니다.");
+    expect(view.querySelector("[data-testid='stats-skill-error']")?.textContent).toContain("스킬 순위를 불러오지 못했어요");
 
     // Retry succeeds and renders skill row
     failSkillRanking = false;

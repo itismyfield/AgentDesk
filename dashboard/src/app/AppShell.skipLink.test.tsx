@@ -133,7 +133,6 @@ describe("AppShell skip-to-content link", () => {
                     wsConnected={true}
                     notifications={[]}
                     pushNotification={() => ""}
-                    updateNotification={() => {}}
                     dismissNotification={() => {}}
                   />
                 </SettingsProvider>

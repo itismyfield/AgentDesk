@@ -16,8 +16,8 @@ function localizeAuthMessage(message: string, tr: (ko: string, en: string) => st
       return tr("서버 토큰으로 로그인해 주세요.", "Sign in with your server token.");
     case "서버 토큰을 확인해 주세요.":
       return tr("서버 토큰을 확인해 주세요.", "Check your server token.");
-    case "로그아웃했습니다.":
-      return tr("로그아웃했습니다.", "Signed out.");
+    case "로그아웃했어요.":
+      return tr("로그아웃했어요.", "Signed out.");
     default:
       return message;
   }
@@ -81,7 +81,7 @@ export function DashboardAuthGate({ children }: { children: ReactNode }) {
         </button>
         <p className="mt-4 text-xs leading-relaxed text-[var(--fg-muted)]">
           {tr(
-            "토큰은 현재 탭에서만 사용합니다. 페이지를 새로고침하면 다시 로그인해야 합니다.",
+            "토큰은 이 탭에서만 써요. 새로고침하면 다시 로그인해야 해요.",
             "The token stays in this tab only. Reloading the page requires signing in again.",
           )}
         </p>
@@ -96,7 +96,7 @@ export function DashboardLogout() {
   const isKo = i18n.__fromProvider ? i18n.language === "ko" : true;
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   if (!auth.authEnabled) return null;
-  return <button type="button" onClick={() => requireAuthentication("로그아웃했습니다.")}
+  return <button type="button" onClick={() => requireAuthentication("로그아웃했어요.")}
     className="min-h-11 rounded-[var(--r-sm)] border border-th-border px-3 text-xs text-th-text-secondary min-[900px]:min-h-9 max-[899px]:min-h-11 pointer-coarse:min-h-11"
-    title={tr("현재 탭의 토큰과 데이터를 지웁니다", "Clear token and data in this tab")}>{tr("로그아웃", "Sign out")}</button>;
+    title={tr("이 탭의 토큰과 데이터를 지워요", "Clear token and data in this tab")}>{tr("로그아웃", "Sign out")}</button>;
 }

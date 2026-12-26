@@ -3,7 +3,7 @@ import type * as Wire from "./generated/dashboardResponses";
 
 export type Workspace = Wire.ProjectWorkspace;
 export type Project = Wire.ProjectCard;
-export type ProjectItem = Wire.ProjectItemCard & { observation?: TaskState };
+export type ProjectItem = Wire.ProjectItemCard;
 export type ProjectItemDetail = Wire.ProjectItemResponse["item"];
 export type Pipeline = Wire.PipelineRevision;
 export type DashboardUser = Wire.DashboardUser;

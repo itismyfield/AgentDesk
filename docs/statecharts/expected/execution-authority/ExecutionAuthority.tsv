@@ -12,3 +12,4 @@ execution-authority/ExecutionAuthoritySnapshot.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityStandby.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityUnknown.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityWorker.cfg	ExecutionAuthority	-	-
+execution-authority/ExecutionAuthorityMove.cfg	ExecutionAuthority	-	-

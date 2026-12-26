@@ -62,6 +62,7 @@ export function DiscordDeepLinkChip({
 export interface DetailFold {
   foldable: boolean;
   open: boolean;
+  keepMounted?: boolean;
   onToggle: () => void;
 }
 
@@ -82,13 +83,14 @@ export function AgentDetailSection({
 }) {
   const bodyId = useId();
   if (fold?.foldable) {
+    const mounted = fold.open || fold.keepMounted;
     return (
       <section className="flex min-w-0 flex-col border-t border-(--line-soft)" data-testid={testId}>
         <h3 className="m-0">
           <button
             type="button"
             aria-expanded={fold.open}
-            aria-controls={fold.open ? bodyId : undefined}
+            aria-controls={mounted ? bodyId : undefined}
             onClick={fold.onToggle}
             className="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-(--r-sm) text-left text-[13px] font-semibold text-(--fg) focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]"
           >
@@ -97,7 +99,7 @@ export function AgentDetailSection({
             <ChevronRight aria-hidden size={14} className={`shrink-0 text-(--fg-muted) transition-transform motion-reduce:transition-none ${fold.open ? "rotate-90" : ""}`} />
           </button>
         </h3>
-        {fold.open ? <div id={bodyId} className="flex min-w-0 flex-col gap-2.5 pb-4">{children}</div> : null}
+        {mounted ? <div id={bodyId} hidden={!fold.open} className="flex min-w-0 flex-col gap-2.5 pb-4">{children}</div> : null}
       </section>
     );
   }

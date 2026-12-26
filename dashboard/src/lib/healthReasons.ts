@@ -28,9 +28,9 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
 
   if (trimmed === "db_slow") return tr("데이터베이스 응답 지연", "Database response slow");
   if (trimmed === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
-  if (trimmed === "no_providers_registered") return tr("등록된 프로바이더 없음", "No providers registered");
+  if (trimmed === "no_providers_registered") return tr("등록된 AI 서비스 없음", "No providers registered");
   if (trimmed === "mailbox_snapshot_unavailable") return tr("메일박스 상태 조회 불가", "Mailbox snapshot unavailable");
-  if (trimmed === "gateway_standby") return tr("게이트웨이 대기 노드", "Gateway standby node");
+  if (trimmed === "gateway_standby") return tr("예비로 기다리는 서버", "Gateway standby node");
 
   if (/^o[_ ]stall(?:$|[:_\s])/i.test(trimmed)) {
     return tr("TUI 출력 스토어 지연", "TUI output store stalled");
@@ -62,8 +62,8 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
     if (recovering) return tr(`${name} 채널 ${recovering[1]}개 복구 중`, `${name} recovering ${recovering[1]} channels`);
     const cleanDetail = stripSnowflakes(detail).replaceAll("_", " ");
     return cleanDetail
-      ? tr(`${name} 프로바이더 주의 (${cleanDetail})`, `${name} provider issue (${cleanDetail})`)
-      : tr(`${name} 프로바이더 주의`, `${name} provider issue`);
+      ? tr(`${name} AI 서비스 주의 (${cleanDetail})`, `${name} provider issue (${cleanDetail})`)
+      : tr(`${name} AI 서비스 주의`, `${name} provider issue`);
   }
 
   if (trimmed.startsWith("tui_o:reader_retention_stalled")) {
@@ -80,9 +80,9 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
   if (presence) {
     const [, providerName, target] = presence;
     if (isReadableChannelOrRole(target)) {
-      return tr(`${target} 턴 상태 확인 불가 (${providerName})`, `${target} turn state unknown (${providerName})`);
+      return tr(`${target} 응답 상태 확인 불가 (${providerName})`, `${target} turn state unknown (${providerName})`);
     }
-    return tr(`${providerName} 턴 상태 미확인 세션`, `${providerName} turn state unknown`);
+    return tr(`${providerName} 응답 상태 미확인 세션`, `${providerName} turn state unknown`);
   }
 
   const leading = stripSnowflakes(trimmed.split(":")[0].replace(/_\d{6,}$/, "")).replaceAll("_", " ").trim();
@@ -107,7 +107,7 @@ export function aggregateDegradedReasons(reasons: ReadonlyArray<string>, isKo: b
         groups.set(groupKey, {
           kind: "presence",
           provider: providerName,
-          label: tr(`${providerName} 턴 상태 미확인 세션`, `${providerName} turn state unknown`),
+          label: tr(`${providerName} 응답 상태 미확인 세션`, `${providerName} turn state unknown`),
           rawKeys: [raw],
         });
       }
@@ -131,7 +131,7 @@ export function aggregateDegradedReasons(reasons: ReadonlyArray<string>, isKo: b
     if (group.kind === "presence") {
       const providerName = group.provider ?? "";
       const summary = tr(
-        `${providerName} 턴 상태 미확인 세션 ${count}개`,
+        `${providerName} 응답 상태 미확인 세션 ${count}개`,
         `${providerName} turn state unknown (${count} ${count === 1 ? "session" : "sessions"})`,
       );
       const singleLabel = count === 1 ? describeDegradedReason(group.rawKeys[0], isKo) : group.label;

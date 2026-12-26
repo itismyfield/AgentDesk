@@ -33,7 +33,7 @@ pub(in crate::services::discord) use fast_mode::fast_save_notice;
 mod help;
 mod model_picker;
 mod model_ui;
-mod node;
+pub(crate) mod node;
 mod receipt;
 mod restart;
 mod session;

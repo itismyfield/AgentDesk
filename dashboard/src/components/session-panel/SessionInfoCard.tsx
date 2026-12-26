@@ -81,7 +81,7 @@ export function SessionInfoCard({ id, session: s, tr, isKo }: {
             <>
               <Chip tone="warn">{formatStopBadgeLabel(stopDiag, tr)}</Chip>
               <span className="min-w-0 flex-1 text-(--fg-dim)">
-                {tr("최근 출력에서 프로바이더 한도 도달 신호가 감지됐어요.", "Provider usage limit detected in recent output.")}
+                {tr("AI 서비스 한도에 닿았다는 신호가 최근 출력에 있어요.", "Provider usage limit detected in recent output.")}
               </span>
             </>
           ) : replyInvite ? (
@@ -111,7 +111,7 @@ export function SessionInfoCard({ id, session: s, tr, isKo }: {
       {hasTokenMetrics ? (
         <div data-testid={`session-context-${s.id}`} className="min-w-0">
           <ContextCompaction
-            title={tr("컨텍스트 사용량", "Context usage")}
+            title={tr("맥락 사용량", "Context usage")}
             model={s.model || providerLabel}
             limit={inferSessionContextLimit(s.model)}
             threshold={0.8}

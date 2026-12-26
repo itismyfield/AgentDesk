@@ -30,7 +30,7 @@ export function buildAttention({ agents, turns, tr }: {
       add(agent.id, {
         key: `loop:${agent.id}:${loop.key}`,
         tone: loop.pattern === "contract" ? "err" : "warn",
-        chip: tr("루프 의심", "Looping"),
+        chip: tr("같은 일 반복", "Looping"),
         detail: formatLoopSummary(loop, tr),
       });
       continue;
@@ -39,7 +39,7 @@ export function buildAttention({ agents, turns, tr }: {
     add(agent.id, {
       key: `stuck:${agent.id}`,
       tone: "warn",
-      chip: tr("막힘 의심", "Maybe stuck"),
+      chip: tr("멈춤 의심", "Maybe stuck"),
       detail: tr("도구를 실행한 뒤 5분 넘게 응답이 없어요", "No reply for 5+ minutes after a tool"),
     });
   }

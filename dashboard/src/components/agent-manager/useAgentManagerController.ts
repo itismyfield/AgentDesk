@@ -72,7 +72,6 @@ export function useAgentManagerController({
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const [sortMode, setSortMode] = useState<AgentSortMode>("status");
   const [search, setSearch] = useState("");
-  const [includeTests, setIncludeTests] = useState(false);
   const [saving, setSaving] = useState(false);
   const [agentModal, setAgentModal] = useState<{
     open: boolean;
@@ -94,8 +93,8 @@ export function useAgentManagerController({
   const entries = useMemo(() => classifyRoster(agents, sessions, sessionsFailed), [agents, sessions, sessionsFailed]);
   const sortedEntries = useMemo(() => {
     const rows = entries.filter((entry) => !isStandIn(entry.agent));
-    return filterAndSortAgents(rows, { statusFilter, search, includeTests }, sortMode);
-  }, [entries, includeTests, search, sortMode, statusFilter]);
+    return filterAndSortAgents(rows, { statusFilter, search }, sortMode);
+  }, [entries, search, sortMode, statusFilter]);
 
   const openCreateAgent = useCallback(() => {
     setSetupWizard({ open: true, mode: "create", sourceAgent: null });
@@ -160,14 +159,12 @@ export function useAgentManagerController({
     isKo,
     locale,
     entries,
-    includeTests,
     openCreateAgent,
     openEditAgent,
     openDuplicateAgent,
     saving,
     search,
     setAgentModal,
-    setIncludeTests,
     setSearch,
     setSortMode,
     setStatusFilter,

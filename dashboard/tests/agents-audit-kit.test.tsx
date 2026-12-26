@@ -335,7 +335,7 @@ describe("Slice 2 — Unlinked sessions, live turn control, prompt editor & audi
     });
     await flush();
     expect(send).toHaveBeenCalledWith(stopPath, expect.objectContaining({ method: "POST" }));
-    expect(container.querySelector('[data-testid="agent-stop-feedback"]')?.textContent).toContain("턴 중단 요청을 보냈어요");
+    expect(container.querySelector('[data-testid="agent-stop-feedback"]')?.textContent).toContain("응답 중단을 요청했어요");
     expect(onUpdated).toHaveBeenCalled();
 
     const skillBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="agent-detail-skills"] button'))

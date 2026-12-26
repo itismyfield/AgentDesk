@@ -30,11 +30,9 @@ export function isAuditTestAgent(agent: Pick<Agent, "id"> & { name?: string | nu
   return isTestAgent(agent) || /e2e/i.test(agent.id) || /e2e/i.test(agent.name ?? "") || /e2e/i.test(agent.name_ko ?? "");
 }
 
-/** Agents with at least one channel binding; relay test harness agents go last (or are omitted when `includeTests` is false). */
-export function auditAgents<T extends BoundAgent & { name?: string | null; name_ko?: string | null }>(agents: T[], includeTests = true): T[] {
+export function auditAgents<T extends BoundAgent & { name?: string | null; name_ko?: string | null }>(agents: T[]): T[] {
   const listed = agents.filter((agent) => auditProviders(agent).length > 0);
-  const real = listed.filter((agent) => !isAuditTestAgent(agent));
-  return includeTests ? [...real, ...listed.filter(isAuditTestAgent)] : real;
+  return [...listed.filter((agent) => !isAuditTestAgent(agent)), ...listed.filter(isAuditTestAgent)];
 }
 
 export function matchesAgent(agent: Pick<Agent, "id" | "name" | "name_ko">, query: string): boolean {
@@ -56,13 +54,14 @@ const SECTION_LABELS: Record<string, [string, string]> = {
   shared_agent_rules: ["공유 규칙", "Shared rules"],
   shared_knowledge: ["공유 지식", "Shared knowledge"],
   memento_anchors: ["메멘토 앵커", "Memento anchors"],
-  queued_turn_rules: ["대기 턴 규칙", "Queued turn rules"],
+  queued_turn_rules: ["밀린 요청 규칙", "Queued turn rules"],
   tool_output_efficiency: ["도구 출력 규칙", "Tool output rules"],
   context_compression: ["맥락 압축 규칙", "Context compression"],
   memory_guidance: ["기억 사용 안내", "Memory guidance"],
   api_friction_guidance: ["ADK API 안내", "ADK API guidance"],
   role_binding_contract: ["채널 역할 연결", "Channel role binding"],
-  runtime: ["런타임 문맥", "Runtime context"],
+  agentdesk_runtime_guide: ["AgentDesk 사용 안내", "AgentDesk guide"],
+  runtime: ["실행 정보", "Runtime context"],
 };
 
 /** A label per section in order; a label that repeats (the server sends `runtime` more than once) gets a number. */
@@ -80,9 +79,9 @@ export function sectionLabels(sections: Pick<PromptSection, "name">[], tr: Tr): 
 export const PROMPT_SOURCES: PromptSource[] = ["canon_file", "memento", "runtime", "conditional"];
 
 const SOURCE_LABELS: Record<PromptSource, [string, string]> = {
-  canon_file: ["정본 파일", "Canon file"],
+  canon_file: ["원본 파일", "Canon file"],
   memento: ["메멘토", "Memento"],
-  runtime: ["런타임", "Runtime"],
+  runtime: ["실행 정보", "Runtime"],
   conditional: ["조건부", "Conditional"],
 };
 

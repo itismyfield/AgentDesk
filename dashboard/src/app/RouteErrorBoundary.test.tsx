@@ -269,7 +269,7 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
     expect(flowWrap.className).not.toContain("max-h-48");
     expect(flowWrap.className).toContain("max-w-[440px]");
     expect(flowWrap.textContent).toContain("AgentDesk 허브");
-    expect(flowWrap.textContent).toContain("Discord 프로바이더·커맨드 봇 오케스트레이션");
+    expect(flowWrap.textContent).toContain("Discord에서 두 봇이 함께 일하는 모습");
     expect(flowWrap.textContent).not.toContain("Data Analysis");
     expect(flowWrap.textContent).toContain("Antigravity");
   });
@@ -302,7 +302,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                       wsConnected={true}
                       notifications={[]}
                       pushNotification={() => ""}
-                      updateNotification={() => {}}
                       dismissNotification={() => {}}
                     />
                 </SettingsProvider>
@@ -438,7 +437,6 @@ describe("RouteErrorBoundary & shell audit fixes", () => {
                         wsConnected={true}
                         notifications={[]}
                         pushNotification={() => ""}
-                        updateNotification={() => {}}
                         dismissNotification={() => {}}
                       />
                   </SettingsProvider>

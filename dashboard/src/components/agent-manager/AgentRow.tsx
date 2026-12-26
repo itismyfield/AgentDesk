@@ -11,8 +11,8 @@ import type { Translator } from "./types";
 export function agentStatusLabel(status: Agent["status"], tr: Translator): string {
   if (status === "working") return tr("작업 중", "Working");
   if (status === "offline") return tr("오프라인", "Offline");
-  if (status === "break") return tr("휴식", "Break");
-  return tr("대기", "Idle");
+  if (status === "break") return tr("쉬는 중", "Break");
+  return tr("쉬는 중", "Idle");
 }
 
 const STATUS_TONE: Record<Agent["status"], DotTone> = { working: "info", idle: "neutral", break: "warn", offline: "err" };

@@ -65,15 +65,14 @@ function Harness({ sessionsFailed = false, agents = AGENTS }: { sessionsFailed?:
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<AgentStatusFilter>("all");
   const [sortMode, setSortMode] = useState<AgentSortMode>("status");
-  const [includeTests, setIncludeTests] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const sortedEntries = filterAndSortAgents(entries.filter((entry) => !isStandIn(entry.agent)), { statusFilter, search, includeTests }, sortMode);
+  const sortedEntries = filterAndSortAgents(entries.filter((entry) => !isStandIn(entry.agent)), { statusFilter, search }, sortMode);
   return (
     <AgentsTab
       tr={tr} locale="en" isKo={false} entries={entries} sortedEntries={sortedEntries}
       search={search} setSearch={setSearch}
       statusFilter={statusFilter} setStatusFilter={setStatusFilter} sortMode={sortMode} setSortMode={setSortMode}
-      includeTests={includeTests} setIncludeTests={setIncludeTests} selectedAgentId={selected} onSelectAgent={setSelected}
+      selectedAgentId={selected} onSelectAgent={setSelected}
       onCreateAgent={vi.fn()} onEditAgent={vi.fn()} onDuplicateAgent={vi.fn()}
       onDeleteAgent={vi.fn()} onAgentUpdated={vi.fn()} saving={false}
     />
@@ -376,7 +375,7 @@ describe("active provider resolution, connections and setup", () => {
             tr={ko} locale="ko" isKo entries={entries} sortedEntries={entries.filter((e) => !isStandIn(e.agent))}
             search="" setSearch={vi.fn()}
             statusFilter="all" setStatusFilter={vi.fn()} sortMode="status" setSortMode={vi.fn()}
-            includeTests={false} setIncludeTests={vi.fn()} selectedAgentId="agent-ada" onSelectAgent={vi.fn()}
+            selectedAgentId="agent-ada" onSelectAgent={vi.fn()}
             onCreateAgent={vi.fn()} onEditAgent={vi.fn()} onDuplicateAgent={vi.fn()}
             onDeleteAgent={vi.fn()} onAgentUpdated={vi.fn()} saving={false}
           />
@@ -454,7 +453,7 @@ describe("active provider resolution, connections and setup", () => {
     expect(wizard.textContent).not.toContain("채널 ID는 숫자여야 해요.");
   });
 
-  it("uses sm segmented tabs with compact 대기 label on Korean mobile and deduplicates AgentFormModal personality label", async () => {
+  it("uses sm segmented tabs with the same state names on Korean mobile and deduplicates AgentFormModal personality label", async () => {
     setViewport(true);
     const ko = (k: string) => k;
     const entries = classifyRoster(AGENTS, SESSIONS, false);
@@ -465,7 +464,7 @@ describe("active provider resolution, connections and setup", () => {
             tr={ko} locale="ko" isKo entries={entries} sortedEntries={entries.filter((e) => !isStandIn(e.agent))}
             search="" setSearch={vi.fn()}
             statusFilter="all" setStatusFilter={vi.fn()} sortMode="status" setSortMode={vi.fn()}
-            includeTests={false} setIncludeTests={vi.fn()} selectedAgentId={null} onSelectAgent={vi.fn()}
+            selectedAgentId={null} onSelectAgent={vi.fn()}
             onCreateAgent={vi.fn()} onEditAgent={vi.fn()} onDuplicateAgent={vi.fn()}
             onDeleteAgent={vi.fn()} onAgentUpdated={vi.fn()} saving={false}
           />
@@ -485,7 +484,7 @@ describe("active provider resolution, connections and setup", () => {
     const seg = container.querySelector<HTMLElement>(".aui-segmented-control-clean")!;
     expect(seg.getAttribute("data-size")).toBe("sm");
     const tabLabels = Array.from(seg.querySelectorAll(".aui-segmented-control-clean__label"), (el) => el.textContent);
-    expect(tabLabels).toEqual(["전체", "작업 중", "대기", "쉬는 중", "세션 없음"]);
+    expect(tabLabels).toEqual(["전체", "작업 중", "기다림", "쉬는 중", "세션 없음"]);
 
     expect(document.body.querySelector("#agent-form-details")).toBeNull();
     expect(document.body.querySelector("#agent-personality")).toBeNull();

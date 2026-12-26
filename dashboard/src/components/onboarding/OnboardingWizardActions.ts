@@ -139,7 +139,7 @@ export function useOnboardingWizardActions({
         if (!trimmedToken) {
           setError(
             tr(
-              `프로바이더 봇 ${i + 1}의 토큰을 넣어 주세요.`,
+              `AI 서비스 봇 ${i + 1}의 토큰을 넣어 주세요.`,
               `Enter token for Provider Bot ${i + 1}.`,
             ),
           );
@@ -154,7 +154,7 @@ export function useOnboardingWizardActions({
         if (!info.valid) {
           setError(
             tr(
-              `프로바이더 봇 ${i + 1}의 토큰이 맞지 않아요.`,
+              `AI 서비스 봇 ${i + 1}의 토큰이 맞지 않아요.`,
               `Provider Bot ${i + 1} token is invalid.`,
             ),
           );

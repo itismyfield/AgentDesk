@@ -220,9 +220,7 @@ async fn i8468_owner_refresh_scans_empty_owner_table_once_pg() {
         .unwrap();
     let channels: Vec<u64> = (73368300..73368400).collect();
     let [before] = relation_scans(&pool, ["intake_session_owners"]).await;
-    let snapshot = read_authority(&pool, "claude", &channels, "mac-a")
-        .await
-        .unwrap();
+    let snapshot = read_authority(&pool, "claude", &channels).await.unwrap();
     assert_eq!(snapshot.len(), channels.len());
     assert!(snapshot.values().all(|row| row.owner.is_none()));
     let [after] = relation_scans(&pool, ["intake_session_owners"]).await;
@@ -235,9 +233,7 @@ async fn i8468_owner_refresh_scans_empty_owner_table_once_pg() {
         .bind(channels[0].to_string())
         .bind(channels[1].to_string())
         .execute(&pool).await.unwrap();
-    let snapshot = read_authority(&pool, "claude", &channels, "mac-a")
-        .await
-        .unwrap();
+    let snapshot = read_authority(&pool, "claude", &channels).await.unwrap();
     let peer = &snapshot[&channels[0]];
     assert_eq!(peer.owner, Some(("mac-b".into(), 1)));
     assert!(!peer.managed);
