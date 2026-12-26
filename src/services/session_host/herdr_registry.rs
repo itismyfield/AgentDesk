@@ -21,8 +21,6 @@ use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 use crate::config::session_hosts::BootSessionHosts;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 
-/// One socket transport shared by an endpoint's host and its input targets, so their
-/// mutations stay one at a time.
 #[derive(Clone)]
 pub(super) struct Shared {
     transport: Arc<dyn HerdrTransport>,
@@ -174,7 +172,6 @@ impl HerdrRegistry {
         reads: None,
     };
 
-    /// The endpoints whose `execution_node` is this node. No socket is dialled here.
     pub fn build(boot: &BootSessionHosts) -> Self {
         let Some(local) = boot.local_node() else {
             return Self::EMPTY;
@@ -223,7 +220,6 @@ impl HerdrRegistry {
         }
     }
 
-    /// No Herdr transport exists off Unix, so no endpoint registers there.
     #[cfg(not(unix))]
     fn over(_endpoints: Vec<HerdrEndpoint>) -> Self {
         Self::EMPTY
@@ -342,7 +338,6 @@ impl HerdrRegistry {
         Ok(())
     }
 
-    /// Reads cwd only on the endpoint named by this execution, never another endpoint's pane.
     pub fn working_dir(&self, stored: &HostedExecution) -> Option<PathBuf> {
         let (_, cwd) = self.read_execution(stored, InteractiveSessionHost::current_working_dir)?;
         cwd.ok().flatten()
@@ -418,14 +413,12 @@ impl HerdrRegistry {
             })
     }
 
-    /// Read the stored pane through the registered endpoint that owns its location.
     pub fn execution_presence(&self, stored: &HostedExecution) -> Option<HostPresence> {
         let location = stored.location.as_ref()?;
         let host = self.host_for_execution(stored)?;
         Some(host.presence(HostSessionRef::herdr_pane(&location.pane_id)))
     }
 
-    /// Capture only while the registered server and the original pane processes still agree.
     pub fn capture_execution(
         &self,
         stored: &HostedExecution,
@@ -473,7 +466,6 @@ impl HerdrRegistry {
         self.launch.as_ref()
     }
 
-    /// The gated input target of a stored execution located on a registered endpoint.
     pub fn target(&self, stored: &HostedExecution) -> Option<HerdrTarget> {
         self.target_with_evidence_result(stored, self.existing_mutation_evidence(stored))
     }
@@ -565,8 +557,6 @@ impl HerdrRegistry {
         create(evidence)
     }
 
-    /// A read-only view of a stored execution located on a registered endpoint; unlike a target
-    /// it needs no launch evidence.
     pub fn view(&self, stored: &HostedExecution) -> Option<HerdrPaneView> {
         let entry = self.endpoint_for_execution(stored)?;
         self.view_on(stored, &entry.endpoint, entry.transport.clone())
@@ -664,7 +654,6 @@ thread_local! {
     static FORCED: std::cell::Cell<Option<&'static HerdrRegistry>> = const { std::cell::Cell::new(None) };
 }
 
-/// Installs `registry` on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedRegistry(Option<&'static HerdrRegistry>);
 

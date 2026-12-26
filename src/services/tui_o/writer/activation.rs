@@ -1,6 +1,3 @@
-//! First activation of a selected channel with no O store: its `init` is written only while pending
-//! or deferred. A failed check releases only a pending one; after a failed write the store decides.
-
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
@@ -16,7 +13,6 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::store::{InitOrigin, InitSource, Initialized, OStore};
 
-/// What the gateway reports about a channel before its first activation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActivationFacts {
     pub open_intake: i64,
@@ -29,7 +25,6 @@ impl ActivationFacts {
         self.transient_blocker().or_else(|| self.final_blocker())
     }
 
-    /// What keeps the channel off this node for good: sessions on another node or an override.
     pub fn final_blocker(&self) -> Option<String> {
         if self.runner_sessions != 0 {
             return Some(format!("{} sessions on another node", self.runner_sessions));
@@ -39,18 +34,13 @@ impl ActivationFacts {
             .map(|node| format!("node override to {node}"))
     }
 
-    /// What may clear while the channel waits: open intake rows.
     pub fn transient_blocker(&self) -> Option<String> {
         (self.open_intake != 0).then(|| format!("{} open intake rows", self.open_intake))
     }
 }
 
-/// Serializes first activations so two channels never race the era seal.
 static ACTIVATING: Mutex<()> = Mutex::new(());
 
-/// Creates the channel's `init` over every source its binding log binds, each still empty, and
-/// seals the era first time round. Legacy judges the channel under the same `candidate` lock, so
-/// the local checks and the write see no Legacy body in between. Returns why it did not commit.
 pub fn activate<B: BindingEvents>(
     store: &OStore,
     channel: u64,
@@ -63,7 +53,6 @@ pub fn activate<B: BindingEvents>(
     activate_with(store, channel, facts, local_custody, candidate, sources)
 }
 
-/// As `activate`, with the init's sources judged by `sources` under the adoption lock.
 pub fn activate_with(
     store: &OStore,
     channel: u64,
@@ -85,8 +74,6 @@ pub fn activate_with(
     )
 }
 
-/// A Herdr Claude root's first init before its first launch: Legacy's settled sources and binding
-/// prefix as `settled` reads them under the adoption lock. Queued bodies refuse.
 pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
@@ -103,7 +90,6 @@ pub(crate) fn activate_prelaunch(
     activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
 }
 
-/// The init's sources and, for a prelaunch init only, the binding prefix it starts above.
 type Plan = (Vec<InitSource>, Option<u64>);
 
 fn activate_as(
@@ -196,7 +182,6 @@ pub(crate) fn activate_takeover(
     )
 }
 
-/// Microseconds spent under the lock on the checks, the store write and a failed write's settling.
 #[derive(Default)]
 struct Spent {
     check: u64,
@@ -232,14 +217,12 @@ fn adopt(
     let plan = match checked {
         Ok(plan) => plan,
         Err(detail) => {
-            // A deferred channel stays deferred: its host decides whether the refusal is final.
             if *adoption == Adoption::Pending {
                 *adoption = Adoption::Released;
             }
             return Err(detail);
         }
     };
-    // From here the store may change and an error may follow a published write.
     #[cfg(any(test, feature = "test-support"))]
     test_hook::run(channel, test_hook::Step::BeforeWrite)?;
     let at = Instant::now();
@@ -270,8 +253,6 @@ fn adopt(
     }
 }
 
-/// After a failed write the store as it now reads decides: an init that recovers commits, no
-/// trace of pane state releases it, and anything else holds it.
 pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
     let recovered = match store.read_era() {
         Ok(Some(era)) => match store.open_channel(&era, channel) {
@@ -292,7 +273,6 @@ pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
     }
 }
 
-/// A thread child's init records its verified parent; the store refuses it until complete activation.
 fn create(
     store: &OStore,
     (channel, child): (u64, Option<VerifiedSurface>),
@@ -324,7 +304,6 @@ fn create(
     Ok(())
 }
 
-/// Every source the log names must still be empty, and no bind may be left pending.
 pub(super) fn empty_sources<B: BindingEvents>(
     bindings: &B,
     channel: u64,
@@ -354,7 +333,6 @@ pub(super) fn still_empty(source: &SourceId) -> Result<(), String> {
     let path = source.path.display();
     let current = source_id_for(&source.session_id, &source.path);
     let current = current.map_err(|error| format!("source {path}: {error}"))?;
-    // An empty file needs no bytes to prove it is the same after a renumbered dev.
     if !same_file(&current, source) {
         return Err(format!("source {path} was replaced"));
     }
@@ -365,28 +343,21 @@ pub(super) fn still_empty(source: &SourceId) -> Result<(), String> {
     }
 }
 
-/// Pauses a first activation at a step or fails it there; the write steps run under the adoption lock.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_hook {
     use std::sync::Mutex;
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Step {
-        /// As an adoption starts pinning the sources of a channel that already holds output.
         Snapshot,
-        /// Deferred retry entry; the clocks start at this instant.
         DeferredStarted,
-        /// Before the next retry sleep, after the preceding cycle finished.
         DeferredTick,
         BeforeFence,
         AfterFence,
-        /// A first init's admission is asked for next, after the facts were read Owned.
         BeforeAdmit,
-        /// Before the serial and adoption locks are taken.
         BeforeLock,
         BeforeWrite,
         AfterWrite,
-        /// Between the gateway's pending-start and terminal-custody reads.
         CustodyRead,
     }
 
@@ -394,12 +365,10 @@ pub mod test_hook {
     static HOOKS: Mutex<Vec<(u64, Step, Hook)>> = Mutex::new(Vec::new());
     static REFUSED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-    /// A first init's admission found the gate not Owned and wrote nothing.
     pub(crate) fn note_refused(channel: u64) {
         REFUSED.lock().unwrap().push(channel);
     }
 
-    /// How many first-init admissions of `channel` were refused so far.
     pub(crate) fn refused(channel: u64) -> usize {
         REFUSED
             .lock()

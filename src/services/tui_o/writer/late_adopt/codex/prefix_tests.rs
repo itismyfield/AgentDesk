@@ -6,7 +6,6 @@ use super::{Verdict, judge};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
-/// The captured model turn, one record per line, without a session_meta of its own.
 fn captured() -> Vec<String> {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/codex_busy_inject");
     let text = std::fs::read_to_string(dir.join("model_turn.jsonl")).unwrap();
@@ -22,7 +21,6 @@ struct Rollout {
     source: SourceId,
 }
 
-/// A rollout of `lines` written as given, then `tail` with no newline added.
 fn rollout(lines: &[String], tail: &str) -> Rollout {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-takeover.jsonl");
@@ -32,7 +30,6 @@ fn rollout(lines: &[String], tail: &str) -> Rollout {
     Rollout { _dir: dir, source }
 }
 
-/// The session's own header followed by `lines`.
 fn after_meta(lines: &[&String]) -> Vec<String> {
     std::iter::once(meta("parent"))
         .chain(lines.iter().map(|line| (*line).clone()))
@@ -52,8 +49,6 @@ fn eligible_prompt_end(lines: &[String]) -> Option<u64> {
     }
 }
 
-/// The AGENTS.md instructions Codex writes with its environment as one user record before the
-/// prompt are not that prompt either.
 #[test]
 fn the_agents_md_record_codex_writes_before_the_prompt_is_not_a_prompt() {
     let c = captured();

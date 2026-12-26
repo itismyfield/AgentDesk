@@ -1,5 +1,3 @@
-//! Retain the native row before the spool can release it, including unresolved identity.
-
 use super::*;
 use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
@@ -79,7 +77,6 @@ pub(crate) fn before_migration_floor(
     })
 }
 
-// An older binding alone does not date a row from a source absent at the freeze.
 pub(crate) fn has_frozen_record_boundary(
     state: &crate::services::tui_o::store::ledger::input_notices::NoticeState,
     input: &NoticeEvidence,

@@ -23,7 +23,6 @@ pub struct Plan {
     pub footer: Piece,
 }
 
-/// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
 const STOPPED_FOOTER: &str = "-# 중단했습니다";
@@ -149,7 +148,6 @@ impl Plan {
         }
     }
 
-    /// `output_origin` comes from the turn's original admission, including on replay.
     pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
         Self::record(seal, output_origin, None, None)
     }

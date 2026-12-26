@@ -1,5 +1,3 @@
-//! A tick advances admitted probes; a turn grants a slot only on fresh absence or approval.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
@@ -30,15 +28,10 @@ use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::shadow::UnitKey;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
 
-/// How long a granted slot stays open before another holder may settle it as abandoned.
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
 
-/// How long a turn that found nothing to do keeps later turns off PostgreSQL. Only another
-/// writer's admission can change the channel's rows behind this turn's own inputs.
 pub(crate) const QUIET_REFRESH: Duration = Duration::from_secs(30);
 
-/// The O side's proof that an approval is current: the key's latest disposition is this
-/// rejection's Authorized, the id matches and is unconsumed, and key and payload are the same.
 pub trait ApprovalCheck {
     fn current(&self, approval_id: &str, approved: &ApprovedRejected) -> Result<(), String>;
 }
@@ -53,7 +46,6 @@ pub enum DispatchIntent<'a> {
     },
 }
 
-/// What the O consumer does with an admission; each variant has exactly one step.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TurnStep {
     Dispatch,
@@ -80,24 +72,16 @@ pub fn turn_step<L>(admission: &Admission<L>) -> TurnStep {
 
 #[derive(Debug, Default)]
 pub struct TickReport {
-    /// Fresh absence evidence, one per piece, for a turn to judge.
     pub ready: Vec<NotFoundEvidence>,
-    /// What recording each probed success returned, by message id.
     pub recorded: Vec<(u64, ReceiptOutcome)>,
-    /// Pieces left as they were, with why.
     pub(crate) waiting: Vec<(PieceKey, String)>,
-    /// Receipts were read and no slot is open, a receipted key's included: no expiry to settle.
     pub(crate) settled: bool,
-    /// An open slot or a pass cut by its page budget: the next turn reads again.
     pub(crate) urgent: bool,
-    /// The earliest pass a waiting probe has scheduled.
     pub(crate) due: Option<Instant>,
-    /// A wait with no schedule: a present or incomplete pass, or evidence no grant took.
     pub(crate) unscheduled: bool,
 }
 
 impl TickReport {
-    /// Nothing ready, waiting or recorded, and nothing a later tick would settle.
     fn idle(&self) -> bool {
         self.settled && self.ready.is_empty() && self.waiting.is_empty() && self.recorded.is_empty()
     }
@@ -129,7 +113,6 @@ impl Runner {
         Admitter::new(&self.pool, &self.run.holder, self.sender_id)
     }
 
-    /// The channel's recorded receipts by message id; `None` when any cannot be read.
     async fn receipts(&self, channel: u64, keys: &[PieceKey]) -> Option<BTreeMap<u64, PieceKey>> {
         let sql = "SELECT message_id, provider, native_key, kind, piece_index \
                    FROM o_piece_receipts WHERE channel_id = $1";
@@ -170,8 +153,6 @@ impl Runner {
         self.tick(channel, reader, proof_ids, settled_at).await
     }
 
-    /// One pass over the channel's admitted pieces: expired slots settled, probes advanced, found
-    /// messages recorded as receipts.
     pub(crate) async fn tick(
         &mut self,
         channel: u64,
@@ -198,7 +179,6 @@ impl Runner {
         } else {
             self.receipts(channel, &keys).await
         };
-        // Every row's slots, receipted keys' too: an open one still has an expiry to settle.
         let mut slots = rows.iter().flat_map(|(_, attempts)| attempts);
         report.settled = receipts.is_some() && slots.all(|attempt| attempt.result.is_some());
         let resolved = |key: &PieceKey| {
@@ -239,7 +219,6 @@ impl Runner {
                 let session = ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
                 (scope.clone(), session)
             });
-            // A changed row, slot set or run starts over: older passes describe something else.
             if entry.0 != scope {
                 let session = ProbeSession::new(scope.clone(), proof_ids.to_vec(), settled_at);
                 *entry = (scope, session);
@@ -267,8 +246,6 @@ impl Runner {
         Ok(Tick::Ran(report))
     }
 
-    /// The pre-grant checks in order, then the grant. Only a committed grant becomes a permit;
-    /// every other answer sends nothing, and a refusal after the grant still keeps the slot.
     pub async fn try_next_dispatch<W: RepostWriter>(
         &mut self,
         writer: &mut W,
@@ -291,11 +268,9 @@ impl Runner {
             DispatchIntent::Auto(evidence) => {
                 let key = &evidence.scope().key;
                 let Some(row) = o_piece_delivery::load(&self.pool, key).await? else {
-                    // A row gone since the evidence proves nothing; never the legacy path.
                     return Ok(Admission::ObserveOnly);
                 };
                 let attempts = o_piece_attempts::attempts(&self.pool, key).await?;
-                // The evidence keeps its own revision; the grant's CAS refuses any later row.
                 if !evidence.validate_current(&row, &attempts, &self.run) {
                     return Ok(Admission::ObserveOnly);
                 }
@@ -322,7 +297,6 @@ impl Runner {
                 (row, revision, Intent::OperatorResume { approval_id })
             }
         };
-        // Row and attempt reads yield; current source policy must still permit consuming a slot.
         if let Err(reason) = writer.guard() {
             return Ok(Admission::GuardRejected(GuardReason::Writer(reason)));
         }
@@ -340,7 +314,6 @@ impl Runner {
                 let permit = DispatchPermit::new(grant, row.payload, asked + GRANT_TTL);
                 Admission::Granted { permit, lease }
             }
-            // Auto evidence whose row went before the lock proves nothing: observe, never legacy.
             GrantOutcome::NotAdmitted if auto => Admission::ObserveOnly,
             GrantOutcome::NotAdmitted => Admission::LegacyOff,
             GrantOutcome::Resolved | GrantOutcome::Failed(Failure::Excluded) => {
@@ -357,30 +330,21 @@ impl Runner {
     }
 }
 
-/// What a channel writer lends its re-post turn beyond one dispatch.
 pub trait TurnWriter: RepostWriter + Send {
     fn channel(&self) -> u64;
     fn ledger(&mut self) -> &LedgerState;
     fn withholds(&mut self, unit: &UnitKey) -> bool {
         self.ledger().excluded(unit).is_some()
     }
-    /// Whether a re-post request may still leave; read by every dispatch's wire guard.
     fn set_live(&self, live: bool);
 }
 
 pub type Turned<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// The re-post side of one channel's writer, run only from that writer's actor turn, so it never
-/// sends beside the writer's own posts.
 pub trait RepostHook<W>: Send {
-    /// One turn, serialized with the channel's original posts.
     fn turn<'a>(&'a mut self, writer: &'a mut W) -> Turned<'a, ()>;
-    /// A fresh original may go only for an unadmitted key with a durable intent.
     fn original(&mut self, serial: u64, record: PieceRecord) -> Turned<'_, OriginalGate>;
-    /// The channel's shared receipts, read once before its writer starts.
     fn receipts(&mut self) -> Turned<'_, ReceiptOverlay>;
-    /// An event outside the turn's own inputs (new output, clear, cancel, rescope): the next turn
-    /// reads PostgreSQL again even if it would otherwise stay quiet.
     fn wake(&mut self) {}
 }
 
@@ -403,8 +367,6 @@ fn pool_db_key(pool: &PgPool) -> DbKey {
     )
 }
 
-/// Confirms `channel` still has no unresolved delivery or open attempt via one shared PG query
-/// per `QUIET_REFRESH` window across all idle channels on the same database.
 async fn shared_channel_idle(
     pool: &PgPool,
     channel: u64,
@@ -434,8 +396,6 @@ async fn shared_channel_idle(
     (!active.contains(&channel)).then_some(fetched_at)
 }
 
-/// What this turn's own inputs were: the ledger frontier, its uncertain latest serials, the
-/// sidecar activation, whether admission had PostgreSQL work, and whether a piece was open.
 #[derive(PartialEq)]
 struct Inputs {
     frontier: u64,
@@ -445,7 +405,6 @@ struct Inputs {
     unresolved: bool,
 }
 
-/// A full tick that sent nothing, kept until its next scheduled read while the inputs stay.
 struct QuietMark {
     inputs: Inputs,
     checked_at: Instant,
@@ -467,11 +426,8 @@ impl QuietMark {
     }
 }
 
-/// Builds a channel's re-post transport on its first eligible turn.
 pub(crate) type OpenTransport<T> = Box<dyn FnMut() -> Option<Arc<T>> + Send>;
 
-/// One channel's re-post turn: admits uncertain on originals, probes them and sends at most one
-/// granted re-post per turn.
 pub struct ChannelTurn<T> {
     runner: Runner,
     open: OpenTransport<T>,
@@ -479,12 +435,8 @@ pub struct ChannelTurn<T> {
     channel: u64,
     sidecar: PathBuf,
     log: Option<ProvenanceLog>,
-    /// Whether this runner recorded its activation in the open sidecar.
     activated: bool,
-    /// Set by a tick that sent nothing; a new runner starts without one, so its first turn reads
-    /// PostgreSQL.
     quiet: Option<QuietMark>,
-    /// Unscheduled waits in a row on the same inputs; each doubles the next quiet up to the refresh.
     strikes: u32,
     scanned_frontier: u64,
     candidates: BTreeSet<u64>,
@@ -511,8 +463,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         }
     }
 
-    /// The sidecar, opened and activated once per runner. A failed write drops it, so the next
-    /// open cuts any torn tail before another entry lands.
     fn log(&mut self, frontier: u64) -> Option<&mut ProvenanceLog> {
         if self.log.is_none() {
             self.quiet = None;
@@ -550,7 +500,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             writer.set_live(false);
             return;
         };
-        // Same inputs as a tick that sent nothing: nothing to read until they change or it is due.
         let idle_due = if let Some(mark) = self.quiet.take() {
             if mark.holds(&inputs, now) {
                 self.quiet = Some(mark);
@@ -594,7 +543,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         };
         let quiet = self.quiet_until(&report);
         for evidence in report.ready {
-            // An excluded unit is never sent again, by the writer or by a re-post.
             let key = &evidence.scope().key;
             if writer.withholds(key.unit()) {
                 if let Err(error) = o_piece_delivery::exclude(&self.runner.pool, key).await {
@@ -611,7 +559,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             match (turn_step(&admission), admission) {
                 (TurnStep::Dispatch, Admission::Granted { permit, lease }) => {
                     let started = dispatch::start(writer, permit, lease, &*io).await;
-                    // Awaited here, so the actor sends nothing else of this channel meanwhile.
                     if let Err(error) = started.finish(writer, &self.runner.pool).await {
                         tracing::warn!(channel = self.channel, %error, "[tui_o] re-post settle failed");
                     }
@@ -631,8 +578,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         }
     }
 
-    /// When a turn that sends nothing reads again: a scheduled pass when it comes due, an
-    /// unscheduled wait after a doubling backoff, and every wait by the refresh at the latest.
     fn quiet_until(&mut self, report: &TickReport) -> Option<(Instant, bool)> {
         let now = Instant::now();
         if report.idle() {
@@ -702,8 +647,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         latest
     }
 
-    /// Finishes admissions a crash or an outage left pending, then admits each piece whose latest
-    /// attempt is an uncertain original with a durable intent. `None` when any step failed.
     async fn admit<W: TurnWriter>(&mut self, writer: &mut W) -> Option<Inputs> {
         let ledger = writer.ledger();
         let frontier = ledger.next_serial();
@@ -754,7 +697,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
             let adopted = admitter.adopt_uncertain(log, &original).await;
             admitted = true;
             torn |= sidecar(&adopted);
-            // PostgreSQL left it pending; the next turn resumes it.
             if !accepted(&adopted) {
                 if torn {
                     self.log = None;
@@ -787,7 +729,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         if ProvenanceEntry::intent(serial, &record, 0).is_none() {
             return gate;
         }
-        // Supported on originals wait until the intent is durable; failures are not opt-outs.
         let Some(log) = self.log(serial) else {
             return OriginalGate::Unknown;
         };
@@ -809,7 +750,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
     }
 }
 
-/// The newest messages the writer posted, read back to prove the probe may read the channel.
 fn proof_ids(ledger: &LedgerState) -> Vec<u64> {
     let mut posted = Vec::new();
     for serial in 0..ledger.next_serial() {
@@ -856,7 +796,6 @@ where
     }
 }
 
-// Test seams for the re-post turn tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 impl Runner {
     pub fn probes_mut(&mut self) -> &mut BTreeMap<PieceKey, (EvidenceScope, ProbeSession)> {
@@ -878,7 +817,6 @@ impl<T: BoundedTransport + ProbeRead + Send + Sync + 'static> ChannelTurn<T> {
         &mut self.log
     }
 
-    /// Opens and activates the sidecar as a turn would, then fails its writes after `cut`.
     pub fn fail_log_after(&mut self, frontier: u64, cut: Option<usize>) {
         self.log(frontier).expect("sidecar opens").fail_after = cut;
     }

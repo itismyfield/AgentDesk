@@ -1,12 +1,9 @@
-//! The owner's retry wait: a front refused for a cause a later look may clear waits unclaimed for
-//! its due or for a read of that cause; until then the drive grants it nothing.
 #[cfg(unix)]
 use super::super::v2_types::retry_wait::HostRetryBudget;
 use super::*;
 #[cfg(unix)]
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
-/// The first wait; each due the front consumes doubles it, up to `MAX_WAIT_MS`.
 #[cfg(unix)]
 const FIRST_WAIT_MS: u64 = 30_000;
 #[cfg(unix)]
@@ -31,13 +28,11 @@ fn unproven_at_max_delay(wait: &RetryWait) -> bool {
 pub(super) use super::super::v2_types::retry_wait::RetryCause;
 pub(super) use super::super::v2_types::retry_wait::RetryWait;
 
-/// Whether `wait` is the wait of exactly this front: its slot's ticket and original.
 fn holds(wait: &RetryWait, front: &Front) -> bool {
     wait.ticket == front.0 && wait.front == refused::refused_member(&front.1)
 }
 
 impl Owner {
-    /// Whether `front` sits in an armed wait, which its grant waits out.
     pub fn retry_waiting(&self, front: &Front) -> bool {
         let wait = self.snapshot.retry_wait();
         wait.is_some_and(|wait| {
@@ -50,7 +45,6 @@ impl Owner {
         })
     }
 
-    /// Timer rechecks also wait out an idle-observer deadline. Explicit wakes can see an observer.
     #[cfg(unix)]
     pub fn retry_waiting_for_recheck(&self, front: &Front) -> bool {
         self.snapshot
@@ -58,8 +52,6 @@ impl Owner {
             .is_some_and(|wait| wait.armed && holds(wait, front))
     }
 
-    /// Retry a missing observer even without an attachment wake. Under the staged policy the
-    /// original's readiness deadline settles it after the automatic retries stop.
     #[cfg(unix)]
     pub fn retry_idle_observer(
         &mut self,
@@ -100,7 +92,6 @@ impl Owner {
         Ok(false)
     }
 
-    /// The grant `grant` of `front`, refused before any claim, waits as `cause`; it is spent.
     #[cfg(unix)]
     pub fn enter_retry_wait_granted(
         &mut self,
@@ -120,8 +111,6 @@ impl Owner {
         self.enter_retry_wait(front, cause, now)
     }
 
-    /// The current claim `number` of `front`, refused before any reserve, waits as `cause`; the
-    /// claim is withdrawn.
     #[cfg(unix)]
     pub fn enter_retry_wait_claimed(
         &mut self,
@@ -224,8 +213,6 @@ impl Owner {
         Ok(Some(wait_seq))
     }
 
-    /// A read that cleared the cause front `message` waits on ends that armed wait `wait_seq`
-    /// early; a read left by another wait, or of a held root recovery, changes nothing.
     #[cfg(unix)]
     pub fn release_retry_wait(&mut self, message: u64, wait_seq: u64) -> Result<bool, String> {
         self.disarm(|wait| {
@@ -235,7 +222,6 @@ impl Owner {
         })
     }
 
-    /// The restart reader retired the held root recovery: only a wait held on it ends.
     #[cfg(unix)]
     pub fn release_root_recovery_wait(&mut self) -> Result<bool, String> {
         self.disarm(|wait| wait.cause == RetryCause::RootRecoveryHeld)
@@ -255,8 +241,6 @@ impl Owner {
         Ok(true)
     }
 
-    /// Whether execution `nonce` of `front`, refused as never started, consumed a due: only then
-    /// may its pane be closed automatically.
     #[cfg(unix)]
     pub(crate) fn never_started_close_qualified(&self, front: &Front, nonce: &str) -> bool {
         self.snapshot.retry_wait().is_some_and(|wait| {
@@ -268,8 +252,6 @@ impl Owner {
         })
     }
 
-    /// The execution the current claim `number` of `front` may close as never started: the one
-    /// its wait consumed a due on. A claim a later one replaced names none.
     #[cfg(unix)]
     pub fn never_started_close_claimed(&self, (front, number): (&Front, u64)) -> Option<String> {
         self.never_started_close_cause((front, number))?
@@ -284,7 +266,6 @@ impl Owner {
         (current && self.never_started_close_qualified(front, cause.nonce()?)).then_some(cause)
     }
 
-    /// Whether the claimed unproven wait has consumed a due at its maximum delay.
     #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
         let wait = self.snapshot.retry_wait();
@@ -304,7 +285,6 @@ impl Owner {
         Ok(true)
     }
 
-    /// When `tick` next consumes the armed wait's due.
     pub(super) fn retry_due(&self) -> Option<u64> {
         let wait = self.snapshot.retry_wait();
         wait.filter(|wait| wait.armed).map(|wait| wait.due_at_ms)
@@ -312,7 +292,6 @@ impl Owner {
 }
 
 impl SnapshotV2 {
-    /// The ticket bound to the queue front's slot; a migrated or partly admitted front has none.
     pub(super) fn front_ticket(&self) -> Option<String> {
         let item = self.queued_digest(0)?;
         self.queued_binds(0).find_map(|b| match &b.at {
@@ -327,7 +306,6 @@ impl SnapshotV2 {
         })
     }
 
-    /// Consumes the armed wait's due once it passed: one more attempt, and the front may start.
     pub(super) fn consume_retry_due(&mut self, now: u64) {
         let due = self.retry_wait_mut();
         if let Some(wait) = due.filter(|wait| wait.armed && now >= wait.due_at_ms) {

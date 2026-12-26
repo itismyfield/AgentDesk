@@ -1,7 +1,3 @@
-//! A channel's first activation: the init it starts from, written only under the gate's admission
-//! and only unless Legacy took it.
-//! A Codex channel may start with no source bound yet, or over sources holding only metadata.
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -61,16 +57,13 @@ impl ReadinessClaim {
     }
 }
 
-/// Bytes a channel's metadata prefixes may hold; the read runs under the adoption lock.
 const METADATA_BUDGET: u64 = 1 << 20;
 
-/// The store a first activation committed and the binding log it judged.
 pub(super) struct Started<B> {
     pub(super) store: ChannelStore,
     pub(super) bindings: Arc<B>,
 }
 
-/// Activates `fresh` for `channel`; `None` once the channel was held, released or told to stop.
 pub(super) async fn start<I: HostIo>(
     io: &Arc<I>,
     (channel, provider): (u64, ShadowProvider),
@@ -154,7 +147,6 @@ pub(super) async fn start<I: HostIo>(
                 unless_stopped(stopping, until_owned(gate)).await?;
                 let facts =
                     unless_stopped(stopping, io.activation_facts(channel, provider)).await?;
-                // Facts read before a lost gate are not acted on; wait for Owned and read again.
                 if owned_now(gate) {
                     break facts;
                 }
@@ -170,7 +162,6 @@ pub(super) async fn start<I: HostIo>(
                     activation::activate(&fresh, channel, facts, &*log, local, candidate)
                 })
             };
-            // A gate closed after the facts were judged wrote nothing; wait for Owned again.
             if let Some(created) = decided {
                 break created;
             }
@@ -206,8 +197,6 @@ pub(super) async fn start<I: HostIo>(
     }
 }
 
-/// Writes the first `init` under the gate's admission: a drain's close or a lease transition waits
-/// for its synchronous I/O and the activation serial lock. `None` once the gate is not Owned.
 fn admitted(
     _channel: u64,
     gate: &OwnershipGate,
@@ -236,8 +225,6 @@ fn admitted(
     gate.admit(activate)
 }
 
-/// A Codex init judged under the adoption lock: none while the typed log names no source, else
-/// each bound source from the end of a prefix holding only metadata.
 pub(super) fn codex_sources<B: BindingEvents>(
     bindings: &B,
     channel: u64,
@@ -267,7 +254,6 @@ pub(super) fn codex_sources<B: BindingEvents>(
     Ok(sources)
 }
 
-/// Whether `event` names a source as bound, resolved, replaced or parent.
 fn names_source(event: &BindingEvent) -> bool {
     match &event.record {
         BindingRecord::Bound {
@@ -281,7 +267,6 @@ fn names_source(event: &BindingEvent) -> bool {
     }
 }
 
-/// `source` read whole as complete session, turn and token-count records of the same file.
 fn metadata_only(source: &SourceId, budget: &mut u64) -> Result<Scanned, String> {
     let path = source.path.display();
     let scanned = scan(&source.path, *budget)?;
@@ -496,7 +481,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     } else {
         Ok(false)
     };
-    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let epoch = expected.epoch();
     let current = epoch.is_some() && gate.current() == expected;
     let blocker = fenced.facts.final_blocker().filter(|_| current);
@@ -602,7 +586,6 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
     })
 }
 
-/// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
 fn settled_prefix(events: &[BindingEvent], channel: u64) -> Result<u64, String> {
     let mut seqs = events.iter().zip(1..);
     let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);

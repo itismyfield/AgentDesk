@@ -1,5 +1,3 @@
-//! Age is known only from a complete, unchanged transcript at its captured cursor.
-
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::time::{Duration, SystemTime};
@@ -62,7 +60,6 @@ fn read_claude_age(cursor: &Cursor, expected: Option<&Fingerprint>) -> Option<Cl
     let mut hash = Sha256::new();
     let mut consumed = 0;
     let mut last = None;
-    // A bad row may hide newer dialogue, so it invalidates the entire age observation.
     while consumed < cursor.captured_through {
         line.clear();
         consumed += (&mut reader)

@@ -67,7 +67,6 @@ pub(super) fn requeue_intervention_front(
     }
 }
 
-/// Restores a handed-out head only while its sources have not been discarded.
 pub(super) fn restore_dequeued(
     state: &mut super::ChannelMailboxState,
     channel_id: poise::serenity_prelude::ChannelId,
@@ -156,7 +155,6 @@ pub(super) fn restore_dequeued(
                 return RequeueInterventionResult::persistence_failed(error);
             }
         }
-        // A restore ends a drain round, up to a cap of unclaimed returns per head.
         inbound_order::discount_restored_head(state, &identity_ids);
         RequeueInterventionResult {
             enqueued: true,
@@ -187,7 +185,6 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    /// Returns only the current lease owner's head, keeping its durable marker.
     pub async fn return_dequeued_head(
         &self,
         intervention: Intervention,

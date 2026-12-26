@@ -1,14 +1,9 @@
-//! An input refused for good leaves the owner without its body. The record that stays blocks a
-//! second admission of its sources and owes one notice; nothing puts it back in the queue.
 use super::*;
 use crate::db::turns::TerminalOutcome;
 
-/// The notice a readiness wait owes once it ended without evidence that the pane takes input.
 pub(super) const READINESS_UNPROVEN: &str = "readiness_unproven";
 
 impl Owner {
-    /// Ends the head for good on a proof that no key was sent: every member leaves the queue, its
-    /// origin's execution fails, and only identities, fingerprints and the notice are kept.
     pub fn refuse_not_sent(
         &mut self,
         key: &AttemptRef,
@@ -23,7 +18,6 @@ impl Owner {
         next.owe_attempt(&input, TerminalOutcome::Failed, now);
         let members: Vec<PendingQueueItem> = input.members().cloned().collect();
         next.cancel_refused_continuation(&members);
-        // The attempt's tickets end with it; their receipts keep a retry of them a duplicate.
         let attempt = &key.attempt;
         next.drop_attempt_binds(attempt);
         next.closed.refuse(RefusedInput {
@@ -40,7 +34,6 @@ impl Owner {
             refused_at_ms: now,
         });
         self.commit(next)?;
-        // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
         let (provider, owner) = (&attempt.provider, &attempt.target.owner);
         crate::services::tui_prompt_dedupe::withdraw_injected_steer(
             provider,
@@ -96,7 +89,6 @@ impl SnapshotV2 {
     }
 }
 
-/// A refused original as its record keeps it: sources, and the digest a receipt carries for it.
 pub(super) fn refused_member(item: &PendingQueueItem) -> RefusedMember {
     RefusedMember {
         identity: sources::identity(item),
@@ -134,7 +126,6 @@ impl Closed {
 }
 
 impl SnapshotV2 {
-    /// A refused original never runs, so a continuation it carried is cancelled with it.
     pub(super) fn cancel_refused_continuation(&mut self, members: &[PendingQueueItem]) {
         if let Some(intent) = self.effort_restart.as_mut()
             && intent.continuation.as_ref().is_some_and(|c| {

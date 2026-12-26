@@ -1,6 +1,4 @@
 #![cfg(unix)]
-//! Writer fixtures for tests here and for dependent crates' tests: a fake Discord port, lease and
-//! alarm sink, a harness over a scratch O store, actor and binding-log helpers, and two drivers.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -40,19 +38,13 @@ pub const CHANNEL: u64 = 7;
 #[derive(Clone, Copy)]
 pub enum Reply {
     Created,
-    /// Discord created the message but the response was lost.
     CreatedUnseen,
-    /// The request never reached Discord and the response was lost.
     Unsent,
     Refused(u16),
     NotSent,
-    /// Created, but Discord stored different content.
     Transformed,
-    /// A created message whose author is not this bot.
     CreatedByOther,
-    /// Created by this bot with an id behind the anchor, which the ledger treats as a violation.
     CreatedBehind,
-    /// Created by this bot with an id just behind its previous post, as Discord can mint one.
     CreatedReordered,
 }
 
@@ -70,17 +62,13 @@ pub struct FakePort {
     pub(super) prepared_before_post: Mutex<Vec<bool>>,
     pub ledger: Mutex<Option<PathBuf>>,
     pub unreadable: AtomicBool,
-    /// When set, a POST's HTTP request starts at the future's first poll, like the real client.
     pub lazy: AtomicBool,
-    /// Each lazy request logs `http` when it starts.
     pub started: Arc<Mutex<Vec<&'static str>>>,
-    /// A lazy request waits on this before it completes.
     pub hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     pub on_post: PostHook,
     pub history_reads: AtomicUsize,
     pub(super) message_reads: AtomicUsize,
     pub on_construct: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// Each POST answers only after this long.
     pub delay: Mutex<Option<std::time::Duration>>,
     pub reply_to: Mutex<Vec<Option<u64>>>,
     pub(crate) joined: Mutex<Vec<u64>>,
@@ -272,7 +260,6 @@ impl DiscordPort for FakePort {
         after: u64,
     ) -> impl Future<Output = Result<Vec<SeenMessage>, String>> + Send {
         self.history_reads.fetch_add(1, Ordering::SeqCst);
-        // Without history permission Discord lists nothing rather than refusing.
         let readable = !self.unreadable.load(Ordering::SeqCst);
         let history = self.history.lock().unwrap();
         let page: Vec<SeenMessage> = history
@@ -309,7 +296,6 @@ pub struct FakeLease {
     pub busy: AtomicBool,
     pub released: Arc<AtomicUsize>,
     pub on_acquire: Mutex<Option<Box<dyn Fn() + Send>>>,
-    /// Channels whose writer the host reported stopped for good.
     pub unavailable: Mutex<Vec<u64>>,
 }
 
@@ -336,13 +322,11 @@ impl DeliveryLease for Arc<FakeLease> {
     }
 }
 
-/// The alarms of one harness channel; an alarm for any other channel fails the test.
 #[derive(Clone)]
 pub struct Alarms {
     channel: u64,
     pub raised: Arc<Mutex<Vec<WriterAlarm>>>,
     pub cleared: Arc<AtomicUsize>,
-    /// The reader count the writer last reported.
     pub(super) readers: Arc<Mutex<Option<usize>>>,
 }
 
@@ -396,7 +380,6 @@ impl Harness {
         Self::build(|_| Vec::new())
     }
 
-    /// `sources` may create transcripts under the runtime root before the era begins.
     pub fn build(sources: impl FnOnce(&std::path::Path) -> Vec<InitSource>) -> Self {
         Self::build_channel(CHANNEL, sources)
     }
@@ -503,7 +486,6 @@ impl Harness {
     }
 }
 
-/// Derives assistant output through the scoped writer path. Assistant rows have no input notice origin.
 pub fn derive_scoped_output(
     deriver: &mut UnitDeriver,
     source: &SourceId,
@@ -558,7 +540,6 @@ pub fn outcome(writer: &mut Writer, native_key: &str) -> Option<PieceOutcome> {
         .and_then(|(_, piece)| piece.outcome.clone())
 }
 
-/// The ledger file a channel store appends to.
 pub fn ledger_path(harness: &Harness) -> PathBuf {
     let dir = harness
         ._runtime
@@ -597,7 +578,6 @@ pub fn append(path: &Path, bytes: &[u8]) {
     let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
     file.write_all(bytes).unwrap();
 }
-/// A harness whose channel was switched over a transcript already holding `body`.
 pub fn switched_over(body: &[u8]) -> (Harness, PathBuf, SourceId) {
     switched_over_on(CHANNEL, body)
 }
@@ -621,7 +601,6 @@ pub fn switched_over_on(channel: u64, body: &[u8]) -> (Harness, PathBuf, SourceI
 pub async fn polls(count: u32) {
     tokio::time::sleep(POLL_INTERVAL * count).await;
 }
-/// A spawned actor; it returns why it stopped.
 pub type Actor = tokio::task::JoinHandle<Option<super::deliver::StopCause>>;
 pub fn spawn(writer: Writer) -> (watch::Sender<bool>, Actor) {
     spawn_as(writer, ShadowProvider::Claude)
@@ -716,7 +695,6 @@ pub fn append_restart_end(
     )
     .unwrap();
 }
-/// A binding log whose startup binds name every source the channel was switched over.
 pub fn startup_log(writer: &mut Writer) -> Arc<FakeBindings> {
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<SourceId> = writer.store().cursors().map(|c| c.source.clone()).collect();
@@ -726,11 +704,9 @@ pub fn startup_log(writer: &mut Writer) -> Arc<FakeBindings> {
     }
     bindings
 }
-/// An in-memory binding log with the channel's seq notice.
 pub struct FakeBindings {
     pub events: Mutex<Vec<BindingEvent>>,
     pub(super) notice: watch::Sender<u64>,
-    /// Set while every read of the log fails with this error.
     pub(super) failing: Mutex<Option<String>>,
 }
 impl Default for FakeBindings {
@@ -752,7 +728,6 @@ impl FakeBindings {
     pub fn fail(&self, error: Option<&str>) {
         *self.failing.lock().unwrap() = error.map(str::to_string);
     }
-    /// Commits `event` and moves the notice to its seq.
     pub fn commit(&self, event: BindingEvent) {
         let seq = event.seq;
         self.events.lock().unwrap().push(event);
@@ -813,8 +788,6 @@ impl ODrive {
         &self.harness.store
     }
 
-    /// A writer on a ready channel's store, which holds a binding checkpoint, here before any
-    /// logged record; call it on a thread that sees the test log.
     pub fn new() -> Self {
         let harness = Harness::new();
         harness.channel().set_binding_checkpoint(0).unwrap();
@@ -833,7 +806,6 @@ impl ODrive {
         drive
     }
 
-    /// Every post so far, after following the log and posting what it owes now.
     pub async fn step(&mut self) -> Vec<String> {
         self.sources.follow(&mut self.writer).unwrap();
         let (writer, deriver, owed) = (&mut self.writer, &mut self.deriver, &mut self.owed);
@@ -844,8 +816,6 @@ impl ODrive {
         self.harness.port.posts()
     }
 
-    /// What a dcserver restart keeps of O: its store. The writer, its sources and what it owes
-    /// start again from there.
     pub fn restart(&mut self) {
         self.writer = self.harness.writer();
         self.sources = Sources::new(CHANNEL, ShadowProvider::Codex, Arc::new(BindingLog));
@@ -855,7 +825,6 @@ impl ODrive {
         self.sources.resume(writer, deriver, owed).unwrap();
     }
 
-    /// How far O has captured `source`, from its own store.
     pub fn captured_through(&mut self, source: &SourceId) -> Option<u64> {
         let cursor = self.writer.store().cursor(source);
         cursor.map(|cursor| cursor.captured_through)

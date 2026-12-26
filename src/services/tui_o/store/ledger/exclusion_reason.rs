@@ -1,8 +1,5 @@
-//! Closed set of exclusion reasons whose text can be shared across ledger keys.
-
 use std::borrow::Cow;
 
-/// A tool call left to Legacy's live panel.
 pub const TOOL_CALL_PANEL: &str = "tool_call_panel";
 pub(crate) const TOOL_CALL_REPL: &str = "tool_call_repl";
 pub const TOOL_CALL_CARD: &str = "tool_call_card";
@@ -11,7 +8,6 @@ pub(crate) const STALE_BACKLOG: &str = "stale_backlog";
 pub(crate) const OUTPUT_EXPIRED: &str = "output_expired";
 pub(crate) const IMAGE_ATTEMPTED: &str = "image_attempted";
 
-/// Raw tool output is internal, including a command's nonfatal failure.
 pub const TOOL_RESULT_INTERNAL: &str = "tool_result_internal";
 
 pub(crate) const INPUT_NOTICE_CLEAR: &str = "input_notice_clear";

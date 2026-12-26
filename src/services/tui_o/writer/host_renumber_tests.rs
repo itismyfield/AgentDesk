@@ -1,5 +1,3 @@
-//! First adoption through the real host after a reboot renumbered a logged transcript's dev.
-
 use super::*;
 use crate::services::tui_o::shadow::capture::renumber;
 

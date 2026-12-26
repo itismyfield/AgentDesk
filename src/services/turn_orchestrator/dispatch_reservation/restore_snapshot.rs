@@ -1,4 +1,3 @@
-//! Restore only executable legacy items; version admission remains in the caller.
 use super::*;
 
 pub(crate) fn hydrate_pending_queue_into_state(
@@ -7,7 +6,6 @@ pub(crate) fn hydrate_pending_queue_into_state(
     disk_items: Vec<Intervention>,
     persistence: QueuePersistenceContext,
 ) -> HydratePendingQueueResult {
-    // A V2 owner holds the queue: what a V1 read found (a foreign writer's file) is never hydrated.
     #[cfg(any(test, feature = "test-support"))]
     if let Some(queue_len_after) = state.v2_len() {
         return HydratePendingQueueResult {
@@ -17,7 +15,6 @@ pub(crate) fn hydrate_pending_queue_into_state(
         };
     }
     state.last_persistence = Some(persistence.clone());
-    // Items read from a file a clear could not rewrite were discarded by that clear.
     let mut disk_items = match queue_trusted(state, &persistence) {
         true => disk_items,
         false => Vec::new(),

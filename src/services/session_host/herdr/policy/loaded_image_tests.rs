@@ -16,10 +16,8 @@ const SOCKET: &str = "HERDR_LOADED_IMAGE_SOCKET";
 const DECOY: &str = "HERDR_LOADED_IMAGE_DECOY";
 const NEXT: &str = "HERDR_LOADED_IMAGE_NEXT";
 const READY: &str = "HERDR_LOADED_IMAGE_READY";
-/// The listener's copy without close-on-exec, so an exec'd image keeps serving it.
 const LISTENER_FD: i32 = 100;
 
-/// The server role a re-executed copy of this binary plays; a plain run does nothing.
 #[test]
 fn herdr_loaded_image_macos_child_role() {
     let Ok(role) = std::env::var(ROLE) else {
@@ -60,8 +58,6 @@ fn herdr_loaded_image_macos_child_role() {
     serve(listener);
 }
 
-/// Keeps each connection open until the client closes it, as a server awaiting a request does;
-/// the peer-token and peer-pid reads need the connection still attached.
 fn serve(listener: UnixListener) -> ! {
     loop {
         if let Ok((mut stream, _)) = listener.accept() {
@@ -70,7 +66,6 @@ fn serve(listener: UnixListener) -> ! {
     }
 }
 
-/// Waits for one byte on stdin, then execs the next copy as the same libtest role, keeping fds.
 fn exec_on_signal() {
     let mut byte = [0u8; 1];
     std::io::stdin().read_exact(&mut byte).unwrap();
@@ -99,7 +94,6 @@ fn child_role_name() -> String {
     format!("{module}::herdr_loaded_image_macos_child_role")
 }
 
-/// A copy of this binary serving one socket from its own temporary directory.
 struct Server {
     child: Child,
     out: Option<BufReader<ChildStdout>>,
@@ -109,12 +103,10 @@ struct Server {
 }
 
 impl Server {
-    /// Copies this binary to `herdr`, lets `prepare` add files, waits `delay`, then spawns it.
     fn start(role: &str, prepare: impl FnOnce(&Path), delay: Option<Duration>) -> Self {
         Self::launch(role, prepare, delay, false)
     }
 
-    /// Like `start`, but execs `herdr` through the symlink `herdr-link`.
     fn start_linked(role: &str) -> Self {
         Self::launch(role, |_| {}, None, true)
     }
@@ -233,7 +225,6 @@ fn read_witness(socket: &Path) -> Result<ServerWitness, Unverified> {
     Ok(read_hello(socket)?.witness)
 }
 
-/// A refused connection reads as Peer and a missing token as Changed, so failures stay apart.
 fn read_generation(socket: &Path) -> Result<PeerToken, Unverified> {
     let stream = UnixStream::connect(socket).map_err(|_| Unverified::Peer)?;
     provenance::socket_peer_token(&stream).ok_or(Unverified::Changed)
@@ -244,7 +235,6 @@ fn dev_ino(path: &Path) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// Every vnode-backed mapping's inode, in address order.
 fn mapped_inodes(pid: u32) -> Vec<u64> {
     let (mut address, mut inodes) = (0u64, Vec::new());
     while let Ok(region) = pid_info::<RegionWithPath>(pid, PROC_PIDREGIONPATHINFO, address) {
@@ -266,7 +256,6 @@ fn start_at(seconds: u64, micros: u64) -> ProcessStart {
     }
 }
 
-/// A native arm64 thin APFS mapping changed `changed` after the epoch.
 fn mapped(changed: (i64, i64)) -> Mapped {
     Mapped {
         cputype: CPU_TYPE_ARM64,
@@ -331,7 +320,6 @@ fn herdr_loaded_image_macos_same_inode_overwrite_after_start_is_refused() {
 
 #[test]
 fn herdr_loaded_image_macos_hfs_second_resolution_is_never_verified() {
-    // HFS+ keeps whole seconds: start 10.2s, a change at 10.3s reads back as 10.0s.
     let start = start_at(10, 200_000);
     for filesystem in [&b"hfs"[..], b"msdos", b"", b"apfsx"] {
         let mut observed = mapped((10, 0));
@@ -361,7 +349,6 @@ fn herdr_loaded_image_macos_rename_replacement_is_refused() {
     let replacement = server.root.path().join("herdr.new");
     std::fs::copy(std::env::current_exe().unwrap(), &replacement).unwrap();
     std::fs::rename(&replacement, &server.binary).unwrap();
-    // Unlinking the replaced inode changes its link count, so its change time follows the start.
     assert_eq!(
         server.source().snapshot().map(|_| ()),
         Err(Unverified::ImageChangedSinceStart)
@@ -413,7 +400,6 @@ fn herdr_loaded_image_macos_exec_between_image_and_closing_generation_is_changed
     let pid = server.pid();
     let fired = std::rc::Rc::new(std::cell::Cell::new(false));
     let flag = fired.clone();
-    // Exec after the token-fenced image reads and before the closing generation read.
     let step: Box<dyn FnMut()> = Box::new(move || {
         if flag.replace(true) {
             return;

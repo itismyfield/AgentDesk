@@ -1,6 +1,3 @@
-//! A Claude hook may fill the empty session of a stored source on a renumbered dev: O reads it as
-//! that source, keeps sources already stored apart, and halts on changed earlier bytes.
-
 use std::io::{Seek, SeekFrom};
 
 use super::*;
@@ -15,7 +12,6 @@ const SECOND_REBOOT: u64 = 1 << 41;
 #[path = "park_alias_tests.rs"]
 mod park_alias;
 
-/// A switched-over channel whose startup bound `t.jsonl` with an empty session.
 fn started_empty(body: &[u8]) -> (Harness, PathBuf, SourceId, Arc<FakeBindings>) {
     let mut stored = None;
     let harness = Harness::build(|runtime| {
@@ -38,7 +34,6 @@ fn started_empty(body: &[u8]) -> (Harness, PathBuf, SourceId, Arc<FakeBindings>)
     (harness, path, source, bindings)
 }
 
-/// `source`'s file as a stat names it now, under `session`.
 fn named(source: &SourceId, session: &str) -> SourceId {
     source_id_for(session, &source.path).unwrap()
 }
@@ -48,7 +43,6 @@ fn resume(seq: u64, old: &SourceId, new: &SourceId) -> BindingEvent {
     bound(seq, Some(old), target, BindingCause::Resume, None)
 }
 
-/// Every stored cursor on `source`'s path and inode, whatever its session or dev.
 fn copies(harness: &Harness, source: &SourceId) -> usize {
     let cursors = harness.channel().cursors().cloned().collect::<Vec<_>>();
     let same = cursors
@@ -61,8 +55,6 @@ fn halted_with(alarms: &[WriterAlarm], wanted: &str) -> bool {
     matches!(alarms.last(), Some(WriterAlarm::Halted { detail }) if detail.contains(wanted))
 }
 
-/// Stores `d` beside `w` as a writer before this change applied seq 2's resume: link, cursor,
-/// then checkpoint. `ahead` also spools `d` past `w`'s cursor and names `w` its parent.
 fn stored_apart(harness: &Harness, w: &SourceId, d: &SourceId, ahead: bool) -> SourceLink {
     let mut store = harness.channel();
     let link = SourceLink {
@@ -205,7 +197,6 @@ async fn a_filled_rebind_onto_a_stored_source_whose_bytes_changed_halts_without_
         polls(3).await;
         let mut filled = named(&w, "A");
         if case == "rewritten" {
-            // Far behind the tail a poll re-reads, so only the bind's own check sees it.
             let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
             file.seek(SeekFrom::Start(40)).unwrap();
             file.write_all(b"y").unwrap();
@@ -355,8 +346,6 @@ async fn device_change_resume_preserves_delivery_and_legacy_pending_across_resta
     }
 }
 
-// A cursor the resume preflight continues is the one the writer reads on: after an exact name, a
-// renumbered dev or an empty session's filled rebind, only what follows the resume is posted.
 #[tokio::test(start_paused = true)]
 async fn a_cursor_the_resume_preflight_continues_is_read_on_without_reposting() {
     for variant in ["exact", "renumbered", "empty"] {

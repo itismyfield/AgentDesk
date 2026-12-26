@@ -1,4 +1,3 @@
-//! Typed input effects retain the original transport evidence for existing callers.
 use std::process::Output;
 
 use super::{HerdrTarget, HostError, HostKey, HostMutation};

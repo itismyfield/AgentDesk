@@ -1,5 +1,3 @@
-//! What the V1 paths may know of a V2 queue: a boot/catalog plan, read-only state views, and the
-//! checked purge's compare-and-commit. Reading never writes; boot wiring that acts on a plan is not here.
 use super::*;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::checked_purge::V2PurgeStop as PurgeStop;
@@ -14,7 +12,6 @@ use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxS
 #[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude::ChannelId;
 
-/// Boot recovery runs every channel's queue before any inflight, marker or placeholder step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg(any(test, feature = "test-support"))]
 pub enum Phase {
@@ -27,15 +24,10 @@ pub enum Phase {
 #[derive(Debug, PartialEq)]
 #[cfg(any(test, feature = "test-support"))]
 pub enum Step {
-    /// Adopt the channel's file, metadata-only included.
     Adopt(ChannelId),
-    /// Unreadable or not migratable: nothing adopts it and its raw bytes stay as they are.
     Hold(ChannelId, String),
-    /// The attempted head an inflight restore settles; it is never dispatched again.
     Inflight(ChannelId, QueueIdentity),
-    /// A dispatch marker the owner keeps; it is not merged into a V1 queue.
     Marker(ChannelId),
-    /// Retained inputs whose notice is still owed.
     Placeholder(ChannelId, Vec<QueueIdentity>),
 }
 
@@ -58,8 +50,6 @@ impl Step {
     }
 }
 
-/// Every catalog channel as the adoption under `namespace` would see it, phase by phase; a scan
-/// error is an error, never a shorter plan. A missing namespace is an empty plan.
 #[cfg(any(test, feature = "test-support"))]
 pub fn plan(persistence: &QueuePersistenceContext, namespace: &str) -> Result<Vec<Step>, String> {
     let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
@@ -106,8 +96,6 @@ pub fn plan(persistence: &QueuePersistenceContext, namespace: &str) -> Result<Ve
     Ok(steps)
 }
 
-/// Adopts every planned channel whose actor holds no owner, so a mailbox the registry dropped
-/// keeps its retained inputs and notices; returns the channels adopted, or the plan's scan error.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn readopt(
     registry: &ChannelMailboxRegistry,
@@ -134,24 +122,20 @@ pub async fn readopt(
 }
 
 impl Owner {
-    /// The committed snapshot a checked purge compares, namespace included.
     pub fn fingerprint(&self) -> Result<String, String> {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())
     }
 
-    /// The waiting depth: committed items less the front an attempt already carries.
     pub(crate) fn waiting(&self) -> usize {
         (self.snapshot.items.len()).saturating_sub(control::attempted(self))
     }
 }
 
 impl ChannelMailboxState {
-    /// The V2 owner's waiting depth, by [`Owner::waiting`].
     pub(crate) fn v2_len(&self) -> Option<usize> {
         (self.queued_head.v2.as_ref()).map(Owner::waiting)
     }
 
-    /// The V2 owner's waiting depth and whether it holds any input, attempted or owed included.
     pub(crate) fn v2_queue(&self) -> Option<(usize, bool)> {
         let owner = self.queued_head.v2.as_ref()?;
         Some((self.v2_len()?, owner.snapshot.holds_input()))
@@ -162,8 +146,6 @@ impl ChannelMailboxState {
         self.queued_head.v2.as_ref()?.front_state()
     }
 
-    /// The depth a checked purge may report: the waiting items while the owner's last save is
-    /// settled. A save still pending published a candidate the snapshot does not count.
     #[cfg(unix)]
     pub(crate) fn v2_settled_len(&self) -> Result<Option<usize>, String> {
         match self.queued_head.v2.as_ref() {
@@ -174,8 +156,6 @@ impl ChannelMailboxState {
         }
     }
 
-    /// Discards the untried items only when `path` is the owner's file and it still holds `expected`;
-    /// the attempted head, retained inputs and terminals stay, and only the owner's CAS writes.
     #[cfg(unix)]
     pub(crate) fn v2_purge_if_unchanged(
         &mut self,
@@ -216,8 +196,6 @@ impl ChannelMailboxState {
 }
 
 impl ChannelMailboxSnapshot {
-    /// Whether a repair must leave the channel alone: input waits in either queue, or the V2 owner
-    /// holds an attempted, owed or unclosed input that the waiting depth does not count.
     pub fn holds_input(&self) -> bool {
         self.queue_depth() > 0 || self.v2_queue.is_some_and(|(_, held)| held)
     }

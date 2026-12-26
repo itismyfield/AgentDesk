@@ -27,7 +27,6 @@ impl Candidate {
         self.first_changes.subscribe()
     }
 
-    /// Decision and host-exit callers already hold the adoption lock.
     pub(crate) fn settle_first(&self) {
         self.first_changes.send_replace(());
     }

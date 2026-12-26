@@ -1,12 +1,9 @@
-//! Durable retirement explanations; retention evidence is not a delivery receipt or provider seal.
-
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 
-/// The record of one unproven hop's cleanup; it never authorizes another retirement.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransitionCleanup {
     pub job_id: String,
@@ -28,7 +25,6 @@ pub struct VerifiedEnd {
     pub fingerprint: Fingerprint,
 }
 
-/// An execution-end statement, distinct from the provider's durable End+Seal proof.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionEnd {
     pub host: String,
@@ -44,7 +40,6 @@ pub enum RetentionBasisV1 {
     LocalHistorical { context_digest: String },
 }
 
-/// One exact hop's non-holding basis, bound to a complete current observation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RetentionClaimV1 {
     pub version: u8,
@@ -52,9 +47,7 @@ pub struct RetentionClaimV1 {
     pub channel: u64,
     pub old: SourceId,
     pub hop_seq: u64,
-    /// Source publication, or the original Pending sequence for a Resolved source.
     pub binding_seq: u64,
-    /// The actual last Source/Resolved row; it is not the original Pending sequence.
     pub binder_seq: u64,
     pub binder_nonce: String,
     pub successor: SourceId,

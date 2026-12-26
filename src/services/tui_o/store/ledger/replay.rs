@@ -1,5 +1,3 @@
-//! Recover the writer's state from the JSONL ledger under its exclusive lock.
-
 use std::io::{Seek, SeekFrom};
 use std::time::Instant;
 
@@ -120,7 +118,6 @@ impl Held {
 }
 
 fn might_be_prepared(bytes: &[u8]) -> bool {
-    // Avoid a second parse for other types emitted by the writer. Source refresh may reorder keys.
     if let Some(rest) = bytes.strip_prefix(br#"{"at":""#)
         && let Some(end) = rest.iter().position(|&byte| byte == b'"')
         && let Some(tag) = rest[end + 1..].strip_prefix(br#","entry":{"type":"#)
@@ -133,7 +130,6 @@ fn might_be_prepared(bytes: &[u8]) -> bool {
 
 #[derive(Default)]
 struct Bodies {
-    // Pending offsets are removed as Posted arrives. Only surviving pieces get owned bodies.
     pending: HashMap<u64, (u64, PayloadSummary)>,
     read_buffer: Vec<u8>,
     avoided_owned_bytes: u64,
@@ -167,7 +163,6 @@ impl Bodies {
                 local_retry,
                 ..
             } => {
-                // Retry identity compares exact bytes with the earlier NotFound body.
                 if let Some(LocalRetryMark::Attempt { root_serial }) = local_retry
                     && *root_serial < *serial
                     && let Some((start, _)) = self.pending.remove(root_serial)
@@ -219,7 +214,6 @@ pub(super) fn run(
     let started = Instant::now();
     let mut state = LedgerState::starting_at(initial_anchor);
     let file = OpenOptions::new().read(true).write(true).open(path)?;
-    // Keep validation, seeks and possible truncation under the same operator lock.
     let file = durable::LockedFile::try_lock(file)?;
     let mut reader = BufReader::new(&*file);
     let (mut offset, mut line) = (0u64, Vec::new());
@@ -264,7 +258,6 @@ pub(super) fn run(
         }
         let parsed = Held::read(&line, offset)?;
         if let Some(last) = held {
-            // The ordinary successful send appends these two records consecutively.
             if let Some(summary) = last.payload
                 && let LedgerEntry::Prepared { serial, .. } = &last.line.entry
                 && *serial == state.next_serial

@@ -1,6 +1,3 @@
-//! The reference fold the native-input tests and upper-crate finalizer tests compare against (KRX-TS).
-//! The unit tests in `tests` import it from here.
-
 use super::super::dequeue_text;
 use super::enqueued::{Input, Stage, finish_taken, match_dequeue, matching_inputs, settle_removed};
 use super::*;

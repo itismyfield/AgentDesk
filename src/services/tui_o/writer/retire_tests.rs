@@ -23,13 +23,11 @@ fn session_start() -> String {
     HookEventKind::SessionStart.as_str().to_owned()
 }
 
-/// A resume naming the source the pane already reads, as a relaunch's SessionStart records it.
 fn resumed(seq: u64, tmux: &str, source: &SourceId) -> BindingEvent {
     let hook = session_start();
     hop_at(seq, tmux, Some(source), source, BindingCause::Resume, &hook)
 }
 
-/// Six signature-only records span more than one read and post nothing.
 fn backlog(first: u32) -> Vec<u8> {
     let thinking = |i: u32| {
         let text = "x".repeat(256 << 10);
@@ -67,8 +65,6 @@ fn grew(alarm: &WriterAlarm) -> bool {
     matches!(alarm, WriterAlarm::RetiredSourceGrew { .. })
 }
 
-/// Runs A→B→C with A's backlog longer than one read and B's unread, stopping mid-read when
-/// `restart` is set, then grows B after C was bound; returns what was posted.
 async fn three_hops(restart: bool) -> (Vec<String>, Harness, [SourceId; 3]) {
     let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
     append(&a_path, &[backlog(0), row("m1", "a last")].concat());
@@ -106,8 +102,6 @@ async fn a_b_c_hops_with_both_old_tails_unread_post_every_row_once_in_order_acro
     assert_eq!(states, [true, true, false], "[T2:retired]");
 }
 
-/// A store whose A→B successor record was written before the hop fields were kept: the boundary
-/// file holds only B's identity under A. `hop` is the log's seq 2, read up to the checkpoint.
 fn legacy_rotation(hop: impl FnOnce(&SourceId, &SourceId) -> BindingEvent) -> Legacy {
     let (harness, a_path, a, bindings) = started(&row("m0", "before the switch"));
     append(&a_path, &row("m1", "a tail"));

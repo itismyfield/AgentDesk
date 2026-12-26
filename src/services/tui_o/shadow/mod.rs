@@ -1,5 +1,3 @@
-//! Shared transcript capture, identity and derivation support for the output track.
-
 pub mod binding_reader;
 pub mod capture;
 
@@ -27,7 +25,6 @@ pub const CODEX_ASYNC_MESSAGE_VERSION: u32 = 14;
 pub const CODEX_REASONING_SUMMARY_VERSION: u32 = 15;
 pub(crate) const CODEX_BODYLESS_ABORT_VERSION: u32 = 16;
 pub(crate) const CODEX_ERROR_FOOTER_VERSION: u32 = 17;
-/// Raised when unit identity, turn extraction or historical rules change; old samples do not mix.
 pub const IDENTITY_VERSION: u32 = CODEX_ERROR_FOOTER_VERSION;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -55,11 +52,9 @@ pub enum UnitKind {
     ToolResult,
     InputNotice,
     Recap,
-    /// An image a tool read, posted as an attachment; only the tool-image writer path creates it.
     ToolImage,
 }
 
-/// Unit identity; session id is deliberately absent so forked sources inherit keys.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct UnitKey {
     pub channel_id: u64,
@@ -80,7 +75,6 @@ impl UnitKey {
     }
 }
 
-/// A borrowed unit identity with the same field order for hashing as `UnitKey`.
 #[derive(Clone, Copy, Hash)]
 pub(super) struct UnitKeyRef<'a> {
     pub channel_id: u64,
@@ -117,7 +111,6 @@ impl UnitKeyRef<'_> {
     }
 }
 
-/// Transcript identity: a path is the same source only while dev/ino stay equal.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceId {
     pub session_id: String,
@@ -133,7 +126,6 @@ pub struct SourceRange {
     pub end: u64,
 }
 
-/// One split piece of a sealed unit; `units` counts UTF-16 code units.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieceDigest {
     pub index: u32,
@@ -160,7 +152,6 @@ pub struct SourceAnomaly {
     pub detail: String,
 }
 
-/// One newline-terminated record; `line` excludes the newline and `end` includes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapturedRecord {
     pub start: u64,
@@ -181,7 +172,6 @@ pub enum CaptureOutcome {
     Anomaly(SourceAnomaly),
 }
 
-/// Which channel/provider a captured source currently feeds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceBinding {
     pub channel_id: u64,
@@ -189,7 +179,6 @@ pub struct SourceBinding {
     pub source: SourceId,
 }
 
-/// capture -> derive boundary: yields complete records from one source.
 pub trait CaptureSource: Send {
     fn source(&self) -> &SourceId;
     fn poll(&mut self, max_bytes: u64) -> CaptureOutcome;

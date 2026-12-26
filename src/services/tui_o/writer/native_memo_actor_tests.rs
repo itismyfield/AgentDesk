@@ -1,4 +1,3 @@
-//! A publishing actor skips quiescent native offers without changing which records it posts.
 use super::*;
 use crate::services::tui_o::writer::actor::native_input::{
     EvidencePort, NativePort, Snapshot, spawn_native,
@@ -10,7 +9,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// A port with no registrations that counts the snapshots the actor asks for.
 #[derive(Default)]
 pub(super) struct Unregistered {
     snapshots: AtomicUsize,

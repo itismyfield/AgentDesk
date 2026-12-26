@@ -1,5 +1,3 @@
-//! Process-local wakeups for newly published channel work.
-
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tokio::sync::Notify;
@@ -7,7 +5,6 @@ use tokio::sync::Notify;
 type Listeners = HashMap<u64, Vec<Weak<Notify>>>;
 static LISTENERS: LazyLock<Mutex<Listeners>> = LazyLock::new(Mutex::default);
 
-/// Called after a producer publishes work; each active run has its own stored permit.
 pub fn wake(channel: u64) {
     let listeners = LISTENERS.lock().unwrap_or_else(|error| error.into_inner());
     if let Some(runs) = listeners.get(&channel) {

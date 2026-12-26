@@ -1,6 +1,5 @@
 use super::*;
 
-/// A `reserved_front` head is never the merge target.
 pub(super) fn enqueue_behind(
     queue: &mut Vec<Intervention>,
     mut intervention: Intervention,
@@ -53,7 +52,6 @@ pub(super) fn enqueue_behind(
         }
     }
 
-    // An input carrying a retry budget never absorbs a later one, by merge or by equal text.
     let last_budgeted = retry_scope
         .zip(queue.last())
         .is_some_and(|((provider, channel), last)| {
@@ -82,7 +80,6 @@ pub(super) fn enqueue_behind(
         }
     }
 
-    // A reserved queued head keeps its payload, so later input queues behind it instead.
     let merge_index = (queue.len().checked_sub(1))
         .filter(|index| !(reserved_front && *index == 0) && !last_budgeted);
     if let Some(last) = merge_index.and_then(|index| queue.get_mut(index)) {

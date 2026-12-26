@@ -1,5 +1,3 @@
-//! Replace this private publication adapter when the shared durable helper is available.
-
 #[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
 #[cfg(unix)]
@@ -77,7 +75,6 @@ fn lock_sidecar(path: &Path, opened: impl Fn(&File)) -> io::Result<File> {
         opened(&lock);
         lock.lock()?;
 
-        // A waiter can acquire the old lock after the sidecar has been replaced.
         let held = lock.metadata()?;
         match fs::symlink_metadata(path) {
             Ok(current) if (held.dev(), held.ino()) == (current.dev(), current.ino()) => {
@@ -87,7 +84,6 @@ fn lock_sidecar(path: &Path, opened: impl Fn(&File)) -> io::Result<File> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        // Closing this fd releases the stale lock before reopening the path.
     }
     Err(io::Error::other(
         "policy sidecar changed during all lock attempts",
@@ -101,7 +97,6 @@ fn clear_marker(pending: &Path, unlink: &'static str, synced: &'static str) -> R
         .and_then(|path| path.close())
         .map_err(|e| e.to_string())?;
     if let Err(error) = checkpoint(synced).and_then(|()| sync_parent(pending)) {
-        // A failed cleanup barrier must remain visible to the next reader.
         if let Ok(marker) = private_file(pending, true, true) {
             let _ = marker.sync_all();
             let _ = sync_parent(pending);
@@ -315,7 +310,6 @@ impl Directory {
                 checkpoint("candidate_sync")?;
                 temporary.as_file().sync_all().map_err(|e| e.to_string())?;
                 checkpoint("before_rename")?;
-                // Persist errors may have crossed rename, so keep their marker too.
                 persist_started = true;
                 temporary.persist(&path).map_err(|e| e.to_string())?;
                 checkpoint("after_rename")?;

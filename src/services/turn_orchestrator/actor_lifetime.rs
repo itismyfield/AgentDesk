@@ -43,7 +43,6 @@ impl Drop for RetireOnDrop {
     }
 }
 
-/// Incarnation-local latch for recovery completion and the separate retirement signal.
 pub struct RecoveryDoneSignal {
     latch: super::TurnFinishedSignal,
     pub(super) retirement: Retirement,
@@ -68,15 +67,10 @@ impl RecoveryDoneSignal {
         let _ = retired.wait_for(Option::is_some).await;
     }
 
-    /// Mark recovery as finished. Wakes all current waiters and latches the
-    /// signal so subsequent `wait()` calls return immediately until `reset()`.
     pub fn mark_done(&self) {
         self.latch.mark_done();
     }
 
-    /// Reset the latch so the next recovery cycle starts clean. Should be
-    /// called at recovery kickoff so an old "done" flag does not satisfy a
-    /// watcher waiting for the new run.
     pub fn reset(&self) {
         self.latch.reset();
     }
@@ -86,7 +80,6 @@ impl RecoveryDoneSignal {
         self.latch.is_latched()
     }
 
-    /// Wait for completion, including a mark that arrived before subscription.
     pub async fn wait(&self) {
         self.latch.wait().await;
     }

@@ -1,5 +1,3 @@
-//! Test-only entry points to the ledger's private replay, for tests outside this crate layer.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 

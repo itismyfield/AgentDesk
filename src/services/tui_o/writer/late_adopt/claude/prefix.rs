@@ -1,6 +1,3 @@
-//! Whether a Claude transcript still sits before any output: metadata records of its own session,
-//! the `/clear` echo a cleared session starts with, and at most one user prompt.
-
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -9,9 +6,7 @@ use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::adoption::quiet;
 
-/// Records Claude writes without a `sessionId` before any output.
 const SESSIONLESS: &[&str] = &["file-history-snapshot"];
-/// The user row a cleared session opens with; it echoes a local command, not a prompt.
 const CLEAR_ECHO: &str = "<command-name>/clear</command-name>";
 
 pub(in crate::services::tui_o::writer::late_adopt) fn judge(source: &SourceId) -> Verdict {
@@ -51,7 +46,6 @@ pub(in crate::services::tui_o::writer::late_adopt) fn judge(source: &SourceId) -
     })
 }
 
-/// The ended source can be empty. Every other byte must be a complete, non-output record.
 pub(super) fn ended_without_output(source: &SourceId) -> bool {
     read_identity(source, true).is_ok_and(|bytes| {
         if !bytes.is_empty() && bytes.last() != Some(&b'\n') {
@@ -72,13 +66,11 @@ pub(super) fn ended_without_output(source: &SourceId) -> bool {
 
 enum Line {
     Blank,
-    /// Metadata that names no session, so it proves none.
     Sessionless,
     Meta,
     Prompt,
 }
 
-/// One complete line; an error names the record that is output, foreign or not judgeable.
 fn record(line: &[u8], at: u64, source: &SourceId) -> Result<Line, String> {
     if line.iter().all(u8::is_ascii_whitespace) {
         return Ok(Line::Blank);

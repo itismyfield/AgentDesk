@@ -1,5 +1,3 @@
-//! A hydrate that meets an unreadable queue file while a dispatch marker is on disk.
-
 use super::*;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
@@ -19,8 +17,6 @@ fn plant_marker(channel: ChannelId, head: &Intervention) {
         .unwrap();
 }
 
-/// The queue file, the marker file and the queued message ids. Bytes are escaped without loss, so
-/// equal text means equal bytes.
 type Kept = (Option<String>, Option<String>, Vec<u64>);
 
 async fn kept(handle: &ChannelMailboxHandle, channel: ChannelId) -> Kept {
@@ -36,8 +32,6 @@ async fn kept(handle: &ChannelMailboxHandle, channel: ChannelId) -> Kept {
     )
 }
 
-/// A hydrate and then an enqueue of `next` each report a persistence error, and neither changes
-/// the damaged file, the marker or the `queued` ids.
 async fn refuses_hydrate_then_enqueue(
     handle: &ChannelMailboxHandle,
     channel: ChannelId,
@@ -77,8 +71,6 @@ async fn refuses_hydrate_then_enqueue(
     );
 }
 
-/// With `damaged` as the queue file, the marker is the only readable copy of its message. After a
-/// restart nothing absorbs it; on a live actor that still queues the message nothing drops it.
 fn a_damaged_queue_file_keeps_its_dispatch_marker(damaged: &[u8], base: u64) {
     let _lock = lock_test_env();
     let tmp = tempfile::tempdir().unwrap();

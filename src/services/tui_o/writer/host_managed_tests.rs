@@ -1,6 +1,3 @@
-//! A managed writer stops with its actor and admitted POST joined, and only then frees its channel
-//! for the next writer.
-
 use super::*;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 

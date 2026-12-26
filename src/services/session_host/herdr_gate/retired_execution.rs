@@ -1,4 +1,3 @@
-//! Read-only termination evidence for a retired execution, separate from live input targets.
 use super::*;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,11 +28,9 @@ impl RetiredProbeRefusal {
     }
 }
 
-/// Carries the exact record whose two termination observations succeeded.
 #[derive(Debug)]
 pub struct RetiredEnd(HostedExecution);
 
-/// A retired execution's endpoint reads and nonce exclusion; it exposes no pane mutation.
 #[cfg(unix)]
 pub struct RetiredProbe {
     endpoint: HerdrEndpoint,
@@ -88,7 +85,6 @@ impl RetiredProbe {
         Ok((held, proof))
     }
 
-    /// `confirm`'s reads alone: no fence is held and nothing is written.
     pub fn observe(self) -> Result<RetiredEnd, ReturnEndRefusal> {
         RetiredEnd::observe_with_os(&self.endpoint, self.transport, &self.record, self.os)
     }
@@ -99,7 +95,6 @@ impl RetiredEnd {
         self.0 == *record
     }
 
-    /// Reads the original endpoint and the local process table; never sends input or close.
     pub(crate) fn observe(
         endpoint: &HerdrEndpoint,
         transport: Arc<dyn HerdrTransport>,
