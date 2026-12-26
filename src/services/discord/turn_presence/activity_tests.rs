@@ -1113,6 +1113,10 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
                 core.world().sessions[0].report(report);
                 supervisor.tick_at(now).await;
                 let state = supervisor.state();
+                let snapshot = crate::services::discord::turn_presence::supervisor::snapshot();
+                if report != "error" {
+                    assert_eq!(snapshot[id.to_string()][0], report);
+                }
                 seen.push(json!([state["activity"], state["reason"]]));
                 now += LiveSupervisor::SUPERVISOR_TICK;
             }

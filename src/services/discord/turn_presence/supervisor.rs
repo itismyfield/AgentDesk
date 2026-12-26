@@ -80,6 +80,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn register(provider: &ProviderKind, channels: &[u64]) {
+    let _ = crate::services::cluster::node_registry::CHANNEL_PRESENCE.set(snapshot);
     if channels.is_empty() {
         return;
     }
@@ -166,6 +167,15 @@ pub async fn observe_source_busy(
         supervisor.act(channel, &presence, action).await;
     }
     Some(busy)
+}
+
+pub fn snapshot() -> serde_json::Value {
+    let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
+    channels.extend(lock(&PRESENCE).keys().copied());
+    channels
+        .into_iter()
+        .filter_map(|id| query(id, Presence::signal).map(|s| (id.to_string(), s)))
+        .collect()
 }
 
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
@@ -268,6 +278,18 @@ impl Presence {
             held_noticed: false,
             mismatch: None,
         }
+    }
+
+    fn signal(&self) -> serde_json::Value {
+        let state = match self.reason {
+            "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
+            | "permission_pending" => "blocked",
+            "osc_done" | "done" | "closed" => "done",
+            _ if self.activity == Activity::Busy => "working",
+            _ if self.activity == Activity::Idle => "idle",
+            _ => "unknown",
+        };
+        serde_json::json!([state, self.activity_since.timestamp()])
     }
 
     pub fn json(&self) -> serde_json::Value {

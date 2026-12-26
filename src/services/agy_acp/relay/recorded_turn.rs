@@ -188,6 +188,11 @@ impl TurnDisplay {
     }
 }
 
+pub fn recorded_channels() -> Vec<u64> {
+    let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    entries.keys().copied().collect()
+}
+
 pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
     let current = DISPLAYS.lock().ok()?.get(&channel)?.clone();
     current.gateway.has_changed().ok()?;

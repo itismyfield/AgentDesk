@@ -15,6 +15,9 @@ mod registration;
 use leader_lease::{LeaderAuthority, LeaderLease};
 use registration::{BootRegistration, WorkerNodeRegistration, upsert_worker_node};
 
+pub static CHANNEL_PRESENCE: std::sync::OnceLock<fn() -> serde_json::Value> =
+    std::sync::OnceLock::new();
+
 pub fn online_hub(nodes: &[serde_json::Value]) -> Option<&serde_json::Value> {
     let mut hubs = nodes.iter().filter(|node| {
         node["status"] == "online"
@@ -336,7 +339,10 @@ fn spawn_heartbeat_loop(
             } else {
                 ClusterRole::Runner
             };
-            let capabilities = NodeState::new(&base_capabilities).0;
+            let mut capabilities = NodeState::new(&base_capabilities).0;
+            if let Some(snapshot) = CHANNEL_PRESENCE.get() {
+                capabilities["channel_presence"] = snapshot();
+            }
             if let Err(error) = upsert_worker_node(
                 &pool,
                 WorkerNodeRegistration {
