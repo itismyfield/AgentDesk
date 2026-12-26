@@ -2,6 +2,7 @@ import { Check, Plus, RefreshCw } from "lucide-react";
 import { useMemo, useState } from "react";
 import { ActionMenu } from "../common/ActionMenu";
 import { Cap, CardSkeleton, MeterBar, type DotTone } from "../common/KitPrimitives";
+import { ClaudeAccountList, useClaudeAccounts } from "../stats/StatsAccountLimits";
 import { providerDisplayName, usageBucketLabel } from "./SettingsCopy";
 import { SettingsAction, SettingsDisclosure, SettingsNotice, SettingsSectionHead } from "./SettingsPrimitives";
 import {
@@ -30,6 +31,7 @@ const HEALTH_TONE: Record<ProviderHealth, DotTone> = { operational: "ok", degrad
 export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: SettingsProvidersPanelProps) {
   const { providers, loading, error, pendingLogin } = accounts;
   const [open, setOpen] = useState<string | null>(null);
+  const cswap = useClaudeAccounts(({ ko, en }) => tr(ko, en), "settings", providers.some((p) => p.id === "claude"));
   const summaries = useMemo(() => summarizeProviders(providers, warningPct, dangerPct, tr), [providers, warningPct, dangerPct, tr]);
 
   return (
@@ -38,7 +40,7 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
         title={tr("AI 계정", "AI accounts")}
         description={tr("추가 로그인을 지원하는 서비스만 보여요.", "Only services that support extra sign-ins are listed.")}
         actions={
-          <SettingsAction variant="ghost" onClick={accounts.reload} disabled={loading} icon={<RefreshCw />} aria-label={tr("AI 계정 다시 불러오기", "Reload AI accounts")} />
+          <SettingsAction variant="ghost" onClick={() => { accounts.reload(); cswap.refresh(); }} disabled={loading} icon={<RefreshCw />} aria-label={tr("AI 계정 다시 불러오기", "Reload AI accounts")} />
         }
       />
 
@@ -66,18 +68,21 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
 
       {providers.map((provider, index) => {
         const summary = summaries[index];
+        const slots = provider.id === "claude" && cswap.status !== "notInstalled" && cswap.rows.length ? cswap : undefined;
+        const count = slots?.rows.length;
+        const active = slots?.rows.find((row) => row.account.active);
         return (
           <SettingsDisclosure
             key={provider.id}
             testId={`settings-provider-${provider.id}`}
             tone={HEALTH_TONE[summary.status]}
             name={summary.name}
-            meta={summary.meta}
-            value={summary.value}
+            meta={count ? tr(`cswap 계정 ${count}개`, `${count} cswap ${count === 1 ? "account" : "accounts"}`) : summary.meta}
+            value={active ? tr(`${active.name} 사용 중`, `${active.name} in use`) : summary.value}
             open={open === provider.id}
             onToggle={() => setOpen((current) => (current === provider.id ? null : provider.id))}
           >
-            <ProviderDetail provider={provider} name={summary.name} reason={summary.reason} accounts={accounts} warningPct={warningPct} dangerPct={dangerPct} tr={tr} />
+            <ProviderDetail slots={slots} provider={provider} name={summary.name} reason={summary.reason} accounts={accounts} warningPct={warningPct} dangerPct={dangerPct} tr={tr} />
           </SettingsDisclosure>
         );
       })}
@@ -85,31 +90,41 @@ export function SettingsProvidersPanel({ accounts, warningPct, dangerPct, tr }: 
   );
 }
 
-function ProviderDetail({ provider, name, reason, accounts, warningPct, dangerPct, tr }: {
+function ProviderDetail({ slots, provider, name, reason, accounts, warningPct, dangerPct, tr }: {
+  slots?: ReturnType<typeof useClaudeAccounts>;
   provider: ProviderAuthProvider; name: string; reason?: string; accounts: ProviderAccounts; warningPct: number; dangerPct: number; tr: Tr;
 }) {
   const starting = accounts.startingProviderId === provider.id;
+  const profiles = provider.accounts ?? [];
+  const primary = profiles.find(accountIsDefault);
+  const row = (account: ProviderAuthAccount) => (
+    <AccountRow
+      key={account.id}
+      providerName={name}
+      account={account}
+      isPrimary={(provider.primary_profile_id ?? "default") === account.id}
+      removing={accounts.removingAccountKey === `${provider.id}:${account.id}`}
+      onRemove={() => accounts.removeAccount(provider.id, account.id)}
+      onSetPrimary={() => void accounts.setPrimary(provider.id, account.id)}
+      warningPct={warningPct}
+      dangerPct={dangerPct}
+      tr={tr}
+    />
+  );
   return (
     <div className="flex min-w-0 flex-col items-start gap-4">
       {reason ? <p className="m-0 text-[13px] leading-5 break-keep text-[var(--fg-dim)]">{reason}</p> : null}
-      {(provider.accounts ?? []).map((account) => (
-        <AccountRow
-          key={account.id}
-          providerName={name}
-          account={account}
-          isPrimary={(provider.primary_profile_id ?? "default") === account.id}
-          removing={accounts.removingAccountKey === `${provider.id}:${account.id}`}
-          onRemove={() => accounts.removeAccount(provider.id, account.id)}
-          onSetPrimary={() => void accounts.setPrimary(provider.id, account.id)}
-          warningPct={warningPct}
-          dangerPct={dangerPct}
-          tr={tr}
-        />
-      ))}
+      {primary && row(primary)}
+      {slots && <div className="w-full"><ClaudeAccountList source={slots} allowSwitch onSwitched={accounts.reload} /></div>}
+      {provider.id === "claude" && <h4 className="m-0 text-[13px] font-semibold">{tr("에이전트·채널별 추가 로그인", "Extra sign-ins for agents and channels")}</h4>}
+      {profiles.filter((account) => !accountIsDefault(account)).map(row)}
       <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1.5">
         <SettingsAction onClick={() => void accounts.addAccount(provider.id)} disabled={starting} icon={<Plus />} data-testid={`settings-provider-add-${provider.id}`}>
           {starting ? tr("로그인 준비 중…", "Starting…") : tr("계정 추가", "Add account")}
         </SettingsAction>
+        {provider.id === "claude" && (
+          <Cap className="min-w-[14rem] flex-1 break-keep">{tr("~/.adk/profiles/claude/ 아래에 저장해 특정 에이전트나 채널에 지정할 수 있어요.", "Saved under ~/.adk/profiles/claude/ for assignment to a specific agent or channel.")}</Cap>
+        )}
         {provider.id === "codex" ? (
           <Cap className="min-w-[14rem] flex-1 break-keep">{tr("기본 로그인과 다른 계정을 쓰세요. 같은 계정이면 서로 로그인이 풀릴 수 있어요.", "Use a different account from the default sign-in; the same one can sign both out.")}</Cap>
         ) : null}
