@@ -4,6 +4,38 @@ use crate::services::tui_o::shadow::tap::TuiOConfig;
 #[path = "turn_summary_actor_tests.rs"]
 mod summaries;
 
+fn live_config_guard() -> crate::config_live_reload::TestLiveGuard {
+    crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    )
+}
+
+fn install_writer_config(harness: &Harness) -> crate::config::TestEnvVarGuard {
+    let root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    root
+}
+
+fn startup_bindings(channel: u64, source: SourceId) -> Arc<FakeBindings> {
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = channel;
+    bindings.commit(binding);
+    bindings
+}
+
 fn native(value: serde_json::Value) -> Vec<u8> {
     format!("{value}\n").into_bytes()
 }
@@ -109,28 +141,10 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(8_800_001, &[]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = harness.channel_id;
-    bindings.commit(binding);
+    let _root = install_writer_config(&harness);
+    let bindings = startup_bindings(harness.channel_id, source);
     let (records, _) = native_records(ShadowProvider::Claude);
     append(&path, &records[0]);
 
@@ -163,16 +177,7 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
 
 fn live_card_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
     let (harness, path, source) = switched_over_on(channel, &[]);
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = channel;
-    bindings.commit(binding);
+    let bindings = startup_bindings(channel, source);
     harness.gate.acquired();
     (harness, path, bindings)
 }
@@ -250,18 +255,9 @@ async fn card_post_precedes_edit(channel: u64, notice_first: bool) {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, bindings) = live_card_fixture(channel);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _root = install_writer_config(&harness);
 
     let notice = notice_first.then(|| seed_notice_retry(&harness));
     let first = bare_tool("older", "Bash");
@@ -420,22 +416,13 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, bindings) = live_card_fixture(8_800_002);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),
         &[(harness.channel_id, "mac-mini")],
     );
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _root = install_writer_config(&harness);
     let spawn = || {
         super::drain_projection::spawn_owing(
             harness.writer(),
@@ -528,22 +515,13 @@ async fn a_finished_tool_leaves_no_debt_when_its_card_post_ended_unresolved() {
     use std::time::Duration;
     use tokio::time::sleep;
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, bindings) = live_card_fixture(8_800_011);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),
         &[(harness.channel_id, "mac-mini")],
     );
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _root = install_writer_config(&harness);
     let log = tempfile::NamedTempFile::new().unwrap();
     let _logged = tracing::subscriber::set_default(
         tracing_subscriber::fmt()
@@ -799,28 +777,10 @@ async fn short_turn_posts_and_edits(
     use std::time::Duration;
     use tokio::time::advance;
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(channel, &[]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = harness.channel_id;
-    bindings.commit(binding);
+    let _root = install_writer_config(&harness);
+    let bindings = startup_bindings(harness.channel_id, source);
     let results = || {
         for id in ["one", "two"] {
             append(
@@ -914,29 +874,11 @@ async fn tool_card_golden_replay() {
     const CARD_DEADLINES: [u64; 5] = [2_000, 192_703, 195_857, 198_533, 205_090];
     const EDIT_DEADLINES: [u64; 2] = [186_559, 403_099];
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(8_324_001, &[]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _root = install_writer_config(&harness);
     let channel = harness.channel_id;
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = channel;
-    bindings.commit(binding);
+    let bindings = startup_bindings(channel, source);
     harness.gate.acquired();
 
     let start = Instant::now();

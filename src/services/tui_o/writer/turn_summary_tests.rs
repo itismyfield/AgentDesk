@@ -3,15 +3,8 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::pieces::{Derived, PieceWork, SummaryInputs, UnitDeriver};
+use super::tool_card_tests::record;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
-
-fn record(value: Value) -> CapturedRecord {
-    CapturedRecord {
-        start: 0,
-        end: 1,
-        line: serde_json::to_vec(&value).unwrap(),
-    }
-}
 
 fn timed(mut value: Value, timestamp: Option<&str>) -> CapturedRecord {
     if let Some(timestamp) = timestamp {
