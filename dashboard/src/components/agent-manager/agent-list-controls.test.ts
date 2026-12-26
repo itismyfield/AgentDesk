@@ -6,7 +6,6 @@ import type { HomeAgent } from "../home/homeModel";
 
 const entry = (state: HomeAgent["state"], overrides: Partial<Agent>): HomeAgent => ({
   state,
-  info: null,
   seenAt: null,
   agent: {
     id: "a1", name: "Alpha", name_ko: "알파", avatar_emoji: "🤖", personality: null,
@@ -25,10 +24,10 @@ const ids = (rows: HomeAgent[]) => rows.map((row) => row.agent.id);
 const all = { statusFilter: "all", search: "" } as const;
 
 describe("filterAgents", () => {
-  it("filters by home state and hides idle test agents unless asked, as home does", () => {
-    expect(ids(filterAgents(entries, { ...all, statusFilter: "working" }))).toEqual(["b", "f-e2e"]);
-    expect(ids(filterAgents(entries, all))).toEqual(["a", "b", "c", "f-e2e"]);
-    expect(ids(filterAgents(entries, { ...all, includeTests: true }))).toHaveLength(5);
+  it("filters by home state and shows test agents only when searched by name", () => {
+    expect(ids(filterAgents(entries, { ...all, statusFilter: "working" }))).toEqual(["b"]);
+    expect(ids(filterAgents(entries, all))).toEqual(["a", "b", "c"]);
+    expect(ids(filterAgents(entries, { ...all, search: "폭스" }))).toEqual(["f-e2e"]);
   });
 
   it("matches search against name and name_ko", () => {
@@ -62,6 +61,6 @@ describe("sortAgents", () => {
   });
 
   it("composes filtering and sorting", () => {
-    expect(ids(filterAndSortAgents(entries, { ...all, statusFilter: "working" }, "name"))).toEqual(["b", "f-e2e"]);
+    expect(ids(filterAndSortAgents(entries, all, "status"))).toEqual(["b", "a", "c"]);
   });
 });

@@ -6,24 +6,18 @@ import { formatRelativeTime } from "../../app/shellFormatting";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
 import type { RunningNowTask } from "../../kit/pro/running-now";
 import { isTestAgent } from "../../lib/agentHelpers";
-import {
-  computePromptCacheStatus,
-  detectTurnLoop,
-  formatLoopSummary,
-  formatPromptCacheLabel,
-  stepsFromLiveTurnEvents,
-  type LoopFinding,
-} from "../../lib/agentObservability";
+import { detectTurnLoop, formatLoopSummary, stepsFromLiveTurnEvents, type LoopFinding } from "../../lib/agentObservability";
 import { aggregateDegradedReasons } from "../../lib/healthReasons";
+import { plainLine } from "../../lib/plainLine";
 import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { coerceTimestampMs } from "../agent-manager/kanban-utils";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
-import { decisionPath } from "../decisions/decisionModel";
+import { decisionPath, isTestDecision } from "../decisions/decisionModel";
 import type { WaitingItem } from "../projects/projectQueries";
-import { PROJECTS_PATH, countsLine, isOpenProject, itemState, progressOf, projectPath, projectStatusLabel, projectTone, waitingPath } from "../projects/projectView";
+import { PROJECTS_PATH, countsLine, isOpenProject, itemState, needsAttention, progressOf, projectPath, projectState, waitingLine, waitingPath } from "../projects/projectView";
 
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
@@ -42,8 +36,6 @@ export const STALE_ACTIVE_TURN_MS = 6 * 60 * 60 * 1_000;
 export interface HomeAgent {
   agent: Agent;
   state: HomeAgentState;
-  /** First line of the summary of the session that set a working or background state. */
-  info: string | null;
   /** Newest session signal: the live one for resting agents, the last one for agents without a session. */
   seenAt: number | null;
   /** Underlying unlinked session when this entry represents a session without `linked_agent_id`. */
@@ -79,8 +71,6 @@ function newestSession(sessions: DispatchedSession[]): DispatchedSession | null 
   const seen = (session: DispatchedSession) => sessionLastSeenMs(session) ?? 0;
   return sessions.reduce<DispatchedSession | null>((best, session) => (best && seen(best) >= seen(session) ? best : session), null);
 }
-
-const firstLine = (text: string | null | undefined) => text?.split("\n")[0]?.trim() || null;
 
 /** Human-friendly label for an unlinked session (`#adk-cc-*`, `#게임-ag`, etc.). */
 export function unlinkedSessionTitle(session: DispatchedSession): string {
@@ -141,16 +131,14 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
         const raw = unlinkedById.get(agent.id);
         if (raw) {
           const seenAt = sessionLastSeenMs(raw);
-          const stalled = isStaleUnlinkedSession(raw);
           const state: HomeAgentState = TURN_STATUSES.has(raw.status)
             ? "working"
             : raw.status === "awaiting_bg"
               ? "background"
               : "resting";
-          const info = firstLine(raw.session_info) ?? (stalled ? "장기 멈춤" : null);
-          return { agent, state, info, seenAt: state === "resting" ? seenAt : null, unlinkedSession: raw, stalled, activityAt: seenAt };
+          return { agent, state, seenAt: state === "resting" ? seenAt : null, unlinkedSession: raw, stalled: isStaleUnlinkedSession(raw), activityAt: seenAt };
         }
-        return { agent, state: agent.status === "working" ? "working" : "resting", info: firstLine(agent.session_info), seenAt: null };
+        return { agent, state: agent.status === "working" ? "working" : "resting", seenAt: null };
       }
       const own = byAgent.get(agent.id) ?? [];
       const live = own.filter((session) => LIVE_STATUSES.has(session.status));
@@ -163,24 +151,23 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
         return {
           agent,
           state: TURN_STATUSES.has(lead.status) ? "working" : "background",
-          info: firstLine(lead.session_info),
           seenAt: null,
           ...stalledProp,
           activityAt: sessionLastSeenMs(lead),
         };
       }
       if (snapshot === "idle-bg-wait") {
-        return { agent, state: "background", info: firstLine(agent.session_info), seenAt: null, activityAt: newestActivity(own) };
+        return { agent, state: "background", seenAt: null, activityAt: newestActivity(own) };
       }
       if (live.length) {
         const seenAt = newestSeen(live);
-        return { agent, state: "resting", info: null, seenAt, ...stalledProp, activityAt: seenAt ?? newestActivity(live) };
+        return { agent, state: "resting", seenAt, ...stalledProp, activityAt: seenAt ?? newestActivity(live) };
       }
       if (agent.status === "working" || (sessionsFailed && (snapshot === "active" || snapshot === "stuck-suspect"))) {
-        return { agent, state: "working", info: firstLine(agent.session_info), seenAt: null, ...stalledProp, activityAt: newestActivity(own) };
+        return { agent, state: "working", seenAt: null, ...stalledProp, activityAt: newestActivity(own) };
       }
       const seenAt = newestSeen(own);
-      return { agent, state: own.length || !sessionsFailed ? "noSession" : "unknown", info: null, seenAt, ...stalledProp, activityAt: seenAt };
+      return { agent, state: own.length || !sessionsFailed ? "noSession" : "unknown", seenAt, ...stalledProp, activityAt: seenAt };
     })
     .sort(compareHomeAgents);
 }
@@ -193,7 +180,7 @@ export function buildHomeAgents(
   now = Date.now(),
 ): HomeAgent[] {
   const normalizedSessions = withInferredLinkedAgents(sessions);
-  const realAgents = agents.filter((agent) => !agent.id.startsWith("dispatched:") && (!isTestAgent(agent) || agent.status === "working"));
+  const realAgents = agents.filter((agent) => !agent.id.startsWith("dispatched:") && !isTestAgent(agent));
   const unlinkedAgents: Agent[] = normalizedSessions
     .filter((session) => {
       if (session.linked_agent_id) return false;
@@ -233,22 +220,19 @@ export function agentName(agent: Agent, isKo: boolean): string {
 export function agentStateLabel(state: HomeAgentState, tr: Tr): string {
   switch (state) {
     case "working": return tr("작업 중", "Working");
-    case "background": return tr("백그라운드 대기", "Background wait");
+    case "background": return tr("기다림", "Waiting");
     case "resting": return tr("쉬는 중", "Resting");
     case "noSession": return tr("세션 없음", "No session");
     default: return tr("확인 불가", "Unknown");
   }
 }
 
-export function agentLine(entry: HomeAgent, tr: Tr, isKo: boolean): string {
-  const { state, info, seenAt, unlinkedSession, stalled } = entry;
-  const when = seenAt === null ? null : formatRelativeTime(seenAt, isKo);
-  if (stalled && unlinkedSession) {
-    const last = sessionLastSeenMs(unlinkedSession);
-    return join(tr("멈춤 의심", "Suspected stall"), firstLine(unlinkedSession.session_info) ?? (last !== null ? formatRelativeTime(last, isKo) : null));
-  }
+export function agentLine({ state, seenAt, unlinkedSession, stalled }: HomeAgent, tr: Tr, isKo: boolean): string {
+  const last = stalled && unlinkedSession ? sessionLastSeenMs(unlinkedSession) : seenAt;
+  const when = last === null ? null : formatRelativeTime(last, isKo);
+  if (stalled && unlinkedSession) return join(tr("멈춤 의심", "Suspected stall"), when);
   if (state === "noSession" && when) return tr(`세션 없음 · 마지막 세션 ${when}`, `No session · last session ${when}`);
-  return join(agentStateLabel(state, tr), info ?? when);
+  return join(agentStateLabel(state, tr), when);
 }
 
 /** The part of `GET /api/agents/{id}/turn` the home monitor reads. */
@@ -278,9 +262,25 @@ export interface MonitorView {
 }
 
 const TOOL_KINDS: Array<[RegExp, AgentMonitorStepKind]> = [
-  [/^(Read|NotebookRead)$/i, "read"], [/^(Grep|Glob|LS|WebSearch)$/i, "search"], [/^(Edit|MultiEdit|Write|NotebookEdit)$/i, "edit"],
+  [/^(Read|NotebookRead)$/i, "read"], [/^(Grep|Glob|LS|WebSearch)$/i, "search"], [/^(Edit|MultiEdit|Write|NotebookEdit|apply_patch)$/i, "edit"],
   [/^(Bash|exec_command)$/i, "run"], [/^WebFetch$/i, "web"],
 ];
+
+const TOOL_WORDS: Record<AgentMonitorStepKind, [string, string]> = {
+  read: ["파일 읽는 중", "Reading files"],
+  search: ["찾는 중", "Searching"],
+  edit: ["고치는 중", "Editing"],
+  run: ["명령 실행 중", "Running a command"],
+  web: ["웹 보는 중", "Browsing the web"],
+  think: ["생각 중", "Thinking"],
+};
+
+function doingNow(turn: HomeTurn, tr: Tr): Pick<MonitorView, "kind" | "label"> {
+  if (!turn.current_tool_line) return { kind: "think", label: tr(...TOOL_WORDS.think) };
+  const tool = turn.tool_events?.filter((event) => event.kind === "tool").at(-1)?.tool_name ?? "";
+  const kind = TOOL_KINDS.find(([pattern]) => pattern.test(tool))?.[1];
+  return kind ? { kind, label: tr(...TOOL_WORDS[kind]) } : { kind: "think", label: tr("도구 쓰는 중", "Using a tool") };
+}
 
 function classifyToolKind(toolName: string | null | undefined, rawKind?: string): AgentMonitorStepKind {
   if (rawKind === "thinking") return "think";
@@ -327,13 +327,12 @@ export function monitorView(turn: HomeTurn | undefined, entry: HomeAgent, tr: Tr
   if (!turn || (!turn.status && !turn.current_tool_line && !(turn.tool_events?.length))) {
     return {
       started: null,
-      label: entry.info ?? tr("작업 중", "Working"),
+      label: tr("작업 중", "Working"),
       kind: "think",
       role,
     };
   }
   if (turn.status === "idle") return null;
-  const tool = turn.current_tool_line ? turn.tool_events?.filter((event) => event.kind === "tool").at(-1)?.tool_name ?? "" : "";
   const updated = coerceTimestampMs(turn.updated_at);
   const started = updated === null ? null : coerceTimestampMs(turn.started_at);
   const plausible = started !== null && updated !== null && started <= updated + CLOCK_AHEAD_MS && now - started <= CLOCK_MAX_MS;
@@ -341,15 +340,13 @@ export function monitorView(turn: HomeTurn | undefined, entry: HomeAgent, tr: Tr
   const loop = detectTurnLoop(stepsFromLiveTurnEvents(turn.tool_events));
   return {
     started: plausible ? started : null,
-    label: turn.current_tool_line ?? entry.info ?? tr("작업 중", "Working"),
-    kind: TOOL_KINDS.find(([pattern]) => pattern.test(tool))?.[1] ?? "think",
+    ...doingNow(turn, tr),
     role,
     ...(steps.length > 0 ? { steps } : {}),
     ...(loop ? { loop } : {}),
   };
 }
 
-/** Synthesizes a live monitor view for an unlinked working lane (`#adk-cc-*`, etc.). */
 export function unlinkedMonitorView(entry: HomeAgent, tr: Tr, now = Date.now()): MonitorView | null {
   const session = entry.unlinkedSession;
   if (!session || entry.state !== "working") return null;
@@ -358,7 +355,7 @@ export function unlinkedMonitorView(entry: HomeAgent, tr: Tr, now = Date.now()):
   const plausible = started !== null && started <= last + CLOCK_AHEAD_MS && now - started <= CLOCK_MAX_MS;
   return {
     started: plausible ? started : null,
-    label: firstLine(session.session_info) ?? tr("연결되지 않은 레인 실행 중", "Unlinked lane running"),
+    label: tr("연결 안 된 작업이 도는 중", "Unlinked work running"),
     kind: "run",
     role: session.provider,
   };
@@ -382,7 +379,7 @@ export function buildRunningNowTasks({
 }): RunningNowTask[] {
   const normalizedSessions = withInferredLinkedAgents(sessions);
   const realEntries = classifyAgents(
-    agents.filter((agent) => !agent.id.startsWith("dispatched:") && (!isTestAgent(agent) || agent.status === "working")),
+    agents.filter((agent) => !agent.id.startsWith("dispatched:") && !isTestAgent(agent)),
     normalizedSessions,
     sessionsFailed,
   );
@@ -396,7 +393,7 @@ export function buildRunningNowTasks({
     tasks.push({
       id: `agent:${entry.agent.id}`,
       title: agentName(entry.agent, isKo),
-      step: turn?.current_tool_line ?? entry.info ?? agentStateLabel(entry.state, tr),
+      step: turn && entry.state === "working" ? doingNow(turn, tr).label : agentStateLabel(entry.state, tr),
       status: entry.state === "working" ? "running" : "waiting",
       ...(events.length > 0 ? { done: doneSteps, total: events.length } : {}),
     });
@@ -410,7 +407,7 @@ export function buildRunningNowTasks({
     tasks.push({
       id: `session:${session.session_key}`,
       title: unlinkedSessionTitle(session),
-      step: firstLine(session.session_info) ?? (isRunning ? tr("미연결 레인 실행 중", "Unlinked lane running") : tr("백그라운드 대기", "Waiting")),
+      step: isRunning ? tr("연결 안 된 작업이 도는 중", "Unlinked work running") : tr("기다림", "Waiting"),
       status: isRunning ? "running" : "waiting",
     });
   }
@@ -432,19 +429,6 @@ export interface TodoItem {
 }
 
 export type TriageAlertKind = "quota" | "stale-session" | "stalled-agent" | "looping-agent" | "health";
-
-export function entryPromptCacheChip(
-  entry: HomeAgent,
-  tr: Tr,
-  nowMs = Date.now(),
-): { label: string; expiring: boolean } | null {
-  if (entry.state !== "resting" && entry.state !== "background") return null;
-  const provider = entry.unlinkedSession?.provider ?? entry.agent.cli_provider ?? null;
-  const lastMs = entry.activityAt ?? entry.seenAt;
-  const status = computePromptCacheStatus({ provider, lastActivityMs: lastMs, nowMs });
-  if (!status || status.phase === "cold") return null;
-  return { label: formatPromptCacheLabel(status, tr), expiring: status.phase === "expiring" };
-}
 
 export interface TriageAlert {
   key: string;
@@ -483,12 +467,13 @@ export function buildTodoItems({ decisions, waiting, tr, isKo }: {
     return time === null ? null : formatRelativeTime(time, isKo);
   };
   for (const decision of decisions ?? []) {
+    if (isTestDecision(decision)) continue;
     items.push({
       key: `decision:${decision.request_id}`,
       kind: "decide",
       tone: "warn",
       chip: tr("결정", "Decide"),
-      title: decision.title,
+      title: plainLine(decision.title),
       detail: join(ago(decision.created_at)),
       to: decisionPath(decision.request_id),
       agentId: decision.agent_id,
@@ -496,15 +481,15 @@ export function buildTodoItems({ decisions, waiting, tr, isKo }: {
   }
   const listed = new Set((decisions ?? []).map((decision) => decision.request_id));
   for (const { project, item } of waiting ?? []) {
-    if (item.waiting?.decision_request_id && listed.has(item.waiting.decision_request_id)) continue;
+    if (!needsAttention(item) || item.waiting?.decision_request_id && listed.has(item.waiting.decision_request_id)) continue;
     const state = itemState(item, tr);
     items.push({
       key: `item:${project.id}:${item.id}`,
       kind: "attention",
-      tone: state?.tone ?? "warn",
-      chip: state?.text ?? tr("확인 필요", "Attention"),
-      title: formatTodoIssueTitle(item.title, item.issue?.number),
-      detail: join(project.name, item.waiting?.text, ago(item.updated_at)),
+      tone: state.tone,
+      chip: state.text,
+      title: plainLine(formatTodoIssueTitle(item.title, item.issue?.number)),
+      detail: join(project.name, waitingLine(item), ago(item.updated_at)),
       to: waitingPath(project.id, item),
       agentId: item.agent?.id ?? null,
     });
@@ -551,7 +536,7 @@ export function describeHealthReasons(health: HomeHealth | null | undefined, tr:
     reasons.push(tr(`채널 대기열 적체 ${health.queue_depth}건`, `Queue backlog: ${health.queue_depth}`));
   }
   if ((health.mailbox_observation_failures?.length ?? 0) > 0) {
-    reasons.push(tr(`메일박스 관측 실패 ${health.mailbox_observation_failures!.length}건`, `${health.mailbox_observation_failures!.length} mailbox observation failures`));
+    reasons.push(tr(`메일박스 확인 실패 ${health.mailbox_observation_failures!.length}건`, `${health.mailbox_observation_failures!.length} mailbox observation failures`));
   }
   return [...new Set(reasons)];
 }
@@ -607,10 +592,10 @@ export function buildTriageAlerts({
       key: `quota:${row.group ?? ""}:${row.label}`,
       kind: "quota",
       tone: paused ? "err" : "warn",
-      chip: paused ? tr("자동 진행 멈춤", "Auto-run paused") : tr("쿼터 주의", "Quota warn"),
+      chip: paused ? tr("자동 진행 멈춤", "Auto-run paused") : tr("한도 주의", "Limit warning"),
       title: `${providerTitle} ${row.pct}%`,
       detail: join(
-        paused ? tr("한도 임계치 도달로 새 자동 배치가 멈췄어요", "New auto-dispatches are paused") : tr("한도 소진 임박", "Approaching quota limit"),
+        paused ? tr("한도 기준에 닿아 새 자동 배치가 멈췄어요", "New auto-dispatches are paused") : tr("한도를 거의 다 썼어요", "Approaching the limit"),
         resetText,
       ),
       to: "/stats",
@@ -642,7 +627,7 @@ export function buildTriageAlerts({
       key: `loop:${entry.agent.id}:${loop.key}`,
       kind: "looping-agent",
       tone: loop.pattern === "contract" ? "err" : "warn",
-      chip: tr("루프 의심", "Looping"),
+      chip: tr("같은 일 반복", "Looping"),
       title: agentName(entry.agent, isKo),
       detail: formatLoopSummary(loop, tr),
       to: `/agents?agent=${encodeURIComponent(entry.agent.id)}`,
@@ -651,14 +636,15 @@ export function buildTriageAlerts({
 
   for (const entry of agentEntries ?? []) {
     if (!entry.stalled || entry.unlinkedSession || loopingIds.has(entry.agent.id)) continue;
+    const turn = turns?.get(entry.agent.id);
     alerts.push({
       key: `stuck:${entry.agent.id}`,
       kind: "stalled-agent",
       tone: "warn",
-      chip: tr("막힘 의심", "Likely stuck"),
+      chip: tr("멈춤 의심", "Likely stuck"),
       title: agentName(entry.agent, isKo),
       detail: join(
-        entry.info,
+        turn && doingNow(turn, tr).label,
         tr("도구를 실행한 뒤 응답이 오래 없어요", "No response for an extended period after tool run"),
       ),
       to: `/agents?agent=${encodeURIComponent(entry.agent.id)}`,
@@ -673,7 +659,7 @@ export function buildTriageAlerts({
       kind: "stale-session",
       tone: "warn",
       chip: tr("멈춘 세션", "Stalled"),
-      title: `${unlinkedSessionTitle(session)} · ${tr("장기 멈춤 턴", "Stale turn")}`,
+      title: `${unlinkedSessionTitle(session)} · ${tr("오래 멈춘 응답", "Stale turn")}`,
       detail: join(
         session.provider,
         last !== null ? tr(`마지막 신호 ${formatRelativeTime(last, isKo)}`, `Last signal ${formatRelativeTime(last, isKo)}`) : null,
@@ -794,8 +780,8 @@ export function buildProjectRows({ projects, tr, limit }: { projects: ReadonlyAr
       key: project.id,
       live: project.status === "active" && project.control === "running",
       title: project.name,
-      status: join(projectStatusLabel(project, tr), tr(`작업 ${project.counts.total}개`, `${project.counts.total} tasks`)),
-      tone: projectTone(project),
+      status: projectState(project, tr).text,
+      tone: projectState(project, tr).tone,
       to: projectPath(project.id),
       ratio: project.counts.total ? progressOf(project) : null,
       line: countsLine(project, tr),
@@ -847,7 +833,7 @@ export function buildTodayRoutines(routines: RoutineRecord[], now: number, tr: T
 
 // ── Usage ──
 
-export type RawUsageProvider = RawRLProvider & { fetched_at?: number | null };
+export type RawUsageProvider = RawRLProvider & { fetched_at?: number | null; source_profile_id?: string | null };
 
 export interface UsageRow {
   group: string | null;
@@ -861,22 +847,20 @@ export interface UsageRow {
   expectedPct?: number | null;
 }
 
+function accountName(provider: string, profile: string, isKo: boolean): string {
+  if (!isKo) return `${provider} · ${profile.replace(/^acct(\d+)$/, "#$1")}`;
+  return `${provider} ${profile === "default" ? "기본 계정" : profile.replace(/^acct(\d+)$/, "$1번")}`;
+}
+
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
-  const providers = raw.flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined })
-    .map((provider) => ({ source, provider })));
-  const firstProfile = new Map<string, string>();
-  const multipleProfiles = new Set<string>();
-  for (const { provider } of providers) {
-    if (provider.provider !== "Claude" && provider.provider !== "Codex") continue;
-    const first = firstProfile.get(provider.provider);
-    if (first === undefined) firstProfile.set(provider.provider, provider.profileId);
-    else if (first !== provider.profileId) multipleProfiles.add(provider.provider);
-  }
+  const sourceOf = (copy: RawUsageProvider) => raw.find((known) => known !== copy && known.buckets.length > 0 && known.provider === copy.provider && known.profile_id === copy.source_profile_id);
+  const inUse = new Set(raw.map((copy) => copy.source_profile_id && sourceOf(copy)));
+  const providers = raw.filter((copy) => !copy.source_profile_id || !sourceOf(copy))
+    .flatMap((source) => transformRLProviders([source], { nowMs: coerceTimestampMs(source.fetched_at ?? null) ?? undefined }).map((provider) => ({ source, provider })));
   return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
-    const name = multipleProfiles.has(provider.provider)
-      ? `${provider.provider} · ${provider.profileId}`
-      : provider.profileId === "default" ? provider.provider : `${provider.provider} ${provider.profileId}`;
+    const alone = provider.profileId === "default" && !providers.some(({ provider: other }) => other !== provider && other.provider === provider.provider && other.buckets.length > 0);
+    const name = join(alone ? provider.provider : accountName(provider.provider, provider.profileId, isKo), inUse.has(source) && (isKo ? "쓰는 중" : "in use"));
     const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
       return [{ group: null, label: name, pct: null, displayOnly, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];

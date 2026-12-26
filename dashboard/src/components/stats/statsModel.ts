@@ -269,6 +269,11 @@ function withShares(items: Omit<BreakdownItem, "share">[]): BreakdownItem[] {
   }));
 }
 
+function claudeName(model: string): string | null {
+  const [, family, ...version] = /(?:^|--)claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model) ?? [];
+  return family ? `${family[0].toUpperCase()}${family.slice(1)} ${version.filter(Boolean).join(".")}` : null;
+}
+
 export function buildModelItems(
   data: TokenAnalyticsResponse | null,
 ): BreakdownItem[] {
@@ -282,7 +287,7 @@ export function buildModelItems(
       return {
         id: `${model.provider}-${model.model}-${index}`,
         category: "models" as const,
-        label: model.display_name || model.model,
+        label: claudeName(model.model) ?? (model.display_name || model.model),
         sublabel: getProviderMeta(model.provider).label,
         tokens: model.total_tokens,
         cost: model.cost,

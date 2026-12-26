@@ -105,7 +105,7 @@ export function AgentConnectionSection({ tr, fold, summary, bindings, sessions, 
         <SessionState
           provider={session.provider}
           tone={open ? (working ? "info" : waitingBg ? "warn" : "neutral") : undefined}
-          label={working ? tr("작업 중", "Working") : waitingBg ? tr("백그라운드 대기", "Background wait") : open ? tr("대기", "Idle") : closedLabel(session.status)}
+          label={working ? tr("작업 중", "Working") : waitingBg ? tr("기다림", "Background wait") : open ? tr("쉬는 중", "Idle") : closedLabel(session.status)}
         />
       </li>
     );
@@ -200,7 +200,7 @@ export function AgentSourceSection({ agent, tr, fold, roleMap }: { agent: Agent;
     ...(agent.role_id ? [{ label: tr("역할 ID", "Role ID"), value: agent.role_id }] : []),
   ];
   return (
-    <AgentDetailSection title={tr("정본", "Source of truth")} fold={fold} testId="agent-detail-source">
+    <AgentDetailSection title={tr("원본", "Source of truth")} fold={fold} testId="agent-detail-source">
       <dl className="m-0 grid min-w-0 grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px] leading-6">
         {rows.map((row) => (
           <div key={row.label} className="contents">

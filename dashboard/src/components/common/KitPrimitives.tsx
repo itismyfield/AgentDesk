@@ -428,9 +428,9 @@ export function HeaderLink({ to, className, children }: { to: string; className?
 /** Short empty, partial, or error note line inside a card. */
 export function CardNote({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <p className={cn("m-0 border-t border-[var(--line-soft)] px-3 py-4 text-sm text-[var(--fg-muted)] sm:px-4 sm:py-5", className)}>
+    <div className={cn("border-t border-[var(--line-soft)] px-3 py-4 text-sm text-[var(--fg-muted)] sm:px-4 sm:py-5", className)}>
       {children}
-    </p>
+    </div>
   );
 }
 

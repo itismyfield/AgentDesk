@@ -16,7 +16,7 @@ pub(crate) use crate::domain::tool_text::{
 pub use {
     self::tool_markdown::{
         BUILTIN_SKILLS, extract_skill_description, format_tool_input, is_command_tool_name,
-        shorten_path, truncate_chars, truncate_str,
+        shorten_path, skill_description, truncate_chars, truncate_str,
     },
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };

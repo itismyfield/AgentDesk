@@ -14,7 +14,6 @@ export type AgentStatusFilter = HomeAgentState | "all";
 export interface AgentListFilter {
   statusFilter: AgentStatusFilter;
   search: string;
-  includeTests?: boolean;
 }
 
 /** Synthetic session stand-in (`dispatched:<id>`); they have no agent detail. */
@@ -25,20 +24,14 @@ export function classifyRoster(agents: Agent[], sessions: DispatchedSession[], s
   return classifyAgents([...agents, ...deriveDispatchedAsAgents(sessions)], sessions, sessionsFailed);
 }
 
-/** E2E harness agents stay hidden unless asked for or busy, as on home, so the state counts match. */
-export function isListedAgent(agent: Agent, includeTests = false): boolean {
-  return includeTests || !isTestAgent(agent) || agent.status === "working";
-}
-
 export function filterAgents(
   entries: HomeAgent[],
-  { statusFilter, search, includeTests = false }: AgentListFilter,
+  { statusFilter, search }: AgentListFilter,
 ): HomeAgent[] {
   const query = search.trim().toLowerCase();
   return entries.filter(({ agent, state }) =>
-    isListedAgent(agent, includeTests)
-    && (statusFilter === "all" || state === statusFilter)
-    && (!query || [agent.name, agent.name_ko, agent.avatar_emoji].some((text) => text.toLowerCase().includes(query))),
+    (statusFilter === "all" || state === statusFilter)
+    && (query ? [agent.name, agent.name_ko, agent.avatar_emoji].some((text) => text.toLowerCase().includes(query)) : !isTestAgent(agent)),
   );
 }
 

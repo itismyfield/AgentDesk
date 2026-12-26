@@ -95,14 +95,14 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
       <form aria-label={title} onSubmit={submit} className="grid min-w-0 grid-cols-1 gap-3">
         <div>
           <h2 className="m-0 text-sm font-semibold">{title} · {workspace.name}</h2>
-          <Cap>{tr("준비됨 상태로 저장해요. 작업을 시작하거나 배정하지 않아요.", "Saved as planned. No tasks will start or be assigned.")}</Cap>
+          <Cap>{tr("저장만 해요. 일감을 시작하거나 맡기지 않아요.", "Saved only. No items will start or be assigned.")}</Cap>
         </div>
         <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
           <TextField {...field("name")} label={tr("이름", "Name")} required autoFocus />
           <TextField {...field("id")} label={tr("식별자", "Project ID")} required maxLength={64} autoCapitalize="none"
             pattern="[a-z0-9_\-]+" hint={tr("영문 소문자, 숫자, -, _ 64자 이내", "Up to 64 lowercase letters, digits, - or _")} />
           <TextField {...field("repo")} label={tr("저장소", "Repository")} placeholder="owner/repo" required={!!draft.umbrella_issue} autoCapitalize="none" />
-          <TextField {...field("umbrella_issue")} label={tr("엄브렐라 이슈 번호 (선택)", "Umbrella issue number (optional)")}
+          <TextField {...field("umbrella_issue")} label={tr("부모 이슈 번호 (선택)", "Parent issue number (optional)")}
             type="number" min={1} max={Number.MAX_SAFE_INTEGER} inputMode="numeric" />
         </div>
         <TextArea {...field("description")} label={tr("목표", "Goal")} minRows={2} />
@@ -115,7 +115,7 @@ function Draft({ workspace, projects, tr }: { workspace: WorkspaceEntry; project
             ]}
             placeholder={tr("정의 선택", "Choose a definition")}
             error={missing ? tr("원본이 목록에서 사라졌어요. 정의를 다시 선택해 주세요.", "Source no longer listed. Choose a definition again.") : undefined}
-            hint={tr("정의만 복사해요. 기존 작업과 실행 기록은 가져오지 않아요.", "Only the definition is copied. Tasks and run history stay behind.")}
+            hint={tr("정의만 복사해요. 기존 일감과 실행 기록은 가져오지 않아요.", "Only the definition is copied. Items and run history stay behind.")}
           />
         ) : null}
         {!source ? (

@@ -111,9 +111,9 @@ it("says so when the open item drops out of the range", async () => {
 
 it("keeps empty, loading and failed lists distinct", async () => {
   await render({ models: [], agents: [], loading: true });
-  expect(container.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("모델 분포를 불러오는 중입니다.");
+  expect(container.querySelector('[role="status"]')?.getAttribute("aria-label")).toBe("모델 기록을 불러오는 중이에요");
   await render({ models: [], agents: [], loading: false, failed: true });
   expect(container.textContent).toContain("분류를 불러오지 못했어요");
   await render({ models: [], agents: [], loading: false, failed: false });
-  expect(container.textContent).toContain("표시할 모델 데이터가 없습니다.");
+  expect(container.textContent).toContain("보여 줄 모델 기록이 없어요");
 });

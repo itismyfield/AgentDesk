@@ -254,7 +254,7 @@ async function send<T>(
           const body: unknown = await res.json().catch(() => undefined);
           const err = (body ?? { error: "unknown" }) as { error?: string; code?: unknown; error_code?: unknown };
           auth.signal.throwIfAborted();
-          if (res.status === 401) requireAuthentication("인증이 만료되었거나 토큰이 변경되었습니다. 다시 로그인해 주세요.");
+          if (res.status === 401) requireAuthentication("로그인이 풀렸거나 토큰이 바뀌었어요. 다시 로그인해 주세요.");
           // #2050 P2 finding 9 — throw typed ApiRequestError with status +
           // server-supplied code so isApiRequestError has a real field.
           const serverCode =

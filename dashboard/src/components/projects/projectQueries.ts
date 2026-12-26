@@ -1,7 +1,7 @@
 import { queryOptions, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import {
   getPipeline, getPipelineRevision, getProject, getProjectItem, isMissing, listFinishedItems, listPipelineRevisions, listProjects, listStageItems, listUsers, listWaitingItems, listWorkspaces,
-  type Project, type ProjectItem,
+  type Project, type ProjectItem, type ProjectItemDetail,
 } from "../../api/projects";
 import { FAILED_READ_RETRY_MS } from "../../lib/liveChanges";
 import type { SourceState } from "../home/homeModel";
@@ -19,11 +19,14 @@ export const itemKey = (id: string, item: string) => [...PROJECTS_KEY, "item", i
 export const waitingKey = (id: string) => [...PROJECTS_KEY, "waiting", id] as const;
 export const pipelineKey = (id: string) => [...PROJECTS_KEY, "pipeline", id] as const;
 
-const LIVE = {
-  staleTime: Number.POSITIVE_INFINITY,
-  retry: false,
-  refetchInterval: (query: { state: { status: string; error: unknown } }) => (query.state.status === "error" && !isMissing(query.state.error) ? FAILED_READ_RETRY_MS : false),
-} as const;
+const MOVING_RECHECK_MS = 60_000;
+
+type ReadState<T = unknown> = { state: { status: string; error: unknown; data?: T } };
+const afterFailure = ({ state }: ReadState) => (state.status === "error" && !isMissing(state.error) ? FAILED_READ_RETRY_MS : false);
+const isMoving = (item: ProjectItem) => item.status === "running" || Boolean(item.pending);
+const LIVE = { staleTime: Number.POSITIVE_INFINITY, retry: false, refetchInterval: afterFailure } as const;
+const whileMoving = <T,>(items: (data: T) => ProjectItem[]) => (query: ReadState<T>) =>
+  afterFailure(query) || (query.state.data && items(query.state.data).some(isMoving) ? MOVING_RECHECK_MS : false);
 
 export interface Board {
   items: ProjectItem[];
@@ -86,6 +89,7 @@ export const boardOptions = (client: QueryClient, id: string) => queryOptions({
   queryKey: boardKey(id),
   queryFn: ({ signal }) => readBoard(client, id, signal),
   ...LIVE,
+  refetchInterval: whileMoving<Board>(({ items }) => items),
 });
 
 export async function readMoreFinished(client: QueryClient, id: string): Promise<void> {
@@ -103,7 +107,7 @@ export const useProjects = () => useQuery(listOptions);
 export const useWorkspaces = () => useQuery({ queryKey: WORKSPACES_KEY, queryFn: ({ signal }) => listWorkspaces(signal), ...LIVE });
 export const useUsers = () => useQuery({ queryKey: USERS_KEY, queryFn: ({ signal }) => listUsers(signal), ...LIVE });
 export const useProject = (id: string) => useQuery(projectOptions(id));
-export const useProjectItem = (id: string, item: string) => useQuery({ queryKey: itemKey(id, item), queryFn: () => getProjectItem(id, item), ...LIVE });
+export const useProjectItem = (id: string, item: string) => useQuery({ queryKey: itemKey(id, item), queryFn: () => getProjectItem(id, item), ...LIVE, refetchInterval: whileMoving<ProjectItemDetail>((read) => [read]) });
 export const usePipeline = (id: string) => useQuery({ queryKey: pipelineKey(id), queryFn: ({ signal }) => getPipeline(id, signal), ...LIVE });
 export const usePipelineRevisions = (id: string) => useQuery({ queryKey: [...pipelineKey(id), "revisions"], queryFn: ({ signal }) => listPipelineRevisions(id, signal), ...LIVE });
 export const usePipelineRevision = (id: string, revision: number) => useQuery({ queryKey: [...pipelineKey(id), "revisions", revision], queryFn: ({ signal }) => getPipelineRevision(id, revision, signal), ...LIVE });

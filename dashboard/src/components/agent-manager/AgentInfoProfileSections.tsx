@@ -22,9 +22,8 @@ const WARNING_TONE = { error: "err", warning: "warn", info: "info" } as const;
 
 function nowSessionStatusMeta(status: DispatchedSession["status"], tr: Translator): { label: string; tone: DotTone } {
   if (status === "turn_active" || status === "working") return { label: tr("작업 중", "Working"), tone: "info" };
-  if (status === "awaiting_bg") return { label: tr("백그라운드 대기", "Background wait"), tone: "warn" };
-  if (status === "awaiting_user") return { label: tr("입력 대기", "Awaiting input"), tone: "warn" };
-  return { label: tr("스레드 대기", "Idle"), tone: "neutral" };
+  if (status === "awaiting_bg") return { label: tr("기다림", "Background wait"), tone: "warn" };
+  return { label: tr("쉬는 중", "Idle"), tone: "neutral" };
 }
 
 export function SessionState({ provider, tone, label }: { provider: DispatchedSession["provider"]; tone?: DotTone; label: string }) {
@@ -58,7 +57,7 @@ export function AgentNowSection({
       testId="agent-detail-now"
       aside={!monitor && isWorking && onStopTurn ? (
         <Button variant="secondary" size="sm" icon={<Square size={12} aria-hidden />} loading={stoppingTurn} onClick={onStopTurn} data-testid="agent-stop-turn">
-          {tr("턴 중단", "Stop turn")}
+          {tr("응답 중단", "Stop turn")}
         </Button>
       ) : undefined}
     >
@@ -143,7 +142,7 @@ export function AgentNowSection({
       {monitor?.loop ? (
         <div className="flex flex-col gap-1" data-testid="agent-now-loop">
           <span className="flex flex-wrap items-center gap-1.5 text-xs">
-            <Chip tone={monitor.loop.pattern === "contract" ? "err" : "warn"}>{tr("루프 의심", "Looping")}</Chip>
+            <Chip tone={monitor.loop.pattern === "contract" ? "err" : "warn"}>{tr("같은 일 반복", "Looping")}</Chip>
             <span className="font-medium text-(--fg)">{formatLoopSummary(monitor.loop, tr)}</span>
           </span>
           {monitor.loop.evidence.length > 0 ? (

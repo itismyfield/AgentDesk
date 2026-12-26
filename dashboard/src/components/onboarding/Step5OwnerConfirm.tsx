@@ -110,7 +110,7 @@ export function Step5OwnerConfirm({
 
       <WizardSection title={tr("설정 요약", "Setup Summary")}>
         <DetailList>
-          <DetailItem label={tr("프로바이더 봇", "Provider Bot")}>
+          <DetailItem label={tr("AI 서비스 봇", "Provider Bot")}>
             {providerBots.map((bot) => `${providerLabel(bot.provider)}${bot.botInfo?.bot_name ? ` (${bot.botInfo.bot_name})` : ""}`).join(", ")}
           </DetailItem>
           <DetailItem label={tr("커맨드 봇", "Command")}>{commandBotInfo?.bot_name || (commandToken ? tr("설정됨", "Set") : tr("아직 없음", "Not set"))}</DetailItem>

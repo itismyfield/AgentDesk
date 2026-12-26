@@ -102,14 +102,14 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
     if (recovering) return tr(`${name} 채널 ${recovering[1]}개 복구 중`, `${name} recovering ${recovering[1]} channels`);
   }
   if (reason === "db_unavailable") return tr("데이터베이스 연결 안 됨", "Database unavailable");
-  if (reason === "no_providers_registered") return tr("등록된 프로바이더 없음", "No providers registered");
+  if (reason === "no_providers_registered") return tr("등록된 AI 서비스 없음", "No providers registered");
   if (reason.startsWith("tui_o:boundary_pending")) return tr("TUI 출력 마무리 대기", "TUI output waiting to finish");
   if (reason.startsWith("tui_o:unresolved")) return tr("TUI 출력 확인 필요", "TUI output unresolved");
   if (reason.startsWith("tui_o:cleanup_retired")) return tr("끝난 TUI 출력 정리 대기", "Retired TUI output awaiting cleanup");
   // Other TUI writer alarms share one readable title; the exact key stays in the tooltip.
   if (reason.startsWith("tui_o:")) return tr("TUI 출력 경보", "TUI output alarm");
   const presence = reason.match(/^turn_presence_unknown:([^:]+):([^:]+)/);
-  if (presence) return tr(`${presence[2]} 턴 상태 확인 불가 (${presence[1]})`, `${presence[2]} turn state unknown (${presence[1]})`);
+  if (presence) return tr(`${presence[2]} 응답 상태 확인 불가 (${presence[1]})`, `${presence[2]} turn state unknown (${presence[1]})`);
   // Unknown keys: keep the leading segment and drop channel ids and counters.
   return reason.split(":")[0].replace(/_\d{6,}$/, "").replaceAll("_", " ");
 }
@@ -153,21 +153,21 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
     },
     {
       key: "connected_providers",
-      label: isKo ? "연결된 프로바이더" : "Connected providers",
+      label: isKo ? "연결된 AI 서비스" : "Connected providers",
       value: formatNumber(connectedProviderCount),
       rawValue: connectedProviderCount,
       severity: resolveSeverity(providerCount - connectedProviderCount, SIGNAL_THRESHOLDS.connected_providers),
       note:
         providerCount === 0
           ? isKo
-            ? "등록된 프로바이더 없음"
+            ? "등록된 AI 서비스 없음"
             : "no providers configured"
           : connectedProviderCount === providerCount
             ? isKo
-              ? `프로바이더 ${formatNumber(connectedProviderCount)}개 연결`
+              ? `AI 서비스 ${formatNumber(connectedProviderCount)}개 연결`
               : `${formatNumber(connectedProviderCount)} providers connected`
             : isKo
-              ? `프로바이더 ${formatNumber(connectedProviderCount)}/${formatNumber(providerCount)}개 연결`
+              ? `AI 서비스 ${formatNumber(connectedProviderCount)}/${formatNumber(providerCount)}개 연결`
               : `${formatNumber(connectedProviderCount)}/${formatNumber(providerCount)} providers connected`,
     },
     {
@@ -207,17 +207,17 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
     rows.push({ kind: key, label, count, severity, detail });
   };
 
-  addMetricBottleneck("deferred_hooks", data.deferred_hooks ?? 0, tr("후처리 대기", "Deferred hooks"), tr("턴이 끝난 뒤 처리할 작업이 쌓였어요.", "Post-turn work is backing up."));
+  addMetricBottleneck("deferred_hooks", data.deferred_hooks ?? 0, tr("후처리 대기", "Deferred hooks"), tr("응답이 끝난 뒤 처리할 일이 쌓였어요.", "Post-turn work is backing up."));
   addMetricBottleneck("pending_queue", data.queue_depth ?? 0, tr("처리 대기", "Pending queue"), tr("아직 시작하지 못한 요청이에요.", "Requests not started yet."));
   addMetricBottleneck("recovery_seconds", data.recovery_duration ?? 0, tr("복구 시간", "Recovery"), tr("재시작 뒤 이전 작업을 되살리는 데 오래 걸렸어요.", "Restoring work after restart took long."));
 
   if (disconnectedProviders > 0) {
     rows.push({
       kind: "provider_disconnects",
-      label: tr("프로바이더 연결 끊김", "Provider disconnects"),
+      label: tr("AI 서비스 연결 끊김", "Provider disconnects"),
       count: disconnectedProviders,
       severity: disconnectedProviders >= 2 ? "danger" : "warning",
-      detail: tr("연결이 끊긴 프로바이더 수예요.", "Providers that are disconnected."),
+      detail: tr("연결이 끊긴 AI 서비스 수예요.", "Providers that are disconnected."),
     });
   }
 
@@ -227,17 +227,17 @@ export function buildBottlenecks(data: HealthResponse, isKo: boolean): Bottlenec
       label: tr("재시작 대기", "Restart pending"),
       count: restartPendingProviders,
       severity: restartPendingProviders >= 2 ? "danger" : "warning",
-      detail: tr("재시작을 기다리는 프로바이더 수예요.", "Providers waiting for a restart."),
+      detail: tr("재시작을 기다리는 AI 서비스 수예요.", "Providers waiting for a restart."),
     });
   }
 
   if (providerQueueDepth > 0) {
     rows.push({
       kind: "provider_queue",
-      label: tr("프로바이더 대기열", "Provider queue"),
+      label: tr("AI 서비스 대기열", "Provider queue"),
       count: providerQueueDepth,
       severity: resolveSeverity(providerQueueDepth, SIGNAL_THRESHOLDS.pending_queue) === "danger" ? "danger" : "warning",
-      detail: tr("프로바이더별 대기 건수의 합이에요.", "Sum of per-provider queue depth."),
+      detail: tr("AI 서비스마다 기다리는 건수를 더한 값이에요.", "Sum of per-provider queue depth."),
     });
   }
 

@@ -1,5 +1,6 @@
-import { Suspense, lazy } from "react";
+import { Suspense, lazy, useState } from "react";
 import { BarChart3 } from "lucide-react";
+import { Button } from "../../kit/free/button-clean";
 import { Skeleton } from "../../kit/free/skeleton-clean";
 import type { TokenAnalyticsDailyPoint } from "../../types";
 import type { TFunction } from "../dashboard/model";
@@ -40,17 +41,23 @@ export function DailyTokenCompositionCard({
   const firstUsed = daily.findIndex((day) => day.total_tokens > 0);
   const allZero = daily.length > 0 && firstUsed === -1;
   const shownDaily = firstUsed > 0 ? daily.slice(firstUsed) : daily;
+  const [numbers, setNumbers] = useState(false);
 
   return (
     <SectionCard
       title={t(msg("일별 추이", "Daily usage", "日別推移", "每日趋势"))}
       testId="stats-daily-token-chart"
       className={className}
+      aside={daily.length > 0 ? (
+        <Button size="sm" variant="ghost" className="-my-3 min-h-11! min-[900px]:-my-1 min-[900px]:min-h-7!" aria-expanded={numbers} onClick={() => setNumbers(!numbers)}>
+          {numbers ? t(msg("숫자 숨기기", "Hide numbers", "数字を隠す", "隐藏数字")) : t(msg("숫자로 보기", "Show numbers", "数字で見る", "查看数字"))}
+        </Button>
+      ) : undefined}
     >
       <div className="min-w-0">
         {daily.length === 0 ? (
           loading ? (
-            <div role="status" className="px-3 pb-3 sm:px-4" aria-label={t(msg("일별 토큰 차트를 불러오는 중입니다.", "Loading daily token chart."))}>
+            <div role="status" className="px-3 pb-3 sm:px-4" aria-label={t(msg("일별 토큰을 불러오는 중이에요", "Loading daily token chart."))}>
               <ChartPlaceholder />
             </div>
           ) : (
@@ -59,7 +66,7 @@ export function DailyTokenCompositionCard({
               testId="stats-daily-empty"
               title={failed
                 ? t(msg("일별 토큰을 불러오지 못했어요", "Daily tokens could not be loaded"))
-                : t(msg("표시할 일별 토큰 데이터가 없습니다.", "No daily token data available."))}
+                : t(msg("보여 줄 일별 토큰이 없어요", "No daily token data available."))}
               text={failed
                 ? t(msg("위의 다시 시도를 누르면 이 기간을 다시 불러와요.", "Use Retry above to load this range again."))
                 : t(msg("에이전트가 일하면 날짜별 토큰이 여기에 쌓여요.", "Tokens appear here by day once agents run."))}
@@ -73,7 +80,7 @@ export function DailyTokenCompositionCard({
               </p>
             ) : null}
             <Suspense fallback={<div className="px-3 pb-3 sm:px-4"><ChartPlaceholder /></div>}>
-              <DailyTokenCompositionChart t={t} daily={shownDaily} series={series} />
+              <DailyTokenCompositionChart t={t} daily={shownDaily} series={series} numbers={numbers} />
             </Suspense>
           </>
         )}

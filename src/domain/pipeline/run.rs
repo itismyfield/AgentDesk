@@ -287,6 +287,13 @@ impl Run {
         self.outcome == Some(outcome)
     }
 
+    pub fn begun(&self) -> bool {
+        let called = self.agent().is_none() && self.evidence[TOOL_INTENT] == true;
+        let asked = self.executor == Executor::Decision;
+        let ended = !self.open() && !self.voided();
+        self.kind != Kind::Skip && (ended || called || asked || self.started_at.is_some())
+    }
+
     pub fn voided(&self) -> bool {
         use Outcome::{Cancelled, NotStarted, Superseded};
         matches!(self.outcome, Some(Cancelled | NotStarted | Superseded))

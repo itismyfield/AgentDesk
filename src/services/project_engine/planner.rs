@@ -17,7 +17,7 @@ use crate::db::projects::runs::{self, NO_SEAT, Open, Seat};
 use crate::db::projects::{self, Control, Project, StopMode, evals};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
-use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Outcome, Owner, Run, Stage, State};
+use crate::domain::pipeline::{Candidate, Executor, Outcome, Owner, Run, Stage, State};
 use crate::domain::provider::ProviderKind;
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::discord::internal_api;
@@ -363,7 +363,7 @@ impl Engine {
         }
         let stopping = open.project.control == Control::Stopping;
         let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);
-        let stopped = hurried || open.item.status == ItemStatus::Cancelled;
+        let stopped = hurried || open.item.over();
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }

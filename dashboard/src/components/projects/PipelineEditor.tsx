@@ -5,6 +5,8 @@ import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
 import { savePipeline, type Pipeline } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
+import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
+import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -29,6 +31,14 @@ export function stagesOf(pipeline: Pipeline): Stage[] | null {
   return Array.isArray(stages) && stages.every(isStage) ? stages : null;
 }
 
+export function useSavedBy(isKo: boolean) {
+  const roster = useWorkspaceAgents();
+  return ({ actor }: Pipeline, at: string) => {
+    const agent = roster?.find(({ id }) => id === actor);
+    return [agent && localeName(isKo ? "ko" : "en", agent), at].filter(Boolean).join(" · ");
+  };
+}
+
 function problemsOf(error: unknown): string[] {
   const body = error instanceof ApiRequestError ? error.body as { context?: { problems?: unknown } } | undefined : undefined;
   const problems = body?.context?.problems;
@@ -40,6 +50,7 @@ const NEEDS_DEVICE = new Set(["user_session_required", "actor_required"]);
 export default function PipelineEditor({ projectId, isKo, tr }: { projectId: string; isKo: boolean; tr: Tr }) {
   const client = useQueryClient();
   const query = usePipeline(projectId);
+  const savedBy = useSavedBy(isKo);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [connecting, setConnecting] = useState<Draft | null>(null);
   const [notice, setNotice] = useState<{ bad: boolean; text: string; problems?: string[] } | null>(null);
@@ -62,7 +73,7 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
       setNotice({
         bad: false,
         text: saved.old_definition_items > 0
-          ? tr(`저장했어요. 이미 진행 중인 작업 ${saved.old_definition_items}개는 이전 정의를 그대로 따라요.`, `Saved. ${saved.old_definition_items} tasks already under way keep the earlier definition.`)
+          ? tr(`저장했어요. 이미 진행 중인 일감 ${saved.old_definition_items}개는 이전 정의를 그대로 따라요.`, `Saved. ${saved.old_definition_items} items already under way keep the earlier definition.`)
           : tr("저장했어요.", "Saved."),
       });
     },
@@ -108,7 +119,7 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
     <section data-testid="pipeline-editor" aria-label={tr("파이프라인", "Pipeline")} className="grid min-w-0 max-w-2xl gap-3">
       {failure}
       <p className="m-0 text-[13px] leading-5 text-[var(--fg-muted)] [word-break:keep-all]">
-        {tr("위에서 아래 순서가 칸반 열의 순서예요. 작업은 아직 끝나지 않은 첫 단계의 열에 놓여요.", "Top to bottom is the order of the board columns. A task sits in the first stage it has not finished.")}
+        {tr("위에서 아래 순서가 보드에 놓이는 순서예요. 일감은 아직 끝나지 않은 첫 단계의 칸에 놓여요.", "Top to bottom is the order of the board columns. An item sits in the first stage it has not finished.")}
       </p>
       <KitCard>
         <ol className="m-0 list-none p-0">
@@ -127,7 +138,7 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Button disabled={!draft || unnamed} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
         <Button variant="secondary" disabled={!draft || busy} onClick={() => { setDraft(null); setNotice(null); }}>{tr("되돌리기", "Discard")}</Button>
-        <Cap>{tr(`${shown.revision}번째 정의`, `Revision ${shown.revision}`)} · {shown.actor} · {formatRelativeTime(Date.parse(shown.created_at), isKo)}</Cap>
+        <Cap>{tr(`${shown.revision}번째 정의`, `Revision ${shown.revision}`)} · {savedBy(shown, formatRelativeTime(Date.parse(shown.created_at), isKo))}</Cap>
       </div>
       {unnamed ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{tr("단계 이름을 비워 둘 수 없어요.", "A stage needs a name.")}</p> : null}
       {notice ? (

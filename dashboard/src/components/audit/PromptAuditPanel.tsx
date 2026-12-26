@@ -65,7 +65,7 @@ function PromptOutline({ items, selected, onSelect, tr }: { items: TreeNode[]; s
       <KitCard>
         <div className="px-4 py-3 font-semibold text-[var(--fg)]">{tr("목차", "Outline")}</div>
         <InspSection data-testid="audit-prompt-toc" className="max-h-[calc(100dvh-16rem)] overflow-y-auto">
-          <TreeView aria-label={tr("프롬프트 섹션 목차", "Prompt section outline")} items={items} selected={selected} onSelect={onSelect} />
+          <TreeView aria-label={tr("프롬프트 항목 목차", "Prompt section outline")} items={items} selected={selected} onSelect={onSelect} />
         </InspSection>
       </KitCard>
     </aside>
@@ -131,7 +131,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
         ) : (
           <Button variant="secondary" size="sm" icon={copyIcon} disabled={!sections.length} onClick={copyAll} data-testid="audit-copy">{copyLabel}</Button>
         )}
-        stats={data ? [{ value: total, label: tr("자", "chars") }, { value: sections.length, label: tr("섹션", "sections") }, { value: data.masked_count, label: tr("가림", "masked") }] : null}
+        stats={data ? [{ value: total, label: tr("자", "chars") }, { value: sections.length, label: tr("항목", "sections") }, { value: data.masked_count, label: tr("가림", "masked") }] : null}
       >
         {data ? (
           <ShareBar
@@ -147,7 +147,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
         <AuditRequestState state={state} retrying={query.isFetching} onRetry={retry} tr={tr} />
       ) : (
         <>
-          <KitCard as="section" aria-label={tr("섹션", "Sections")} data-testid="audit-sections">
+          <KitCard as="section" aria-label={tr("항목", "Sections")} data-testid="audit-sections">
             {visible.map((section, index) => {
               const expanded = open.has(index);
               return (
@@ -162,7 +162,6 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                         </span>
                         <Cap className="mt-0.5 block leading-5 [overflow-wrap:anywhere]">
                           {sourceLabel(section.source, tr)}
-                          {section.path ? <> · <span className="font-mono">{section.path}</span></> : null}
                         </Cap>
                       </span>
                       <Cap className="shrink-0 font-display tabular-nums">{chars(section.chars)}</Cap>
@@ -176,6 +175,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
                   </div>
                   {expanded ? (
                     <div id={`${listId}-${index}`} className="border-t border-[var(--line-soft)] pb-2 [&_.aui-code-block-clean]:rounded-none! [&_.aui-code-block-clean]:bg-transparent! [&_.aui-code-block-clean]:shadow-none! [&_.aui-code-block-clean\_\_head]:shadow-none! [&_.aui-code-block-clean\_\_label]:invisible">
+                      {section.path ? <Cap className="block px-3 pt-2.5 font-mono [overflow-wrap:anywhere] sm:px-4">{section.path}</Cap> : null}
                       <CodeBlock code={trimSectionEdges(section.text)} filename={section.path || labels[index]} showLineNumbers wrap maxHeight={420} highlightLines={highlightedLine?.sec === index ? [highlightedLine.line] : undefined} />
                     </div>
                   ) : null}
@@ -185,7 +185,7 @@ export function PromptAuditDetail({ onOpenAnchors, ...detail }: AuditDetailProps
             {visible.length < sections.length ? (
               <Row className="justify-center py-1.5">
                 <Button variant="ghost" style={FULL_TOUCH_BUTTON_STYLE} onClick={() => setShowAll(true)}>
-                  {tr(`섹션 ${sections.length - visible.length}개 더 보기`, `Show ${sections.length - visible.length} more sections`)}
+                  {tr(`${sections.length - visible.length}개 더 보기`, `Show ${sections.length - visible.length} more sections`)}
                 </Button>
               </Row>
             ) : null}

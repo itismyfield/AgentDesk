@@ -13,9 +13,9 @@ it("groups usage windows by the server label and explains unmeasured slots", () 
     ],
   }, t, Date.parse("2026-11-23T00:00:00Z"));
   expect(rows.map((row) => [row.name, row.reason, row.windows.map((window) => [window.label, window.pct, window.note])])).toEqual([
-    ["#5", "최근 호출 없음 · 첫 요청 후 집계돼요", []],
-    ["#2", null, [["5시간", null, "최근 호출 없음 · 첫 요청 후 집계돼요"], ["7일", 100, "2시간 30분 후 초기화"]]],
-    ["#7", "비활성 슬롯 · 전환하거나 새로고침하면 측정돼요", []],
+    ["5번", "최근 호출 없음 · 첫 요청 후 집계돼요", []],
+    ["2번", null, [["5시간", null, "최근 호출 없음 · 첫 요청 후 집계돼요"], ["7일", 100, "2시간 30분 후 초기화"]]],
+    ["7번", "쓰지 않는 계정 · 전환하거나 새로고침하면 측정돼요", []],
   ]);
 });
 
@@ -29,5 +29,5 @@ it("puts the account in use first, then spare accounts with the most room", () =
       { number: 4, label: "#4", active: true, usage: usage(98, 85) },
     ],
   }, t, 0);
-  expect(rows.map((row) => row.name)).toEqual(["#4", "#3", "#2", "#1"]);
+  expect(rows.map((row) => row.name)).toEqual(["4번", "3번", "2번", "1번"]);
 });
