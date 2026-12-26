@@ -3,7 +3,6 @@ import type { AgentAnchor } from "../../api/promptAudit";
 type Tr = (ko: string, en: string) => string;
 type Anchor = Pick<AgentAnchor, "chars" | "limit" | "overlap_candidates">;
 
-/** An anchor at or past this share of its own limit counts as near it; anchors without a limit are never judged. */
 export const ANCHOR_NEAR_LIMIT_RATIO = 0.9;
 export const ANCHOR_TITLE_MAX = 60;
 
@@ -31,7 +30,6 @@ export function anchorFilterCounts(anchors: Anchor[]): Record<AnchorFilter, numb
   return { all: anchors.length, limit: count("limit"), canon: count("canon"), mutual: count("mutual") };
 }
 
-/** Anchors worth a look: near or past a limit, or overlapping the canon or another anchor. */
 export const anchorsToCheck = (anchors: Anchor[]) => anchors.filter((anchor) => ANCHOR_FILTERS.slice(1).some((filter) => anchorMatches(anchor, filter))).length;
 
 export function anchorFilterLabel(filter: AnchorFilter, tr: Tr): string {
@@ -54,13 +52,11 @@ const ANCHOR_KINDS: Record<string, [string, string]> = {
 
 export const anchorKind = (type: string, tr: Tr) => (ANCHOR_KINDS[type] ? tr(...ANCHOR_KINDS[type]) : type);
 
-/** The server sends no title, so a row shows the start of the first non-empty line. */
 export function anchorTitle(text: string): string {
   const line = text.split("\n").map((part) => part.trim()).find(Boolean) ?? "";
   return line.length > ANCHOR_TITLE_MAX ? `${line.slice(0, ANCHOR_TITLE_MAX).trimEnd()}…` : line;
 }
 
-/** Rows grouped by scope in order of appearance, unscoped last; with no scopes at all one ungrouped list. */
 export function anchorGroups<T extends { anchor: Pick<AgentAnchor, "scope"> }>(rows: T[]): Array<{ scope: string | null; rows: T[] }> {
   if (rows.every(({ anchor }) => !anchor.scope)) return [{ scope: null, rows }];
   const scopes = [...new Set(rows.map(({ anchor }) => anchor.scope || null))].sort((a, b) => Number(a === null) - Number(b === null));

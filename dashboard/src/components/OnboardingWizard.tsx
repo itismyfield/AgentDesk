@@ -21,15 +21,10 @@ import {
   OnboardingWizardLayout,
 } from "./onboarding/OnboardingWizardLayout";
 
-// ── Types ─────────────────────────────────────────────
-
-
 interface Props {
   isKo: boolean;
   onComplete: () => void;
 }
-
-// ── Main Component ────────────────────────────────────
 
 export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
@@ -42,13 +37,11 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const railItemRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
-  // Step control
   const [engine, setEngine] = useState(initialDraft?.engine ?? null);
   const [step, setStep] = useState(1);
   const [required, setRequired] = useState<string[] | null>(null);
   const TOTAL_STEPS = 5;
 
-  // Step 1: Bot tokens
   const [providerBots, setProviderBots] = useState<ProviderBotEntry[]>(
     initialDraft?.providerBots.length
       ? initialDraft.providerBots
@@ -60,11 +53,9 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [notifyBotInfo, setNotifyBotInfo] = useState<BotInfo | null>(initialDraft?.notifyBotInfo ?? null);
   const [validating, setValidating] = useState(false);
 
-  // Step 2: Provider verification
   const [providerStatuses, setProviderStatuses] = useState<Record<string, ProviderStatus>>({});
   const [checkingProviders, setCheckingProviders] = useState(false);
 
-  // Step 3: Agent selection
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(initialDraft?.selectedTemplate ?? null);
   const [agents, setAgents] = useState<AgentDef[]>(initialDraft?.agents ?? []);
   const [customName, setCustomName] = useState(initialDraft?.customName ?? "");
@@ -74,12 +65,10 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [generatingPrompt, setGeneratingPrompt] = useState(false);
   const [expandedAgent, setExpandedAgent] = useState<string | null>(initialDraft?.expandedAgent ?? null);
 
-  // Step 4: Channel setup
   const [guilds, setGuilds] = useState<Guild[]>([]);
   const [selectedGuild, setSelectedGuild] = useState(initialDraft?.selectedGuild ?? "");
   const [channelAssignments, setChannelAssignments] = useState<ChannelAssignment[]>(initialDraft?.channelAssignments ?? []);
 
-  // Step 5: Owner
   const [ownerId, setOwnerId] = useState(initialDraft?.ownerId ?? "");
   const [hasExistingSetup, setHasExistingSetup] = useState(initialDraft?.hasExistingSetup ?? false);
   const [confirmRerunOverwrite, setConfirmRerunOverwrite] = useState(initialDraft?.confirmRerunOverwrite ?? false);
@@ -321,8 +310,6 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     uniqueProviders,
     validatedProviderCount,
   });
-
-  // ── Render ──────────────────────────────────────────
 
   return (
     <OnboardingWizardLayout

@@ -33,9 +33,7 @@ describe("home agents", () => {
     const listed = [agent("child", { visual_status_code: "idle-bg-wait" } as Partial<Agent>)];
     const waiting = session("child", "awaiting_bg");
     expect(classifyAgents(listed, [waiting], false)[0].state).toBe("background");
-    // Background children show only in the snapshot, so it holds until the next session change.
     expect(classifyAgents(listed, [{ ...waiting, status: "idle" }], false)[0].state).toBe("background");
-    // That change arrives as a session update plus agent_status, which carries no visual status.
     expect(classifyAgents(mergeAgentStatus(listed, agent("child")), [{ ...waiting, status: "idle" }], false)[0].state).toBe("resting");
   });
 
@@ -48,10 +46,8 @@ describe("home agents", () => {
     const now = Date.parse("2026-11-18T00:06:00Z");
     expect(monitorView(live, ada, tr, now)).toMatchObject({ started: Date.parse(turn.started_at), label: "명령 실행 중", kind: "run" });
     expect(monitorView({ ...turn, status: "idle" }, ada, tr, now)).toBeNull();
-    // A start well after the snapshot (another time zone) or 13 hours back (a leftover file) hides the clock.
     expect(monitorView({ ...live, started_at: "2026-11-18T09:00:00Z" }, ada, tr, now)?.started).toBeNull();
     expect(monitorView(live, ada, tr, now + 13 * 3_600_000)?.started).toBeNull();
-    // Linked agents resolve role from cli_provider before falling back to turn.provider so Antigravity never shows "claude".
     const [sampleAgent] = classifyAgents([agent("sampleAgent", { status: "working", session_info: "예시 채널", cli_provider: "antigravity" })], [], false);
     const mismatchedTurn = { ...live, provider: "claude" };
     expect(monitorView(mismatchedTurn, sampleAgent, tr, now)?.role).toBe("antigravity");

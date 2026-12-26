@@ -10,7 +10,6 @@ import type { ProviderAuthProfilesResponse } from "../settings/SettingsProviders
 import { splitLinkedSessions } from "./AgentInfoCardModel";
 import { isDiscordSnowflake } from "./discord-routing";
 
-/** A read still in flight (undefined), failed (null) or done. */
 export type Read<T> = T | null | undefined;
 
 const settle = <T,>(promise: Promise<T>, set: (value: T | null) => void) => promise.then(set, () => set(null));
@@ -53,18 +52,14 @@ function matchesSessionTarget(
 
 const MAX_WS_OVERLAY_ENTRIES = 512;
 
-/** What every agent's detail shares: all Discord routes, Provider accounts and 30-day skill calls. */
 export interface AgentDetailShared {
   bindings: Read<DiscordBinding[]>;
   authProfiles: Read<ProviderAuthProfilesResponse>;
   skillCalls: Read<api.SkillRankingByAgentRow[]>;
-  /** Keeps a saved account choice, so a reopened detail shows it without reading again. */
   rememberProfile: (agentId: string, provider: string, profileId: string | null) => void;
   retrySkillCalls?: () => void;
 }
 
-/** One read per page of what the details share, while `active`. Routes come at once (the list marks agents without
- * one) and again when `routesKey` changes; accounts and skill calls wait for the first open detail. */
 export function useAgentDetailShared(active: boolean, detailOpen = active, routesKey = ""): AgentDetailShared {
   const [bindings, setBindings] = useState<Read<DiscordBinding[]>>();
   const [authProfiles, setAuthProfiles] = useState<Read<ProviderAuthProfilesResponse>>();
@@ -108,7 +103,6 @@ function resolveGlobalSessionsReader(): typeof api.getDispatchedSessions | null 
   }
 }
 
-/** The agent's sessions (raw merge -> thread inference -> owner filter), synced by WS, poll and focus. */
 export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding[]>) {
   const [restSnapshot, setRestSnapshot] = useState<Read<RestSessionSnapshot>>();
   const [overlayTick, setOverlayTick] = useState(0);
@@ -134,7 +128,6 @@ export function useAgentSessions(agentId: string, bindings?: Read<DiscordBinding
       if (!background) {
         setRestSnapshot(undefined);
       }
-      // Bypass in-flight GET sharing so reconciliation never adopts a pre-WS Promise and prunes newer WS state.
       const agentOpts = background
         ? { suppressErrorToast: true, maxRetries: 0, shareInflight: false }
         : { shareInflight: false };
@@ -310,7 +303,6 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
   return { ...useAgentSessions(agentId, bindings), skills, retrySkills };
 }
 
-/** Reads once the section first opens, with an explicit `retry` so a transient failure can be retried while open. */
 export function useReadWhenOpen<T>(open: boolean, agentId: string, read: (agentId: string) => Promise<T>): { value: Read<T>; retry: () => void } {
   const [state, setState] = useState<{ key: string; value: T | null } | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -325,7 +317,6 @@ export function useReadWhenOpen<T>(open: boolean, agentId: string, read: (agentI
   return { value: state?.key === key ? state.value : undefined, retry };
 }
 
-/** Definite refusal (403 outside role-map, 404). 401 is excluded so expired auth can recover and re-query. */
 const refused = (error: unknown) =>
   error instanceof ApiRequestError
   && error.status >= 400
@@ -334,7 +325,6 @@ const refused = (error: unknown) =>
   && error.status !== 408
   && error.status !== 429;
 
-/** Discord names of the given channels and their parents; 401/timeout/5xx stay uncached and retry on re-open or window focus (auth recovery). */
 export function useDiscordChannels(ids: Array<string | null | undefined> | null): Record<string, api.DiscordChannelInfo> {
   const key = ids ? Array.from(new Set(ids.filter(isDiscordSnowflake))).sort().join(",") : "";
   const [byId, setById] = useState<Record<string, api.DiscordChannelInfo>>({});

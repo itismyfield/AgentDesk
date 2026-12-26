@@ -1,4 +1,3 @@
-// Gallery shapes from open-bot-avatar (https://github.com/DominikScholz/open-bot-avatar/tree/main/gallery).
 // MIT License, Copyright (c) 2026 Dominik Scholz. The package ships the same license in node_modules/open-bot-avatar/LICENSE.
 import type { AvatarDefinition } from "open-bot-avatar";
 

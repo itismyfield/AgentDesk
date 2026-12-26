@@ -42,7 +42,6 @@ export function normalizeTimestamp(value: unknown): number | null {
 export const isLiveSessionStatus = (status: string) => LIVE_SESSION_STATUSES.has(status);
 export type SessionDisplayState = Extract<HomeAgentState, "working" | "background" | "resting"> | "closed";
 
-/** Home's words for live sessions; statuses outside `LIVE_SESSION_STATUSES` (`disconnected`, `aborted`, etc.) stay `closed`. */
 export function sessionState(s: DispatchedSession): SessionDisplayState {
   if (!isLiveSessionStatus(s.status)) return "closed";
   if (s.status === "working" || s.status === "turn_active") return "working";
@@ -65,7 +64,6 @@ export function sessionPersona(s: DispatchedSession): { agent: Pick<Agent, "id" 
   };
 }
 
-/** Short name from the session key; background children (`<parent>:child:<id>`) append a short child token so sibling rows stay distinct. */
 export function sessionTitle(s: DispatchedSession): { title: string; child: boolean } {
   const [parent, ...childParts] = s.session_key.split(":child:");
   const raw = childParts.join(":child:").trim();
@@ -77,11 +75,9 @@ export function sessionTitle(s: DispatchedSession): { title: string; child: bool
 
 export const sessionLastActivityTs = (s: DispatchedSession): number | null => normalizeTimestamp(s.last_seen_at) ?? normalizeTimestamp(s.connected_at);
 
-/** Whether the server has reported nothing new for a session since `row` was read. A local cleanup result applies only to that row. */
 export const isSameSessionRow = (s: DispatchedSession, row: DispatchedSession | undefined): boolean =>
   s.session_key === row?.session_key && s.id === row.id && s.status === row.status && s.last_seen_at === row.last_seen_at;
 
-/** Idle for 7+ days by its own signal; reconciled notes alone never re-classify a recently reconciled idle session as stale. */
 export function isStaleIdleSession(s: DispatchedSession, now = Date.now()): boolean {
   if (!isLiveSessionStatus(s.status) || isStaleActiveTurn(s, now)) return false;
   const last = sessionLastActivityTs(s);

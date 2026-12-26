@@ -103,11 +103,9 @@ describe("TurnTranscriptTraceViews pure mappers", () => {
     const budget = buildTurnTokenBudget(newestFirst, false);
     expect(budget.limit).toBe(EST_TURN_TOKEN_BUDGET_LIMIT);
     expect(budget.runs).toHaveLength(MAX_TOKEN_BUDGET_TURNS);
-    // Chronological oldest -> newest among the 16 most recent turns (turn-5 .. turn-20)
     expect(budget.runs[0]!.id).toBe("turn-5");
     expect(budget.runs[budget.runs.length - 1]!.id).toBe("turn-20");
 
-    // turn-5 chars = 40 + 80 + 100 = 220 -> 220 / 4 = 55
     expect(estimateTranscriptTokens(newestFirst[15]!)).toBe(55);
     expect(budget.runs[0]!.tokens).toBe(55);
 
