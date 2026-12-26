@@ -116,3 +116,5 @@ Refs #11623 · 이번 변경은 문서만 추가해 제품 순증 **0줄**이다
 | Codex | 해당 없음(문서만) | - |
 | agy | 해당 없음(문서만) | - |
 | 스레드 | 해당 없음(문서만) | - |
+
+<!-- doc-path-refs: removed D/commands/effort_capability.rs D/health/headless_turn.rs D/health/routine_delivery.rs D/health/thread_turn.rs D/org_schema.rs D/receipt_settle.rs D/turn_finalizer/native_effects.rs E/agent.rs E/lane.rs E/planner.rs E/rules.rs E/tool.rs E/triage.rs E/work.rs M/headless_turn.rs M/intake_turn.rs M/intake_turn/session_preparation.rs M/provider_isolation.rs M/turn_context.rs P/definition.rs P/plan.rs P/run.rs P/settle.rs S/agy_acp/turn_outcome.rs S/git/repo_resolver.rs S/git/worktree_resolver.rs S/maintenance/jobs/worktree_orphan_sweep.rs S/provider_auth_profile.rs S/provider_auth_profile/fallback.rs S/provider_cli/context.rs S/routines/discord_port.rs S/session_host/idle_cleanup.rs S/session_host/registry.rs S/session_host/thread_launch.rs S/tui_o/writer/agy_delivery/producer.rs -->
