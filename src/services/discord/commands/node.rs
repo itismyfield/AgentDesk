@@ -39,6 +39,7 @@ struct NodeChoice {
     instance_id: String,
     hostname: Option<String>,
     status: String,
+    session_api_routable: bool,
     labels: Vec<String>,
 }
 
@@ -160,6 +161,7 @@ fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
             .and_then(|value| value.as_str())
             .unwrap_or("unknown")
             .to_string(),
+        session_api_routable: node["session_api_routable"].as_bool() == Some(true),
         labels: node_labels(node),
     })
 }
@@ -196,6 +198,29 @@ async fn list_online_node_choices(
         .filter_map(node_choice_from_json)
         .take(NODE_PICKER_MAX_OPTIONS - 1)
         .collect())
+}
+
+fn node_selection_rejection(
+    node: &NodeChoice,
+    provider: &ProviderKind,
+    channel: u64,
+) -> Option<&'static str> {
+    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+    use crate::services::tui_o::cutover::intake_route::configured_home;
+    if node.status != "online" || !node.session_api_routable {
+        return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
+    }
+    if configured_home(provider.as_str(), channel)
+        .is_some_and(|(_, home, _)| home != node.instance_id)
+        || match parent_policy(channel) {
+            PolicyHost::Hosted { endpoint, .. } => endpoint.execution_node != node.instance_id,
+            PolicyHost::Unknown(_) => true,
+            PolicyHost::Unconfigured => false,
+        }
+    {
+        return Some("이 채널은 현재 지정된 실행 노드에서만 새 세션을 열 수 있습니다.");
+    }
+    None
 }
 
 fn node_option(
@@ -278,6 +303,10 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     }
 
     log_command_received!(ctx.channel_id().get(), user_name, "/node");
+    if ctx.data().provider == ProviderKind::Antigravity {
+        text_reply::say(ctx, "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.").await?;
+        return Ok(());
+    }
 
     let intake_routing = effective_intake_routing_config();
     if !intake_routing.mode_is_enforce() {
@@ -360,6 +389,15 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
     }
 
+    if data.provider == ProviderKind::Antigravity {
+        return ephemeral_reply(
+            ctx,
+            component,
+            "agy 채널은 현재 실행 노드를 바꿀 수 없습니다.",
+        )
+        .await;
+    }
+
     let message_id = component.message.id;
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
@@ -422,13 +460,18 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
                 .await;
             }
         };
-        if !nodes.iter().any(|node| node.instance_id == selected) {
+        let Some(node) = nodes.iter().find(|node| node.instance_id == selected) else {
             return ephemeral_reply(
                 ctx,
                 component,
                 "선택한 노드가 현재 provider의 intake worker를 광고하지 않습니다. `/node`를 다시 실행하세요.",
             )
             .await;
+        };
+        if let Some(reason) =
+            node_selection_rejection(node, &data.provider, pending.target_channel_id.get())
+        {
+            return ephemeral_reply(ctx, component, reason).await;
         }
         Some(selected)
     };
@@ -557,6 +600,7 @@ mod tests {
             instance_id: "node".into(),
             hostname: Some("가".repeat(110)),
             status: "up".into(),
+            session_api_routable: false,
             labels: vec!["나".repeat(110)],
         };
         let option = serde_json::to_value(node_option(&node, None)).unwrap();
@@ -564,6 +608,24 @@ mod tests {
             assert_eq!(option[field].as_str().unwrap().chars().count(), 100);
         }
         assert_eq!(option["value"], "node");
+    }
+
+    #[test]
+    fn node_choice_checks_current_status_and_endpoint_before_write() {
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some("node-a"), &[(723399, "node-a")]);
+        let mut node = node_choice_from_json(&serde_json::json!({
+            "instance_id": "node-a", "status": "offline", "session_api_routable": true,
+        }))
+        .unwrap();
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
+        node.status = "online".into();
+        node.session_api_routable = false;
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
+        node.session_api_routable = true;
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_none());
+        node.instance_id = "node-b".into();
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
     }
 
     #[test]
