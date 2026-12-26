@@ -21,7 +21,10 @@ mod retry {
 
     use crate::services::discord::outbound::raw_output::RequestError;
     use crate::services::discord::runtime_store::{self, AtomicWriteContext, record_lock};
-    use crate::services::turn_orchestrator::pending_queue_file_path;
+    use crate::services::turn_orchestrator::{
+        pending_queue_file_path,
+        queued_head::{OriginalGroup, v2::sources::identity, v2_types::InputAttempt},
+    };
     use poise::serenity_prelude::{self as serenity, ChannelId, Http, MessageId};
     use tokio::time::{Instant, sleep_until};
 
@@ -29,6 +32,7 @@ mod retry {
     use super::{ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, task_supervisor};
 
+    const STARTING_NOTICE_TEXT: &str = "서버를 다시 켜는 중이라 잠시 뒤에 전달할게요.";
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     pub(in crate::services::discord::router) const RECHECK: Duration = Duration::from_secs(2);
@@ -192,13 +196,32 @@ mod retry {
             if parent_read {
                 tokio::time::sleep(RECHECK).await;
             }
-            let recovered = retry(&shared, &provider, (channel, input), http, journal, &mode).await;
+            let source = (channel, input, reason);
+            let recovered = retry(&shared, &provider, source, http, journal, &mode).await;
             drop(watch);
             if recovered {
                 queue_io::schedule_post_enqueue_idle_queue_kick(shared, provider, channel);
             }
         });
         entry.insert((task.abort_handle(), parent_mode));
+    }
+
+    #[cfg(unix)]
+    async fn received(shared: &SharedData, channel: ChannelId) -> Option<Vec<OriginalGroup>> {
+        let owners = shared.restart.native_channel_owners.get()?;
+        let owner = owners.existing(channel.get()).await.ok()??;
+        let store = owner.try_lock().ok()?;
+        let attempts = store.settlement().attempts();
+        Some(
+            attempts
+                .filter_map(|(_, attempt)| {
+                    let attr = attempt.attribution.as_ref()?;
+                    let rows = attempt.phase.receipts()?;
+                    let complete = rows.values().any(|r| r.row < r.end);
+                    complete.then(|| attr.original_group())
+                })
+                .collect(),
+        )
     }
 
     async fn still_pending(
@@ -209,6 +232,10 @@ mod retry {
         let mailbox = shared.mailbox_peek(channel)?;
         let snapshot = mailbox.try_snapshot().await.ok()?;
         if snapshot.v2_queue.is_some() {
+            #[cfg(unix)]
+            let received = received(shared, channel).await.unwrap_or_default();
+            #[cfg(not(unix))]
+            let received: Vec<OriginalGroup> = Vec::new();
             return mailbox
                 .v2_request(move |owner| {
                     let owner = owner.as_ref().ok_or("V2 owner unavailable")?;
@@ -217,12 +244,21 @@ mod retry {
                         item.message_id == input.get()
                             || item.source_message_ids.contains(&input.get())
                     };
-                    Ok(snapshot.items.iter().any(names)
-                        || (snapshot.head_injection.iter())
-                            .flat_map(|head| head.members())
-                            .any(names)
-                        || (snapshot.retained_inputs.iter())
-                            .any(|entry| entry.holds_custody(input.get())))
+                    let delivered = |head: &InputAttempt| {
+                        received.iter().any(|(key, members)| {
+                            head.attempt.as_ref() == Some(&key.attempt)
+                                && head.members().map(identity).eq(members.iter().cloned())
+                        })
+                    };
+                    let head = snapshot.head_injection.as_ref();
+                    let consumed = head
+                        .filter(|head| delivered(head))
+                        .map_or(0, |head| head.members().count());
+                    Ok(snapshot.items.iter().skip(consumed).any(names)
+                        || head.is_some_and(|head| !delivered(head) && head.members().any(names))
+                        || (snapshot.retained_inputs.iter()).any(|entry| {
+                            !delivered(&entry.input) && entry.holds_custody(input.get())
+                        }))
                 })
                 .await
                 .ok();
@@ -260,7 +296,7 @@ mod retry {
     async fn retry(
         shared: &Arc<SharedData>,
         provider: &ProviderKind,
-        (channel, input): (ChannelId, MessageId),
+        (channel, input, reason): (ChannelId, MessageId, Option<TransientIntake>),
         http: Arc<Http>,
         journal: Option<PathBuf>,
         parent_mode: &AtomicU8,
@@ -373,7 +409,8 @@ mod retry {
                     }
                 }
                 if !noticed && deadline.is_some_and(|deadline| now >= deadline) {
-                    match deliver_notice(path, &http, shared, provider, channel, input).await {
+                    let source = (channel, input, reason);
+                    match deliver_notice(path, &http, shared, provider, source).await {
                         Ok(posted) => noticed = posted,
                         Err(error) => {
                             tracing::warn!(%error, channel_id = channel.get(), input_id = input.get(), "intake custody notice remains unsettled")
@@ -406,8 +443,7 @@ mod retry {
         http: &Http,
         shared: &SharedData,
         provider: &ProviderKind,
-        channel: ChannelId,
-        input: MessageId,
+        (channel, input, reason): (ChannelId, MessageId, Option<TransientIntake>),
     ) -> Result<bool, String> {
         let _send = lock_send(path, input).await?;
         if still_pending(shared, channel, input).await != Some(true) {
@@ -433,8 +469,12 @@ mod retry {
                     true
                 })
                 .await?;
+                let text = match reason {
+                    Some(TransientIntake::WriterStarting) => STARTING_NOTICE_TEXT,
+                    _ => NOTICE_TEXT,
+                };
                 let message = serenity::CreateMessage::new()
-                    .content(NOTICE_TEXT)
+                    .content(text)
                     .embed(
                         serenity::CreateEmbed::new()
                             .footer(serenity::CreateEmbedFooter::new(&marker)),
@@ -585,7 +625,7 @@ mod retry {
             let messages = admitted(channel.messages(http, page)).await?;
             if let Some(posted) = messages.iter().find(|message| {
                 message.author.id == bot_id
-                    && message.content == NOTICE_TEXT
+                    && matches!(message.content.as_str(), NOTICE_TEXT | STARTING_NOTICE_TEXT)
                     && message.embeds.iter().any(|embed| {
                         embed
                             .footer
@@ -606,6 +646,421 @@ mod retry {
                 .ok_or(serenity::Error::Other(
                     "custody notice history cursor did not advance",
                 ))?;
+        }
+    }
+
+    #[cfg(test)]
+    #[cfg(unix)]
+    mod tests {
+        use super::*;
+        use crate::config::TestRuntimeRootGuard;
+        use crate::domain::human_input::native_source::Source as NativeSource;
+        use crate::services::discord::{
+            make_shared_data_for_tests, tui_prompt_relay::relay_e2e::discord_mock,
+        };
+        use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
+        use crate::services::turn_orchestrator::{
+            ChannelMailboxHandle, PendingQueueItem,
+            native_settlement::{AttemptId, Receipt, ReceiptKind},
+            queued_head::v2_types::PreparedPayload,
+        };
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::MetadataExt;
+
+        const FRAME: &str = "held original";
+
+        struct Fixture {
+            shared: Arc<SharedData>,
+            mailbox: ChannelMailboxHandle,
+            channel: ChannelId,
+            input: MessageId,
+            item: PendingQueueItem,
+            journal: PathBuf,
+            http: Arc<Http>,
+            state: discord_mock::DiscordMockState,
+            _server: tokio::task::JoinHandle<()>,
+            _runtime: TestRuntimeRootGuard,
+        }
+
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                self._server.abort();
+            }
+        }
+
+        impl Fixture {
+            async fn new(provider: ProviderKind, id: u64, thread: bool) -> Self {
+                let runtime = TestRuntimeRootGuard::with_isolated_config();
+                let mut shared = make_shared_data_for_tests();
+                let data = Arc::get_mut(&mut shared).unwrap();
+                data.provider = provider.clone();
+                data.restart.current_generation = 1;
+                let channel = ChannelId::new(id);
+                let input = MessageId::new(940_487_400_000_000 + id % 10);
+                let item: PendingQueueItem = serde_json::from_value(json!({
+                    "author_id": 7, "message_id": input.get(), "channel_id": id,
+                    "source_message_ids": [input.get()], "text": FRAME, "queued_generation": 1
+                }))
+                .unwrap();
+                let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                    &shared, &provider, channel,
+                );
+                let mailbox = shared.mailbox(channel);
+                mailbox
+                    .v2_ensure_channel(&persistence, channel)
+                    .await
+                    .unwrap();
+                let queued = item.clone();
+                mailbox
+                    .v2_request(move |slot| {
+                        assert!(slot.as_mut().unwrap().enqueue(&queued)?);
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+                let journal = journal_path(&shared, &provider, channel, input).unwrap();
+                update_notice(&journal, |_| false).await.unwrap();
+                let state = discord_mock::DiscordMockState::new();
+                if thread {
+                    state.allow_guild_channel(id - 1, "parent");
+                    state.add_thread(id, id - 1);
+                } else {
+                    state.allow_guild_channel(id, "custody");
+                }
+                let (proxy, _, server) = discord_mock::start(state.clone()).await;
+                let http = serenity::HttpBuilder::new("test-token")
+                    .proxy(proxy)
+                    .ratelimiter_disabled(true)
+                    .build();
+                Self {
+                    _runtime: runtime,
+                    shared,
+                    mailbox,
+                    channel,
+                    input,
+                    item,
+                    journal,
+                    http: Arc::new(http),
+                    state,
+                    _server: server,
+                }
+            }
+
+            async fn keyed(&self, retained: bool) -> (AttemptId, u64) {
+                let root = self._runtime.path().canonicalize().unwrap();
+                crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+                    &self.shared,
+                    &root,
+                );
+                let transcript = root.join("receipt-fixture.jsonl");
+                let row = match self.shared.provider {
+                    ProviderKind::Codex => {
+                        json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":FRAME}]}})
+                    }
+                    _ => json!({"type":"user","uuid":"own","message":{"content":FRAME}}),
+                };
+                let row = format!("{row}\n");
+                std::fs::write(&transcript, &row).unwrap();
+                let meta = std::fs::metadata(&transcript).unwrap();
+                let source = NativeSource {
+                    target: json!({"host":"herdr","owner":"fixture-pane","root":root,"execution_nonce":"fixture-run"}),
+                    provider: self.shared.provider.as_str().into(),
+                    session_id: "fixture-session".into(),
+                    transcript,
+                    file: [meta.dev(), meta.ino()],
+                    offset: 0,
+                    binding_watermark: None,
+                };
+                let attempt = serde_json::from_value(json!({"nonce":"fixture-attempt", "provider":source.provider,
+                    "target":source.target,"source":{"kind":"existing","session_id":source.session_id,
+                    "transcript":source.transcript,"file":source.file,"offset":0}})).unwrap();
+                let intent = Intent::Primary(Episode {
+                    user_message_id: self.input.get(),
+                    generation: 1,
+                    turn_nonce: "fixture-turn".into(),
+                    extra: Default::default(),
+                });
+                let key = self
+                    .mailbox
+                    .v2_request(move |slot| {
+                        slot.as_mut().unwrap().reserve(
+                            attempt,
+                            PreparedPayload {
+                                frame: FRAME.into(),
+                                digest: format!("{:x}", Sha256::digest(FRAME.as_bytes())),
+                                attribution: intent.attribution(&[]),
+                                followers: Vec::new(),
+                            },
+                        )
+                    })
+                    .await
+                    .unwrap();
+                let owners = self.shared.restart.native_channel_owners.get().unwrap();
+                let owner = owners.channel(self.channel.get()).await.unwrap();
+                let mut store = owner.lock().await;
+                let (id, permit) = store
+                    .prepare_first_key(&self.mailbox, &key, &self.item, 10_000)
+                    .await
+                    .unwrap();
+                drop(permit.consume(&key).unwrap());
+                let end = row.len() as u64;
+                drop(store);
+                owners
+                    .bind_source_for_tests(self.channel.get(), &id, source, 1)
+                    .await
+                    .unwrap();
+                self.mailbox
+                    .v2_request(move |slot| {
+                        slot.as_mut()
+                            .unwrap()
+                            .approve_native_first_key(&key, &|| 10_000)
+                    })
+                    .await
+                    .unwrap();
+                let mut store = owner.lock().await;
+                store.authorize_first_key(&id).await.unwrap();
+                if retained {
+                    store
+                        .retain_native_custody(&self.mailbox, &id)
+                        .await
+                        .unwrap();
+                }
+                (id, end)
+            }
+
+            async fn receive(&self, id: &AttemptId, end: u64) {
+                let owner = self
+                    .shared
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .unwrap()
+                    .existing(self.channel.get())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut store = owner.lock().await;
+                let ticket = store.native_ticket(id).unwrap();
+                let bound = store
+                    .settlement()
+                    .attempt(id)
+                    .unwrap()
+                    .phase
+                    .source()
+                    .unwrap();
+                let receipt = Receipt {
+                    source: bound.source.clone(),
+                    generation: bound.generation,
+                    kind: ReceiptKind::User,
+                    row: 0,
+                    end,
+                };
+                assert!(
+                    store
+                        .record_exact_receipt(
+                            id,
+                            &ticket,
+                            receipt,
+                            "own",
+                            &format!("{:x}", Sha256::digest(FRAME.as_bytes())),
+                            end
+                        )
+                        .await
+                        .unwrap()
+                );
+                assert!(
+                    store
+                        .settlement()
+                        .attempt(id)
+                        .unwrap()
+                        .phase
+                        .outcome()
+                        .is_none()
+                );
+            }
+
+            async fn post(&self, reason: TransientIntake) -> bool {
+                deliver_notice(
+                    &self.journal,
+                    &self.http,
+                    &self.shared,
+                    &self.shared.provider,
+                    (self.channel, self.input, Some(reason)),
+                )
+                .await
+                .unwrap()
+            }
+
+            async fn clear(&self) -> bool {
+                clear_notice(
+                    &self.journal,
+                    &self.http,
+                    &self.shared,
+                    self.channel,
+                    self.input,
+                )
+                .await
+                .unwrap()
+            }
+
+            fn visible(&self) -> usize {
+                self.state.visible_delivery_count(NOTICE_TEXT)
+                    + self.state.visible_delivery_count(STARTING_NOTICE_TEXT)
+            }
+
+            async fn restart(&mut self) {
+                let mut fresh = make_shared_data_for_tests();
+                let data = Arc::get_mut(&mut fresh).unwrap();
+                data.provider = self.shared.provider.clone();
+                data.token_hash = self.shared.token_hash.clone();
+                data.restart.current_generation = 2;
+                self.shared.mailboxes.remove_fixture_for_test(self.channel);
+                self.mailbox = fresh.mailbox(self.channel);
+                self.shared = fresh;
+                let root = self._runtime.path().canonicalize().unwrap();
+                crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+                    &self.shared,
+                    &root,
+                );
+                let persistence = crate::services::discord::queue_dispatch::persistence_context(
+                    &self.shared,
+                    &self.shared.provider,
+                    self.channel,
+                );
+                assert_eq!(
+                    self.mailbox
+                        .v2_adopt_kept_file(&persistence, self.channel)
+                        .await,
+                    Ok(true)
+                );
+            }
+
+            async fn resumed(&self) {
+                let mode = AtomicU8::new(NOTICE_ONLY);
+                let source = (self.channel, self.input, None);
+                assert!(
+                    !tokio::time::timeout(
+                        Duration::from_secs(5),
+                        retry(
+                            &self.shared,
+                            &self.shared.provider,
+                            source,
+                            self.http.clone(),
+                            Some(self.journal.clone()),
+                            &mode
+                        )
+                    )
+                    .await
+                    .unwrap()
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn claude_received_head_cannot_post_when_notice_is_due() {
+            let f = Fixture::new(ProviderKind::Claude, 73679101, false).await;
+            let (id, end) = f.keyed(false).await;
+            assert_eq!(
+                still_pending(&f.shared, f.channel, f.input).await,
+                Some(true)
+            );
+            f.receive(&id, end).await;
+            assert!(
+                f.mailbox
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.head_injection.is_some()))
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                still_pending(&f.shared, f.channel, f.input).await,
+                Some(false)
+            );
+            assert!(!f.post(TransientIntake::WriterStarting).await);
+            f.resumed().await;
+            assert!(f.state.channel_posts.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn codex_received_retained_input_clears_the_restored_post_before_turn_end() {
+            let mut f = Fixture::new(ProviderKind::Codex, 73679102, false).await;
+            let (id, end) = f.keyed(true).await;
+            assert!(f.post(TransientIntake::WriterStarting).await);
+            assert_eq!(f.visible(), 1);
+            let (notice, _) = update_notice(&f.journal, |_| false).await.unwrap();
+            let Delivery::Posted(posted) = notice.delivery else {
+                panic!("notice not recorded")
+            };
+            let mut visible =
+                discord_mock::history_message_json(posted, STARTING_NOTICE_TEXT, true);
+            visible["channel_id"] = json!(f.channel.to_string());
+            visible["embeds"] = json!([{"footer":{"text":format!("hold-{}", f.input)}}]);
+            f.state.seed_history_message(visible);
+            update_notice(&f.journal, |notice| {
+                notice.delivery = Delivery::ReservedMarked;
+                true
+            })
+            .await
+            .unwrap();
+            f.receive(&id, end).await;
+            f.restart().await;
+            assert!(
+                f.mailbox
+                    .v2_request(|slot| Ok(!slot
+                        .as_ref()
+                        .unwrap()
+                        .snapshot
+                        .retained_inputs
+                        .is_empty()))
+                    .await
+                    .unwrap()
+            );
+            f.resumed().await;
+            assert_eq!(f.visible(), 0);
+            assert_eq!(f.state.deleted(), vec![posted]);
+        }
+
+        #[tokio::test]
+        async fn agy_writer_starting_notice_is_posted_once_and_cleared_on_handoff() {
+            let f = Fixture::new(ProviderKind::Antigravity, 73679103, false).await;
+            assert!(f.post(TransientIntake::WriterStarting).await);
+            assert!(f.post(TransientIntake::WriterStarting).await);
+            assert_eq!(
+                f.state.channel_posts.lock().unwrap().as_slice(),
+                &[(f.channel.get(), STARTING_NOTICE_TEXT.to_owned())]
+            );
+            f.mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert!(owner.grant_front(&front)?);
+                    owner.claim_turn(front.1.message_id, &front).unwrap();
+                    owner
+                        .hand_off_claimed((&front, owner.claim_number()), 0)
+                        .map_err(String::from)
+                })
+                .await
+                .unwrap();
+            assert!(f.clear().await);
+            assert_eq!(f.visible(), 0);
+        }
+
+        #[tokio::test]
+        async fn thread_without_a_receipt_still_posts_one_writer_starting_notice() {
+            let f = Fixture::new(ProviderKind::Claude, 73679104, true).await;
+            f.keyed(true).await;
+            assert_eq!(
+                still_pending(&f.shared, f.channel, f.input).await,
+                Some(true)
+            );
+            assert!(f.post(TransientIntake::WriterStarting).await);
+            assert!(f.post(TransientIntake::WriterStarting).await);
+            assert!(!f.clear().await);
+            assert_eq!(
+                f.state.channel_posts.lock().unwrap().as_slice(),
+                &[(f.channel.get(), STARTING_NOTICE_TEXT.to_owned())]
+            );
+            assert_eq!(f.visible(), 1);
         }
     }
 }
