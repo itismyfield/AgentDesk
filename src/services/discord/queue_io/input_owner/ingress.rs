@@ -735,7 +735,7 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
 ) -> Option<MailboxEnqueueOutcome> {
     let (intake, location) =
         admit_raw(shared, provider, channel, intervention, arrival, custody).await?;
-    let owner_pending = matches!(intake, Intake::Pending(_) | Intake::Rejected(_));
+    let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, refusal_reason, persistence_error) = match intake {
         Intake::Accepted => match location {
             None => (true, None, None),

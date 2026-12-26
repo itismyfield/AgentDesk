@@ -8,7 +8,7 @@ pub(super) async fn admitted_owner_uploads(
     (channel_id, original_channel_id): (ChannelId, ChannelId),
     owner: Option<&super::super::OwnerTurn>,
     (uploads, agy_ready): (PendingUploads, Option<bool>),
-) -> Result<PendingUploads, Error> {
+) -> Result<Option<PendingUploads>, Error> {
     use super::super::headless_turn::planned_session_key;
     use crate::services::discord::session_runtime::is_actual_thread_kind;
     use crate::services::turn_host::HerdrRefusal;
@@ -35,7 +35,7 @@ pub(super) async fn admitted_owner_uploads(
         })
     };
     let Some(refusal) = refusal else {
-        return Ok(uploads);
+        return Ok(Some(uploads));
     };
     #[cfg(unix)]
     if let Some(owner) = owner {
@@ -63,8 +63,10 @@ pub(super) async fn admitted_owner_uploads(
     let (mut taken, cleared) = take(shared, original_channel_id).await;
     taken.extend(uploads);
     let input = (taken, Some(cleared));
-    restore(shared, original_channel_id, input).await;
-    Err(notice.into())
+    if !restore(shared, original_channel_id, input).await {
+        return Err(notice.into());
+    }
+    Ok(None)
 }
 
 pub(super) async fn notify(

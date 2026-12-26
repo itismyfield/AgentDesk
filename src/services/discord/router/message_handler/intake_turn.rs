@@ -134,7 +134,9 @@ pub(super) async fn handle_text_message(
         let inbound = (channel_id, channel_id);
         let input = (preloaded_uploads, agy_ready);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
-        let preloaded_uploads = admitted.await?;
+        let Some(preloaded_uploads) = admitted.await? else {
+            return Ok(IntakeExecution::Executed);
+        };
         if owner.is_none() && matches!(
             pre_admission_control::route(&settings_provider, !preloaded_uploads.is_empty(), user_text),
             pre_admission_control::PreAdmissionRoute::Continue

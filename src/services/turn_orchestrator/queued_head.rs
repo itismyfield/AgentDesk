@@ -214,15 +214,6 @@ pub(super) fn blocks_claims(
     (message, order, front): (u64, super::TurnAdmissionOrder, Option<&v2::Front>),
 ) -> bool {
     if let Some(owner) = &state.queued_head.v2 {
-        if let Some(persistence) = persistence {
-            let Ok((path, namespace)) = v2::actor::v2_queue(persistence, channel_id) else {
-                return true;
-            };
-            if owner.path != path || owner.snapshot.namespace.as_deref() != Some(namespace.as_str())
-            {
-                return true;
-            }
-        }
         return match front {
             Some(front) => !owner.claimed(message, front),
             None => owner.blocks_claim(message, order),

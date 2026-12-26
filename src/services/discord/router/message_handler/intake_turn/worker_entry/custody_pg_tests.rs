@@ -558,6 +558,6 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
     )
     .await;
     adopted::forget(&record.execution_nonce);
-    assert!(admitted.is_ok(), "{admitted:?}");
+    assert!(matches!(admitted, Ok(Some(_))), "{admitted:?}");
     f.finish().await;
 }

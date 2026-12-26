@@ -321,7 +321,7 @@ pub(crate) async fn finish_admitted_local(
     {
         use crate::services::turn_orchestrator::EnqueueRefusalReason;
         let loss = match &intake {
-            ingress::Intake::Unpublished(reason) => {
+            ingress::Intake::Unpublished(reason) | ingress::Intake::Rejected(reason) => {
                 Some(crate::services::discord::MailboxEnqueueOutcome {
                     persistence_error: Some(reason.clone()),
                     ..Default::default()

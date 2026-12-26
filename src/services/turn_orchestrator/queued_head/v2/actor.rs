@@ -42,18 +42,9 @@ impl ChannelMailboxHandle {
         channel: poise::serenity_prelude::ChannelId,
     ) -> Result<(), String> {
         let (path, namespace) = v2_queue(persistence, channel)?;
-        let agy = persistence.provider == crate::services::provider::ProviderKind::Antigravity;
         let persistence = persistence.clone();
         self.own_turn(move |state| {
-            let slot = &mut state.queued_head.v2;
-            if agy
-                && state.cancel_token.is_some()
-                && slot.is_none()
-                && super::super::compat::read(&path)?.is_none()
-            {
-                return Err("agy active turn holds the channel without queue ownership".into());
-            }
-            ensure(slot, path, namespace)?;
+            ensure(&mut state.queued_head.v2, path, namespace)?;
             state.last_persistence = Some(persistence);
             Ok(())
         })
@@ -80,11 +71,6 @@ impl ChannelMailboxHandle {
         let (path, namespace) = v2_queue(persistence, channel)?;
         self.v2_request(move |slot| {
             if let Some(owner) = slot {
-                if owner.path != path
-                    || owner.snapshot.namespace.as_deref() != Some(namespace.as_str())
-                {
-                    return Err("another queue file's owner holds this channel".into());
-                }
                 return check(owner);
             }
             if super::super::compat::read(&path)?.is_none() {

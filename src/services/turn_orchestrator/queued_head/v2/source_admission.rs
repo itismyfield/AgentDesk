@@ -919,7 +919,8 @@ impl super::super::super::ChannelMailboxHandle {
             };
             let admitted = Custody::new(&chosen).advance_ticket(&ticket, owner, history, &active);
             let admitted = match admitted {
-                Err(AdmitError::SourceAlreadyKnown) if !active.is_empty() => Err(AdmitError::ClaimedSinceObservation),
+                Err(AdmitError::SourceAlreadyKnown) if active.is_empty() => Ok(Admitted::Duplicate),
+                Err(AdmitError::SourceAlreadyKnown) => Err(AdmitError::ClaimedSinceObservation),
                 other => other,
             };
             Ok(admitted.map(|admitted| {

@@ -15,7 +15,10 @@ pub(super) fn clear_and_signal(
     active: ActivePolicy,
 ) -> ClearChannelResult {
     let result = clear_channel_state(state, channel_id, persistence, active);
-    if active == ActivePolicy::Release && result.persistence.failed.is_empty() {
+    if active == ActivePolicy::Release
+        && !result.persistence.failed.contains(&"queue_read_only")
+        && !result.persistence.failed.contains(&"native_input")
+    {
         super::mark_turn_finished_signal_done(channel_id);
     }
     result

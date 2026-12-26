@@ -169,64 +169,6 @@ pub(in crate::services::discord) fn owner_drive(
                     "writer_boot_held",
                 )));
             }
-            if let Some(shared) = runtime.as_ref() {
-                let release = crate::services::discord::queue_io::QueueReleaseWatch::observe(
-                    shared,
-                    &provider,
-                    ChannelId::new(channel),
-                );
-                let observed = front.clone();
-                let grant = mailbox
-                    .v2_request(move |slot| {
-                        Ok(slot
-                            .as_ref()
-                            .and_then(|owner| owner.grant_number_of(&observed)))
-                    })
-                    .await?
-                    .ok_or_else(|| {
-                        Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
-                    })?;
-                let settings = shared.settings.read().await.clone();
-                let permitted =
-                    match shared.serenity_http_or_token_fallback() {
-                        Some(http) => matches!(
-                        crate::services::discord::session_runtime::validate_queued_channel_routing(
-                            &http, &provider, &settings, ChannelId::new(channel),
-                        ).await,
-                        Ok(Ok(_))
-                    ),
-                        None => false,
-                    };
-                let observed = front.clone();
-                if !permitted {
-                    mailbox
-                        .v2_request(move |slot| {
-                            slot.as_mut()
-                                .ok_or("V2 not adopted")?
-                                .hold_unclaimed_front(&observed, grant)
-                        })
-                        .await?;
-                    release.arm("queued_route_policy_released");
-                    return Err(Failure::veto(NoKey::new(
-                        Cause::OwnerRefused,
-                        "queued_channel_routing_held",
-                    )));
-                }
-                let current = mailbox
-                    .v2_request(move |slot| {
-                        Ok(slot
-                            .as_ref()
-                            .and_then(|owner| owner.grant_number_of(&observed))
-                            == Some(grant))
-                    })
-                    .await?;
-                if !current {
-                    return Err(Failure::veto(NoKey::new(
-                        Cause::FrontChanged,
-                        "front_changed_during_route_read",
-                    )));
-                }
-            }
             #[cfg(unix)]
             if let Some(settled) =
                 crate::services::discord::router::intake_dispatch::fail_unstartable_front(

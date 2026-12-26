@@ -43,10 +43,6 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
                 return Some(refused("queue_read_only"));
             }
         }
-    } else if slot.as_ref().is_some_and(|owner| {
-        owner.path != path || owner.snapshot.namespace.as_ref() != Some(&namespace)
-    }) {
-        return Some(refused("queue_read_only"));
     } else {
         Ok(())
     };
@@ -124,7 +120,7 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
             result.persistence.count_unknown = true;
         }
     }
-    if active == ActivePolicy::Release && result.persistence.failed.is_empty() {
+    if active == ActivePolicy::Release {
         result.removed_token =
             release_active_turn_anchor(state, channel, Some(&persistence.provider));
     }
@@ -336,11 +332,7 @@ impl Owner {
                 _ => return Err("native clear cannot discard an unconfirmed retained input".into()),
             }
         }
-        let (path, namespace) = actor::v2_queue(persistence, channel)?;
-        if self.path != path || self.snapshot.namespace.as_ref() != Some(&namespace) {
-            return Err("native clear namespace changed".into());
-        }
-        refuse_dispatch_marker(&path)?;
+        refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
         Ok((
             NativeQueueClear {
                 originals: self
@@ -368,14 +360,10 @@ impl Owner {
         settled: &BTreeSet<String>,
     ) -> Result<(), String> {
         self.recover()?;
-        let (path, namespace) = actor::v2_queue(persistence, channel)?;
-        if self.path != path
-            || self.snapshot.namespace.as_ref() != Some(&namespace)
-            || expected.marker.is_some()
-        {
+        refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
+        if expected.marker.is_some() {
             return Err("native clear queue proof unsupported".into());
         }
-        refuse_dispatch_marker(&path)?;
         let mut proof = blake3::Hasher::new();
         serde_json::to_writer(&mut proof, expected).map_err(|error| error.to_string())?;
         for nonce in settled {

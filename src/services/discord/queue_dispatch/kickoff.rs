@@ -8,28 +8,14 @@ pub use owner_race_hook_test_support::{install_owner_race_pause, owner_race_paus
 #[cfg(unix)]
 async fn owned(
     shared: &SharedData,
-    provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<(
     crate::services::turn_orchestrator::ChannelMailboxHandle,
     bool,
 )> {
     let mailbox = shared.mailbox_peek(channel)?;
-    let persistence = shared.queue_persistence_context(provider);
-    let Ok((path, namespace)) = crate::services::turn_orchestrator::v2_queue(&persistence, channel)
-    else {
-        return None;
-    };
     match mailbox
-        .v2_request(move |slot| {
-            Ok(slot
-                .as_ref()
-                .filter(|owner| {
-                    owner.path == path
-                        && owner.snapshot.namespace.as_deref() == Some(namespace.as_str())
-                })
-                .map(|owner| owner.front().is_some()))
-        })
+        .v2_request(|slot| Ok(slot.as_ref().map(|owner| owner.front().is_some())))
         .await
     {
         Ok(owned) => owned.map(|waiting| (mailbox, waiting)),
@@ -61,7 +47,7 @@ pub(in crate::services::discord) async fn wake_owner(
         if shared.restart.input_grants.stopped() {
             return;
         }
-        let installed = owned(shared, provider, channel).await;
+        let installed = owned(shared, channel).await;
         #[cfg(any(test, feature = "test-support"))]
         queue_io::backstop::hook_tests::owner_answered_for_tests(channel, installed.is_some())
             .await;

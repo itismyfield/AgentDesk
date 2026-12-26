@@ -45,12 +45,6 @@ pub(crate) async fn execute_intake_turn_core(
     {
         return intake.worker();
     }
-    if matches!(
-        pre_admission_control::route(&shared.provider, !uploads.is_empty(), &request.user_text),
-        pre_admission_control::PreAdmissionRoute::Continue
-    ) {
-        return Ok(IntakeExecution::Deferred);
-    }
     super::handle_text_message(
         &IntakeDeps {
             http,

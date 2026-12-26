@@ -184,20 +184,6 @@ pub async fn bound_row(
     crate::db::imsg_reply::read_agy_binding(pool, channel, message, episode.as_deref()).await
 }
 
-pub fn restore_queued(
-    row: &Obligation,
-    provider: &ProviderKind,
-    channel: u64,
-    message: u64,
-    author: u64,
-    text: &str,
-) -> Option<ClaimedInput> {
-    (row.queued_message_id.as_deref() == Some(message.to_string().as_str())
-        && row.episode_key.is_none())
-    .then(|| restore_bound(row, provider, (channel, message), author, text))
-    .flatten()
-}
-
 pub fn restore_bound(
     row: &Obligation,
     provider: &ProviderKind,

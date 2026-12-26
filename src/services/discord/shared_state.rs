@@ -264,7 +264,6 @@ impl ShutdownReader {
 pub enum RestartWork {
     History,
     Queue,
-    Dispatch,
     Owner,
 }
 
