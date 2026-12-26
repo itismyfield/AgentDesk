@@ -731,7 +731,9 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
         return;
     }
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::ingress_tests::request;
     use crate::services::discord::external_adopt::binding;
+    use crate::services::discord::router::{IntakeDeps, boot_probe};
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::session_host::adopted;
     use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
@@ -843,6 +845,21 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     assert_eq!(
         posted, 1,
         "the answer that asked for the release is posted once"
+    );
+    let http = shared.serenity_http_or_token_fallback().unwrap();
+    let deps = IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &shared,
+        token: "test-token",
+    };
+    boot_probe::dispatch_boot_live_for_tests(&deps, request(child, 90_200), || {})
+        .await
+        .unwrap();
+    assert!(
+        cutover::child_dormant(child),
+        "a message in the released thread does not reopen its relay"
     );
     pool.close().await;
 }
