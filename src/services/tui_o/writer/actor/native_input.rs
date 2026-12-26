@@ -1,4 +1,3 @@
-//! The host supplies one source-bound input port to the existing writer poll.
 use super::*;
 
 #[derive(Clone)]
@@ -69,7 +68,6 @@ pub trait EvidencePort: Send + Sync {
         &self,
         origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Snapshot, String>> + Send + '_>>;
-    /// Only a quiescent source may reuse its snapshot; effect rechecks still use `snapshot`.
     fn snapshot_since<'a>(
         &'a self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -109,7 +107,6 @@ pub trait EvidencePort: Send + Sync {
     > {
         Box::pin(async { Err("native receipt unavailable".into()) })
     }
-    /// Proves the unterminated `tail` is the ended execution's whole strict closer for `ticket`.
     fn terminal(
         &self,
         _observed: super::super::input_facts::native::Observation,
@@ -165,7 +162,6 @@ where
 }
 
 use super::super::host::HostIo;
-/// A host's re-post turn for one channel writer.
 pub type RepostTurn<I> = Box<
     dyn crate::services::tui_o::repost::runner::RepostHook<
             ChannelWriter<<I as HostIo>::Port, <I as HostIo>::Lease, <I as HostIo>::Alarms>,
@@ -205,7 +201,6 @@ pub(in crate::services::tui_o::writer) async fn stopped(mut stop: watch::Receive
     }
 }
 
-/// `step`'s output, or `None` once the writer was told to stop first.
 pub(in crate::services::tui_o::writer) async fn unless_stopped<T>(
     stop: &watch::Receiver<bool>,
     step: impl Future<Output = T>,

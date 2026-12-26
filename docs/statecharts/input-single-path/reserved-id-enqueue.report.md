@@ -70,7 +70,7 @@ begin relevant test modules.
 | `discord/router/intake_dispatch/queued.rs:361`, `queued/race_loss.rs:30` | Authorized owner return; reuse original and lease, then existing race-loss wake. |
 | `discord/mailbox_ops.rs:224`, `queue_io/turn_admission.rs` | Shared adapters preserving the refusal reason. |
 | `turn_orchestrator/registry_purge.rs:260,270` | Enqueue through resolved actor; retry only a closed actor. |
-| `turn_orchestrator/claim_observation.rs:214` | Send the actor Enqueue command. |
+| `turn_orchestrator/claim_observation.rs` | Send the actor Enqueue command. |
 | `turn_orchestrator.rs:2093,2100`, `claim_observation.rs:176` | Replay guard before hydrate; refuse a reserved primary or absorbed id. |
 | `turn_orchestrator/queue_enqueue.rs:25` | Existing queued-source duplicate check. |
 | `turn_orchestrator/queued_head/v2/control.rs:69,86` | Separate V2 enqueue; legacy Take is withheld, outside this reservation model. |

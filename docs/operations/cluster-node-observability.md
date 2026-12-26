@@ -157,32 +157,9 @@ session owner and uses the existing forwarding/fencing path. Responses include `
 The node panel labels `active_dispatch_count` as dispatch deliveries in progress.
 It does not present that counter as the number of executing provider turns.
 
-## CLI force-kill and the registered boot
+## Stopping a session
 
-The dashboard and API clients keep the JSON contract at
-`POST /api/sessions/{session_key}/force-kill`. A normal operator request follows
-the existing owner fence, host authorization and retry policy.
-
-The CLI sends `application/vnd.agentdesk.force-kill.v1` to the loopback Full
-server and waits up to 120 seconds. A Full boot creates an Ed25519 key in
-memory. The worker registration publishes the verification key under
-`running_build.force_kill_v1.full_key` alongside `boot_id`. A receiving Runner
-advertises `receive` with a null key. A probe, a profile change in live
-configuration or a shared server token cannot turn a Runner into an issuer.
-A capability refresh preserves the registered boot. A replacement boot
-invalidates earlier signatures and requests addressed to the earlier owner.
-
-Remote CLI requests use `application/vnd.agentdesk.force-kill.forward.v1`
-with the existing trusted origin, Bearer and owner headers. The signed scope
-covers the operation, both boots, issuer, owner, canonical primary, row ID,
-active nonce, dispatch, options, issuance time and one-use request ID.
-The forwarding deadline is ten seconds. The receiver keeps consumed IDs
-through expiry. An older receiver cannot decode either media type with its
-JSON extractor. Check the current registration on both ends when forwarding
-is refused. Never retry by translating a CLI request to operator JSON.
-
-A CLI request requires a confirmed active legacy execution. A hosted Herdr
-session or a changed execution returns 409 without a stop or retry. If the
-response is lost, inspect current session and dispatch status through the API
-before taking any further action. Deploy supporting receivers first and
-confirm that the earlier candidate CLI using a JSON selector is absent.
+The dashboard and authenticated API clients use `POST /api/sessions/{session_key}/force-kill`
+with the confirmed session key. The server applies its owner fence, host authorization and
+retry policy. Use `retry: false` to stop without re-enqueuing. After an unconfirmed response,
+inspect the session and dispatch before taking another action; do not retry automatically.

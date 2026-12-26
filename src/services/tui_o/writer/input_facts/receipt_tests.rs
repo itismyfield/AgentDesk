@@ -1,5 +1,3 @@
-//! What a queued input's receipt and a close leave for the carried-turn close to read.
-
 use std::io::Write;
 
 use serde_json::{Value, json};
@@ -78,8 +76,6 @@ fn notification(body: &str) -> Value {
         "commandMode":"task-notification", "origin":{"kind":"task-notification"}}})
 }
 
-/// A background task's notification Claude queued is consumed by its own drain mid-turn, or by the
-/// meta row that opens its turn: neither leaves it owed.
 #[test]
 fn a_queued_notification_is_settled_by_its_own_drain() {
     let note = "<task-notification>done</task-notification>";
@@ -106,8 +102,6 @@ fn a_queued_notification_is_settled_by_its_own_drain() {
     assert!(!closed_with(&own_turn).pending_receipt());
 }
 
-/// A meta row inside an already open turn runs one queued input with its body; of two queued with
-/// the same body, as plain text and as a text block, in either order, the other stays owed.
 #[test]
 fn a_meta_row_inside_an_open_turn_runs_one_queued_input_with_its_body() {
     let note = "<task-notification>done</task-notification>";
@@ -124,8 +118,6 @@ fn a_meta_row_inside_an_open_turn_runs_one_queued_input_with_its_body() {
     }
 }
 
-/// An input Claude absorbed mid-turn, and the command it writes for it, tie no other queued input
-/// to that turn; Claude writes no dequeue for an absorption.
 #[test]
 fn an_absorption_ties_no_other_input_to_its_turn() {
     let rows = [
@@ -146,8 +138,6 @@ fn an_absorption_ties_no_other_input_to_its_turn() {
     assert_eq!(facts.owed_inputs(), 1);
 }
 
-/// An absorption with no command settles its input with its turn and takes no later dequeue; a
-/// command Claude does write for it runs no other input with the same body.
 #[test]
 fn an_absorbed_input_settles_with_its_turn_without_a_command() {
     let absorbed = |text: &str| queue("remove", Some(text), Some("absorbed_mid_turn"));
@@ -179,8 +169,6 @@ fn an_absorbed_input_settles_with_its_turn_without_a_command() {
     );
 }
 
-/// One input's command and absorption rows pair in either file order; twins with the same body
-/// stay two inputs, also when a reader is rebuilt between the two rows.
 #[test]
 fn an_inputs_command_and_absorption_pair_in_either_order() {
     let absorbed = || queue("remove", Some("b"), Some("absorbed_mid_turn"));
@@ -212,7 +200,6 @@ fn an_inputs_command_and_absorption_pair_in_either_order() {
     }
 }
 
-/// An absorption read after a close is taken into the turn it opens: owed until that turn runs.
 #[test]
 fn an_absorption_after_a_close_is_owed_until_its_turn_opens() {
     let rows = [

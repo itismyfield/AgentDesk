@@ -27,7 +27,6 @@ fn prepared(serial: u64, mark: Option<LocalRetryMark>) -> LedgerEntry {
 fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
     let at = Utc::now();
     let mut root = LedgerState::default();
-    // The default ledger's anchor is zero.
     let zero_anchor = |mut entry: LedgerEntry| {
         if let LedgerEntry::Prepared { anchor_id, .. } = &mut entry {
             *anchor_id = 0;
@@ -154,7 +153,6 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
         open,
     ];
     for mut entry in entries {
-        // Begin at 99 and prepare each next piece against the last durable message id.
         if let LedgerEntry::Prepared {
             serial, anchor_id, ..
         } = &mut entry

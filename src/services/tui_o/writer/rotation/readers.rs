@@ -7,8 +7,6 @@ mod missing_park;
 const PARK_LOG_TARGET: &str = module_path!();
 
 impl<B: BindingEvents> Sources<B> {
-    /// Applies operator-resolved boundaries, re-derives every retained spool with predecessors
-    /// first, then reopens each source at its cursor.
     pub fn resume<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -26,7 +24,6 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         wall_now: SystemTime,
     ) -> Result<(), WriterAlarm> {
-        // Explicit-time callers use the same clock for replay and cleanup witnesses.
         self.resume_with_clock(writer, deriver, owed, wall_now, &|| wall_now)
     }
 
@@ -351,7 +348,6 @@ impl<B: BindingEvents> Sources<B> {
             }
         }
         self.flush(writer)?;
-        // Clear ends published while the actor was down, and proofs boot put to sleep, apply now.
         self.clear_due = true;
         if checkpoint.is_some() {
             self.settle_cleared(writer)?;
@@ -662,7 +658,6 @@ impl<B: BindingEvents> Sources<B> {
             && crate::services::codex_tui::rollout_index::archived_rollout(&source.path)
     }
 
-    /// The retained FD proves the cursor reached the actual end, including any partial line.
     pub(super) fn retire_archived<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,

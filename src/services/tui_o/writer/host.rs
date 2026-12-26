@@ -1,6 +1,3 @@
-//! One actor per adopted channel, creating its first store unless Legacy took it.
-//! Ready while resumed and owned by the gateway lease.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -41,13 +38,11 @@ pub use child_retirement::{ChildStores, drained, keep_stoppable, no_debt};
 pub use fresh_input::initial_fresh_refusal;
 pub(super) use managed_start::BootRetry;
 use recover::Recovered;
-/// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
     Codex,
 }
 
-/// What the gateway runtime supplies; asked only for channels O owns.
 pub trait HostIo: Send + Sync + 'static {
     type Port: DiscordPort;
     type Lease: DeliveryLease + 'static;
@@ -56,7 +51,6 @@ pub trait HostIo: Send + Sync + 'static {
     fn presence_due(&self) -> impl FnMut() -> bool + Send + 'static {
         || true
     }
-    /// Resolves once the gateway's HTTP client and the bot's own id are known.
     fn port(&self) -> impl Future<Output = Arc<Self::Port>> + Send;
     fn port_for(
         &self,
@@ -76,7 +70,6 @@ pub trait HostIo: Send + Sync + 'static {
         None
     }
 
-    /// Only a current Absent publication permits parking the latest missing source.
     fn producer_observation(
         &self,
         _channel: u64,
@@ -97,17 +90,14 @@ pub trait HostIo: Send + Sync + 'static {
     }
     fn alarms(&self) -> Self::Alarms;
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings>;
-    /// Enables new late-adoption attempts; a reserved channel stays Legacy while off.
     fn late_adopt_enabled(&self) -> bool {
         false
     }
-    /// Asked only for a channel with no store yet, before its first `init`, while the gate is Owned.
     fn activation_facts(
         &self,
         channel: u64,
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<ActivationFacts, String>> + Send;
-    /// Fresh intake facts held through deferred activation; hosts without a fence refuse it.
     fn intake_fence(
         &self,
         _channel: u64,
@@ -115,7 +105,6 @@ pub trait HostIo: Send + Sync + 'static {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         std::future::ready(Err("this host has no intake fence".into()))
     }
-    /// The fence for a prelaunch init, where an input row nobody claimed yet is held, not run.
     fn prelaunch_fence(
         &self,
         channel: u64,
@@ -123,10 +112,8 @@ pub trait HostIo: Send + Sync + 'static {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         self.intake_fence(channel, provider)
     }
-    /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
     fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {
             ShadowProvider::Claude => PaneAdoptionProvider::Claude,
@@ -135,17 +122,14 @@ pub trait HostIo: Send + Sync + 'static {
         self.pane_adopted(channel, pane);
     }
     fn pane_adopted(&self, _channel: u64, _provider: PaneAdoptionProvider) {}
-    /// The writer can drain retained inputs now; called after publishing readiness.
     fn input_ready(&self, channel: u64, provider: ShadowProvider) {
         let _ = (channel, provider);
     }
-    /// The channel's re-post turn for one actor start; none leaves the writer as it was.
     fn repost(&self, _channel: u64, _port: &Arc<Self::Port>) -> Option<RepostTurn<Self>> {
         None
     }
 }
 
-/// Channels reserved by a host claim, and those whose actor is ready to take work.
 #[derive(Default)]
 pub struct Readiness {
     hosted: Mutex<BTreeMap<u64, HostSlot>>,
@@ -162,7 +146,6 @@ struct HostSlot {
     boot: Option<managed_start::BootPriority>,
 }
 
-/// Keeps a channel reserved until every child settled; an abnormal exit closes readiness.
 struct ReadinessClaim {
     readiness: Arc<Readiness>,
     channel: u64,
@@ -171,7 +154,6 @@ struct ReadinessClaim {
 }
 
 impl ReadinessClaim {
-    /// Clears readiness and frees the channel only after its host and actor ended.
     fn release(self) {
         self.clear(true);
     }
@@ -188,7 +170,6 @@ impl Drop for ReadinessClaim {
     }
 }
 
-/// What a hosted channel's readiness is derived from, kept so intake can read it directly.
 struct Live {
     gate: Arc<OwnershipGate>,
     resumed: watch::Receiver<bool>,
@@ -206,7 +187,6 @@ impl Live {
     }
 }
 
-/// The actor's published owed view and the demand that requests a store read.
 #[derive(Clone)]
 pub struct OwedView {
     pub published: watch::Receiver<Option<Undelivered>>,
@@ -227,8 +207,6 @@ pub(crate) enum WriterState {
 }
 
 impl Readiness {
-    /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
-    /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {
         locked(&self.hosted)
             .get(&channel)
@@ -247,7 +225,6 @@ impl Readiness {
         }
     }
 
-    /// Only the first claim of a channel hosts it until released, so a channel never has two actors.
     fn claim(self: &Arc<Self>, channel: u64) -> Option<ReadinessClaim> {
         let mut hosted = locked(&self.hosted);
         if hosted.contains_key(&channel) {
@@ -287,7 +264,6 @@ impl Readiness {
         locked(&self.hosted).contains_key(&channel)
     }
 
-    /// Whether the channel's running writer obeys `gate`, so only that gate can retire it.
     pub fn hosted_under(&self, channel: u64, gate: &Arc<OwnershipGate>) -> bool {
         let live = locked(&self.live);
         live.get(&channel)
@@ -339,14 +315,11 @@ impl Readiness {
         self.writer_state(channel) == WriterState::Ready
     }
 
-    /// Running actor's owed view, cloned under the map lock; `None` without an actor.
     pub fn undelivered(&self, channel: u64) -> Option<OwedView> {
         let live = locked(&self.live);
         Some(live.get(&channel)?.owed.clone())
     }
 
-    /// What the running actor owes as read by a poll after this ask; `None` without an actor,
-    /// on an unreadable store, or with no such poll within `limit`.
     pub async fn undelivered_after(
         &self,
         channel: u64,
@@ -355,7 +328,6 @@ impl Readiness {
         let view = self.undelivered(channel)?;
         let mut published = view.published;
         let wanting = view.demand.want();
-        // What is already there was published before this ask, including the initial `None`.
         published.borrow_and_update();
         let answer = async {
             loop {
@@ -372,7 +344,6 @@ impl Readiness {
         tokio::time::timeout(limit, answer).await.ok()?
     }
 
-    /// Hosts `owed` for `channel` as a running actor would publish it, with no actor behind it.
     #[cfg(any(test, feature = "test-support"))]
     pub fn track_owed_for_test(&self, channel: u64, owed: OwedView) {
         let gate = Arc::new(OwnershipGate::default());
@@ -402,8 +373,6 @@ type Watched = (
     watch::Receiver<bool>,
 );
 
-// Every live entry this process judges goes through this readiness, so the turn host's writer
-// judgement is installed before any entry exists.
 static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
     install_fresh_start_checks();
     Arc::default()
@@ -422,7 +391,6 @@ pub fn process_readiness() -> Arc<Readiness> {
     Arc::clone(&PROCESS)
 }
 
-/// Whether this process's writer can take work for `channel`; false for any channel O does not own.
 pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
 }
@@ -503,7 +471,6 @@ thread_local! {
     static FORCED_UNSETTLED: std::cell::Cell<Option<Option<usize>>> = const { std::cell::Cell::new(None) };
 }
 
-/// Reports `unsettled` for every channel on this thread until dropped, as a running actor would.
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_unsettled_for_test(unsettled: Option<usize>) -> impl Drop {
     struct Restore(Option<Option<usize>>);
@@ -515,7 +482,6 @@ pub fn force_unsettled_for_test(unsettled: Option<usize>) -> impl Drop {
     Restore(FORCED_UNSETTLED.with(|cell| cell.replace(Some(unsettled))))
 }
 
-/// What hosting needs once a channel is owned; built only then, so an off or empty writer takes nothing.
 pub struct HostParts<I> {
     pub io: Arc<I>,
     pub runtime_root: Option<PathBuf>,
@@ -523,13 +489,10 @@ pub struct HostParts<I> {
     pub readiness: Arc<Readiness>,
 }
 
-/// Whether the gateway gate owns this writer now.
 pub(super) fn owned_now(gate: &OwnershipGate) -> bool {
     gate.current().epoch().is_some()
 }
 
-/// Spawns one host per channel this bot may adopt. A missing PG gateway lease holds the
-/// channels with an alarm; only the gateway gate can become Owned.
 pub fn start<I: HostIo>(
     provider: ShadowProvider,
     pg_gateway: bool,
@@ -541,7 +504,6 @@ pub fn start<I: HostIo>(
 
 pub type OwnedChannels = Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)>;
 
-/// One hosted channel's writer: its host task, the stop it obeys and the claim that hosts it.
 pub struct ManagedWriterHandle {
     channel: u64,
     generation: u64,
@@ -565,7 +527,6 @@ impl Drop for StopOnDrop {
     }
 }
 
-/// A writer whose host, actor and admitted POST all ended, its claim released.
 #[derive(Debug, PartialEq, Eq)]
 pub struct WriterStopped {
     pub channel: u64,
@@ -578,14 +539,11 @@ impl ManagedWriterHandle {
         self.channel
     }
 
-    /// Whether the host task still runs and was not told to stop.
     #[cfg(any(test, feature = "test-support"))]
     pub fn live(&self) -> bool {
         !self.host.is_finished() && !*self.stop.signal.borrow()
     }
 
-    /// Leaves the late reservation unsettled when this host ends, for a successor that takes it
-    /// over; set before the stop is signalled.
     #[cfg(any(test, feature = "test-support"))]
     pub fn keep_reservation(&self) {
         self.keep.store(true, Ordering::SeqCst);
@@ -596,13 +554,11 @@ impl ManagedWriterHandle {
         self.generation
     }
 
-    /// Leaves shutdown to the existing gateway lifecycle; the host still owns its claim.
     pub fn into_detached(mut self) -> JoinHandle<()> {
         self.stop.armed = false;
         self.host
     }
 
-    /// Requests stop before returning the wait future; its cancellation never cancels cleanup.
     pub fn stop_and_join(
         self,
     ) -> impl Future<Output = Result<WriterStopped, String>> + Send + 'static {
@@ -633,16 +589,12 @@ impl ManagedWriterHandle {
 
 pub use managed_start::{prioritize_waiting_input, start_managed};
 
-/// Resolves once the writer is told to stop; a detached writer, whose sender is gone, never is.
-/// A channel not adopted before its first `init` stays Legacy's for this process.
 pub(super) fn release(candidate: &Candidate, alarms: &impl AlarmSink, channel: u64, detail: &str) {
     candidate.release(channel);
     let detail = format!("adoption held: {detail}");
     stop(candidate, alarms, channel, &detail);
 }
 
-/// Names a stop by the adoption it left: a released or deferred channel's output is Legacy's, so
-/// only an owned or undecided channel is held.
 pub(super) fn stop(candidate: &Candidate, alarms: &impl AlarmSink, channel: u64, detail: &str) {
     if !matches!(candidate.peek(), Adoption::Released | Adoption::Deferred) {
         return hold(alarms, channel, detail);
@@ -715,7 +667,6 @@ async fn host_channel<I: HostIo>(
         Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
     claim.stop_prioritizing();
-    // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     super::deliver::seed_last_posted(channel, store.ledger());
     let phase = boot.phase("port");
     let port = match unless_stopped(&stopping, io.port_for(channel)).await {
@@ -744,7 +695,6 @@ async fn host_channel<I: HostIo>(
     Box::pin(hosted.serve(store)).await;
 }
 
-/// A channel's running host: what each start of its actor needs.
 struct Hosted<'a, I: HostIo> {
     boot: super::boot::Trace,
     io: &'a I,
@@ -760,7 +710,6 @@ struct Hosted<'a, I: HostIo> {
 }
 
 impl<I: HostIo> Hosted<'_, I> {
-    /// Starts one actor and returns, once it has ended, how it stopped and whether it got ready.
     async fn run(
         &self,
         store: ChannelStore,
@@ -771,18 +720,15 @@ impl<I: HostIo> Hosted<'_, I> {
         let boot = self.boot.attempt(attempt);
         let (channel, gate) = (self.channel, self.gate);
         let (port, lease) = (Arc::clone(&self.port), self.io.lease());
-        // Built for each start, so a restarted actor reopens the sidecar and keeps no stale probe.
         let (repost, alarms) = (self.io.repost(channel, &port), self.alarms.clone());
         let phase = boot.phase("hosted");
         let hosted = ChannelWriter::hosted(store, Arc::clone(gate), port, lease, alarms, repost);
-        // A stop during the receipt read ends this start before any actor exists.
         let mut writer = unless_stopped(&self.stopping, hosted).await?;
         phase.finish("ok");
         writer.boot = boot;
         let writer = writer.with_repost_stop(self.stopping.clone());
         let (stop_tx, stop) = watch::channel(false);
         let (resumed_tx, resumed) = watch::channel(false);
-        // Each start publishes its own count; the ended actor's closed one reads as `None`.
         let (unsettled_tx, unsettled) = watch::channel(None);
         let owing = Owing::default();
         let owed = OwedView {
@@ -848,7 +794,6 @@ impl<I: HostIo> Hosted<'_, I> {
     }
 }
 
-/// Returns once the gate is Owned; a gate not yet acquired at startup is waited on, not held.
 pub(super) async fn until_owned(gate: &OwnershipGate) {
     let mut watch = gate.subscribe();
     while watch.borrow_and_update().epoch().is_none() {
@@ -858,7 +803,6 @@ pub(super) async fn until_owned(gate: &OwnershipGate) {
     }
 }
 
-/// Publishes readiness and joins the actor on every normal exit; failed joins retain the claim.
 async fn publish(
     channel: u64,
     claim: &ReadinessClaim,
@@ -893,7 +837,6 @@ async fn publish(
                 stop_actor.send_replace(true);
                 break (&mut actor).await;
             },
-            // A closed flag means the actor is returning; its task settles right after.
             changed = resumed.changed() => if changed.is_err() {
                 readiness.set(channel, false);
                 break (&mut actor).await;
@@ -915,7 +858,6 @@ async fn publish(
     })
 }
 
-/// Runs fixtures before actor startup and after an aborted actor leaves its reservation behind.
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub async fn after_actor_abort_for_test<T, U>(
     channel: u64,
@@ -957,8 +899,6 @@ pub async fn after_actor_abort_for_test<T, U>(
     (starting, aborted)
 }
 
-/// A gateway stand-in for tests that drive the real host: every POST is recorded with its
-/// channel, and each channel binds the one source it was given.
 #[cfg(any(test, feature = "test-support"))]
 #[path = "host_io_tests.rs"]
 pub mod test_io;

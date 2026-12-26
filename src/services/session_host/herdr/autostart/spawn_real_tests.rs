@@ -1,5 +1,3 @@
-//! `ensure` starting a real protocol-22 herdr in an isolated HOME: once, detached, with an
-//! allowlisted environment, and never beside a live server or a launcher about to start one.
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 
@@ -83,11 +81,9 @@ fn alive(pid: u32) -> bool {
     unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
-/// The helper test's full name, as the nested libtest audit reads it.
 const HELPER: &str =
     "services::session_host::herdr::autostart::real_tests::spawn::t7638_helper_ensure";
 
-/// This test binary re-run as one more AgentDesk process calling `ensure` on `home`.
 fn helper(home: &Home, hold: bool) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
@@ -102,12 +98,10 @@ fn helper(home: &Home, hold: bool) -> Child {
     if hold {
         command.env("ADK_T7638_HELPER_HOLD", "1");
     }
-    // Its own process group, so the test can kill it the way AgentDesk's group would die.
     command.process_group(0);
     command.spawn().unwrap()
 }
 
-/// The rest of the first output line naming `prefix`; libtest may print it after the test name.
 fn line(out: &mut BufReader<std::process::ChildStdout>, prefix: &str) -> String {
     let mut text = String::new();
     loop {
@@ -148,7 +142,6 @@ async fn t7638_helper_ensure() {
         supported: true,
     };
     println!("HELPER_READY");
-    // Bounded, so a helper whose test was killed does not outlive it.
     let deadline = Instant::now() + Duration::from_secs(30);
     while !go.exists() && std::env::var_os("ADK_T7638_HELPER_HOLD").is_none() {
         assert!(Instant::now() < deadline, "no go signal");
@@ -322,8 +315,6 @@ async fn t7638_the_server_outlives_the_process_group_that_started_it() {
     home.others.push(starter);
 }
 
-/// A process the scan sees as an idle TUI client of `home`: named `herdr`, no arguments, never
-/// starting a server, as a client that lost its server and only reconnects.
 fn idle_launcher(home: &Home) -> Child {
     let dir = home.records().with_extension("launcher");
     std::fs::create_dir_all(&dir).unwrap();
@@ -397,7 +388,6 @@ async fn t7638_an_idle_launcher_is_waited_out_then_one_server_starts() {
     assert_eq!(spawns(&home).len(), 1);
 }
 
-/// The real TUI client in a sized pseudo-terminal of its own session, which starts the server.
 fn sized_client(home: &Home) -> Child {
     use std::os::fd::FromRawFd;
     let (mut leader, mut follower) = (0, 0);

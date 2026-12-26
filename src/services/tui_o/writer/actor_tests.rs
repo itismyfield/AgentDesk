@@ -340,7 +340,6 @@ async fn local_retry_survives_actor_restart_and_keeps_following_work_behind_it()
     );
 }
 
-/// An assistant row holding a whole message, as Claude Code writes its blocks into one row.
 fn whole_message(id: &str, content: serde_json::Value) -> Vec<u8> {
     let row = serde_json::json!({"type": "assistant", "uuid": format!("u-{id}"),
         "apiBlockIndex": 0, "message": {"id": id, "content": content}});
@@ -356,7 +355,6 @@ fn thinking_then_tool(id: &str) -> Vec<u8> {
     whole_message(id, serde_json::json!([thinking, thinking, tool]))
 }
 
-/// Native keys the ledger recorded excluded, in order.
 fn excluded_keys(harness: &Harness) -> Vec<String> {
     let ledger = std::fs::read_to_string(ledger_path(harness)).unwrap();
     let entries = ledger.lines().filter_map(|line| {
@@ -367,7 +365,6 @@ fn excluded_keys(harness: &Harness) -> Vec<String> {
     entries.collect()
 }
 
-/// Rows holding several blocks between one-block rows post each text block once and never stop.
 #[tokio::test(start_paused = true)]
 async fn a_whole_message_row_posts_each_block_once_without_stopping() {
     let (harness, path, _) = switched_over(&row("m0", "before the switch"));
@@ -403,8 +400,6 @@ async fn a_whole_message_row_posts_each_block_once_without_stopping() {
     halt(stop, task).await;
 }
 
-/// A store left by a writer that stopped on a whole-message row, its rows spooled past the
-/// cursor, resumes from the spool: rows after the stop post once and earlier posts never repeat.
 #[tokio::test(start_paused = true)]
 async fn a_channel_stopped_on_a_whole_message_row_resumes_from_its_spool_once() {
     let (harness, path, _) = switched_over(&row("m0", "before the switch"));
@@ -448,8 +443,6 @@ async fn a_channel_stopped_on_a_whole_message_row_resumes_from_its_spool_once() 
     halt(stop, task).await;
 }
 
-/// A cold resume of an interrupted turn writes a synthetic "No response requested." row; the
-/// actor records it excluded and posts only the next turn's answer.
 #[tokio::test(start_paused = true)]
 async fn a_resumed_sessions_synthetic_chrome_is_excluded_and_the_next_answer_posts() {
     let (harness, path, _) = switched_over(&row("m0", "before the switch"));

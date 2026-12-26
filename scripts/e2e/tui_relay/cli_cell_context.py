@@ -43,7 +43,6 @@ class Context:
     provider_bot_id: str
     notify_bot_id: str
     discord: CellMessages
-    owned_threads: CellThreads
     get: Callable[[str], dict]
     verify: Callable[[], None]
 
@@ -62,33 +61,6 @@ class CellMessages:
         if type(rows) is not list or any(type(row) is not dict or row.get("channel_id") != channel_id for row in rows):
             raise InstanceError("Discord read returned unverified channel rows")
         return rows
-
-
-class CellThreads(discord_rest.Client):
-    def __init__(self, admitted, verify):
-        super().__init__(admitted, 0.0)
-        self.verify = verify
-
-    def _refresh(self, verify):
-        if verify:
-            self.verify()
-        self.deadline = time.monotonic() + 10
-
-    def create_thread(self, parent):
-        self._refresh(True)
-        return super().create_thread(parent)
-
-    def send_prompt(self, thread, text):
-        self._refresh(True)
-        return super().send_prompt(thread, text)
-
-    def message(self, thread, message_id):
-        self._refresh(False)
-        return super().message(thread, message_id)
-
-    def messages(self, thread, after):
-        self._refresh(False)
-        return super().messages(thread, after)
 
 
 def _identity(info):
@@ -208,5 +180,4 @@ def admit_cli_cell(args, *, provider, kind, require_herdr_claude=False, admissio
     return Context(args.dev_instance_id, args.cell, root, binary, environment, args.base_url, channel, from_channel,
                    from_agent, provider, kind, authors["command_bot_token"], authors[provider + "_bot_token"],
                    authors["notify_bot_token"], CellMessages(admitted, channels.values()),
-                   CellThreads(admitted, verify),
                    get, verify)

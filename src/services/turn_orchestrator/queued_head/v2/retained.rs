@@ -63,8 +63,6 @@ impl Owner {
         self.commit(next)
     }
 
-    /// Positive no-content ends this attempt; the original keeps its queue slot and receipt.
-    /// Only the distinct successor may acquire a new effect permit.
     #[cfg(any(test, feature = "test-support"))]
     pub fn successor_not_sent(
         &mut self,
@@ -90,7 +88,6 @@ impl Owner {
         head.resolved_source = None;
         head.resolved_target = None;
         head.preparation_hold = None;
-        // Every member keeps its ticket and moves to the successor together.
         for bind in &mut next.admission_binds {
             if let BindAt::Attempt { attempt, .. } = &mut bind.at
                 && *attempt == key.attempt
@@ -102,22 +99,17 @@ impl Owner {
         Ok(successor)
     }
 
-    /// When `tick` next settles: the head's retention, the front's readiness or retry due, or the
-    /// held original's next delay notice.
     pub fn settle_due(&self) -> Option<u64> {
         let notice = self.hold_notice_due();
         [self.deadline_due(), notice].into_iter().flatten().min()
     }
 
-    /// `settle_due` without the delay notices, for a drive that has no notice sender.
     pub fn deadline_due(&self) -> Option<u64> {
         let front = self.front_due();
         let front = [front, self.retry_due()].into_iter().flatten().min();
         self.head_due().or(front)
     }
 
-    /// When `tick` next retains the head: its confirmation deadline, at once (0) for a head it
-    /// retains without one, `None` while the head is reserved, bootstrapping or absent.
     fn head_due(&self) -> Option<u64> {
         let head = self.snapshot.head_injection.as_ref()?;
         if head.phase == HeadPhase::Reserved || head.has_native_intent() {
@@ -381,7 +373,6 @@ impl Owner {
                 return Err("native completion original cohort changed".into());
             }
             next.deliver_hold_notices(&members);
-            // A local submit settles the whole unit in this one transition.
             for identity in members {
                 next.closed.0.push(ClosedEntry::Terminal(TerminalIdentity {
                     identity,
@@ -395,7 +386,6 @@ impl Owner {
                 .ok_or("active head disappeared")?
                 .phase = HeadPhase::Unknown;
         }
-        // Only this transition's own candidate may warm the session when it lands.
         self.warming = delivered && self.pending.is_none();
         let committed = self.commit(next);
         if self.pending.is_none() {
@@ -406,8 +396,6 @@ impl Owner {
         Ok(())
     }
 
-    /// A refusal before any key that a later look may clear: the attempt ends unretained and the
-    /// original keeps its queue slot and ticket for the next wake.
     pub fn hold_not_sent(
         &mut self,
         key: &AttemptRef,
@@ -416,7 +404,6 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
-    /// The exact leaf proved no key; leave its original and first readiness due in one commit.
     pub fn hold_readiness_not_sent(
         &mut self,
         key: &AttemptRef,
@@ -468,7 +455,6 @@ impl Owner {
         next.drop_attempt_binds(attempt);
         self.commit(next)?;
         self.held = Some(message);
-        // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
         let (provider, owner) = (&attempt.provider, &attempt.target.owner);
         crate::services::tui_prompt_dedupe::withdraw_injected_steer(
             provider,
@@ -659,7 +645,6 @@ impl Owner {
         let mut input = next.head_injection.take().ok_or("missing NotSent input")?;
         remove_members(&mut next, &input)?;
         input.phase = HeadPhase::Reserved;
-        // No later look submits a permanent refusal, so its origin's execution has failed.
         let permanent = permanent_no_key(&reason) && {
             use adk_failure_policy::{Disposition, Failure, resolve};
             resolve(Failure::IsolatedItem, |alarm| {
@@ -707,7 +692,6 @@ impl Owner {
                 continue;
             };
             let (provider, owner) = (&attempt.provider, &attempt.target.owner);
-            // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
             if matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent)) {
                 crate::services::tui_prompt_dedupe::withdraw_injected_steer(
                     provider,
@@ -737,7 +721,6 @@ impl Owner {
             return Ok(());
         };
         entry.notice.enqueued = true;
-        // A told retryable proven-unsent input is never resubmitted; a permanent one owed at retain.
         let known = matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent));
         let input = entry.input.clone();
         if known && !permanently_refused(entry) {
@@ -749,7 +732,6 @@ impl Owner {
             next.owe_attempt_with_reason(&input, TerminalOutcome::Failed, now, reason.as_deref());
         }
         if known {
-            // A told proven-unsent continuation is never resubmitted either: its barrier closes.
             let members: Vec<PendingQueueItem> = input.members().cloned().collect();
             let dropped = super::effort_continue::Dropped::Only(&members);
             super::effort_continue::close_dropped(&mut next, dropped);
@@ -782,8 +764,6 @@ impl RetainedInput {
             ) || (self.notice.is_cleared() && !self.native_held())))
     }
 
-    /// Whether this retention still holds `message`'s intake custody: the owner owes it and no
-    /// clear has answered it, so a later delivery or retry may still follow.
     pub fn holds_custody(&self, message: u64) -> bool {
         self.owed_to_owner()
             && !self.notice.is_cleared()
@@ -792,8 +772,6 @@ impl RetainedInput {
             })
     }
 
-    /// Whether this unowed retention closes an attempt bind: one of its attempt naming the input or
-    /// any member it carried, matched member by member as a delivered settle would settle it.
     pub(crate) fn closes_bind(&self, identity: &QueueIdentity, attempt: &AttemptIdentity) -> bool {
         !self.owed_to_owner()
             && self.input.attempt.as_ref() == Some(attempt)
@@ -802,7 +780,6 @@ impl RetainedInput {
     }
 }
 
-/// Refusals that no later look can turn into a submit; their originals stay retained.
 pub fn permanent_no_key(reason: &str) -> bool {
     matches!(
         reason,
@@ -810,14 +787,11 @@ pub fn permanent_no_key(reason: &str) -> bool {
     ) || reason.starts_with("vetoed: invalid_prompt:")
 }
 
-/// Whether the owner refused a retained input for a reason no later look clears.
 pub(super) fn permanently_refused(entry: &RetainedInput) -> bool {
     matches!(&entry.reason, RetainedReason::Rejected { reason, .. }
         if reason.strip_prefix("known_not_sent: ").is_some_and(permanent_no_key))
 }
 
-/// Whether a retained input was refused before any key for a reason a later look may clear. One
-/// whose resend ask already went out stays retained: resending it is now the person's choice.
 pub(super) fn requeueable(entry: &RetainedInput, terminal: &Closed) -> bool {
     let RetainedReason::Rejected { reason, .. } = &entry.reason else {
         return false;
@@ -833,8 +807,6 @@ pub(super) fn requeueable(entry: &RetainedInput, terminal: &Closed) -> bool {
 }
 
 impl SnapshotV2 {
-    /// Puts each proven-unsent retained input `pick` names back in the queue, original then
-    /// followers, behind any attempted head; its unsent notice leaves with the entry.
     pub(super) fn requeue_known_not_sent(
         &mut self,
         pick: impl Fn(&RetainedInput) -> bool,
@@ -885,7 +857,6 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    /// Keeps the retained original and transfers its copy's ticket to that exact attempt.
     fn isolate_retained_copies(&mut self, from: usize, pre_key_hold: bool) -> bool {
         let retained: Vec<(PendingQueueItem, Option<AttemptIdentity>)> = self
             .retained_inputs
@@ -933,7 +904,6 @@ impl SnapshotV2 {
 }
 
 impl Owner {
-    /// Reconciles old retained inputs and queued copies under the boot policy in one commit.
     pub fn recover_retained_inputs(
         &mut self,
         pre_key_hold: bool,
@@ -963,8 +933,6 @@ impl Owner {
     }
 }
 
-/// Removes every member of `input` from the queue front in one snapshot; the tail keeps its
-/// originals and tickets and only moves up.
 pub(super) fn remove_members(
     snapshot: &mut SnapshotV2,
     input: &InputAttempt,

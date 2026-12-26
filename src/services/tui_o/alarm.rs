@@ -12,7 +12,6 @@ use super::writer::WriterAlarm;
 
 mod sink;
 
-/// NotFound is expected now and then; it becomes an alarm at this many per channel per window.
 pub(crate) const NOT_FOUND_THRESHOLD: usize = 3;
 pub(crate) const NOT_FOUND_WINDOW: Duration = Duration::from_secs(3600);
 
@@ -21,14 +20,12 @@ pub(crate) const ALARM_REASON_CODE: &str = "tui_o.writer_alarm";
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30);
 const ENQUEUE_ATTEMPT_CAP: u32 = 12;
-/// Two hourly sweep opportunities before a below-limit backlog is considered stuck.
 const READER_RETENTION_GRACE: Duration = Duration::from_secs(2 * 3600);
 
 pub trait AlarmNotifier: Send + Sync {
     fn notify(&self, alert_channel: u64, alarm: AlarmNotification, attempt: NotificationAttempt);
 }
 
-/// History and current health conditions are independent of operator enqueue attempts.
 #[derive(Default)]
 pub struct AlarmHealth {
     raised: Mutex<BTreeSet<String>>,
@@ -56,7 +53,6 @@ pub struct AlarmNotification {
     text: String,
 }
 
-/// Holds one incident's slot through retries; cancellation releases it without reporting success.
 pub struct NotificationAttempt {
     health: Arc<AlarmHealth>,
     reason: String,
@@ -117,7 +113,6 @@ fn within_window(hit: Instant, now: Instant) -> bool {
 }
 
 impl AlarmHealth {
-    /// True only for the first occurrence of `reason` in this process.
     fn latch(&self, reason: &str) -> bool {
         locked(&self.raised).insert(reason.to_string())
     }
@@ -126,7 +121,6 @@ impl AlarmHealth {
         locked(&self.active).insert(reason.to_string());
     }
 
-    /// A recovered actor shares the unfinished incident until evidence clears it.
     fn activate_waiting(&self, channel: u64, incident: &str) -> String {
         let mut waiting = locked(&self.waiting);
         let incident = waiting
@@ -143,7 +137,6 @@ impl AlarmHealth {
         locked(&self.active).remove(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
     }
 
-    /// Records one NotFound and reports whether the channel reached the threshold within the window.
     fn record_not_found(&self, channel: u64, now: Instant) -> bool {
         let mut not_found = locked(&self.not_found);
         let hits = not_found.entry(channel).or_default();
@@ -154,7 +147,6 @@ impl AlarmHealth {
         hits.len() >= NOT_FOUND_THRESHOLD
     }
 
-    /// The gateway pause ends when owned delivery returns.
     fn resume_gateway(&self, channel: u64) {
         let reason = format!("tui_o:{}:{channel}", PAUSED_NO_GATEWAY);
         locked(&self.active).remove(&reason);
@@ -170,7 +162,6 @@ impl AlarmHealth {
         }
     }
 
-    /// A writer recovered in process replaces the halted one, so its halt is no longer in force.
     fn clear_halted(&self, channel: u64) {
         let mut active = locked(&self.active);
         active.remove(&format!("tui_o:halted:{channel}"));
@@ -181,7 +172,6 @@ impl AlarmHealth {
         locked(&self.active).remove(&format!("tui_o:unresolved:{channel}"));
     }
 
-    /// Conditions in force at `now`; NotFound frequency is re-counted against the window here.
     pub fn current_at(&self, now: Instant) -> Vec<String> {
         let mut current = locked(&self.active).clone();
         current.extend(
@@ -199,7 +189,6 @@ impl AlarmHealth {
         current.into_iter().collect()
     }
 
-    /// Every reason raised in this process, resolved or not.
     #[cfg(test)]
     fn history(&self) -> Vec<String> {
         locked(&self.raised).iter().cloned().collect()
@@ -208,17 +197,14 @@ impl AlarmHealth {
 
 static PROCESS_HEALTH: LazyLock<Arc<AlarmHealth>> = LazyLock::new(Arc::default);
 
-/// Alarm conditions in force for this process's health snapshot, as `tui_o:<kind>:<channel>`.
 pub fn health_reasons() -> Vec<String> {
     PROCESS_HEALTH.current_at(Instant::now())
 }
 
-/// The channel's writer posted again under an owned gateway, so its pause is over.
 pub fn gateway_resumed(channel: u64) {
     PROCESS_HEALTH.resume_gateway(channel);
 }
 
-/// Routine cleanup and individual NotFound events have no alarm reason.
 fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
     Some(match alarm {
         WriterAlarm::Blocked { .. } => "blocked",
@@ -286,7 +272,6 @@ const RESUME_PENDING: &str = "resume_pending";
 const PAUSED_NO_GATEWAY: &str = "paused_no_gateway";
 const WAITING_TOO_LONG: &str = "waiting_too_long";
 
-/// Routes each writer incident once; NotFound only alarms past its frequency.
 #[derive(Clone)]
 pub struct AlarmRouter {
     alert_channel: Option<u64>,
@@ -307,7 +292,6 @@ impl AlarmRouter {
         }
     }
 
-    /// Router for this process: `tui_o.alert_channel_id` via the notify bot's outbox when a pool exists.
     pub fn for_process(config: Option<&TuiOConfig>, pool: Option<PgPool>) -> Self {
         let notifier = pool.map(|pool| Arc::new(OutboxNotifier { pool }) as Arc<dyn AlarmNotifier>);
         let alert_channel = config.and_then(|config| config.alert_channel_id);
@@ -369,7 +353,6 @@ impl AlarmRouter {
             None if channel != 0 && stalls_output(alarm) => channel,
             None => return,
         };
-        // Growth of a source with a cleanup history is told apart from earlier growth here.
         let incident = incident.or_else(|| match alarm {
             WriterAlarm::RetiredSourceGrew {
                 cleanup_history: Some(job),
@@ -411,7 +394,6 @@ impl AlarmRouter {
     }
 }
 
-/// Queues the alarm for the notify bot through the message outbox.
 struct OutboxNotifier {
     pool: PgPool,
 }
@@ -472,7 +454,6 @@ async fn enqueue_with_retry<F, Fut, E>(
                 attempt.commit();
                 return;
             }
-            // With a pool and no cancellation, NoRow means an active duplicate already exists.
             Ok(Ok(false)) => {
                 attempt.existing();
                 return;
@@ -986,7 +967,6 @@ mod tests {
         assert_eq!(health.current_at(start + Duration::from_secs(2)), frequent);
         let last_moment = start + NOT_FOUND_WINDOW - Duration::from_secs(1);
         assert_eq!(health.current_at(last_moment), frequent);
-        // The first hit leaves the window here and no event arrives to re-count it.
         assert!(health.current_at(start + NOT_FOUND_WINDOW).is_empty());
         assert_eq!(health.history(), frequent);
 
@@ -1001,7 +981,6 @@ mod tests {
     #[test]
     fn a_pending_resume_shows_until_settled_and_a_cleared_halt_leaves_every_other_reason() {
         let (router, recorder, health) = router(Some(ALERT));
-        // The gateway host holds its router in an `Arc`, so the reports must reach it through one.
         let router = Arc::new(router);
         let halted = || WriterAlarm::Halted {
             detail: "spool append".into(),

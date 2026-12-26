@@ -30,8 +30,6 @@ impl HeldSettleMsg {
     }
 }
 
-/// Clears an orphaned reservation and restores the disk queue and a trusted marker the way a take
-/// would, but regardless of whether anything could be dispatched now.
 fn probe(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -42,7 +40,6 @@ fn probe(
     if let Some(error) = hydrated.persistence_error {
         return Err(error);
     }
-    // A marker a clear could not remove was discarded by that clear; it decides nothing.
     if marker_trusted(state, persistence) {
         let (provider, token_hash) = (&persistence.provider, persistence.token_hash.as_str());
         load_channel_pending_dispatch_marker_checked(provider, token_hash, channel_id)?;

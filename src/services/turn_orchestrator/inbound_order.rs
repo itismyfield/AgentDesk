@@ -1,4 +1,3 @@
-//! #5937 — who may take the mailbox turn slot while work is already waiting.
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -13,16 +12,12 @@ pub(super) const INBOUND_ORDER_FAIL_OPEN_AFTER: Duration = Duration::from_secs(3
 
 const RESTORES_DISCOUNTED_PER_HEAD: u32 = 3;
 
-/// The ids of the head `RequeueFront` last put back, and how often in a row it came
-/// back without claiming the slot.
 #[derive(Debug, Default)]
 pub(super) struct HeadRestoreStreak {
     head: HashSet<MessageId>,
     restores: u32,
 }
 
-/// A head back at the queue front ends a drain round, so its first returns wipe the
-/// stall clock. Past those it is a wedge: the clock keeps running toward the fail-open.
 pub(super) fn discount_restored_head(state: &mut ChannelMailboxState, head: &HashSet<MessageId>) {
     let streak = &mut state.inbound_restore_streak;
     if streak.head.is_disjoint(head) {
@@ -35,20 +30,13 @@ pub(super) fn discount_restored_head(state: &mut ChannelMailboxState, head: &Has
     }
 }
 
-/// Whether a turn claim may take an idle slot ahead of queued work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TurnAdmissionOrder {
-    /// Recovery, reaper and healing claims, plus the headless entry point that
-    /// still carries API/routine/voice intake with them (#5983). Never held.
     #[default]
     Immediate,
-    /// Discord text intake: refused while older inbound work is still queued.
     BehindQueue,
 }
 
-/// A turn owned the slot from `turn_started` until now. A busy slot blocks the
-/// drain for an ordinary reason, so the stall clock skips that window — and
-/// skipping is not resetting: a turn that drained nothing buys no fresh window.
 pub(super) fn pause_inbound_stall_for_turn(
     state: &mut ChannelMailboxState,
     turn_started: Option<Instant>,
@@ -60,15 +48,12 @@ pub(super) fn pause_inbound_stall_for_turn(
     }
 }
 
-/// True when work that arrived earlier still owns the slot this claim wants.
 pub(super) fn claim_yields(
     state: &mut ChannelMailboxState,
     turn_kind: ActiveTurnKind,
     user_message_id: MessageId,
     admission_order: TurnAdmissionOrder,
 ) -> bool {
-    // An injection owns this message; yield before the helpers below count or clear anything.
-    // The provider is the one this actor last persisted for, or any while it has none.
     let provider = super::injected_inputs::actor_provider(state);
     if super::injected_inputs::owns(provider, user_message_id) {
         return true;
@@ -89,10 +74,6 @@ fn retire_stalled_pending_dispatch(state: &mut ChannelMailboxState) {
     }
 }
 
-/// #5937 — true when this claim would jump ahead of inbound work sent earlier: a queued
-/// backlog, or a head `TakeNextSoft` handed out that has not claimed the slot yet. The dequeued
-/// head itself (it IS the drain, so it clears the stall), a queued copy of the claiming message,
-/// and any claim on a channel stalled for `INBOUND_ORDER_FAIL_OPEN_AFTER` overtake nothing.
 fn inbound_order_defers_claim(
     state: &mut ChannelMailboxState,
     user_message_id: MessageId,
@@ -130,8 +111,6 @@ fn inbound_order_defers_claim(
     if now < ends_at {
         return true;
     }
-    // The same stalled window proves the reservation's holder is gone, so retire it. With no
-    // backlog queued nothing is left ahead; with one, admitting here is the fail-open itself.
     if reserved {
         retire_stalled_pending_dispatch(state);
     }
@@ -158,8 +137,6 @@ mod tests {
         )
     }
 
-    /// Merging rewrites the queued head's `created_at`, so a user typing into a
-    /// wedged channel could hold message age at zero forever. Stall cannot be.
     #[test]
     fn a_stalled_drain_fails_open_even_when_every_queued_item_is_fresh() {
         let mut state = with_queued(5_937_411, Instant::now());
@@ -168,8 +145,6 @@ mod tests {
         assert!(!defers(&mut state, 5_937_412), "a wedged drain yields");
     }
 
-    /// The #3167 BLOCKER-2 reservation guards a window in which the queue is
-    /// empty, so an aged queue entry must not answer for it.
     #[test]
     fn an_aged_queue_item_does_not_release_a_live_reservation() {
         let now = Instant::now();

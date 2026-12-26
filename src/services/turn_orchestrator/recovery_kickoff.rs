@@ -5,21 +5,13 @@ use poise::serenity_prelude::MessageId;
 use super::ChannelMailboxState;
 use crate::services::provider::CancelToken;
 
-/// Outcome of a `RecoveryKickoff`. Only `Activated` installed the candidate;
-/// every other outcome left the actor state and finished signal untouched.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryKickoffResult {
-    /// The slot was empty and now holds the candidate, which the caller must drive.
     Activated,
-    /// The live occupant has the same message id and the same present nonce.
     AlreadyActiveSameEpisode,
-    /// The live occupant is another episode, or its identity cannot be proven equal.
     OccupiedDifferentEpisode,
-    /// The occupant is cancelled but has not released the slot yet.
     OccupiedCancelled,
-    /// Refused by a purge tombstone (`state.closed`).
     RefusedClosed,
-    /// Recovery admission refused or the actor was unreachable.
     Unavailable,
 }
 
@@ -29,8 +21,6 @@ impl RecoveryKickoffResult {
     }
 }
 
-/// A kickoff claims only an empty slot; an occupied one, including its finished
-/// signal, is never rebound.
 pub(super) fn kickoff_refusal(
     state: &ChannelMailboxState,
     candidate: &CancelToken,
@@ -48,8 +38,6 @@ pub(super) fn kickoff_refusal(
     ))
 }
 
-/// Classifies a kickoff against an occupied slot. Same episode needs an exact,
-/// present nonce, so `None == None` never proves identity (id-0 turns included).
 fn occupied_kickoff_outcome(
     state: &ChannelMailboxState,
     occupant: &CancelToken,

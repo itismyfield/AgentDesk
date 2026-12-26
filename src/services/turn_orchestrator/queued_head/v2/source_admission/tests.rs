@@ -125,7 +125,6 @@ fn s3d_regression_admission_receipt_survives_later_owner_commits() {
 }
 
 fn seed_oversized_receipt_cache(owner: &mut Owner) -> Vec<String> {
-    // Recreate a file and its loaded snapshot from a writer without the save-time cap.
     let first = owner.snapshot.admission_sequence + 1;
     owner.snapshot.admission_receipts.extend(
         (first..first + 260).map(|seq| format!("{seq}:{}", uuid::Uuid::from_u128(seq.into()))),
@@ -265,7 +264,6 @@ fn receipt_cap_on_merging_a_retained_copy_keeps_its_ticket() {
 
 type Handle = crate::services::turn_orchestrator::ChannelMailboxHandle;
 
-/// An actor that adopted `channel`'s fixture file; the registry keeps it alive.
 async fn ticket_owner(channel: u64, namespace: &str) -> (ChannelMailboxRegistry, Handle) {
     let registry = ChannelMailboxRegistry::default();
     let handle = registry.handle(ChannelId::new(channel));
@@ -384,7 +382,6 @@ async fn receipt_cap_keeps_a_partitioned_ticket_from_an_older_snapshot() {
     drop(handle);
     drop(registry);
 
-    // Serialize the already admitted inputs with the older snapshot's field set.
     let mut old: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     old.as_object_mut()

@@ -1,6 +1,3 @@
-//! A reserved store-less Claude channel through the real host: a transcript bound after the floor
-//! commits before its first output; a moved source rebases on proof the old one was delivered.
-
 use super::*;
 use crate::config::Config;
 use crate::services::session_host;
@@ -59,7 +56,6 @@ fn record(value: serde_json::Value) -> Vec<u8> {
     line
 }
 
-/// What Claude writes through a first prompt, before any output.
 fn prompted() -> Vec<u8> {
     prompt_in(SESSION, "u1")
 }
@@ -117,7 +113,6 @@ fn closed_reply(session: &str, id: &str, text: &str) -> Vec<u8> {
     .concat()
 }
 
-/// The channel's binding log as the hook writes it: each line one more seq.
 struct Binds {
     channel: u64,
     tmux: String,
@@ -693,7 +688,6 @@ async fn prelaunched(
     (fixture, hosts, old)
 }
 
-/// A start hook as P5 records it on the channel's pane, waking the writer.
 #[cfg(unix)]
 fn hooked(channel: u64, session: &str, path: &Path, source: &str) -> p5::Committed {
     let hook = p5::HookSignal::from_payload_for_test(
@@ -714,15 +708,12 @@ fn hooked(channel: u64, session: &str, path: &Path, source: &str) -> p5::Committ
     p5::record_source(&proposal).unwrap()
 }
 
-/// The next launch's start hook, appended to the channel's log.
 #[cfg(unix)]
 fn launched(f: &Reserved, session: &str, path: &Path, source: &str) {
     let committed = hooked(f.harness.channel_id, session, path, source);
     assert_eq!(committed, p5::Committed::Appended);
 }
 
-/// Before any launch: committed, floored at the log's end and seeded there, over Legacy's settled
-/// `sources` at their delivered ends; all a Herdr launch's `o_writer_ready` reads of the store.
 #[cfg(unix)]
 fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) {
     let (channel, store) = (f.harness.channel_id, &f.harness.store);
@@ -747,8 +738,6 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) 
     assert_eq!(store.peek_binding_checkpoint(channel).unwrap(), Some(floor));
 }
 
-/// A new Herdr Claude channel no longer waits for a launch that waits for its writer;
-/// the first launch's first output is O's, posted once.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
@@ -880,8 +869,6 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     db.drop().await;
 }
 
-/// The ended Legacy session of a dead launch's restart starts O at its delivered end, so the resume
-/// gate finds O's cursor on it and the resumed session's next answer, only that, posts once.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_new_output() {
@@ -985,8 +972,6 @@ async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_inpu
     restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer")).await;
 }
 
-/// A cleared Legacy Pending whose transcript already holds output is not dead: O neither starts
-/// with no source past it nor posts that old output.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots_first_input() {
@@ -1016,8 +1001,6 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots
     assert!(f.body_posts().is_empty());
 }
 
-/// A bound output source followed by a bind still pending holds the prelaunch init: the pending
-/// launch may still name output, so O neither starts with no source nor skips past it.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
@@ -1083,8 +1066,6 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
 }
 
-/// A gateway epoch that changed while the prelaunch fence was read voids its blocker: nothing is
-/// released to Legacy on it until a fenced read under one epoch finds the blocker again.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
@@ -1112,8 +1093,6 @@ async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing
     assert_eq!(reserved_adoption(CH), Adoption::Released);
 }
 
-/// A bind naming as old a source the log never bound is not a settled prelaunch predecessor:
-/// its missing cursor still halts the writer instead of being skipped.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
@@ -1162,15 +1141,12 @@ async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     assert!(f.body_posts().is_empty());
 }
 
-/// Until its prelaunch init a reserved Herdr Claude root's Claude input waits for the writer of a
-/// gateway owner instead of running on Legacy; a lost gateway, Codex or no Herdr does not hold it.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     use crate::services::cluster::intake_router_hook::TransientIntake;
     use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
     const CH: u64 = 8_657_003;
-    // The shared environment lock serializes this test's turns of the process's Claude gate.
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _boot = reserve_for(CH, None);
     let hosts = crate::config::session_hosts::force_for_test(None, &[(CH, "local")]);
@@ -1185,7 +1161,6 @@ async fn a_prelaunch_root_holds_its_input_for_its_writer() {
     gate.acquired();
     let reason = intake_route::transient_placement("claude", CH, &route);
     assert_eq!(reason, Some(TransientIntake::WriterStarting));
-    // Another provider's worker still settles its own rows: the reservation holds only Claude input.
     let codex = intake_route::route("codex", CH);
     assert_eq!(codex, IntakeRoute::Unselected);
     assert_eq!(intake_route::transient_placement("codex", CH, &codex), None);

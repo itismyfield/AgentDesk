@@ -1,5 +1,3 @@
-//! Images inside tool results, read from raw transcript rows; nothing here records or posts.
-
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -9,12 +7,10 @@ use crate::services::discord::outbound::image_format::{self, Rejected};
 use crate::services::tui_o::shadow::ShadowProvider;
 
 enum_labels!(
-    /// Why an image is not attached; `NotConfirmed` comes from settlement, never from extraction.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(crate) enum OmitReason {
         TooLarge => "too_large",
         UnsupportedType => "unsupported_type",
-        /// A file id or URL whose bytes are not in the transcript.
         ExternalRef => "external_ref",
         NotConfirmed => "not_confirmed",
     }
@@ -23,7 +19,6 @@ enum_labels!(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ImageBody {
-    /// Decoded bytes that passed the shared MIME, size and magic checks; `sha256` is lowercase hex.
     Inline {
         media_type: String,
         sha256: String,
@@ -32,7 +27,6 @@ pub(crate) enum ImageBody {
     Omitted(OmitReason),
 }
 
-/// One image block of a tool result; `index` counts image blocks within that result.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ToolImage {
     pub(crate) call_id: String,
@@ -40,7 +34,6 @@ pub(crate) struct ToolImage {
     pub(crate) body: ImageBody,
 }
 
-/// Every image of the tool results in one raw `record`; a row without one yields nothing.
 pub(crate) fn extract(provider: ShadowProvider, record: &Value) -> Vec<ToolImage> {
     let results = match provider {
         ShadowProvider::Claude => claude_results(record),
@@ -123,7 +116,6 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// `(call id, image bodies)` of one tool result, or `None` when its content holds no image block.
 fn images_of<'a>(
     call_id: Option<&'a str>,
     parts: Option<&'a Value>,
@@ -175,7 +167,6 @@ fn codex_result(record: &Value) -> Option<(&str, Vec<ImageBody>)> {
     images_of(call_id, payload.get("output"), "input_image", codex_image)
 }
 
-/// Only an inline `data:<mime>;base64,` URL carries bytes; any other URL or a file id is a reference.
 fn codex_image(part: &Value) -> ImageBody {
     let Some(url) = str_at(part, "image_url") else {
         return ImageBody::Omitted(match part.get("file_id") {

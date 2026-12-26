@@ -1,6 +1,3 @@
-//! A Codex channel's first activation through the real host: with no source bound yet, over a
-//! source holding only metadata, or refused over a source that already holds output.
-
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -8,7 +5,6 @@ use super::*;
 use crate::services::tui_o::store::no_channel_store;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 
-/// A channel of its own per test, since activation hooks are keyed by channel process-wide.
 fn fresh_on(channel: u64) -> Harness {
     let harness = Harness::build_channel(channel, |_| Vec::new());
     let store_dir = harness._runtime.path().join("o_store");
@@ -24,7 +20,6 @@ fn codex_line(value: serde_json::Value) -> Vec<u8> {
     line
 }
 
-/// What a new rollout holds before its first turn: session, turn context and a token count.
 fn metadata(session: &str) -> Vec<u8> {
     let at = Utc::now().to_rfc3339();
     [
@@ -46,7 +41,6 @@ fn answer(id: &str, text: &str) -> Vec<u8> {
     )
 }
 
-/// A rollout under the harness root holding `bytes`, and its source as the hook names it.
 fn rollout(harness: &Harness, name: &str, bytes: &[u8]) -> (PathBuf, SourceId) {
     let path = harness._runtime.path().join(name);
     std::fs::write(&path, bytes).unwrap();
@@ -54,7 +48,6 @@ fn rollout(harness: &Harness, name: &str, bytes: &[u8]) -> (PathBuf, SourceId) {
     (path, source)
 }
 
-/// Appends the hook's bind of `path` through the binding log's own writer.
 fn bind_late(channel: u64, path: &Path) {
     let hook = p5::HookSignal::from_payload_for_test(
         "session_start",
@@ -80,7 +73,6 @@ fn start_codex(harness: &Harness, io: &Arc<TestIo>, ready: &Arc<Readiness>) -> H
     hosted_as(ShadowProvider::Codex, harness, io, (true, ready))
 }
 
-/// Restarts the host over the committed store: nothing new is posted and nothing is activated.
 async fn restart_posts_nothing(harness: &Harness, tasks: Hosts, source: &SourceId) {
     let channel = harness.channel_id;
     let posts = harness.port.posts();
@@ -103,11 +95,8 @@ async fn restart_posts_nothing(harness: &Harness, tasks: Hosts, source: &SourceI
     assert_eq!(harness.channel().cursor(source).cloned(), cursor);
 }
 
-/// How long a cross-thread wait may take before the test fails instead of hanging.
 const WATCHDOG: Duration = Duration::from_secs(10);
 
-// The init is written under the gate's admission lock: a close racing the write returns only after
-// it, so a store read once the close returned sees the init.
 #[tokio::test(start_paused = true)]
 async fn a_close_racing_the_first_init_returns_only_after_its_write() {
     const CODEX: u64 = 61_805;
@@ -140,8 +129,6 @@ async fn a_close_racing_the_first_init_returns_only_after_its_write() {
     assert!(harness.store.read_init(CODEX).unwrap().is_some());
 }
 
-// A gate closed after the facts were judged and before the write gets no init, alarm or release;
-// the activation waits for Owned again and commits once the gate reopens.
 #[tokio::test(start_paused = true)]
 async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again() {
     const HELD: u64 = 61_806;
@@ -189,15 +176,12 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     abort(tasks);
 }
 
-// A lease transition on a gate whose first activation waits on another channel's activation waits
-// too, and completes once that one lets the serial lock go and this one has written.
 #[tokio::test(start_paused = true)]
 async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
     const FIRST: u64 = 61_807;
     const NEXT: u64 = 61_808;
     let (held_tx, held) = std::sync::mpsc::channel();
     let (go_tx, go) = std::sync::mpsc::channel::<()>();
-    // FIRST activates on its own runtime and holds the serial lock until told to go.
     let first = std::thread::spawn(move || {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
         let runtime = runtime.enable_all().start_paused(true).build().unwrap();
@@ -228,7 +212,6 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
         entered_tx.send(locked.join().unwrap()).unwrap();
         Ok(())
     });
-    // NEXT's activation blocks this runtime until FIRST lets go, so the transition runs off it.
     let transition = std::thread::spawn(move || {
         let locked = entered
             .recv_timeout(WATCHDOG)

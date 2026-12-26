@@ -1,5 +1,3 @@
-//! SocketHerdrLaunchHost against a scripted socket server that, like Herdr, answers one
-//! request per connection, and whose serving process a test can replace.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -189,7 +187,6 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     assert_eq!(incomplete, 13, "missing tabs must prevent closure");
 }
 
-/// Each serving pid has its own start, so a replaced server never reads as the old one.
 fn start_of(pid: u32) -> ProcessStart {
     ProcessStart {
         identity: StartIdentity::Darwin {
@@ -200,26 +197,19 @@ fn start_of(pid: u32) -> ProcessStart {
     }
 }
 
-/// Every process is a bootstrapped server; the scripted socket carries the rest.
-/// The result for one request; it may replace the serving process as it answers.
 type Reply = Box<dyn Fn(&Value, &AtomicU32) -> Value + Send + Sync>;
 
-/// One accepted connection: the request it carried, if any, and every byte it sent.
 type Conn = (Option<Value>, usize);
 
 pub struct Server {
     path: PathBuf,
-    /// The pid of the process accepting connections, as the peer reader reports it.
     serving: Arc<AtomicU32>,
-    /// Every connection in accept order: the method it carried, if any, and its bytes.
     pub conns: Arc<Mutex<Vec<Conn>>>,
-    /// The result every ping gets.
     pong: Arc<Mutex<Value>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-/// Answers the one request on each connection with `reply`'s result, then closes it.
 pub fn serve(reply: Reply) -> Server {
     let name = format!("adk-lh-{}-{}.sock", std::process::id(), socket_number());
     let path = std::env::temp_dir().join(&name);
@@ -274,7 +264,6 @@ fn socket_number() -> u64 {
     SOCKETS.fetch_add(1, Ordering::SeqCst)
 }
 
-/// `record` runs before the reply goes out, so a client that has its reply finds it logged.
 fn answer(
     stream: UnixStream,
     reply: &Reply,
@@ -282,7 +271,6 @@ fn answer(
     serving: &AtomicU32,
     record: &dyn Fn((Option<Value>, usize)),
 ) {
-    // Fails with EINVAL once the client has already hung up; the read then sees EOF.
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut writer = stream.try_clone().unwrap();
@@ -350,7 +338,6 @@ pub fn launch_endpoint(server: &Server) -> HerdrLaunchEndpoint {
     }
 }
 
-/// A host whose connections name the server's current serving pid as their peer.
 pub fn launch_host(server: &Server) -> SocketHerdrLaunchHost {
     let endpoint = HerdrEndpoint::new("mac-mini", "pilot", &server.path, "adk").unwrap();
     let config = HerdrSocketConfig {
@@ -453,7 +440,6 @@ pub fn workdir() -> (tempfile::TempDir, PathBuf) {
     (dir, real)
 }
 
-/// Answers `workspace.create` with a root pane in `cwd`, after `on_create` has run.
 fn created_then(cwd: String, on_create: fn(&AtomicU32)) -> Reply {
     Box::new(move |request, serving| match request["method"].as_str() {
         Some("workspace.create") => {

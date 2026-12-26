@@ -1,6 +1,3 @@
-//! The user's herdr a start would run: from PATH, then the usual install dirs, never `~/.adk`; a
-//! private native arm64 image on APFS reporting a supported stable version.
-
 use crate::services::process::reaping::CommandReapExt;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -41,7 +38,6 @@ pub(crate) fn search_dirs(home: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf>
     dirs
 }
 
-/// The first acceptable `herdr` in `dirs`, with why each earlier one was refused.
 pub(crate) fn find(
     dirs: &[PathBuf],
     excluded: &[PathBuf],
@@ -98,7 +94,6 @@ fn check(path: &Path, excluded: &[PathBuf], euid: u32) -> Result<Candidate, Stri
     })
 }
 
-/// A 64-bit little-endian Mach-O for arm64; a universal (fat) image is refused.
 pub(crate) fn native_arm64(header: &[u8]) -> bool {
     const MH_MAGIC_64: u32 = 0xfeed_facf;
     const CPU_TYPE_ARM64: u32 = 0x0100_000c;
@@ -111,14 +106,11 @@ pub(crate) fn native_arm64(header: &[u8]) -> bool {
     word(0) == Some(MH_MAGIC_64) && word(4) == Some(CPU_TYPE_ARM64)
 }
 
-/// The version `herdr --version` printed, when it is a supported stable release.
 pub(crate) fn supported_version(output: &str) -> Option<String> {
     let version = output.trim().strip_prefix("herdr ")?;
     supported_herdr_server(version, HERDR_PROTOCOL).then(|| version.into())
 }
 
-/// `herdr --version` run with an empty environment; it must exit 0 within the deadline with its
-/// whole output inside the limit.
 pub(crate) fn version_output(path: &Path) -> Result<String, String> {
     use std::io::Read;
     let mut child = std::process::Command::new(path)
@@ -154,7 +146,6 @@ pub(crate) fn version_output(path: &Path) -> Result<String, String> {
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
         .map_err(|_| "--version output did not end".to_string())?
         .map_err(|e| e.to_string())?;
-    // An overlong output closes the pipe early, so its writer may also die of SIGPIPE.
     if output.len() > VERSION_OUTPUT_LIMIT {
         return Err("--version printed too much".into());
     }
@@ -164,7 +155,6 @@ pub(crate) fn version_output(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
-/// The type name of the filesystem holding `path`, as `statfs` reports it.
 #[cfg(target_os = "macos")]
 pub(crate) fn filesystem(path: &Path) -> Option<String> {
     use std::os::unix::ffi::OsStrExt;

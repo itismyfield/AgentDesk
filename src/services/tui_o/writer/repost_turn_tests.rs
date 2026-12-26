@@ -1,6 +1,3 @@
-//! The re-post turn sends through the channel writer's lease, gate and ledger, never beside
-//! another post of the channel.
-
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +29,6 @@ fn key(native_key: &str) -> PieceKey {
     PieceKey::new(unit(native_key), 0).unwrap()
 }
 
-/// Admits `native_key` as an uncertain on original of `payload`, slot 0 spent.
 async fn admitted(pool: &PgPool, native_key: &str, payload: &str) -> PieceKey {
     let dir = tempfile::tempdir().unwrap();
     let mut log = ProvenanceLog::open(&dir.path().join("s.jsonl")).unwrap();
@@ -56,25 +52,20 @@ fn run_scope() -> RunScope {
     }
 }
 
-/// Re-post reads answer from the writer port's history. A send counts each request that leaves;
-/// it may draw one 429 first, and it may stay in flight until `release`.
 #[derive(Default)]
 struct Io {
     port: Option<Arc<FakePort>>,
     reads: AtomicUsize,
     hidden_message: AtomicU64,
     wire: Arc<AtomicUsize>,
-    /// Requests in flight now.
     active: Arc<AtomicUsize>,
     throttle_first: AtomicBool,
     hold: AtomicBool,
-    /// Notified once a request waits, after its 429 or while held.
     waiting: Arc<Notify>,
     release: Arc<Notify>,
     outcome: Mutex<Option<WireOutcome>>,
     drop_count: Mutex<Option<Arc<AtomicUsize>>>,
     dropped_count: Arc<Mutex<Vec<usize>>>,
-    /// Every request body as it would leave.
     bodies: Mutex<Vec<serde_json::Value>>,
 }
 
@@ -206,7 +197,6 @@ impl BoundedTransport for Io {
             if let Some(outcome) = outcome {
                 return outcome;
             }
-            // Discord ids grow, so the re-post lands after everything the channel already holds.
             let id = port.map_or(9_000, |port| port.say(BOT, &content).id);
             WireOutcome::Created(CreatedMessage {
                 id,
@@ -218,7 +208,6 @@ impl BoundedTransport for Io {
     }
 }
 
-/// Evidence for `key` as this run would gather it now.
 async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
     let row = load(pool, key).await.unwrap().unwrap();
     let spent = attempts(pool, key).await.unwrap();
@@ -226,7 +215,6 @@ async fn evidence(pool: &PgPool, key: &PieceKey) -> DispatchIntent<'static> {
     DispatchIntent::Auto(Box::new(absent_evidence(scope, run_scope())))
 }
 
-// Delivery and turn selection share the ordinary gateway contract despite stale home state.
 #[tokio::test(flavor = "current_thread")]
 async fn residual_home_row_does_not_change_writer_or_turn_host_pg() {
     use crate::services::provider::ProviderKind;
@@ -334,7 +322,6 @@ mod activation {
                 .with_writer(log.reopen().unwrap())
                 .finish(),
         );
-        // The cap times the dispatches, not the wait for the shared PostgreSQL test lock.
         let db = TestPostgresDb::create().await;
         let keys = await_within(
             async move {

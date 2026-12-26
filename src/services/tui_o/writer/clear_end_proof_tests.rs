@@ -1,6 +1,3 @@
-//! A confirmed `!clear` end proves the hop of the fresh launch that follows it, so O retires the
-//! old source through its usual gates; any record that does not name exactly that hop proves none.
-
 use std::time::{Duration, SystemTime};
 
 use super::*;
@@ -14,7 +11,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 #[path = "clear_end_empty_session_tests.rs"]
 mod empty_session;
 
-/// The runtime root execution contexts are read under, held with the env lock it needs.
 struct Contexts {
     _env: (tempfile::TempDir, [crate::config::TestEnvVarGuard; 2]),
     _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
@@ -34,7 +30,6 @@ fn nonce() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Publishes execution `nonce`'s launch context for pane "tmux" of the channel.
 fn launched(nonce: &str, expected: &str, mode: &str) {
     PreparedIncarnation::create(BindingContext {
         schema: 1,
@@ -55,7 +50,6 @@ fn launched(nonce: &str, expected: &str, mode: &str) {
     .unwrap();
 }
 
-/// A bind of `new` in pane "tmux" by execution `nonce` that no provider hook made.
 fn hop(seq: u64, old: &SourceId, new: &SourceId, cause: BindingCause, nonce: &str) -> BindingEvent {
     let mut event = hop_at(seq, "tmux", Some(old), new, cause, "");
     event.execution_nonce = nonce.into();
@@ -76,13 +70,10 @@ fn clear_end(source: &SourceId, ended: &str, binding_seq: u64) -> ClearEnd {
     }
 }
 
-/// Publishes `record` under the runtime root the transcripts beside `path` share with the store.
 fn publish(path: &Path, record: ClearEnd) {
     clear_end::append(path.parent().unwrap(), record).unwrap();
 }
 
-/// A clear of execution `ended` writing `old`, then a fresh launch binding a new transcript at
-/// `seq`; returns the new source and the launch's execution.
 fn clear_and_launch(
     bindings: &FakeBindings,
     (old_path, old, ended): (&Path, &SourceId, &str),
@@ -103,7 +94,6 @@ fn engine(harness: &Harness, bindings: Arc<FakeBindings>, at: SystemTime) -> Rea
     reader_engine_at(harness, bindings, policy, at)
 }
 
-/// Waits for the started prefix validation without consuming it.
 async fn validated(sources: &Sources<FakeBindings>) {
     for _ in 0..1000 {
         if probe::ready(sources) {
@@ -115,7 +105,6 @@ async fn validated(sources: &Sources<FakeBindings>) {
     panic!("prefix validation did not finish");
 }
 
-/// Tends once, and once more after any validation it started finished.
 async fn tend_validated(sources: &mut Sources<FakeBindings>, writer: &mut Writer, at: SystemTime) {
     sources.tend_at(writer, at).unwrap();
     if probe::validating(sources) {
@@ -192,7 +181,6 @@ async fn burst_confirmed_clears_return_within_three_readers_once_validated() {
     sources
         .capture(&mut writer, &mut deriver, &mut owed)
         .unwrap();
-    // Four readers at once may alarm; the limit holds again once a proven one retires.
     tend_validated(&mut sources, &mut writer, t0).await;
     tokio::time::advance(RETIRE_QUIET + Duration::from_secs(1)).await;
     let quiet = t0 + RETIRE_QUIET + Duration::from_secs(1);

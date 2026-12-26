@@ -20,16 +20,11 @@ struct Checked {
     protected: Option<Vec<InitSource>>,
 }
 
-/// Why a takeover attempt did not commit.
 #[derive(Debug)]
 pub(super) enum Taken {
-    /// The same rollout is judged again on the next wake.
     Retry(String),
-    /// The rollout grew while still eligible; it is judged again at once.
     Again(String),
-    /// Legacy may hold this rollout's output; only a later bind is taken.
     Skip(String),
-    /// The channel stays Legacy's for this process.
     Final(String),
 }
 
@@ -44,7 +39,6 @@ impl Taken {
     }
 }
 
-/// One provider's takeover: its prefix judge and the origin its init records.
 pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) io: &'a I,
     pub(super) channel: u64,
@@ -59,8 +53,6 @@ pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) predecessor: Option<super::claude::Predecessor<'a>>,
 }
 
-/// Waits for a rollout bound after the baseline that holds no output yet and commits it; false
-/// once the channel left Deferred or stays Legacy's.
 pub(super) async fn activate<I: HostIo>(
     io: &I,
     channel: u64,
@@ -174,7 +166,6 @@ impl<I: HostIo> Takeover<'_, I> {
             return Err(Taken::Retry("no rollout bound since the baseline".into()));
         };
         match (self.judge)(&bound.0) {
-            // Turn mode is confirmed after the taken turn, so a rollout with no prompt is not taken yet.
             Verdict::Eligible(prefix) if prefix.prompt_end.is_none() => Err(Taken::Retry(
                 "the takeover rollout has no first user prompt yet".into(),
             )),
@@ -184,7 +175,6 @@ impl<I: HostIo> Takeover<'_, I> {
         }
     }
 
-    /// The intake fence is held from before the final checks until the init is published.
     pub(super) async fn commit(
         &self,
         after: u64,
@@ -336,7 +326,6 @@ impl<I: HostIo> Takeover<'_, I> {
     }
 }
 
-/// The source the log binds now with the seq that bound it, when that seq is above `after`.
 pub(in crate::services::tui_o::writer) fn bound_after(
     events: &[BindingEvent],
     after: u64,

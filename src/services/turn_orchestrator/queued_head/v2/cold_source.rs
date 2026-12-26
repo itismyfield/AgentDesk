@@ -1,4 +1,3 @@
-//! The owner journals only the immutable ticket, its pre-key pin and its selected source.
 use super::*;
 use crate::services::tui_input::human_frame::history::CAPACITY;
 #[cfg(unix)]
@@ -99,7 +98,6 @@ impl Owner {
     }
 
     fn flush_source_intent(&self) -> Result<(), String> {
-        // An adopted identical candidate still needs a durability acknowledgement.
         let status =
             crate::services::discord::runtime_store::durable_publish::retry_published_status(
                 &self.path,
@@ -112,7 +110,6 @@ impl Owner {
         Ok(())
     }
 
-    /// Called only after the exact history binding (or exact NotSent) has a durable ACK.
     pub fn ack_source(
         &mut self,
         ticket: &NativeTicket,

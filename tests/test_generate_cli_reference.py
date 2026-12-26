@@ -135,15 +135,20 @@ class RepositoryTests(unittest.TestCase):
         paths = {" ".join(command.path) for command in self.flat}
         for required in (
             "send-to-agent",
-            "health",
+            "dashboard",
             "discord thread-create",
         ):
             self.assertIn(required, paths, required)
         for retired in ("query", "activity", "machine-compare", "cherry-merge", "monitoring", "ismcptool", "addmcptool"):
             self.assertNotIn(retired, paths)
         by_path = {" ".join(command.path): command for command in self.flat}
-        for name in ("send", "send-to-agent", "force-kill"):
+        for name in ("send", "send-to-agent"):
             self.assertIn("loopback Full server", by_path[name].summary, name)
+        for name in ("dev-instance", "build-info", "emit-launchd-plist", "claude-hook-relay", "codex-hook-relay"):
+            self.assertIn("hidden from `--help`", by_path[name].notes)
+        self.assertNotIn("deprecated", by_path["discord-sendfile"].notes)
+        self.assertNotIn("deprecated", by_path["discord-sendmessage"].notes)
+        self.assertIn("server is unavailable", by_path["discord-sendmessage"].summary)
         flavor = next(arg for arg in by_path["emit-launchd-plist"].args if arg.display.startswith("--flavor"))
         self.assertEqual(flavor.value, "`release`")  # no `dev` variant exists
         expect_reply = next(arg for arg in by_path["send-to-agent"].args if arg.display.startswith("--expect-reply"))

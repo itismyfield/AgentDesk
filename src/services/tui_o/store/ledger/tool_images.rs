@@ -4,7 +4,6 @@ use super::LedgerState;
 use crate::services::tui_o::shadow::{UnitKeyRef, UnitKind};
 
 impl LedgerState {
-    /// A result already committed by the writer may have been committed before uploads existed.
     pub(crate) fn tool_result_keys(&self) -> HashSet<String> {
         self.excluded
             .keys()
@@ -18,7 +17,6 @@ impl LedgerState {
             .filter(|(_, piece)| piece.unit_key.kind != UnitKind::ToolImage)
     }
 
-    /// Recognize both the current hash mark and the older per-turn image key.
     pub(crate) fn image_attempted(&self, sha256: &str) -> bool {
         self.excluded
             .keys()

@@ -203,34 +203,6 @@ async fn lock_and_classify_durable_inflight(
     Ok(liveness)
 }
 
-async fn settle_operator_unknown(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-    status: IntakeOutboxStatus,
-    reason: &str,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query(
-        "UPDATE public.intake_outbox SET status = $2, completed_at = NOW(), last_error = $4
-         WHERE id = $1 AND status = $3",
-    )
-    .bind(outbox_id)
-    .bind(IntakeOutboxStatus::Unknown)
-    .bind(status)
-    .bind(reason)
-    .execute(conn)
-    .await
-    .map(|result| result.rows_affected() == 1)
-}
-
-pub async fn settle_unknown_by_operator(
-    conn: &mut PgConnection,
-    outbox_id: i64,
-    status: IntakeOutboxStatus,
-    reason: &str,
-) -> Result<bool, sqlx::Error> {
-    settle_operator_unknown(conn, outbox_id, status, reason).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

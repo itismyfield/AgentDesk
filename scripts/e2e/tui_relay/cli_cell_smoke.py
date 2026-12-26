@@ -27,10 +27,8 @@ def _receipt(value, expected):
     return value
 
 
-def _invoke(ctx, argv, trace, runner, timeout, guard, refusal):
+def _invoke(ctx, argv, trace, runner, timeout):
     ctx.verify()
-    if guard is not None:
-        guard()
     command = {"command": argv[0], "timeout_s": timeout, "exit_code": None}
     trace.append(command)
     started = monotonic()
@@ -46,11 +44,6 @@ def _invoke(ctx, argv, trace, runner, timeout, guard, refusal):
     finally:
         command["elapsed_ms"] = round((monotonic() - started) * 1000)
     command["exit_code"] = child.returncode
-    if refusal is not None:
-        if child.returncode != 1 or child.stderr.decode("utf-8", "replace").strip() != f"Error: {refusal}":
-            raise SmokeFailure("CLI did not return the documented refusal; not retried")
-        command["refusal"] = refusal
-        return None
     if child.returncode:
         raise SmokeFailure("CLI returned a nonzero exit code; not retried")
     try:
@@ -106,8 +99,8 @@ def run(ctx, *, driver, timeout=60.0, runner=subprocess.run, quiet_s=3.0):
     def step(name, action):
         marker = f"ADK-CLI-{nonce}-{name}"
         entry = steps[name] = {"marker": marker, "cli": [], "status": "fail"}
-        def invoke(argv, *, guard=None, refusal=None):
-            return _invoke(ctx, argv, entry["cli"], runner, timeout, guard, refusal)
+        def invoke(argv):
+            return _invoke(ctx, argv, entry["cli"], runner, timeout)
 
         try:
             entry["observed"] = action(marker, invoke)
@@ -119,7 +112,6 @@ def run(ctx, *, driver, timeout=60.0, runner=subprocess.run, quiet_s=3.0):
             )
 
     step("start-turn", lambda marker, cli: sessions.observe_start(driver, ctx, marker, cli, timeout))
-    step("force-kill", lambda marker, cli: sessions.refused_kill(driver, ctx, marker, cli, timeout))
     for name, reply in (("expect-true", True), ("expect-false", False), ("long-send", None)):
         step(name, lambda marker, cli: _post(ctx, cli, marker, reply, timeout, quiet_s))
     return {
@@ -131,7 +123,7 @@ def run(ctx, *, driver, timeout=60.0, runner=subprocess.run, quiet_s=3.0):
 
 
 def add_arguments(parser):
-    parser.add_argument("--cli-cell-smoke", action="store_true", help="Run only the isolated CLI send/kill-refusal scenario.")
+    parser.add_argument("--cli-cell-smoke", action="store_true", help="Run the isolated CLI send and handoff scenario.")
     parser.add_argument("--dev-instance-base", type=Path, help="Private dev-instance parent directory for CLI smoke.")
     parser.add_argument("--dev-instance-id", help="Canonical UUID of the verified Full instance for CLI smoke.")
 
@@ -145,7 +137,7 @@ def main(args, driver, *, admit=None, run=run) -> int:
         print("[e2e] CLI smoke is a standalone Herdr cell scenario", file=sys.stderr)
         return 2
     if args.dry_run:
-        print(f"[e2e] would run {scenario} cell={args.cell}: command true/false, long send, start-turn, refused Herdr force-kill")
+        print(f"[e2e] would run {scenario} cell={args.cell}: command true/false, long send, start-turn")
         return 0
     if not args.allow_destructive or os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") != "1":
         print("[e2e] CLI smoke requires both destructive opt-ins", file=sys.stderr)

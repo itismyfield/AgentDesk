@@ -1,4 +1,3 @@
-//! Strict interrupt rows, the barrier an earlier reading stored for one, and raw EOF closers.
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::native::Outcome;
 use crate::services::tui_o::shadow::capture::Fingerprint;
@@ -17,7 +16,6 @@ pub(crate) fn owned(f: &Fixture, closer: Value) -> Ticket {
     ticket
 }
 
-/// The prefix analysed with its last `live` rows appended as captured records.
 fn projected(f: &Fixture, live: usize) -> Analysis {
     let bytes = std::fs::read(&f.binding.source.path).unwrap();
     let ends = bytes.iter().enumerate().filter(|(_, b)| **b == b'\n');
@@ -36,7 +34,6 @@ fn projected(f: &Fixture, live: usize) -> Analysis {
     seed.analyze(&registrations).unwrap()
 }
 
-/// The barrier the earlier Prompt reading stored for the strict interrupt row, after `edit`.
 pub(crate) fn stored(f: &Fixture, ticket: &Ticket, edit: fn(&mut Barrier)) -> (Barrier, String) {
     let bytes = std::fs::read(&f.binding.source.path).unwrap();
     let (own, end) = (
@@ -58,7 +55,6 @@ fn outcome(e: &Evidence) -> Outcome {
     .unwrap()
 }
 
-/// A raw closer witness for `[through, len)` of the fixture file, as the port would issue it.
 fn witness(
     f: &Fixture,
     (through, len): (u64, u64),
@@ -170,8 +166,6 @@ fn native_8148_terminal_raw_eof_closes_only_the_open_run_at_the_capture_cursor()
 const WRAPPED: &str =
     "<pasted_content id=\"abcd\">\n[User: ann] our original\n</pasted_content id=\"abcd\">";
 
-// The indexed fold on the shapes its lookups shortcut; `Fixture::read` compares each result
-// with the linear reference fold.
 #[test]
 fn native_8385_indexed_fold_matches_the_linear_reference_fold() {
     let withdrawn = (Disposition::WithdrawnNotExecuted, None);

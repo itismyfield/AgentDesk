@@ -22,7 +22,7 @@ One TUI-bound channel carries one turn; one non-TUI channel in the same config c
 
 | Variable | Values | Code |
 |---|---|---|
-| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs:61-67`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
+| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
 | `site` | home, foreign | `Site` in `channel_policy/adoption.rs`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
 | `root` | runtime root present or not | `stored` in `channel_policy/adoption.rs` reads every channel as `Held` without a root |
 | `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs` |

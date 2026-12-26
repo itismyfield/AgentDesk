@@ -1,5 +1,3 @@
-//! Each grant is immutable, keyed by its complete endpoint and execution nonce.
-
 use super::{
     Unverified,
     durable::{self, Directory},
@@ -80,7 +78,6 @@ impl FileGrantStore {
                     let bytes = directory
                         .read(&key)?
                         .ok_or("grant disappeared")?;
-                    // A failed codec belongs to an endpoint only when its complete key agrees.
                     #[derive(serde::Deserialize)]
                     struct Owner {
                         endpoint: HerdrLaunchEndpoint,

@@ -1,6 +1,3 @@
-//! The mailbox `Clear` arm: release the active turn, drain the queue, its head and
-//! reservation, and report every discarded inbound id.
-
 use std::path::Path;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -52,16 +49,11 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
-/// What a clear could not write: each write runs again once after a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClearPersistence {
-    /// Writes whose retry landed.
     pub retried: Vec<&'static str>,
-    /// Writes that failed twice; a restart may restore what they would have removed.
     pub failed: Vec<&'static str>,
-    /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
-    /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
 }
 
@@ -77,7 +69,6 @@ pub(super) fn refused(reason: &'static str) -> ClearChannelResult {
 }
 
 impl ClearPersistence {
-    /// Runs `write`, and once more if it fails; every failure is logged under `what`.
     pub(super) fn attempt(
         &mut self,
         what: &'static str,
@@ -100,14 +91,12 @@ impl ClearPersistence {
     }
 }
 
-/// Discards everything in memory first, so no write can bring it back, then rewrites the files.
 pub(super) fn clear_channel_state(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
     persistence: QueuePersistenceContext,
     active: ActivePolicy,
 ) -> ClearChannelResult {
-    // Unknown snapshot versions stay untouched; supported V2 clears through its owner.
     if let Some(path) =
         pending_queue_file_path(&persistence.provider, &persistence.token_hash, channel_id)
         && let Ok(raw) = std::fs::read_to_string(path)
@@ -149,7 +138,6 @@ pub(super) fn clear_channel_state(
         Ok(Vec::new())
     };
     let queue_unreadable = disk.is_err();
-    // Read before the release, which forgets the running turn's absorbed sources.
     let protected = running_turn_ids(
         state.active_user_message_id,
         &state.active_absorbed_source_ids,
@@ -164,7 +152,6 @@ pub(super) fn clear_channel_state(
     } else {
         None
     };
-    // Liveness-blind: an orphaned reservation is discarded all the same.
     discarded_message_ids.extend(reserved_ids(
         state.pending_user_dispatch,
         &state.pending_user_dispatch_source_ids,
@@ -215,7 +202,6 @@ pub(super) fn clear_channel_state(
     }
 }
 
-/// The IDs a running turn holds, which a `Preserve` clear keeps.
 pub(super) fn running_turn_ids(
     active: Option<MessageId>,
     absorbed: &[MessageId],
@@ -223,7 +209,6 @@ pub(super) fn running_turn_ids(
     active.into_iter().chain(absorbed.iter().copied()).collect()
 }
 
-/// The IDs a dequeued but unclaimed input reserves for dispatch, which every clear discards.
 fn reserved_ids(
     pending: Option<MessageId>,
     sources: &[MessageId],
@@ -248,8 +233,6 @@ impl super::ChannelMailboxSnapshot {
     }
 }
 
-/// The input a dispatch marker still holds beyond what the queue or the active turn holds, so the
-/// clear reports it discarded like the queue; an unreadable marker is an error.
 fn dequeued_input(
     state: &ChannelMailboxState,
     channel_id: ChannelId,
@@ -282,8 +265,6 @@ fn dequeued_input(
     Ok(Some(marker))
 }
 
-/// Removes the queue file and dispatch marker and publishes the empty snapshot, each on its own, so
-/// a restart reads as little old state as possible; only rewritten namespaces are trusted again.
 fn write_cleared_files(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -348,7 +329,6 @@ fn write_cleared_files(
     report
 }
 
-/// Removes `path`; a missing file is already removed. The parent is synced so the removal survives.
 fn unlink(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => crate::domain::file_sync::fsync_parent_dir(path)
@@ -358,7 +338,6 @@ fn unlink(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Which removal a test fault fails.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -380,8 +359,6 @@ fn take_fault(channel: ChannelId, op: Op) -> Option<bool> {
 
 #[cfg(any(test, feature = "test-support"))]
 impl super::ChannelMailboxRegistry {
-    /// Test-only: fail the channel's next `times` clear removals of its queue file, or of its
-    /// dispatch marker; `after_removal` removes the file before reporting the failure.
     pub fn fail_clear_removals(
         channel: ChannelId,
         marker: bool,

@@ -1,6 +1,3 @@
-//! Test-only injected host observations keyed by host kind and session name.
-//! Real probes are time-bounded and flip under load, so a test states the answer.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
@@ -18,7 +15,6 @@ fn injected() -> MutexGuard<'static, Injected> {
         .unwrap_or_else(|poison| poison.into_inner())
 }
 
-/// Force (or clear, with `None`) the liveness answer for one hosted session.
 pub fn inject_liveness(session: HostSessionRef<'_>, liveness: Option<HostLiveness>) {
     let key = (session.kind, session.name.to_string());
     match liveness {
@@ -27,14 +23,12 @@ pub fn inject_liveness(session: HostSessionRef<'_>, liveness: Option<HostLivenes
     };
 }
 
-/// The injected answer for exactly this host kind and name.
 pub(crate) fn injected_liveness(session: HostSessionRef<'_>) -> Option<HostLiveness> {
     injected()
         .get(&(session.kind, session.name.to_string()))
         .copied()
 }
 
-/// RAII form of [`inject_liveness`]; clears on drop, including on unwind.
 #[must_use = "the injected answer is cleared when this guard is dropped"]
 pub struct InjectedLivenessGuard {
     kind: HostKind,
@@ -61,7 +55,6 @@ impl Drop for InjectedLivenessGuard {
     }
 }
 
-/// The injected presence answer for exactly this host kind and name.
 pub(crate) fn injected_presence(session: HostSessionRef<'_>) -> Option<HostPresence> {
     let mut injected = INJECTED_PRESENCE
         .lock()
@@ -74,7 +67,6 @@ pub(crate) fn injected_presence(session: HostSessionRef<'_>) -> Option<HostPrese
     }
 }
 
-/// Forces the presence answer for one hosted session until dropped, including on unwind.
 #[must_use = "the injected answer is cleared when this guard is dropped"]
 pub struct InjectedPresenceGuard {
     key: (HostKind, String),
@@ -85,7 +77,6 @@ impl InjectedPresenceGuard {
         Self::sequence(session, [presence])
     }
 
-    /// Returns each answer once, then repeats the last answer until dropped.
     pub fn sequence(
         session: HostSessionRef<'_>,
         presence: impl IntoIterator<Item = HostPresence>,

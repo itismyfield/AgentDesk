@@ -26,7 +26,6 @@ pub use queued_recovery::{
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 const RECOVERY_LOG_TARGET: &str = module_path!();
 
-/// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
     #[serde(skip)]
@@ -35,13 +34,8 @@ pub struct PendingQueueItem {
     #[serde(default)]
     pub author_is_bot: bool,
     pub message_id: u64,
-    /// Only true is persisted; absent metadata suppresses recovery notices.
-    /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
     pub(super) queue_notice_claimed: Option<bool>,
-    /// #4180: original wall-clock timestamp for `Intervention::created_at`,
-    /// persisted as Unix milliseconds so restart restore can recreate the
-    /// monotonic age instead of stamping the item as newly queued.
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_wall_time_ms: Option<u64>,
@@ -65,13 +59,10 @@ pub struct PendingQueueItem {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    /// Channel this item belongs to (routing snapshot - used by the kickoff guard).
     #[serde(default)]
     pub channel_id: Option<u64>,
-    /// Human-readable channel name at save time (best-effort, may be None).
     #[serde(default)]
     pub(crate) channel_name: Option<String>,
-    /// Active dispatch role override at save time (lost on restart; stored for diagnostics).
     #[serde(default)]
     pub override_channel_id: Option<u64>,
 }
@@ -122,8 +113,6 @@ fn pending_dispatch_marker_file_path(
     )
 }
 
-/// Counts this channel's own queue/marker entries by `lstat`, as `remove_file` sees them,
-/// so a dangling symlink still counts. `None` when the root is unset or `lstat` fails otherwise.
 pub fn channel_queue_files_present(
     provider: &ProviderKind,
     token_hash: &str,
@@ -340,15 +329,6 @@ fn created_at_instant_from_wall_time_ms(
         Ok(age) => reference_instant
             .checked_sub(age)
             .unwrap_or(reference_instant),
-        // #4180 review: a persisted wall time in OUR future means the wall
-        // clock stepped backward across the restart, so the item's true age is
-        // unknowable (no cross-restart monotonic source). Clamping to "fresh"
-        // (`reference_instant`) would re-open the LastItemDedup false-reject
-        // this module exists to close, so restore the item as already OUTSIDE
-        // the dedup window — preferring a possible duplicate dispatch over a
-        // silently dropped re-send, consistent with the relay's
-        // duplicate-over-loss stance. (A backward step small enough to keep
-        // `duration_since` in `Ok` remains undetectable; documented residual.)
         Err(_) => reference_instant
             .checked_sub(super::INTERVENTION_DEDUP_WINDOW + Duration::from_secs(1))
             .unwrap_or(reference_instant),
@@ -422,7 +402,6 @@ pub(super) fn pending_queue_item_from_intervention(
     }
 }
 
-/// Lets a metadata-free test write replace only a missing file or a legacy array.
 #[cfg(any(test, feature = "test-support"))]
 fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
     match super::queued_head::legacy(path)? {
@@ -431,8 +410,6 @@ fn refuse_metadata_loss(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Write-through: save a single channel's queue to disk.
-/// If the queue is empty the file is removed.
 #[cfg(any(test, feature = "test-support"))]
 pub fn save_channel_queue(
     provider: &ProviderKind,
@@ -441,7 +418,6 @@ pub fn save_channel_queue(
     queue: &[Intervention],
     dispatch_role_override: Option<u64>,
 ) -> Result<(), String> {
-    // This writer carries no metadata, so it must not replace or remove a V1 snapshot.
     if let Some(path) = pending_queue_file_path(provider, token_hash, channel_id) {
         refuse_metadata_loss(&path)?;
     }
@@ -455,7 +431,6 @@ pub fn save_channel_queue(
     )
 }
 
-/// A set `meta` writes the V1 object, which an empty queue does not remove.
 fn save_channel_queue_locked(
     provider: &ProviderKind,
     token_hash: &str,
@@ -494,7 +469,6 @@ pub(super) mod post_save_fault {
     }
 }
 
-/// The actor's only queue write: its snapshot, once `prepare_write` accepts it.
 pub(super) fn persist_queue(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -674,9 +648,6 @@ fn unlink_dispatch_marker(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Remove persisted pending-queue files for one channel across all token
-/// namespaces for the provider. Used by force-cancel recovery when the live
-/// session key is unavailable or stale but the channel still owns queued work.
 pub fn remove_channel_pending_queue_files_all_tokens(
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -734,7 +705,6 @@ pub fn pending_queue_item_to_intervention(
     } else {
         item.queued_generation
     };
-    // Preserve the stored boundary exactly; an Instant round trip can break millisecond ties.
     let legacy_enqueued_us = item
         .created_at_wall_time_ms
         .and_then(|ms| ms.checked_mul(1000));
@@ -805,7 +775,6 @@ pub fn pending_queue_item_to_intervention(
     }
 }
 
-/// A claimed front and its merged followers as one input whose receipt names every source.
 pub fn joined_intervention(
     front: PendingQueueItem,
     followers: &[PendingQueueItem],
@@ -842,8 +811,6 @@ pub fn load_channel_pending_dispatch_marker(
         .flatten()
 }
 
-/// Like `load_channel_pending_dispatch_marker`, but only a missing marker reads as none; a root,
-/// read or parse failure is an error.
 pub fn load_channel_pending_dispatch_marker_checked(
     provider: &ProviderKind,
     token_hash: &str,
@@ -880,7 +847,6 @@ fn pending_queue_items_to_interventions(
         .collect()
 }
 
-/// Only reads files in this bot's token-namespaced subdirectory.
 pub fn load_pending_queues(
     provider: &ProviderKind,
     token_hash: &str,
@@ -894,7 +860,6 @@ pub fn load_pending_queues(
 pub struct PendingQueueRecovery {
     pub(crate) queues: HashMap<ChannelId, Vec<Intervention>>,
     pub(crate) quarantined: Vec<(ChannelId, queued_recovery::QuarantineReason)>,
-    /// V2 files whose retained inputs no owner owes and that hold nothing else; logged, not restored.
     pub(crate) v2_idle: Vec<ChannelId>,
     pub(crate) scan_errors: Vec<String>,
 }
@@ -932,8 +897,6 @@ pub(super) fn load_channel_pending_queue(
     load_channel_pending_queue_checked(provider, token_hash, channel_id).unwrap_or_default()
 }
 
-/// Like `load_channel_pending_queue`, but only a missing file reads as empty; a root, read or
-/// parse failure is an error, so a caller never rewrites a queue it could not read.
 pub fn load_channel_pending_queue_checked(
     provider: &ProviderKind,
     token_hash: &str,
@@ -942,7 +905,6 @@ pub fn load_channel_pending_queue_checked(
     snapshot_io::load_channel_pending_queue_checked(provider, token_hash, channel_id)
 }
 
-/// Log a structured warning for legacy pending queue files at the old flat path.
 pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
     let Some(root) = pending_queue_root() else {
         return;
@@ -965,7 +927,6 @@ pub fn warn_legacy_pending_queue_files(provider: &ProviderKind) {
     }
 }
 
-/// Test-only: fail a channel's next queue save before the file is touched, once.
 #[cfg(any(test, feature = "test-support"))]
 pub(super) mod save_fault {
     use poise::serenity_prelude::ChannelId;
@@ -986,7 +947,6 @@ pub(super) mod save_fault {
         index.map(|index| armed.swap_remove(index)).is_some()
     }
 
-    /// Faults still armed for the channel; disarms them when `clear`.
     pub(in crate::services::turn_orchestrator) fn armed(
         channel_id: ChannelId,
         clear: bool,
@@ -1005,10 +965,6 @@ mod tests {
     use super::*;
     use crate::services::turn_orchestrator::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 
-    /// #3293: `pending_queue_item_to_intervention` resolves the runtime store
-    /// root (via `runtime_store::load_generation`), so these tests must pin
-    /// `AGENTDESK_ROOT_DIR` to a tempdir under the shared env lock and clear
-    /// it on drop like every other env-touching queue test.
     struct EnvGuard;
 
     impl Drop for EnvGuard {
