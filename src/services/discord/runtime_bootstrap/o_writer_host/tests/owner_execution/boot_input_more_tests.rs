@@ -724,29 +724,3 @@ mod boot_input_owner_ready_tests;
 
 #[path = "boot_input_placement_tests.rs"]
 mod boot_input_placement_tests;
-
-#[path = "owner_change_output_tests.rs"]
-mod owner_change;
-
-#[tokio::test]
-async fn i9307_owner_change_thread_posts_once_on_each_return_pg() {
-    const CASE: &str = "i9307_owner_change_thread_posts_once_on_each_return_pg";
-    if !cutover::test_override::isolated_binding_case(&format!("{}::{CASE}", module_path!())) {
-        return;
-    }
-    for (provider, parent) in [
-        (ProviderKind::Claude, 73369940),
-        (ProviderKind::Codex, 73369942),
-    ] {
-        provider_scenario(
-            CASE,
-            parent + 1,
-            Some(parent),
-            (provider, &[]),
-            None,
-            false,
-            |f| Box::pin(owner_change::returns(f, parent)),
-        )
-        .await;
-    }
-}

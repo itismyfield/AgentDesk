@@ -97,10 +97,10 @@ pub fn input_writer(provider: &str, raw: &str, target: &str) -> InputWriter {
     let Some(channel) = raw.parse().ok().filter(|&ch| super::owns_output(ch)) else {
         return InputWriter::Unmanaged;
     };
-    InputWriter::Managed(
-        execution_generation(provider, channel, raw, target)
-            .filter(|_| host::channel_accepts(channel)),
-    )
+    InputWriter::Managed(match execution_writer(provider, channel, raw, target) {
+        Some((generation, WriterState::Ready)) => Some(generation),
+        _ => None,
+    })
 }
 
 pub(crate) fn execution_generation(
@@ -109,14 +109,29 @@ pub(crate) fn execution_generation(
     raw: &str,
     target: &str,
 ) -> Option<i64> {
+    match execution_writer(provider, channel, raw, target)? {
+        (generation, WriterState::Absent | WriterState::Ready) => Some(generation),
+        _ => None,
+    }
+}
+
+fn execution_writer(
+    provider: &str,
+    channel: u64,
+    raw: &str,
+    target: &str,
+) -> Option<(i64, WriterState)> {
     let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
-    let ready = host::process_readiness();
-    (permit.executor == target
-        && permit.identity.provider() == provider
-        && permit.identity.raw_channel_id() == raw
-        && permit.gate().current().epoch().is_some()
-        && (!ready.is_hosted(channel) || ready.hosted_under(channel, &permit.gate())))
-    .then_some(permit.generation)
+    if permit.executor != target
+        || permit.identity.provider() != provider
+        || permit.identity.raw_channel_id() != raw
+    {
+        return None;
+    }
+    let gate = permit.gate();
+    gate.current().epoch()?;
+    let state = host::process_readiness().writer_state_for(channel, Some(&gate));
+    Some((permit.generation, state))
 }
 
 pub fn worker_required(provider: &str) -> bool {
