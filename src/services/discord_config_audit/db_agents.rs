@@ -36,6 +36,7 @@ fn verify_failed(report: &mut ConfigAuditReport, error: String) {
     ));
 }
 
+#[cfg(test)]
 pub(super) async fn audit_db_agents_with<F>(
     config: &Config,
     report: &mut ConfigAuditReport,

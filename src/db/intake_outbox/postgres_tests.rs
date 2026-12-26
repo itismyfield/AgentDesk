@@ -1344,47 +1344,6 @@ async fn claim_scopes_on_row_provider_not_agent_provider_for_paired_agent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
-    let pg_db = TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    seed_default_test_agent(&pool).await;
-
-    let id_a1 = insert_pending(&pool, &payload("ch-A", "msg-A1"), 1, None)
-        .await
-        .expect("seed A1");
-    let id_b = insert_pending(&pool, &payload("ch-B", "msg-B1"), 1, None)
-        .await
-        .expect("seed B");
-    sqlx::query("UPDATE intake_outbox SET status='done' WHERE channel_id='ch-A'")
-        .execute(&pool)
-        .await
-        .expect("terminate A1");
-    let id_a2 = insert_pending(&pool, &payload("ch-A", "msg-A2"), 1, None)
-        .await
-        .expect("seed A2");
-
-    owner_fence_pg_tests::order_rows(&pool, &[id_a1, id_b, id_a2]).await;
-    let all = list_recent_rows(&pool, None, 10).await.expect("list all");
-    assert_eq!(all.len(), 3);
-    assert_eq!(all[0].id, id_a2, "newest first");
-
-    let just_a = list_recent_rows(&pool, Some("ch-A"), 10)
-        .await
-        .expect("list A");
-    assert_eq!(just_a.len(), 2);
-    assert!(just_a.iter().all(|r| r.channel_id == "ch-A"));
-
-    let just_b = list_recent_rows(&pool, Some("ch-B"), 10)
-        .await
-        .expect("list B");
-    assert_eq!(just_b.len(), 1);
-    assert_eq!(just_b[0].id, id_b);
-
-    pool.close().await;
-    pg_db.drop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn intake_outbox_terminal_retention_index_catalog_pg() {
     let pg_db = TestPostgresDb::create().await;
     let pool = pg_db.connect_and_migrate().await;

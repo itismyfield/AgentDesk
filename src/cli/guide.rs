@@ -120,14 +120,17 @@ fn api_sections(group: Option<&str>) -> Vec<Entry> {
             })
             .collect();
     }
-    GROUP_NAMES
-        .into_iter()
-        .map(|group| Entry {
-            topic: format!("api/{group}"),
-            description: group_description(group),
-            count: None,
-        })
-        .collect()
+    std::iter::once(Entry {
+        topic: "api/flat".into(),
+        description: "All API endpoints",
+        count: Some(all_endpoints().len()),
+    })
+    .chain(GROUP_NAMES.into_iter().map(|group| Entry {
+        topic: format!("api/{group}"),
+        description: group_description(group),
+        count: None,
+    }))
+    .collect()
 }
 
 fn api_index() -> impl Iterator<Item = Entry> {
@@ -148,7 +151,9 @@ fn guide<'a>(topic: Option<&'a str>) -> Result<Guide<'a>, String> {
         body: None,
         marker_contract: None,
     };
-    if topic.is_empty() {
+    if topic == "api/flat" {
+        page.endpoints = all_endpoints().iter().collect();
+    } else if topic.is_empty() {
         page.sections
             .extend(TOPICS.map(|(topic, description)| Entry {
                 topic: topic.into(),
@@ -273,6 +278,24 @@ fn markdown(page: &Guide<'_>) -> String {
             }
             output.push('\n');
         }
+        for (label, example) in [
+            ("Example", &endpoint.example),
+            ("Error example", &endpoint.error_example),
+            ("Dry run", &endpoint.dry_run_example),
+            ("Partial success", &endpoint.partial_success_example),
+        ] {
+            if let Some(example) = example {
+                writeln!(
+                    output,
+                    "\n{label}: `{}`",
+                    serde_json::to_string(example).unwrap()
+                )
+                .unwrap();
+            }
+        }
+        if let Some(example) = &endpoint.curl_example {
+            writeln!(output, "\nExample command: `{example}`").unwrap();
+        }
     }
     output
 }
@@ -314,5 +337,25 @@ fn cards_guide_explains_multiple_selection_and_numeric_color() {
         "Markdown",
     ] {
         assert!(guide.contains(option), "{option}");
+    }
+}
+
+#[cfg(test)]
+mod api_tests {
+    use super::*;
+    #[test]
+    fn flat_api_guide_preserves_the_entire_docs_inventory() {
+        let page: Value = serde_json::from_str(&render(Some("api/flat"), true).unwrap()).unwrap();
+        assert_eq!(
+            page["endpoints"],
+            serde_json::to_value(all_endpoints()).unwrap()
+        );
+        let control = all_endpoints()
+            .iter()
+            .find(|endpoint| endpoint.path == "/api/automations/control")
+            .unwrap();
+        let page = render(Some("api/flat"), false).unwrap();
+        assert!(page.contains(&control.description));
+        assert!(page.contains("resume"));
     }
 }

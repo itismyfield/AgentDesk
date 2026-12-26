@@ -3036,3 +3036,18 @@ agentdesk::e2e smoke_test::fake_discord::fake_discord_codex_blank_pane_retains_u
 agentdesk::e2e smoke_test::fake_discord::fake_discord_codex_consent_after_restart_pg | removed | #10202 N-SH1: 승인·거절 버튼의 restart 후 적용/held 입력 해제 전용 E2E 삭제. 일반 provider restart·전달 E2E 유지.
 agentdesk::e2e smoke_test::fake_discord::fake_discord_herdr_restart_mid_turn_delivers_once_and_drains_queued_inputs_pg | removed | #8081: Renamed to fake_discord_herdr_restart_mid_turn_joins_each_input_once_pg. Claude는 진행 중 턴에 바로 들어가므로 재시작 앞뒤의 두 입력이 각각 한 번 합류하는지 확인한다.
 agentdesk::host_marker_contract process_host_cannot_send_interactive_keys | removed | #7583: 입력을 받지 않던 ProcessHost와 host_for를 삭제했다. 프로세스 세션에는 키를 보낼 호스트가 없다.
+agentdesk cli::args::tests::remote_channel_settings_loopback_posts_one_change | removed | #11513: removed channel-settings wrapper; the existing authenticated settings endpoint remains
+agentdesk cli::args::tests::force_kill_loopback_requires_full_and_encodes_session_as_one_segment | removed | #11513: removed Process-only CLI force-kill wrapper; regular authenticated force-kill API and its owner proof remain
+agentdesk cli::args::tests::force_kill_rejects_remote_api_without_direct_execution | removed | #11513: removed Process-only CLI force-kill wrapper; API auth and owner fencing remain
+agentdesk cli::args::tests::config_set_parses_json_value | removed | #11513: removed config set parser; PUT/PATCH runtime-config API remains
+agentdesk cli::args::tests::config_set_help_preserves_json_value_name | removed | #11513: removed config set parser and help
+agentdesk cli::client::runtime_config::tests::* | removed | #11513: removed CLI-specific GET/SET payload normalization; direct runtime-config write/read regression retained
+agentdesk cli::client::health_compare_tests::validate_status_payload_rejects_missing_arrays | removed | #11513: removed status command output validation; health and session APIs remain
+agentdesk cli::client::health_compare_tests::machine_role_display_uses_effective_role_and_accepts_legacy_names | removed | #11513: removed health-specific role display; canonical cluster roles/API remain
+agentdesk cli::json_output::tests::* | removed | #11513: removed CLI status JSON projection; health and session APIs remain
+agentdesk cli::intake_outbox::tests::* | removed | #11513: removed standalone operator audit TSV CLI
+agentdesk cli::o::removal_tests::* | removed | #11513: retired entire o command; top-level removed-command test checks its rejection
+agentdesk cli::o::replay_tests::* | removed | #11513: removed standalone o replay command; writer parser and runtime tests remain
+agentdesk db::intake_outbox_dispatched_audit::postgres_tests::* | removed | #11513: removed CLI-only read projection for dispatched audit
+agentdesk db::intake_outbox::postgres_tests::list_recent_rows_supports_channel_filter_and_orders_descending | removed | #11513: removed CLI-only recent-row list
+agentdesk services::discord_config_audit::db_agent_drift_tests::expired_roster_deadline_returns_a_completed_audit_warning | removed | #11513: removed standalone config audit connection wrapper; existing shared-pool startup audit remains
