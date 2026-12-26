@@ -63,3 +63,58 @@
 | Codex | rex에서 저장하고 새 rex 세션에서 찾았다. 또 다른 세션에서 Claude의 낱말도 찾았다. | 저장 1건, 본인 기억과 Claude 기억 조회 각 1건이 일치했다. | CLI 종료 뒤에도 시험 터미널이 남아 해당 rex 세션을 종료했다. |
 | agy | 12월 27일 23시 10분까지 비활성이라 실행하지 않았다. | 기억 저장·조회 남음. | PR #11676 이후 시험 로그인 응답을 모의해 ACP 활성화와 옛 Herdr 채널 지정이 없는 것만 확인했다. |
 | 스레드 | 해당 없음 | 첫 답은 일반 채널, 기억은 CLI 세션에서 확인했다. | 스레드에 따로 질문하지 않았다. |
+
+## macOS 처음부터 끝까지 점검표
+
+2026년 12월 27일 Mac-mini.local(macOS 27.3, arm64)에서 배포본 0.1.3을 복사해 확인했다. **설정 완료와 첫 답은 두 공급자 모두 미확인이다.** 봇 없이 온보딩용 HTTP 서버를 띄워 엔진 선택과 로그인 안내까지 확인했다. 화면과 브라우저를 열지 않고 HTTP 응답을 읽었다.
+
+| 단계 | 한 일 | 본 것 | 판정 |
+|---|---|---|---|
+| 1. 시작과 초안 재개 | 빈 홈에서 `init`을 실행하고 `onboarding`으로 이어갔다. | `init`은 없는 명령이다(종료 1). `onboarding`은 `none`(3), 비서만 입력하면 `provider_bots`(2), 다시 열면 `checking`(3)이었다. | HTTP로도 초안에서 같은 비서를 확인했다. |
+| 2. 권유 프로그램 | 선택 항목을 설치하지 않았다. | gh, cua-driver, ego lite, Tailscale 모두 `required=false`였다. | 네 항목 없이 엔진 검사까지 진행했다. |
+| 3. 로그인 | CLI 사본을 두기 전후에 두 공급자를 각각 검사했다. | 처음에는 둘 다 `not_found`였다. 이후 Claude 2.1.358은 첫 설정, Codex 0.180.0은 `codex login`을 안내했다. | 둘 다 `installed=true`, `logged_in=false`였다. |
+| 4. 엔진 설치 | hc와 rex가 모두 없는 상태에서 설치를 요청했다. | `step=install`, `selected=null`이었다. rex는 앱 다운로드 주소를 반환했다. hc 자동 설치는 격리 홈 밖에 임시 폴더를 만들려다 멈췄다. | hc 0.1.23을 격리 홈에 수동 설치했다. |
+| 5. 설치 재시도 | HTTP에서 다운로드를 차단한 뒤 CLI에서 hc 다운로드를 허용했다. | HTTP 200 본문의 `error`에 DNS 실패와 수동 명령이 나왔다. 재조회해도 `install`이었다. CLI에서는 임시 폴더 오류로 바뀌었다. | HTTP 상태 코드만으로 설치 성공을 판단할 수 없다. |
+| 6. rex 기동 | 기존 앱의 서명된 서버 번들 사본만 격리 홈에 두고 서버를 직접 시작했다. | 정지 시 `recheck`와 `unanswered`, 기동 후 `chosen`과 `selected=rex`였다. | rex 1.0.1 동작을 확인했다. 새 앱 설치와 로그인 항목은 미확인이다. |
+| 7. 채널과 기본값 | 시험 프로필의 일반 채널 두 개를 초안에 넣고 엔진 조합을 바꿨다. | 단독으로 응답한 hc 또는 rex가 선택됐다. 둘 다 응답하면 `ask`였고 사전 선택은 hc였다. | 봇 연결과 채널 저장은 미확인이다. |
+| 8. 기억 건너뛰기 | 설정 완료 전에 CLI와 HTTP에서 각각 건너뛰기를 요청했다. | CLI는 `field=draft`(2), HTTP는 200과 `connected=false`, `error=null`을 반환했다. | HTTP로 건너뛸 수 있었다. CLI의 저장 후 단계는 미확인이다. |
+| 9. 서버 재기동 | 같은 격리 홈과 임시 PostgreSQL로 다시 시작했다. | 초안이 남았고 `completed=false`, `partial_apply=false`였다. 대시보드와 온보딩 API가 응답했지만 시작 안내는 온보딩을 쓸 수 없다고 했다. | HTTP 기동을 확인했다. 저장한 엔진의 유지 여부는 미확인이다. |
+| 10. Claude 첫 답 | 첫 번째 시험 채널과 hc를 쓸 예정이었다. | 격리 홈에 첫 설정과 로그인이 없었다. | 질문 미전송, 첫 답 글 번호 없음. |
+| 11. Codex 첫 답 | 두 번째 시험 채널과 rex를 쓸 예정이었다. | 격리 홈에서 `codex login status`는 `Not logged in`이었다. | 질문 미전송, 첫 답 글 번호 없음. |
+| 12. AnchorMind | 건너뛴 뒤 다시 시작해 연결 상태를 읽었다. | `connected=false`였다. | 외부 기억 연결과 새 세션 조회는 미검증이다. |
+| 13. 접속 키 | 시험 프로필의 봇 ID와 채널 ID만 대조했다. | 두 공급자와 질문용 봇이 등록된 시험 ID와 일치했다. | 토큰과 키를 입력하지 않아 노출 여부는 판정하지 않았다. |
+| 14. 종료 | 격리 주소의 rex와 hc를 멈추고 직접 띄운 서버와 PostgreSQL을 종료했다. | 격리 홈의 열린 파일과 소켓, HTTP 수신 프로세스가 각각 0개였다. | 시험 프로세스가 남지 않았다. |
+
+### 실행 순서와 관측 범위
+
+`$W`는 `mktemp -d /private/tmp/i11359-mini.XXXXXX`로 만든 전용 홈이다. 실행 환경은 `env -i`로 비우고 `HOME=$W`, `TMPDIR=$W/tmp`, `AGENTDESK_ROOT_DIR=$W/root`, `AGENTDESK_CONFIG=$W/root/config/walk.yml`을 지정했다. XDG 경로, `HC_SOCKET=$W/run/hc.sock`, `REX_SERVER=$W/run/rex/rex.sock`도 이 홈 아래에 뒀다. 시험 프로세스는 macOS 샌드박스에서 실행해 사용자 홈, 기존 앱, 키체인과 launchctl 접근 및 격리 홈 밖 쓰기를 차단했다. 아래 포트는 이번 실행에서만 쓴 번호다.
+
+1. `cp "$HOME/.adk/release/bin/agentdesk" "$W/bin/agentdesk"` 후 사본으로 `agentdesk --version`, `agentdesk build-info`, `agentdesk init`, `agentdesk onboarding --help`, `agentdesk onboarding`을 실행했다.
+2. `agentdesk onboarding --input -`에 `{"draft":{"agents":[{"id":"assistant","prompt":"한국어로 답합니다.","kind":"secretary"}]}}`를 보내고 `agentdesk onboarding`을 다시 실행했다. 같은 표준 입력 명령으로 `{"install":"rex"}`와 `{"memory":{"choice":"skip"}}`을 따로 보냈다.
+3. PostgreSQL 17.11의 `initdb -D "$W/pg" -U walk --locale=C -E UTF8 --auth-local=trust --auth-host=reject --no-sync` 후 `postgres -D "$W/pg" -h '' -k "$W/run" -p 63679 -c shared_buffers=16MB -c max_connections=40`을 실행했다. DB는 전용 유닉스 소켓만 열었다. 별도 설정에 이 주소와 HTTP 수신 주소 `127.0.0.1:63678`을 지정하고 `agentdesk dcserver`를 직접 실행했다.
+4. `GET /api/health`, `GET /`과 `/api/onboarding/` 아래의 `GET status`, `GET draft`, `GET engines`, `GET memory`, `POST check-provider`를 요청했다. `POST install-engine`에 rex, hc 순으로 요청하고 `GET engines`로 재확인했다.
+5. `agentdesk onboarding --input -`에 `{"install":"hc"}`를 보냈다. 실패 후 공식 배포 목록에서 macOS arm64 압축 파일을 내려받아 SHA-256을 대조하고 홈 안에 풀어 앱 서명을 검증했다. 번들 실행 파일을 `$bundled`로 두고 `"$bundled" --hc-install-bundle "$bundled" "$W/.local/bin/herdr-core"`, `hc --version`, `hc server status`를 실행했다. launchd 사용이 차단되자 hc가 직접 기동했다.
+6. 배포본의 `dashboard/dist`를 격리 루트에 복사하고 3번의 서버들을 다시 띄워 HTTP로 확인했다. `hc ls`, `hc server stop` 후 인증 정보 없이 Claude와 Codex 실행 파일만 복사했다. `claude --version`, `codex --version`, `codex login status`를 실행했다.
+7. `~/.adk/dev/i8653-profiles/tui-live.json`의 `channels` 순서대로 `solo` 비서에 두 채널을 지정했다. 토큰을 비운 초안으로 `agentdesk onboarding --input -`에 `apply=false`를 보내고 상태를 재조회한 뒤 `apply=true`와 기억 건너뛰기를 따로 보냈다. 검사와 적용 모두 필수 입력에서 멈췄다(2). 서버를 다시 띄워 두 공급자를 재검사하고 `POST /api/onboarding/memory`에 `{"choice":"skip"}`을 보냈다.
+8. `Rex Server.rex` 사본에서 `rex version`, `rex -S "unix://$REX_SERVER" --autostart=false ls`를 실행했다. 격리 홈의 hc 링크를 잠시 PATH 밖에 두고 `rex -S "unix://$REX_SERVER" server start` 후 같은 목록 조회를 실행했다. 시작 전후와 hc 링크를 되돌린 뒤 각각 서버를 다시 띄워 `GET /api/onboarding/engines`를 확인했다. `rex -S "unix://$REX_SERVER" --autostart=false server stop`, `hc server stop` 후 소켓과 `lsof` 결과를 확인했다.
+
+### 재현한 문제와 환경 제약
+
+코드 위치는 점검 당시 소스 `e138155a78` 기준이다.
+
+| 재현 순서 | 관측과 원인 | 코드 위치 |
+|---|---|---|
+| 빈 홈에서 `agentdesk init`을 실행한다. | `unrecognized subcommand 'init'`이 나온다. 배포본의 첫 설정 명령은 `agentdesk onboarding`이다. | `src/cli/args.rs:28`, `src/cli/run.rs:195` |
+| 격리 홈 밖 쓰기를 차단하고 `{"install":"hc"}`를 제출한다. | `TMPDIR`을 지정해도 설치 스크립트의 `mktemp -d`가 macOS 사용자 임시 경로를 골라 거절됐다. 같은 환경에서 경로를 명시한 `mktemp -d "$TMPDIR/isolated.XXXXXX"`는 성공했다. | `src/services/session_host/registry.rs:74,115,280`, 당시 외부 `core/install.sh:39,101–103` |
+| macOS에서 rex 설치를 요청한다. | CLI는 종료 1, HTTP는 200과 수동 설치 안내를 반환한다. 서버 실행 파일만 복사하면 서명 검사에서 `invalid Info.plist`가 나왔다. `Rex Server.rex` 번들 전체를 복사하면 검사를 통과했다. | `src/services/session_host/registry.rs:85,284`, `src/server/routes/onboarding.rs:73` |
+| 바이너리만 복사하고 빌드 폴더를 볼 수 없는 홈에서 `GET /`을 요청한다. | 404였다. 배포 정적 파일까지 복사한 뒤 200과 HTML 1,758바이트를 받았다. API는 복사 전에도 응답했다. | `src/server/dashboard_provision.rs:86–92,157–179` |
+| 샌드박스에서 수신을 막고 `agentdesk dcserver`를 실행한다. | `listening` 출력 뒤 `HTTP server error: Operation not permitted`가 나왔다. 실제 포트를 열기 전에 수신 안내를 출력한다. 격리 포트의 루프백 통신을 허용하고 다시 확인했다. | `src/cli/dcserver.rs:808–822`, `src/server/mod.rs:194–202` |
+| 봇 없이 DB와 HTTP를 설정해 기동하고 시작 안내 직후 상태를 조회한다. | 약 15초 뒤 `onboarding mode unavailable`이 나왔지만 `GET /`과 `GET /api/onboarding/status`는 200이었다. 기동 판정에 쓰는 `/api/health`만 봇 부재로 503과 `no_providers_registered`를 반환했다. | `src/cli/dcserver.rs:863–873`, `src/cli/dcserver/startup.rs:105–116`, `src/services/discord/health/snapshot/provider_status.rs:8–14` |
+| 빈 홈에 포트와 DB 설정만 먼저 넣고 CLI 초안을 다시 검사한다. | HTTP 상태가 `fresh`여도 CLI는 설정 파일이 있어 `confirm_rerun_overwrite`를 추가로 요구했다. | `src/services/onboarding/init.rs:11–13`, `src/services/onboarding/steps.rs:98,394` |
+| 저장 전 CLI와 HTTP에 같은 기억 건너뛰기 선택을 보낸다. | CLI는 초안 완료를 요구한다. HTTP는 이 단계에서도 선택을 받아들인다. | `src/services/onboarding/steps.rs:364`, `src/server/routes/onboarding.rs:87–89`, `src/services/onboarding/memory.rs:69–80` |
+
+### 사람이 새 맥에서 봐야 함
+
+- **다운로드와 첫 실행** — 사본의 `com.apple.quarantine`은 rex에만 있었다. 속성을 지우지 않았다. 새로 받은 AgentDesk, hc, Rex 앱을 처음 열 때 보안 확인 창이 뜨는지, 앱 설치와 로그인 항목 등록을 묻는지 확인한다. 이번에는 창의 표시 여부를 관찰하지 않았다.
+- **로그인과 권한** — Claude의 첫 터미널 설정, `claude auth login`, `codex login`에서 키체인 접근과 브라우저 인증이 언제 필요한지 확인한다. 첫 세션의 폴더 신뢰와 권한 요청도 확인한다. 선택 도구를 쓴다면 cua-driver의 손쉬운 사용·화면 기록과 Tailscale의 네트워크 권한을 따로 확인한다.
+- **명령만으로 첫 답 받기(#11514)** — 시험 채널의 다른 호스트 사용 여부를 확인하고 두 채널의 잠금을 확보한다. 이번에는 공유 잠금과 독립된 시험 로그인을 확보하지 못해 봇을 연결하지 않았다. 웹을 열지 않고 위의 입력 예로 검사한 뒤 `apply=true`, 기억 선택, `agentdesk dcserver`, `agentdesk onboarding` 순으로 완료(0)를 확인한다. Claude와 Codex에 각각 고유한 질문을 한 번 보내고 `agentdesk discord read 채널ID --after 질문ID`로 해당 봇의 답 한 건과 글 번호를 기록한다. 재시작 후 선택한 엔진이 유지되는지도 확인한다.
