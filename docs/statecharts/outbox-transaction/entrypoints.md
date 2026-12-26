@@ -398,7 +398,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/maintenance/jobs/db_retention.rs:639`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs`|i7353-d1314-calls.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs`|dto.git-grep.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:923`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs:904`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |[`message_outbox` L1000](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox.rs#L1000)|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |[`message_outbox` L1020](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox.rs#L1020)|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |[`message_outbox` L1031](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/message_outbox.rs#L1031)|dto.git-grep.txt|`scheduled_message_for_slot`|fixture가 pool API에 위임; fixture 자체 관측 없음|

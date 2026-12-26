@@ -610,6 +610,34 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
+    async fn replacing_a_synced_channel_keeps_the_new_primary_before_restart_pg() {
+        for provider in ["claude", "codex", "agy"] {
+            let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            for channel in ["101", "202"] {
+                let body = serde_json::from_value(json!({
+                    "token":"bot", "command_token":"utility", "guild_id":"123", "provider":provider,
+                    "rerun_policy":"replace_existing",
+                    "channels":[{"role_id":"assistant","channel_id":channel,"channel_name":"help","system_prompt":"Help"}]
+                })).unwrap();
+                let plan = plan_completion(&saved_config().unwrap(), &body)
+                    .unwrap_or_else(|_| panic!("invalid {provider} request"));
+                save_existing_for_test(&pool, plan)
+                    .await
+                    .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
+                let agents = status_pg(&pool).await.unwrap().agents;
+                assert_eq!(agents[0].channel_id.as_deref(), Some(channel), "{provider}");
+                postgres::sync_agents_from_config_pg(&pool, &saved_config().unwrap().agents)
+                    .await
+                    .unwrap();
+            }
+            pool.close().await;
+            fixture.drop().await;
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn solo_cli_and_web_preserve_one_primary_and_both_authorized_channels_pg() {
         use std::fs;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();

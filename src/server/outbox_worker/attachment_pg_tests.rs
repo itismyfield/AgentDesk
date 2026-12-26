@@ -83,21 +83,25 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
         .is_none()
     );
     tx.commit().await.unwrap();
-    let exact = enqueue_outbox_pg_with_exact_dedupe_and_attachment(
+    let exact = enqueue_outbox_pg_with_exact_origin(
         &pool,
         message("exact"),
         "image-exact-key",
         None,
         Some(image()),
+        None,
+        None,
     )
     .await
     .unwrap();
-    let again = enqueue_outbox_pg_with_exact_dedupe_and_attachment(
+    let again = enqueue_outbox_pg_with_exact_origin(
         &pool,
         message("changed exact rendering"),
         "image-exact-key",
         None,
         Some(image()),
+        None,
+        None,
     )
     .await
     .unwrap();
@@ -201,10 +205,12 @@ async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
     enqueue_outbox_pg_returning_id_with_persistent_dedupe(&pool, message("persistent"))
         .await
         .unwrap();
-    enqueue_outbox_pg_with_exact_dedupe_and_attachment(
+    enqueue_outbox_pg_with_exact_origin(
         &pool,
         message("exact"),
         "legacy-exact",
+        None,
+        None,
         None,
         None,
     )

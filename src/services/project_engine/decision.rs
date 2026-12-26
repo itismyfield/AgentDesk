@@ -156,7 +156,7 @@ impl Engine {
         };
         let claim = (&open.project, Some(pending));
         let retry = if can_retry(open, run) {
-            r#"같은 단계에서 바로 고칠 수 있으면 일감당 한 번만 {"choice":"retry","reason":"까닭"}을 내고 묻지 마세요."#
+            r#"같은 단계에서 바로 고칠 수 있으면 일감당 한 번만 {"choice":"retry","reason":"이유"}을 내고 묻지 마세요."#
         } else {
             "재시도 없이 사용자에게 물으세요."
         };
