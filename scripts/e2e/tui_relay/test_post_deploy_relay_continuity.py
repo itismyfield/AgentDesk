@@ -30,40 +30,13 @@ agents:
             path.write_text(yaml, encoding="utf-8")
 
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "claude-herdr"),
+                smoke.load_channel_id_from_config(path, "claude-hc"),
                 "222",
             )
             self.assertEqual(
-                smoke.load_channel_id_from_config(path, "codex-herdr"),
+                smoke.load_channel_id_from_config(path, "codex-hc"),
                 "555",
             )
-
-    def test_herdr_mapping_uses_exact_cell_channel_and_one_snapshot(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "fixture.yaml"
-            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
-            for mapping in ("{222: local}", "{'222': local}"):
-                path.write_text(config + "session_hosts: {herdr: {channels: " + mapping + "}}")
-                self.assertTrue(smoke.channel_is_herdr(path, "claude-herdr", "222"))
-            path.write_text(config + "session_hosts: {herdr: {endpoints: {local: {}}, channels: {333: local}}}")
-            self.assertFalse(smoke.channel_is_herdr(path, "claude-herdr", "222"))
-            with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-herdr", "333")
-            path.write_text(config + "session_hosts: {herdr: {channels: []}}")
-            with self.assertRaises(smoke.SmokeConfigError):
-                smoke.channel_is_herdr(path, "claude-herdr", "222")
-
-    def test_default_never_masks_an_invalid_or_ambiguous_explicit_binding(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "fixture.yaml"
-            config = "agents: [{id: adk-claude-tui-e2e, channels: {claude: {id: '222'}}}]\n"
-            config += "session_hosts: {herdr: {default_endpoint: fallback, channels: %s}}"
-            for mapping in ("{222: null}", "{222: primary, '222': primary}", "{'0222': primary}", "[]"):
-                path.write_text(config % mapping)
-                with self.subTest(mapping=mapping), self.assertRaises(ValueError):
-                    smoke.cell_herdr_endpoint(path, "claude-herdr", "222")
-            path.write_text(config % "{222: primary}")
-            self.assertEqual(smoke.cell_herdr_endpoint(path, "claude-herdr", "222"), "primary")
 
     def test_strict_self_check_requires_restart_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:

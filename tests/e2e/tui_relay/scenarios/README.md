@@ -248,10 +248,10 @@ conditionally selects these live specifications:
 
 | Scenario | Operational check and selection | Source function |
 | --- | --- | --- |
-| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-herdr`); not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
-| `E-35` | Normal Discord short turn with exact durable receipt and covering frontier on the resolved relay cell; not applicable when Herdr owns that channel. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
-| `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-50` |
-| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-herdr`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_run_turn_scenario E-51` |
+| `E-1` | Headless relay round-trip on the configured relay cell (default `claude-hc`). | `_post_deploy_smoke_check_relay_round_trip`, `--filter E-1` |
+| `E-35` | Not applicable on hc. E-35 requires a durable receipt and frontier probe without an hc scenario. | `_post_deploy_smoke_check_durable_record`, `--filter E-35` |
+| `E-50` | Consecutive Claude turns, `!clear`, then a new-session turn; selected only for a `claude-*` relay cell. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-50` |
+| `E-51` | Consecutive Codex turns, `!clear`, then a new-session turn; configured Codex cell defaults to `codex-hc`. | `_post_deploy_smoke_check_turn_scenarios`, `_post_deploy_smoke_turn_attempt E-51` |
 | `E-65` | Consecutive Antigravity turns, `!clear`, then a new-session turn on the `adk-agy-e2e` channel named by the release config; an absent agent is skipped. | `_post_deploy_smoke_check_turn_scenarios`, `--filter E-65` |
 
 Defaults are declared by `POST_DEPLOY_SMOKE_SCOPE`, `POST_DEPLOY_SMOKE_RELAY_CELL`
@@ -260,8 +260,8 @@ To override the defaults, set these variables before deployment:
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-herdr` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
-| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-herdr` | Selects the E-51 cell. An unconfigured cell is skipped. |
+| `AGENTDESK_POST_DEPLOY_SMOKE_RELAY_CELL` | `claude-hc` | Selects the E-1 relay cell and, for a Claude cell, E-50 (60 seconds per prompt turn). |
+| `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_CELL` | `codex-hc` | Selects the E-51 cell. An unconfigured cell is skipped. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S` | 200 | Caps the entire E-51 run, including `!clear`, in seconds. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_RECOVERY_GATE_S` | 600 | Bounds the wait for startup recovery in seconds. A timeout records a coverage gap, not a failure. |
 | `AGENTDESK_POST_DEPLOY_SMOKE_LOG_LINES` | 500 | Limits the [post-restart log sample](../../../../scripts/e2e/post_deploy_smoke_log.sh) to this many recent lines. |
@@ -275,26 +275,24 @@ disabled gateway, missing channels and unproven/busy target state.
 `_post_deploy_smoke_check_durable_record`'s `E-35 channel unavailable` check and
 `_post_deploy_smoke_check_turn_scenarios`'s `E-1 resolved no relay channel` check
 make `E-35/E-50/E-51/E-65` depend on the relay channel resolved during `E-1`.
-`_post_deploy_smoke_run_turn_scenario` performs a fresh `post_deploy_turn_smoke.py preflight`.
-Before the first scenario message the smoke records the relay cell's session host
-(`relay cell=… path=herdr|pipe`, from `session_hosts.herdr.channels`) and waits, at most
-`AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S` seconds, until `/api/health/detail` shows a
-recovered, connected gateway and a Discord read of the channel answers; not ready by then is
-one FAIL and no scenario runs. On a Herdr-owned relay channel `E-1` (headless `turn/start`
-is refused there by design) and `E-35` (Herdr has no durable receipt/frontier proof) are each
-reported once as not applicable. `E-50`/`E-51`/`E-65` pass only when every marker body arrived
-exactly once; a visible `!clear` refusal is a FAIL that quotes the reply. Each verdict line
-carries `path=` and the per-step durations.
-These conditions mean a successful deployment does not imply that any particular live scenario ran.
-Before E-1, `cell-reset` acquires each configured legacy TUI E2E cell's existing driver lease and always inspects the turn lease; only for residue performs CAS release and `!clear`, preserving idle cells without residue (inflight without a lease needs only `!clear`).
-A foreign driver lease skips that cell; reset failure blocks only that cell's scenarios and is reported without stopping the other cells.
+`_post_deploy_smoke_turn_attempt` performs a fresh `post_deploy_turn_smoke.py preflight`.
+Before sending, the smoke checks the approved hc channel mapping and the local
+endpoint in `/api/health/detail`. The gateway must connect and a channel read
+must succeed within `AGENTDESK_POST_DEPLOY_SMOKE_GATEWAY_READY_S` seconds.
+A different engine fails the check. A foreign owner or driver lease yields
+`skipped` with the reason `채널 점유` on the turn summary line.
+
+Under the provider lease, `cell-reset` reads the session, mailbox and queue
+state. It preserves an idle session and requires a matching acknowledgement
+when clearing residue. E-50 and E-51 check the same native session ID across
+T1 and T2 and a different ID after `!clear`. Both scenarios and E-65 require
+exactly one provider reply per marker. A visible refusal fails the check.
 
 The `smoke-disposition region` is fail-open after a healthy deploy;
 `_run_post_deploy_functional_smoke` results need their own evidence.
 [`post_deploy_turn_smoke.py`](../../../../scripts/e2e/post_deploy_turn_smoke.py)'s
 `main` registers `cell-guard`, `cell-reset`, `reset-status`, `cell-path`, `quota`, `gateway-ready`, `preflight` and `judge`,
-while the deploy script invokes the scenario runner. The judge evaluates its report
-and run-scoped dcserver log excerpt; it is not an additional live execution lane.
+while the deploy script invokes the scenario runner. The judge checks delivery counts and session evidence in the report for that run.
 
 The separate [relay-continuity runbook](../../../../docs/runbooks/post-deploy-relay-continuity-smoke.md)
 is operator-invoked: its wrapper runs `E-9,E-19` with explicit `--confirm-live`

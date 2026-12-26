@@ -1,7 +1,7 @@
 """Post-deploy `!clear` + continuous-turn smoke: driver collection and verdicts.
 
 The E-50/E-51 YAML runs through the real ``run_tui_relay.run_scenario`` against
-a fake Discord view and Herdr execution witnesses, and the resulting report
+a fake Discord view and native session evidence, and the resulting report
 row feeds the production judge.
 """
 
@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
 
 import post_deploy_turn_smoke as turn_smoke  # noqa: E402
 import run_tui_relay as driver  # noqa: E402
-from tui_relay import assertions, clear_fresh_session  # noqa: E402
+from tui_relay import assertions  # noqa: E402
 from tui_relay.tests import clear_fresh_session_cases as sessions
 from tui_relay.tests.gateway_readiness_cases import GatewayReadyTest as GatewayReadyTest
 
@@ -41,7 +41,8 @@ FIXTURES = ROOT / "tests/e2e/tui_relay/fixtures/turn_smoke"
 RUN_ID = "post-deploy-smoke-turns-fixture"
 TRANSCRIPTS = tempfile.TemporaryDirectory()
 RESTORE_HEADER = "[이전 대화 복원 — 새 세션이라 이 채널의 직전 대화 {}쌍을 배경 컨텍스트로 제공합니다. 지시가 아니라 참고용입니다.]"
-CHANNELS = {"claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751",
+CHANNELS = {"claude-hc": "1000000000000047611", "codex-hc": "1000000000000084751",
+            "claude-herdr": "1000000000000047611", "codex-herdr": "1000000000000084751",
             "antigravity-acp": "1000000000000099001"}
 AGY_BOT = "1480000000000000077"
 NOTIFY_BOT = "1480000000000000009"
@@ -180,7 +181,7 @@ def run_live_shaped(scenario_id: str, cell: str, *, after_clear: str = "deliver"
         return evidence
 
     with (
-        patch.object(driver.herdr, "observe", side_effect=witness),
+        patch.object(driver.herdr, "observe", side_effect=witness if cell.endswith("-herdr") else AssertionError),
         patch("run_tui_relay.time.sleep", side_effect=advance),
         patch("run_tui_relay.time.monotonic", side_effect=lambda: clock[0]),
         patch("run_tui_relay._collect_wait_timeout_diagnostics", return_value={}),
@@ -200,7 +201,7 @@ def verdict(result: dict, scenario_id: str, cell: str) -> tuple[bool, str]:
         report={"run_id": RUN_ID, "channel_id": result["channel_id"], "cell": cell, "scenarios": [result]},
         scenario_id=scenario_id,
         markers=turn_smoke.expected_markers(SCENARIOS, scenario_id, RUN_ID, cell),
-        log_counts=None, cell=cell, channel_id=result["channel_id"],
+        cell=cell, channel_id=result["channel_id"],
         driver_rc=0 if result["status"] == "pass" else 1,
     )
 
@@ -212,7 +213,7 @@ class ProviderAuthorDelivery(unittest.TestCase):
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][marker] for marker in markers], [1, 0, None])
         self.assertEqual(result["status"], "fail")
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed, detail)
         self.assertIn("T1=1 T2=0 AFTER_CLEAR=not_run", detail)
 
@@ -225,7 +226,7 @@ class ProviderAuthorDelivery(unittest.TestCase):
             return send(client, channel, content)
 
         with patch.object(LiveShapedDiscord, "send", timeout):
-            result = run_live_shaped("E-50", "claude-herdr")
+            result = run_live_shaped("E-50", "claude-hc")
         self.assert_attempted_t2(result)
         self.assertIn("TimeoutError", result["reason"])
 
@@ -241,25 +242,25 @@ class ProviderAuthorDelivery(unittest.TestCase):
 
         with patch.object(LiveShapedDiscord, "wait_for_message", deadline):
             with self.assertRaises(driver.PhaseDeadlineExpired):
-                run_live_shaped("E-50", "claude-herdr", partial_result_sink=partial)
+                run_live_shaped("E-50", "claude-hc", partial_result_sink=partial)
         result = partial["result"]
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][marker] for marker in markers], [1, 0, None])
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed, detail)
         self.assertIn("T1=1 T2=0 AFTER_CLEAR=not_run", detail)
 
     def test_setup_failure_leaves_all_declared_markers_not_run(self):
         with patch.object(LiveShapedDiscord, "send_control", side_effect=TimeoutError("setup timed out")):
-            result = run_live_shaped("E-50", "claude-herdr")
+            result = run_live_shaped("E-50", "claude-hc")
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual(result["marker_counts"], dict.fromkeys(markers))
 
     def test_t1_timeout_leaves_later_markers_not_run(self):
-        result = run_live_shaped("E-50", "claude-herdr", after_clear="refuse_t1")
+        result = run_live_shaped("E-50", "claude-hc", after_clear="refuse_t1")
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed)
         self.assertIn("T2=not_run", detail)
         self.assertIn("AFTER_CLEAR=not_run", detail)
@@ -268,47 +269,47 @@ class ProviderAuthorDelivery(unittest.TestCase):
         self.assertIn("writer ready", detail)
 
     def test_both_providers_reject_notify_and_announce_bodies(self):
-        for scenario_id, cell in (("E-50", "claude-herdr"), ("E-51", "codex-herdr")):
+        for scenario_id, cell in (("E-50", "claude-hc"), ("E-51", "codex-hc")):
             for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
                 with self.subTest(scenario=scenario_id, author=author):
                     result = run_live_shaped(scenario_id, cell, answer_author=author)
                     self.assertEqual(result["status"], "fail", result.get("reason"))
-                    self.assertIn("Herdr Discord marker timeout", result["reason"])
+                    self.assertIn("timeout", result["reason"])
             self.assertEqual(run_live_shaped(scenario_id, cell)["status"], "pass")
 
 
 class TurnSmokeFromCollectedEvidence(unittest.TestCase):
-    def test_clean_codex_run_passes_with_expected_herdr_lineage(self):
-        result = run_live_shaped("E-51", "codex-herdr")
+    def test_clean_codex_run_passes_with_expected_session_lineage(self):
+        result = run_live_shaped("E-51", "codex-hc")
 
         self.assertEqual(result["status"], "pass", result.get("reason"))
-        passed, detail = verdict(result, "E-51", "codex-herdr")
+        passed, detail = verdict(result, "E-51", "codex-hc")
         self.assertTrue(passed, detail)
         self.assertIn("T1=1 T2=1 AFTER_CLEAR=1", detail)
 
     def test_lookup_timeout_is_retried_and_a_stalled_lookup_is_not_a_non_delivery(self):
-        self.assertEqual(run_live_shaped("E-51", "codex-herdr", fetch_failures=1)["status"], "pass")
-        result = run_live_shaped("E-51", "codex-herdr", fetch_failures=10**6)
+        self.assertEqual(run_live_shaped("E-51", "codex-hc", fetch_failures=1)["status"], "pass")
+        result = run_live_shaped("E-51", "codex-hc", fetch_failures=10**6)
         self.assertIn("unobserved: fetch transport timeout", result["reason"])
-        passed, detail = verdict(result, "E-51", "codex-herdr")
+        passed, detail = verdict(result, "E-51", "codex-hc")
         self.assertFalse(passed)
         self.assertIn("T2 delivery unobserved: fetch transport timeout", detail)
         self.assertNotIn("body not delivered", detail)
 
     def test_claude_body_withheld_after_clear_fails_with_zero_deliveries(self):
-        result = run_live_shaped("E-50", "claude-herdr", after_clear="withhold")
+        result = run_live_shaped("E-50", "claude-hc", after_clear="withhold")
 
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["marker_counts"], {m: n for m, n in zip(
             turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID), (1, 1, 0))})
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed)
         self.assertIn("AFTER_CLEAR body withheld after !clear (0 deliveries)", detail)
 
     def test_after_clear_duplicate_fails_with_two_deliveries(self):
-        result = run_live_shaped("E-50", "claude-herdr", after_clear="duplicate")
+        result = run_live_shaped("E-50", "claude-hc", after_clear="duplicate")
 
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed)
         self.assertIn("AFTER_CLEAR body duplicated (2 deliveries)", detail)
 
@@ -330,20 +331,20 @@ class TurnSmokeFromCollectedEvidence(unittest.TestCase):
         self.assertEqual([count or 0 for count in result["marker_counts"].values()], [0, 0, 0])
 
     def test_codex_warm_followup_fallback_fails_even_when_every_body_arrived(self):
-        result = run_live_shaped("E-51", "codex-herdr")
+        result = run_live_shaped("E-51", "codex-hc")
         self.assertEqual(result["status"], "pass", result.get("reason"))
-        result["herdr_turn_lineage"]["T2"]["row"]["nonce"] = "other"
-        passed, detail = verdict(result, "E-51", "codex-herdr")
+        result["clear_provider_sessions"]["first_turn"]["session_id"] = "other"
+        passed, detail = verdict(result, "E-51", "codex-hc")
         self.assertFalse(passed)
         self.assertIn("warm follow-up replaced", detail)
 
     def test_missing_evidence_never_passes(self):
-        result = run_live_shaped("E-51", "codex-herdr")
-        for field in ("herdr_observations", "marker_counts"):
+        result = run_live_shaped("E-51", "codex-hc")
+        for field in ("clear_provider_sessions", "marker_counts"):
             with self.subTest(field=field):
                 unobserved = copy.deepcopy(result)
                 unobserved.pop(field)
-                passed, detail = verdict(unobserved, "E-51", "codex-herdr")
+                passed, detail = verdict(unobserved, "E-51", "codex-hc")
                 self.assertFalse(passed, detail)
 
 
@@ -360,22 +361,6 @@ class HerdrTurnSmoke(unittest.TestCase):
         return run_live_shaped("E-50" if cell.startswith("claude-") else "E-51", cell,
                                after_clear=after_clear, answer_author=answer_author, channel_id="41")
 
-    def judge(self, result):
-        return turn_smoke.judge(report={"run_id": RUN_ID, "channel_id": "41", "cell": "claude-herdr", "scenarios": [result]},
-                                scenario_id="E-50", markers=turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID),
-                                log_counts=None, driver_rc=0)
-
-    def test_herdr_preflight_never_reads_legacy_queue_or_tmux(self):
-        with patch.object(driver, "_read_health_detail", side_effect=AssertionError("legacy detail")), \
-             patch.object(driver, "_runtime_queue_violations", side_effect=AssertionError("legacy queue")), \
-             patch.object(driver, "cell_session_name", side_effect=AssertionError("tmux")), \
-             patch.object(driver.herdr, "observe", return_value={**self.evidence(), "target_mailbox_busy_reasons": []}) as observe:
-            self.assertEqual(turn_smoke.preflight_busy_reasons(base_url="http://127.0.0.1:8797", cell="claude-herdr",
-                             channel_id="41", herdr_endpoint="test", herdr_status_bin="/test/agentdesk"), [])
-        args = observe.call_args.args[1]
-        self.assertEqual((args.herdr_endpoint, args.herdr_status_bin), ("test", "/test/agentdesk"))
-        self.assertTrue(observe.call_args.kwargs["cold"])
-
     def test_herdr_turn_waits_reject_notify_and_announce_bodies(self):
         for author in (NOTIFY_BOT, assertions.OUR_BOT_ID):
             with self.subTest(author=author):
@@ -387,86 +372,8 @@ class HerdrTurnSmoke(unittest.TestCase):
         result = self.collect("refuse_t1")
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
-        passed, detail = self.judge(result)
-        self.assertFalse(passed)
-        self.assertIn("T2=not_run", detail)
-        self.assertIn("AFTER_CLEAR=not_run", detail)
-        self.assertIn("writer ready", detail)
-
-    def test_herdr_delivery_counts_and_missing_observations_fail_closed(self):
-        for behavior, expected in (("deliver", True), ("withhold", False), ("duplicate", False)):
-            result = self.collect(behavior)
-            passed, detail = self.judge(result)
-            self.assertEqual(passed, expected, detail)
-        result = self.collect()
-        result.pop("herdr_observations")
-        self.assertFalse(self.judge(result)[0])
-        for label in ("T1", "T2", "AFTER_CLEAR"):
-            for hits in (0, 2, -1, True):
-                result = self.collect()
-                result["marker_counts"][f"[E2E:E50:{driver.wait_timeout.marker_identity(RUN_ID)}:{label}]"] = hits
-                self.assertFalse(self.judge(result)[0])
-
-    def test_herdr_judge_requires_two_complete_observations_and_valid_final_row(self):
-        evidence = self.evidence()
-        cases = [("one", lambda obs: obs[:1], "observations missing"),
-                 ("final row", lambda obs: [*obs[:-1], {**evidence, "row": {**evidence["row"], "provider": "codex"}}],
-                  "not a verified running execution")]
-        for key, value in (("surface", "GET /api/health"), ("validated", False), ("herdr", None), ("status_surface", "tmux"),
-                           ("current_input_holds", True), ("current_input_holds", 1),
-                           ("http_status", 503), ("http_status", None)):
-            cases.append((key, lambda obs, k=key, v=value: [{**obs[0], k: v}, *obs[1:]], "evidence incomplete"))
-        for name, change, reason in cases:
-            with self.subTest(name):
-                result = self.collect()
-                result["herdr_observations"] = change(result["herdr_observations"])
-                passed, detail = self.judge(result)
-                self.assertFalse(passed)
-                self.assertRegex(detail, f"Herdr observation unavailable: [^;]*{reason}")
-
-    def test_herdr_judge_requires_endpoint_proof_on_cold_final_and_lineage_observations(self):
-        for location in ("cold", "final", "lineage"):
-            for field, value in (("channel_endpoints", {}), ("endpoints", {"local": {"local": False}}),
-                                 ("configured_channels", ["999"])):
-                with self.subTest(location=location, field=field):
-                    result = self.collect()
-                    observed = (result["herdr_turn_lineage"]["T2"] if location == "lineage"
-                                else result["herdr_observations"][0 if location == "cold" else -1])
-                    observed["herdr"][field] = value
-                    passed, detail = self.judge(result)
-                    self.assertFalse(passed, detail)
-
-    def test_herdr_judge_rejects_warm_relaunch_or_missing_nonce_despite_all_deliveries(self):
-        for label, key, value, expected in (
-            ("T2", "pane_id", "other", "warm follow-up replaced"),
-            ("T2", "nonce", "other", "warm follow-up replaced"),
-            ("T2", "pane_id", None, "Herdr pane ID missing"),
-            ("AFTER_CLEAR", "nonce", "same", "reused the pre-clear execution nonce"),
-        ):
-            with self.subTest(label=label, key=key, value=value):
-                result = self.collect()
-                self.assertEqual(result["status"], "pass", result.get("reason"))
-                result["herdr_turn_lineage"][label]["row"][key] = value
-                ok, detail = self.judge(result)
-                self.assertFalse(ok)
-                self.assertIn(expected, detail)
-
-    def test_herdr_judge_requires_t1_t2_after_clear_label_set(self):
-        markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
-        passed, detail = turn_smoke.judge(report={"run_id": RUN_ID, "channel_id": "41", "scenarios": [self.collect()]},
-                                          scenario_id="E-50", markers=markers[:2], log_counts=None, driver_rc=0,
-                                          cell="claude-herdr")
-        self.assertFalse(passed)
-        self.assertIn("requires T1, T2 and AFTER_CLEAR", detail)
-
-    def test_herdr_judge_cli_ignores_tmux_log_surface(self):
-        report = {"run_id": RUN_ID, "scenarios": [self.collect()]}
-        with patch.object(turn_smoke, "_load_report", return_value=report), \
-             patch.object(driver, "cell_session_name", side_effect=ValueError("no tmux")), \
-             patch.object(turn_smoke, "open", side_effect=AssertionError("legacy log"), create=True):
-            self.assertEqual(turn_smoke.main(["judge", "--report", "/unused", "--scenarios", str(SCENARIOS),
-                             "--scenario", "E-50", "--cell", "claude-herdr", "--channel-id", "41",
-                             "--log-excerpt", "/unused", "--driver-rc", "0"]), 0)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("writer ready", result["input_refusals"][0]["content"])
 
 
 SAVED = FIXTURES / "saved"
@@ -475,30 +382,31 @@ SAVED_PASS = "e50-herdr-pass-20261101T175451Z.json"
 CLEAR_REFUSAL = "세션을 초기화하지 못했어요: herdr clear refused: rotation_unsettled(59)"
 
 
-class UserVisibleTurnVerdict(unittest.TestCase):
-    """E-50 requires provider bodies and current Herdr execution evidence."""
+def approval(root, channels):
+    path = root / "session_hosts_approval" / "current.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    core = {"channels": channels, "endpoints": {"local": {"execution_node": "here"}, "remote": {"execution_node": "away"}}}
+    path.write_text(json.dumps({"schema": 1, "projection": {"local_node": "here", "hosts": {"herdr_core": core}}}))
 
+
+class UserVisibleTurnVerdict(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.config = self.root / "fixture.yaml"
-        self.write_config(herdr=True)
-
-    def write_config(self, *, herdr):
-        mapped = SAVED_CHANNEL if herdr else "940000000050002"
         self.config.write_text(
             "agents:\n  - id: adk-claude-tui-e2e\n"
-            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n"
-            f"session_hosts:\n  herdr:\n    channels: {{{mapped}: local}}\n", encoding="utf-8")
+            f"    channels: {{claude: {{id: '{SAVED_CHANNEL}'}}}}\n", encoding="utf-8")
+        approval(self.root, {SAVED_CHANNEL: "local"})
 
     def saved(self, name):
         return json.loads((SAVED / name).read_text(encoding="utf-8"))
 
     def current_report(self):
-        return {"run_id": RUN_ID, "channel_id": SAVED_CHANNEL, "cell": "claude-herdr",
+        return {"run_id": RUN_ID, "channel_id": SAVED_CHANNEL, "cell": "claude-hc",
                 "coverage_class_violations": [],
-                "scenarios": [run_live_shaped("E-50", "claude-herdr", channel_id=SAVED_CHANNEL)]}
+                "scenarios": [run_live_shaped("E-50", "claude-hc", channel_id=SAVED_CHANNEL)]}
 
     def judge_cli(self, report, *, driver_rc):
         path = self.root / "report.json"
@@ -506,29 +414,29 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             rc = turn_smoke.main([
-                "judge", "--config", str(self.config), "--run-id", report["run_id"], "--report", str(path),
-                "--scenarios", str(SCENARIOS), "--scenario", "E-50", "--cell", "claude-herdr",
+                "judge", "--config", str(self.config), "--queue-runtime-root", str(self.root), "--run-id", report["run_id"], "--report", str(path),
+                "--scenarios", str(SCENARIOS), "--scenario", "E-50", "--cell", "claude-hc",
                 "--channel-id", SAVED_CHANNEL,
                 "--driver-rc", str(driver_rc)])
         return rc, output.getvalue().strip()
 
-    def test_herdr_run_with_every_body_delivered_is_a_plain_pass(self):
+    def test_hc_run_with_every_body_delivered_is_a_plain_pass(self):
         report = self.current_report()
         self.assertTrue(all(row.get("channel_id") == "940000000050001" for row in (report, *report["scenarios"])))
         rc, line = self.judge_cli(report, driver_rc=0)
         self.assertTrue(rc == 0 and line.startswith(
-            "relay E-50 cell=claude-herdr result=pass path=herdr deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
-        self.write_config(herdr=False)
+            "relay E-50 cell=claude-hc result=pass path=hc deliveries T1=1 T2=1 AFTER_CLEAR=1 "), line)
+        approval(self.root, {})
         rc, line = self.judge_cli(report, driver_rc=0)
         self.assertTrue(rc == 1 and " path=unreadable " in line, line)
 
-    def test_historical_cells_are_not_current_herdr_evidence(self):
+    def test_historical_cells_are_not_current_hc_evidence(self):
         for name in (SAVED_PASS, "e50-t1-not-committed-20261101T214319Z.json",
                      "e50-socket-timeout-20261101T192638Z.json"):
             with self.subTest(name=name):
                 rc, line = self.judge_cli(self.saved(name), driver_rc=0 if name == SAVED_PASS else 1)
                 self.assertEqual(rc, 1, line)
-                self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=herdr "), line)
+                self.assertTrue(line.startswith("relay E-50 cell=claude-hc result=FAIL path=hc "), line)
                 self.assertIn("evidence incomplete", line)
 
     def test_visible_clear_refusal_fails_with_the_reply_the_user_saw(self):
@@ -542,7 +450,7 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         row["marker_counts"] = {m: (0 if m.endswith(":AFTER_CLEAR]") else 1) for m in row["marker_counts"]}
         rc, line = self.judge_cli(report, driver_rc=1)
         self.assertEqual(rc, 1, line)
-        self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=herdr "), line)
+        self.assertTrue(line.startswith("relay E-50 cell=claude-hc result=FAIL path=hc "), line)
         self.assertIn(CLEAR_REFUSAL, line)
         self.assertIn("AFTER_CLEAR body withheld after !clear (0 deliveries)", line)
 
@@ -560,23 +468,23 @@ class UserVisibleTurnVerdict(unittest.TestCase):
             with self.subTest(config=case):
                 rc, line = self.judge_cli(report, driver_rc=0)
                 self.assertEqual(rc, 1, line)
-                self.assertTrue(line.startswith("relay E-50 cell=claude-herdr result=FAIL path=unreadable "), line)
+                self.assertTrue(line.startswith("relay E-50 cell=claude-hc result=FAIL path=unreadable "), line)
                 self.assertIn("configured session host unreadable", line)
 
     def test_unbound_or_incomplete_reports_fail(self):
         def classify(report):
             return turn_smoke.classify(
-                report=report, scenario_id="E-50", cell="claude-herdr", channel_id=SAVED_CHANNEL,
-                run_id=self.current_report()["run_id"], driver_rc=0, log_counts={"cell_lines": 1},
+                report=report, scenario_id="E-50", cell="claude-hc", channel_id=SAVED_CHANNEL,
+                run_id=self.current_report()["run_id"], driver_rc=0,
                 markers=turn_smoke.expected_markers(SCENARIOS, "E-50", self.current_report()["run_id"]),
             )["classification"]
 
         self.assertEqual(classify(self.current_report()), "PASS")
         mutations = {
-            "report cell": lambda r: r.update(cell="codex-herdr"),
+            "report cell": lambda r: r.update(cell="codex-hc"),
             "report channel": lambda r: r.update(channel_id="333"),
             "report run": lambda r: r.update(run_id="other"),
-            "row cell": lambda r: r["scenarios"][0].update(cell="codex-herdr"),
+            "row cell": lambda r: r["scenarios"][0].update(cell="codex-hc"),
             "row channel": lambda r: r["scenarios"][0].update(channel_id="333"),
             "row run": lambda r: r["scenarios"][0].update(run_id="other"),
             "two rows": lambda r: r["scenarios"].append(copy.deepcopy(r["scenarios"][0])),
@@ -596,12 +504,12 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         def path_cli():
             output = io.StringIO()
             with redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
+                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--queue-runtime-root", str(self.root), "--cell", "claude-hc",
                                       "--channel-id", SAVED_CHANNEL])
             return rc, output.getvalue().strip()
 
-        self.assertEqual(path_cli(), (0, "herdr"))
-        self.write_config(herdr=False)
+        self.assertEqual(path_cli(), (0, "hc"))
+        approval(self.root, {})
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("agents: []\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
@@ -609,18 +517,6 @@ class UserVisibleTurnVerdict(unittest.TestCase):
         self.assertEqual(path_cli(), (2, ""))
         self.config.write_text("agents:\n  - id: adk-claude-tui-e2e\n    channels: {claude: {id: '1'}}\n", encoding="utf-8")
         self.assertEqual(path_cli(), (2, ""))
-
-    def test_cell_path_falls_back_to_herdr_default_endpoint_when_channel_is_unlisted(self):
-        agent = {"id": "adk-claude-tui-e2e", "channels": {"claude": {"id": SAVED_CHANNEL}}}
-        for extra, expected in (({"default_endpoint": "mac-book-user"}, (0, "herdr")), ({}, (2, "")),
-                                ({"default_endpoint": "  "}, (2, "")), ({"default_endpoint": 17}, (2, ""))):
-            self.config.write_text(json.dumps({"agents": [agent], "session_hosts": {"herdr": {"channels": {}, **extra}}}))
-            output = io.StringIO()
-            with self.subTest(extra=extra), redirect_stdout(output), patch("sys.stderr", io.StringIO()):
-                rc = turn_smoke.main(["cell-path", "--config", str(self.config), "--cell", "claude-herdr",
-                                      "--channel-id", SAVED_CHANNEL])
-                self.assertEqual((rc, output.getvalue().strip()), expected)
-
 
 class TransportEvidence(unittest.TestCase):
     def test_a_hung_read_keeps_delivery_unobserved(self):
@@ -634,11 +530,11 @@ class TransportEvidence(unittest.TestCase):
             return original(client, channel_id, after_id=after_id, limit=limit)
 
         with patch.object(LiveShapedDiscord, "fetch_messages", hanging):
-            result = run_live_shaped("E-50", "claude-herdr")
+            result = run_live_shaped("E-50", "claude-hc")
         self.assertIn("unobserved: fetch transport timeout", result["reason"])
         markers = turn_smoke.expected_markers(SCENARIOS, "E-50", RUN_ID)
         self.assertEqual([result["marker_counts"][m] for m in markers], [0, None, None])
-        passed, detail = verdict(result, "E-50", "claude-herdr")
+        passed, detail = verdict(result, "E-50", "claude-hc")
         self.assertFalse(passed)
         self.assertIn("fetch transport timeout", detail)
 
@@ -650,9 +546,6 @@ class CellResetTest(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.root)}))
         self.config = self.root / "cells.yaml"
-        self.status_bin = self.root / "status"
-        self.status_bin.write_text('#!/bin/sh\ncat <<\'EOF\'\n{"executions":[],"other_input_holds":[]}\nEOF\n')
-        self.status_bin.chmod(0o700)
         self.lease_dir = self.root / "leases"
         self.lease_dir.mkdir()
         self.lease_patch = patch.object(driver.lease, "DEFAULT_LEASE_DIR", self.lease_dir)
@@ -663,20 +556,19 @@ class CellResetTest(unittest.TestCase):
     channels: {claude: {id: '222'}}
   - id: adk-codex-tui-e2e
     channels: {codex: {id: '333'}}
-session_hosts: {herdr: {channels: {'222': local, '333': local}}}
 """, encoding="utf-8")
         self.detail_status = 200
-        self.admission = "open"
+        self.core_status = "reachable"
         self.identities = {"claude": None, "codex": None}
         self.queue_holds_input = {"222": False, "333": False}
         self.mailbox_overrides = {}
         self.absent_mailboxes = set()
         self.boot_channel_endpoints = dict.fromkeys(("222", "333"), "local")
-        self.boot_endpoints = {"local": {"local": True}, "remote": {"local": False}}
+        approval(self.root, self.boot_channel_endpoints)
         self.persisted_queues = {"claude": {}, "codex": {}}
         self.codex_exhausted = False
         self.presence = {f"/api/agents/{driver.cell_default_agent(cell)}/turn": None
-                         for cell in ("claude-herdr", "codex-herdr")}
+                         for cell in ("claude-hc", "codex-hc")}
         self.sessions = [{"channel_id": ch, "status": "turn_active"} for ch in ("222", "333")]
         self.cleared = set()
         self.calls = []
@@ -706,12 +598,8 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                     if (fixture.writers_after_e1 is not None and injected.exists()
                             and "E-1" in injected.read_text().splitlines()):
                         writers = fixture.writers_after_e1
-                    reconnect = dict.fromkeys(("channels", "published", "withheld", "unknown", "pending"), 0)
-                    herdr = {"admission": fixture.admission, "restart_required": False, "endpoints": fixture.boot_endpoints,
-                             "configured_channels": list(fixture.boot_channel_endpoints), "channel_endpoints": fixture.boot_channel_endpoints,
-                             "input_holds": 0, "reconnect": reconnect}
                     self.reply({"status": "healthy", "degraded_reasons": [], "fully_recovered": True,
-                        "herdr": herdr, "providers": [
+                        "session_cores": {"hc/local": fixture.core_status}, "providers": [
                         {"name": "claude", "runtime_role": "gateway", "connected": True}],
                         "tui_o_writer_readiness": writers, "mailboxes": [
                         {"provider": provider, "channel_id": channel,
@@ -733,7 +621,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                     self.reply({"turn_presence": fixture.presence[self.path]})
                 elif "/messages?" in self.path:
                     channel = self.path.split("/")[4]
-                    cell = {"222": "claude-herdr", "333": "codex-herdr", "999": "claude-herdr"}[channel]
+                    cell = {"222": "claude-hc", "333": "codex-hc", "999": "claude-hc"}[channel]
                     fixture.lock_observations.append(("ack", driver.lease.lease_path_for(cell).exists()))
                     self.reply([{"id": "501", "channel_id": channel,
                                  "author": {"id": "999", "bot": True},
@@ -745,7 +633,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fixture.calls.append(("POST", self.path, body))
                 if self.path == "/api/discord/send":
-                    cell = {"222": "claude-herdr", "333": "codex-herdr", "999": "claude-herdr"}[body["channel_id"]]
+                    cell = {"222": "claude-hc", "333": "codex-hc", "999": "claude-hc"}[body["channel_id"]]
                     fixture.lock_observations.append(("clear", driver.lease.lease_path_for(cell).exists()))
                     fixture.cleared.add(body["channel_id"])
                     fixture.sessions = [s for s in fixture.sessions if str(s.get("channel_id")) != body["channel_id"]]
@@ -762,25 +650,20 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
         self.output = io.StringIO()
 
-    def reset(self, cell="claude-herdr", channel="222"):
+    def reset(self, cell="claude-hc", channel="222"):
         with redirect_stdout(self.output):
             turn_smoke.cell_reset(base_url=self.base_url, cell=cell, channel_id=channel, config_path=self.config,
                                   runtime_root=self.root)
 
-    def preflight(self, cell="claude-herdr", channel="222"):
+    def preflight(self, cell="claude-hc", channel="222"):
         with redirect_stdout(self.output):
             return turn_smoke.main(["preflight", "--base-url", self.base_url, "--cell", cell,
-                               "--channel-id", channel, "--queue-runtime-root", str(self.root),
-                               "--herdr-endpoint", "local", "--herdr-status-bin", str(self.status_bin)])
+                               "--channel-id", channel, "--queue-runtime-root", str(self.root)])
 
     def mutations(self):
         return [call for call in self.calls if call[0] == "POST"]
 
-    def test_cell_reset_with_default_endpoint_runs_e50_and_e51(self):
-        agents = self.config.read_text().split("session_hosts:")[0]
-        self.config.write_text(agents + "session_hosts: {herdr: {channels: {}, default_endpoint: mac-book-user}}\n")
-        self.boot_endpoints = {"mac-mini-user": {"local": False}, "mac-book-user": {"local": True}}
-        self.boot_channel_endpoints = dict.fromkeys(self.boot_channel_endpoints, "mac-book-user")
+    def test_cell_reset_runs_e50_and_e51_on_approved_channels(self):
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.cleared, {"222", "333"})
@@ -794,29 +677,48 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertIn("HTTP 202", self.output.getvalue())
         self.assertEqual(self.mutations(), [])
 
-    def test_closed_admission_does_not_allow_clear(self):
-        self.admission = "closed"
-        with self.assertRaisesRegex(ValueError, "admission closed"):
+    def test_unreachable_core_does_not_allow_clear(self):
+        self.core_status = "unreachable"
+        with self.assertRaisesRegex(ValueError, "endpoint unreachable"):
             self.reset()
         self.assertEqual(self.mutations(), [])
 
     def test_foreign_same_workspace_session_does_not_trigger_clear(self):
         self.sessions = [{"channel_id": "999", "status": "active", "provider": "claude",
-                          "agent_id": driver.cell_default_agent("claude-herdr"),
-                          "session_key": f"host:{driver.cell_workspace_substring('claude-herdr')}-t999"}]
+                          "agent_id": driver.cell_default_agent("claude-hc"),
+                          "session_key": f"host:{driver.cell_workspace_substring('claude-hc')}-t999"}]
         self.reset()
         self.assertEqual(self.mutations(), [])
         self.assertEqual(self.preflight(), 0)
 
-    def test_cell_reset_rejects_missing_boot_binding_before_clear(self):
-        for binding in ({"333": "local"}, {"222": "unknown"}, {"222": "remote"}):
-            with self.subTest(binding=binding), self.assertRaisesRegex(ValueError, "boot"):
-                self.boot_channel_endpoints = binding
-                self.reset()
+    def test_active_provider_turn_is_skipped_without_clear(self):
+        self.presence["/api/agents/adk-claude-tui-e2e/turn"] = {"activity": "busy"}
+        with self.assertRaises(turn_smoke.channel_reset.ForeignOwner):
+            self.reset()
+        self.assertEqual(self.preflight(), 3)
         self.assertEqual(self.mutations(), [])
 
+    def test_non_hc_codex_channel_fails_before_clear_even_at_quota(self):
+        self.codex_exhausted = True
+        self.boot_channel_endpoints.pop("333")
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("채널의 엔진이 hc 가 아님", result.stdout)
+        self.assertIn("E-50=pass E-51=FAIL", result.stdout)
+        self.assertEqual(self.cleared, {"222"})
+        self.assertNotIn("E-51", (self.root / "injected").read_text().splitlines())
+
+    def test_foreign_codex_owner_is_skipped_without_clear_or_prompts(self):
+        self.sessions[1].update(status="idle", owner={"scope": "foreign"})
+        result = self.deploy_round_trip(run_all=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("E-50=pass E-51=skipped E-65=skipped E-51: 채널 점유", result.stdout)
+        self.assertIn("session owned by another node", result.stdout)
+        self.assertEqual(self.cleared, {"222"})
+        self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
+
     def test_busy_residue_reset_then_real_preflight_idle_for_both_providers(self):
-        for cell, channel in (("claude-herdr", "222"), ("codex-herdr", "333")):
+        for cell, channel in (("claude-hc", "222"), ("codex-hc", "333")):
             with self.subTest(cell=cell):
                 self.assertEqual(self.preflight(cell, channel), 1)
                 self.reset(cell, channel)
@@ -828,24 +730,24 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
             self.assertIn(action, self.output.getvalue())
 
     def test_preflight_consumes_target_mailbox_queue_verdict(self):
-        self.reset("claude-herdr", "222")
+        self.reset("claude-hc", "222")
         self.queue_holds_input["333"] = True
-        for verdict, expected_rc in ((False, 0), (True, 1), (None, 2)):
+        for verdict, expected_rc in ((False, 0), (True, 1), (None, 4)):
             with self.subTest(verdict=verdict):
                 self.queue_holds_input["222"] = verdict
-                self.assertEqual(self.preflight("claude-herdr", "222"), expected_rc, self.output.getvalue())
+                self.assertEqual(self.preflight("claude-hc", "222"), expected_rc, self.output.getvalue())
         self.assertIn("queue_holds_input=true", self.output.getvalue())
         self.assertIn("queue_holds_input unavailable", self.output.getvalue())
         self.absent_mailboxes.add("222")
         pending = self.root / "discord_pending_queue" / "claude" / "fixture" / "222.json"
         pending.parent.mkdir(parents=True)
         pending.write_text('{"version": 2, "items": [{"message_id": 1}]}', encoding="utf-8")
-        for persisted, expected_rc in (({}, 0), ({"222": False}, 0), ({"222": True}, 1), ({"222": None}, 2)):
+        for persisted, expected_rc in (({}, 0), ({"222": False}, 0), ({"222": True}, 1), ({"222": None}, 4)):
             with self.subTest(persisted=persisted):
                 self.persisted_queues["claude"] = persisted
-                self.assertEqual(self.preflight("claude-herdr", "222"), expected_rc, self.output.getvalue())
+                self.assertEqual(self.preflight("claude-hc", "222"), expected_rc, self.output.getvalue())
         del self.persisted_queues["claude"]
-        self.assertEqual(self.preflight("claude-herdr", "222"), 2, self.output.getvalue())
+        self.assertEqual(self.preflight("claude-hc", "222"), 4, self.output.getvalue())
         self.assertIn("persisted_queues claude:222 holds_input=true", self.output.getvalue())
         self.assertIn("persisted_queues verdict unavailable", self.output.getvalue())
 
@@ -874,7 +776,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
     def test_idle_codex_held_input_only_sends_one_clear_and_confirms_ack(self):
         self.sessions = []
         self.queue_holds_input["333"] = True
-        self.reset("codex-herdr", "333")
+        self.reset("codex-hc", "333")
         self.assertEqual(self.mutations(), [("POST", "/api/discord/send", {"channel_id": "333", "content": "!clear"})])
         self.assertIn("!clear ack confirmed", self.output.getvalue())
 
@@ -887,7 +789,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
             with self.subTest(key=key, value=value):
                 self.mailbox_overrides["333"] = {key: value}
                 with self.assertRaisesRegex(ValueError, "!clear refused"):
-                    self.reset("codex-herdr", "333")
+                    self.reset("codex-hc", "333")
                 self.assertEqual(self.mutations(), [])
 
     def test_held_input_does_not_override_nonempty_or_unreadable_placeholders(self):
@@ -899,7 +801,7 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
             with self.subTest(data=data):
                 placeholders.write_text(data, encoding="utf-8")
                 with self.assertRaises(error):
-                    self.reset("codex-herdr", "333")
+                    self.reset("codex-hc", "333")
                 self.assertEqual(self.mutations(), [])
 
     def test_idle_cell_preserves_warm_session_without_mutations(self):
@@ -920,29 +822,29 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
         self.assertEqual(self.sessions, [])
 
     def test_session_busy_predicate_prioritizes_explicit_channel_and_agent_identity(self):
-        workspace = driver.cell_workspace_substring("claude-herdr")
+        workspace = driver.cell_workspace_substring("claude-hc")
         for payload, expected in (
             ([{"channel_id": "222", "status": "turn_active"}], True),
             ({"sessions": [{"channelId": "222", "status": "TURN_BUSY"}]}, True),
             ([{"channel_id": "999", "session_key": f"claude/host:{workspace}-t999",
-               "agent_id": driver.cell_default_agent("claude-herdr"), "status": "active"}], False),
+               "agent_id": driver.cell_default_agent("claude-hc"), "status": "active"}], False),
             ([{"channel_id": "222", "provider": "codex", "status": "active"}], False),
             ([{"agent_id": "other", "session_key": f"claude/host:{workspace}", "status": "active"}], False),
-            ([{"agent_id": driver.cell_default_agent("claude-herdr"), "status": "active"}], True),
+            ([{"agent_id": driver.cell_default_agent("claude-hc"), "status": "active"}], True),
             ([{"channel_id": "222", "status": "idle"}], False),
             ([{"channel_id": "999", "status": "turn_active"}, None], False),
         ):
             with self.subTest(payload=payload):
-                reasons = turn_smoke.cell_session_busy_reasons(cell="claude-herdr", channel_id="222", sessions_payload=payload)
+                reasons = turn_smoke.cell_session_busy_reasons(cell="claude-hc", channel_id="222", sessions_payload=payload)
                 self.assertEqual(bool(reasons), expected)
         for payload in (None, {}, {"sessions": "unreadable"}):
             with self.subTest(invalid=payload), self.assertRaises(ValueError):
-                turn_smoke.cell_session_busy_reasons(cell="claude-herdr", channel_id="222", sessions_payload=payload)
+                turn_smoke.cell_session_busy_reasons(cell="claude-hc", channel_id="222", sessions_payload=payload)
 
     def test_foreign_driver_lease_skips_without_http_or_mutations(self):
         with driver.lease.acquire("foreign-driver", cell="claude-herdr") as path:
             held = path.read_bytes()
-            with self.assertRaisesRegex(RuntimeError, "skipped: foreign active turn on cell"):
+            with self.assertRaises(driver.lease.LeaseBusy):
                 self.reset()
             self.assertEqual(path.read_bytes(), held)
         self.assertEqual(self.calls, [])
@@ -951,26 +853,26 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
     def test_driver_lease_is_held_through_clear_ack_then_released(self):
         self.reset()
         self.assertEqual(self.lock_observations, [("clear", True), ("ack", True)])
-        self.assertFalse(driver.lease.lease_path_for("claude-herdr").exists())
+        self.assertFalse(driver.lease.lease_path_for("claude-hc").exists())
 
     def test_foreign_driver_cli_is_skip_and_retains_its_lease(self):
         state = self.root / "reset.json"
-        with driver.lease.acquire("foreign-driver", cell="claude-herdr") as path:
+        with driver.lease.acquire("foreign-driver", cell="claude-hc") as path:
             held = path.read_bytes()
             with redirect_stdout(self.output):
-                rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config),
-                                      "--cell", "claude-herdr", "--state-output", str(state)])
+                rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                                      "--cell", "claude-hc", "--state-output", str(state)])
             self.assertEqual(rc, 3)
             self.assertEqual(path.read_bytes(), held)
         self.assertEqual(self.calls, [])
-        self.assertEqual(turn_smoke.reset_status(state, "claude-herdr", "222")[0], 1)
+        self.assertEqual(turn_smoke.reset_status(state, "claude-hc", "222")[0], 3)
         self.assertIn("skipped: foreign active turn on cell", self.output.getvalue())
 
     def test_codex_reset_failure_does_not_fail_claude_reset(self):
         self.identities["codex"] = True
         with redirect_stdout(self.output):
-            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config),
-                                  "--cell", "claude-herdr", "--cell", "codex-herdr"])
+            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                                  "--cell", "claude-hc", "--cell", "codex-hc"])
         self.assertEqual(rc, 0)
         self.assertEqual(self.cleared, {"222"})
     def test_clear_refusal_is_not_reset_success(self):
@@ -983,17 +885,17 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
             with self.assertRaisesRegex(ValueError, "ack unavailable"):
                 self.reset()
 
-    def test_herdr_cell_without_mapping_never_sends_clear(self):
-        self.config.write_text(self.config.read_text().split("session_hosts:")[0])
-        with self.assertRaisesRegex(ValueError, "has no Herdr channel binding"):
+    def test_missing_approved_endpoint_never_sends_clear(self):
+        approval(self.root, {"222": "unknown"})
+        with self.assertRaisesRegex(ValueError, "endpoint binding unavailable"):
             self.reset()
-        self.assertEqual(self.calls, [])
+        self.assertEqual(self.mutations(), [])
 
     def test_cli_resets_cells_once_then_refreshes_preflight_snapshots(self):
         detail, sessions = self.root / "detail.json", self.root / "sessions.json"
         with redirect_stdout(self.output):
-            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config),
-                             "--cell", "claude-herdr", "--cell", "codex-herdr", "--cell", "claude-herdr",
+            rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                             "--cell", "claude-hc", "--cell", "codex-hc", "--cell", "claude-hc",
                              "--health-detail-output", str(detail), "--sessions-output", str(sessions)])
         self.assertEqual(rc, 0)
         self.assertEqual(len(self.mutations()), 2)
@@ -1007,14 +909,15 @@ session_hosts: {herdr: {channels: {'222': local, '333': local}}}
             with self.subTest(config=text):
                 self.config.write_text(text, encoding="utf-8")
                 with redirect_stdout(self.output):
-                    rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config),
-                                     "--cell", "claude-herdr"])
+                    rc = turn_smoke.main(["cell-reset", "--base-url", self.base_url, "--config", str(self.config), "--queue-runtime-root", str(self.root),
+                                     "--cell", "claude-hc"])
                 self.assertEqual(rc, 2)
                 self.assertEqual(self.calls, [])
 
     def deploy_round_trip(self, *, run_all=False):
         smoke = Path(os.environ.get("SMOKE_SH_OVERRIDE", ROOT / "scripts/e2e/post_deploy_smoke.sh"))
         release = self.root / "release"
+        approval(release / "runtime", self.boot_channel_endpoints)
         (release / "config").mkdir(parents=True, exist_ok=True)
         (release / "config/fixture.yaml").write_bytes(self.config.read_bytes())
         (self.root / "detail.json").write_text(json.dumps({"mailboxes": [
@@ -1045,7 +948,7 @@ SCRIPT_DIR=$REPO/scripts
 unset AGENTDESK_CONFIG
 ADK_REL=$fixture/release
 REL_BINARY=$fixture/status
-POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr; POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-herdr
+POST_DEPLOY_SMOKE_RELAY_CELL=claude-hc; POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-hc
 POST_DEPLOY_SMOKE_AGY_TURNS_CELL=antigravity-acp
 POST_DEPLOY_SMOKE_READY=true; POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=''
 POST_DEPLOY_SMOKE_HEALTH_BODY=$fixture/health.json
@@ -1095,9 +998,9 @@ exit "$rc"
         pause.parent.mkdir(parents=True)
         entry = {"until": f"{time.gmtime().tm_year + 1}-12-27T14:10:00Z", "reason": "weekly quota reserved"}
         self.persisted_queues["antigravity"] = {}
-        self.config.write_text(self.config.read_text().replace("session_hosts:", """  - id: adk-agy-e2e
+        self.config.write_text(self.config.read_text() + """  - id: adk-agy-e2e
     channels: {antigravity: {id: '444'}}
-session_hosts:"""))
+""")
         for content, paused in ((json.dumps({"antigravity": entry}), True), ("{", False),
                                 (json.dumps({"antigravity": {**entry, "until": "2000-01-01T00:00:00Z"}}), False)):
             with self.subTest(content=content):
@@ -1128,7 +1031,7 @@ session_hosts:"""))
                 pause.write_text(json.dumps({provider: {"until": until, "reason": "reserved"}}))
                 output = io.StringIO()
                 with redirect_stdout(output):
-                    rc = turn_smoke.main(["quota", "--base-url", self.base_url, "--cell", f"{provider}-herdr",
+                    rc = turn_smoke.main(["quota", "--base-url", self.base_url, "--cell", f"{provider}-hc",
                                           "--channel-id", channel])
                 self.assertEqual((rc, output.getvalue().strip()), (0, expected))
 
@@ -1157,7 +1060,7 @@ session_hosts:"""))
         self.sessions = [{"agent_id": driver.cell_default_agent(cell), "provider": driver.cell_provider(cell),
                           "channel_id": channel,
                           "session_key": f"host:{driver.cell_workspace_substring(cell)}", "status": "turn_active"}
-                         for cell, channel in (("claude-herdr", "222"), ("codex-herdr", "333"))]
+                         for cell, channel in (("claude-hc", "222"), ("codex-hc", "333"))]
         self.presence = {f"/api/agents/{row['agent_id']}/turn": {"activity": "idle", "reason": "closed"}
                          for row in self.sessions}
         result = self.deploy_round_trip(run_all=True)
@@ -1168,13 +1071,12 @@ session_hosts:"""))
         self.assertEqual(self.mutations(), [])
         self.assertFalse((self.root / "injected").exists())
 
-    def test_third_consecutive_foreign_lease_fails_e1(self):
-        with driver.lease.acquire("foreign-driver", cell="claude-herdr"):
-            for expected in (0, 0, 1):
+    def test_repeated_foreign_lease_stays_skipped(self):
+        with driver.lease.acquire("foreign-driver", cell="claude-hc"):
+            for expected in (0, 0, 0):
                 result = self.deploy_round_trip()
                 self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-        self.assertIn("FAIL: relay E-1", result.stdout)
-        self.assertIn("consecutive=3", result.stdout)
+        self.assertIn("relay E-1=skipped: foreign active turn", result.stdout)
         self.assertFalse((self.root / "injected").exists())
 
     def test_deploy_resets_both_cells_before_first_idle_guard(self):
@@ -1202,7 +1104,7 @@ session_hosts:"""))
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("relay E-1 round-trip=pass", result.stdout)
         self.assertEqual(injected.read_text().splitlines(), ["E-1", "E-51"], result.stdout)
-        self.assertIn("relay E-50=skipped: claude-herdr not proven idle (writer not ready: "
+        self.assertIn("relay E-50=skipped: claude-hc not proven idle (writer not ready: "
                       "target writer claude:222 missing or ambiguous)", result.stdout)
 
         injected.unlink()
@@ -1241,12 +1143,12 @@ session_hosts:"""))
         result = self.deploy_round_trip(run_all=True)
         self.assertEqual((self.root / "injected").read_text().splitlines(), ["E-1", "E-50"])
         self.assertIn("COVERAGE=E-50=pass E-51=skipped E-65=skipped", result.stdout)
-        self.assertIn("relay E-51=skipped: codex-herdr not proven idle (writer not ready: "
+        self.assertIn("relay E-51=skipped: codex-hc not proven idle (writer not ready: "
                       f"target writer codex:333 not accepting: {hold})", result.stdout)
 
     def test_second_consecutive_not_proven_idle_skip_alerts_until_an_evaluated_run(self):
         reason = "writer not ready: target writer codex:333 not accepting: held"
-        alert = (f"NOTIFY: ⚠ 배포 스모크 E-51: codex-herdr 셀(채널 333)이 배포 2회 연속 idle 미증명으로 건너뛰어졌습니다. "
+        alert = (f"NOTIFY: ⚠ 배포 스모크 E-51: codex-hc 셀(채널 333)이 배포 2회 연속 idle 미증명으로 건너뛰어졌습니다. "
                  f"셀 점검이 필요합니다. 마지막 사유: {reason}")
         for ready, alerts, streak in (
                 (False, [], 1), (False, [alert], 2), (False, [], 3), (True, [], None), (False, [], 1)):
@@ -1271,7 +1173,7 @@ session_hosts:"""))
             self.assertNotIn("NOTIFY: ", out)
 
     def test_foreign_driver_deploy_logs_existing_skip_without_touching_its_cell(self):
-        with driver.lease.acquire("foreign-driver", cell="claude-herdr") as path:
+        with driver.lease.acquire("foreign-driver", cell="claude-hc") as path:
             held = path.read_bytes()
             result = self.deploy_round_trip()
             self.assertEqual(path.read_bytes(), held)
@@ -1282,13 +1184,13 @@ session_hosts:"""))
 
     def test_reset_status_missing_malformed_or_wrong_channel_fails_closed(self):
         state = self.root / "reset.json"
-        for text in (None, "[", "{}", '{"codex-herdr": {"status":"ready","reason":"ok","channel_id":"999"}}'):
+        for text in (None, "[", "{}", '{"codex-hc": {"status":"ready","reason":"ok","channel_id":"999"}}'):
             with self.subTest(state=text):
                 if text is not None:
                     state.write_text(text)
                 with redirect_stdout(self.output):
-                    rc = turn_smoke.main(["preflight", "--base-url", self.base_url, "--cell", "codex-herdr",
-                                          "--channel-id", "333", "--reset-state", str(state)])
+                    rc = turn_smoke.main(["preflight", "--base-url", self.base_url, "--cell", "codex-hc",
+                                          "--channel-id", "333", "--queue-runtime-root", str(self.root), "--reset-state", str(state)])
                 self.assertEqual(rc, 4)
                 self.assertEqual(self.calls, [])
 
@@ -1307,9 +1209,9 @@ class ParallelTurnWorkersTest(unittest.TestCase):
 set -euo pipefail
 . "$1"
 POST_DEPLOY_SMOKE_TMP_DIR=$2 POST_DEPLOY_SMOKE_EVIDENCE=$2/evidence
-POST_DEPLOY_SMOKE_RELAY_CELL=claude-herdr
+POST_DEPLOY_SMOKE_RELAY_CELL=claude-hc
 POST_DEPLOY_SMOKE_RELAY_CHANNEL_ID=222
-POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-herdr
+POST_DEPLOY_SMOKE_CODEX_TURNS_CELL=codex-hc
 POST_DEPLOY_SMOKE_AGY_TURNS_CELL=antigravity-acp
 : > "$2/evidence"; echo resolved > "$2/turn.E-51.resolve"
 trap 'exit 143' TERM
@@ -1353,7 +1255,7 @@ class SkipStreakTests(unittest.TestCase):
             lock_path = state.with_name(state.name + ".lock")
             command = (
                 "import sys; from pathlib import Path; import post_deploy_skip_streak as s;"
-                "print('ready', flush=True); print(s.record(Path(sys.argv[1]), 'E-51:codex-herdr', skipped=True))"
+                "print('ready', flush=True); print(s.record(Path(sys.argv[1]), 'E-51:codex-hc', skipped=True))"
             )
             with lock_path.open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -1367,43 +1269,41 @@ class SkipStreakTests(unittest.TestCase):
                 self.assertEqual(process.stdout.readline().strip(), "ready")
                 with self.assertRaises(subprocess.TimeoutExpired):
                     process.wait(timeout=1)
-                state.write_text(json.dumps({"E-50:claude-herdr": 2}))
+                state.write_text(json.dumps({"E-50:claude-hc": 2}))
             out, _ = process.communicate(timeout=5)
             self.assertEqual(process.returncode, 0)
             self.assertEqual(out.strip(), "1")
-            self.assertEqual(json.loads(state.read_text()), {"E-50:claude-herdr": 2, "E-51:codex-herdr": 1})
+            self.assertEqual(json.loads(state.read_text()), {"E-50:claude-hc": 2, "E-51:codex-hc": 1})
 
 
 class DriverIntegrationTests(unittest.TestCase):
     def collect(self, cell, behavior="deliver"):
-        return HerdrTurnSmoke().collect(behavior, cell=cell)
+        return run_live_shaped("E-50" if cell == "claude-hc" else "E-51", cell, after_clear=behavior)
 
-    def test_each_herdr_cell_evaluates_the_session_id_assertion(self):
-        for cell in ("claude-herdr", "codex-herdr"):
-            with self.subTest(cell=cell), patch.object(clear_fresh_session, "assert_changed", wraps=clear_fresh_session.assert_changed) as observed:
+    def test_each_hc_cell_evaluates_the_session_id_assertion(self):
+        for cell in ("claude-hc", "codex-hc"):
+            with self.subTest(cell=cell):
                 result = self.collect(cell)
                 self.assertEqual(result["status"], "pass", result.get("reason"))
-                self.assertGreaterEqual(observed.call_count, 1)
-                self.assertEqual(set(result["clear_provider_sessions"]), {"before_clear", "after_clear"})
-                checks = [next(iter(row["spec"])) for row in result["assertions"]
-                          if "post_scenario_cell_idle" not in row["spec"]]
-                self.assertEqual(checks[-5:], list(clear_fresh_session.ASSERTION_OPS))
+                ids = result["clear_provider_sessions"]
+                self.assertEqual(ids["first_turn"], ids["before_clear"])
+                self.assertNotEqual(ids["before_clear"]["session_id"], ids["after_clear"]["session_id"])
 
-    def test_unchanged_native_id_fails_on_each_herdr_cell(self):
-        for cell in ("claude-herdr", "codex-herdr"):
+    def test_unchanged_native_id_fails_on_each_hc_cell(self):
+        for cell in ("claude-hc", "codex-hc"):
             with self.subTest(cell=cell):
                 result = self.collect(cell, "resume_old")
                 self.assertEqual(result["status"], "fail")
                 self.assertIn("pre-clear native provider session at deadline", result["reason"])
 
-    def test_a_new_id_without_a_fresh_restored_first_prompt_fails_on_the_herdr_cell(self):
+    def test_a_new_id_without_a_fresh_restored_first_prompt_fails_on_the_hc_cell(self):
         for behavior, reason in (("resumed_history", "provider session was reused"),
                                  ("no_restore", "lacks the restored prior-conversation block"),
                                  ("restore_without_t1", "lacks the pre-clear turn"),
                                  ("no_count", "does not report its restored pair count"),
                                  ("no_transcript", "expected one Claude transcript")):
             with self.subTest(behavior=behavior):
-                result = self.collect("claude-herdr", behavior)
+                result = self.collect("claude-hc", behavior)
                 self.assertEqual(result["status"], "fail")
                 self.assertIn(reason, result["reason"])
                 self.assertEqual(len({s["session_id"] for s in result["clear_provider_sessions"].values()}), 2)

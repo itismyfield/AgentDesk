@@ -1,7 +1,7 @@
 # 릴리스 호스트 프로필: 기존 계정으로 도는 상시 E2E
 
 배포 뒤 스모크(E-50·E-51)와 같은 서버·같은 시험 채널·같은 로그인 계정을 쓴다. 시험용 토큰을 따로 공급하지 않는다.
-서버 설정 파일은 읽지 않는다. head·boot·Herdr 채널은 실행 중인 서버의 `/api/health/detail`이 알려 준 값만 쓴다.
+서버 설정 파일은 읽지 않는다. head·boot와 hc 연결 상태는 `/api/health/detail`에서, 채널 배정은 부팅 때 승인한 `runtime/session_hosts_approval/current.json`에서 확인한다.
 
 ## 구성
 
@@ -26,7 +26,7 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
  "state_dir": "<home>/.adk/e2e-continuous/state",
  "resource": {"guild": "<id>", "parents": ["<claude 채널>", "<codex 채널>"], "bot_set": ["<bot id>"]},
  "driver": ["/usr/bin/env", "python3", "-m", "scripts.e2e.continuous.smoke_driver", "--config", "<이 파일>"],
- "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex", "E-51/herdr"],
+ "capabilities": ["usage:claude", "turn_budget:claude", "usage:codex", "turn_budget:codex"],
  "reservation": {"P": {"claude": {"turns": 4, "tokens": 400000, "time_s": 150}}},
  "budget": {"claude": {"daily_turns": 36, "daily_tokens": 2880000, "daily_time_s": 1800}},
  "occurrence_contracts": {"E-50": {"busy_basis": null, "placement": null, "operation": "clear_and_turns", "occurrence": 1}},
@@ -34,15 +34,15 @@ tick job은 그대로 둔다. 끌 때 돌던 실행이 끝나며 켜짐으로 �
  "release_host": {"base_url": "http://127.0.0.1:8791", "binary": "<release>/bin/agentdesk",
                   "runtime_root": "<release>/runtime",
                   "deploy_lock": "<release>/runtime/deploy-release.lock",
-                  "cells": {"claude-herdr": {"channel_id": "<id>", "deadline_s": 120, "turn_tokens": 100000},
-                            "codex-herdr": {"channel_id": "<id>", "deadline_s": 150, "turn_tokens": 40000}}}}
+                  "cells": {"claude-hc": {"channel_id": "<id>", "deadline_s": 120, "turn_tokens": 100000},
+                            "codex-hc": {"channel_id": "<id>", "deadline_s": 150, "turn_tokens": 40000}}}}
 ```
 
 `cells`에 없는 칸은 켜지 않은 칸이다. driver는 입력을 보내지 않고 `UNEVALUABLE`/`CELL_NOT_ENABLED`를 낸다.
 칸 이름은 manifest의 칸이다. `usage_wait_s`(기본 20)는 한 턴의 사용량 기록을 기다리는 한도다.
 
-E-51은 Codex/Herdr 칸이다. 운영 Codex 채널이 모두 Herdr로 돌기 때문이다(근거는 [묶음별 실측](measurements.md)).
-manifest의 `codex/herdr` 공백은 다른 Codex 시나리오를 계속 막고, `E-51/herdr` capability가 이 시나리오 하나만 연다.
+기존 배포 확인 설정의 `release_host.cells` 키를 `claude-hc`와 `codex-hc`로 바꾸고 채널 ID는 그대로 둔다.
+P의 E-50·E-51에는 `E-51/herdr` capability가 필요 없다.
 
 ## 주기
 
@@ -60,12 +60,9 @@ manifest의 `codex/herdr` 공백은 다른 Codex 시나리오를 계속 막고, 
 ## driver 계약
 
 - 채널 lease를 상속받지 못했거나, 켜지 않은 칸이거나, 셀이 idle이 아니면 입력 없이 거절한다(턴 0, 토큰 0).
-- **idle 증명·하네스·판정은 서버가 실제로 그 채널을 돌리는 host를 따른다.** 서버가 Herdr로 받는 채널이면 하네스 셀은
-  `<provider>-herdr`이고, preflight는 HTTP 200인 `/api/health/detail`에서 대상 writer의 입력 허용과 대상 mailbox/큐의
-  유휴 상태를, 릴리스 바이너리의 `herdr status`에서 대상 실행의 입력 hold가 없는지를 확인한다. 판정도 Herdr detail·CLI 증거가 있어야 PASS다. 서버의 Herdr 채널 목록에 없는 채널은 host를
-  `unconfigured`로 읽는다. 관측한 host가 계획한 칸과 다르면 `HOST_MISMATCH`,
-  대상 채널의 `herdr.channel_endpoints` 값이 없거나 로컬 endpoint가 아니면 `HERDR_ENDPOINT_AMBIGUOUS`로 입력 전에 거절한다.
-  다른 채널의 endpoint·입력 hold·큐와 서버 종합 상태 및 복구 집계는 이 판정에 영향을 주지 않는다.
+- P는 입력 전과 실행 뒤 대상 채널에 배정된 로컬 hc endpoint의 연결을 확인한다. 배정이나 연결을 확인할 수 없으면 입력 전에 `HOST_MISMATCH`로 거절한다.
+  preflight는 대상 writer, mailbox, 큐와 `/api/sessions`의 소유권과 활동을 확인한다.
+  각 턴의 본문이 한 번 도착하고 첫 두 턴의 native 세션 ID가 같으며 비운 뒤 바뀌어야 통과한다.
 - **하네스는 driver 프로세스 안에서 돈다.** 채널 lease를 가진 프로세스가 곧 입력을 보내는 프로세스다. driver가 죽으면
   입력도 같이 끝나고, lease가 풀린 뒤 남아서 보내는 프로세스가 없다.
 - **턴마다 예산을 확인한다.** 하네스의 모든 채널 입력은 보내기 직전에 gate를 지난다(`tui_relay/discord.py`의 `input_gate`).

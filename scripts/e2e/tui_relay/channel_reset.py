@@ -1,4 +1,31 @@
-"""Shared host policy for E2E reset: a Herdr session is preserved."""
+import json
+
+
+class ForeignOwner(RuntimeError):
+    pass
+
+
+def hc_endpoint(runtime_root, channel_id, detail=None):
+    root = runtime_root / "session_hosts_approval"
+    pending = root / "pending"
+    if pending.exists() and pending.read_bytes() != b"committed":
+        raise ValueError("session host approval pending")
+    snapshot = json.loads((root / "current.json").read_text(encoding="utf-8"))
+    if snapshot.get("schema") != 1:
+        raise ValueError("unknown session host approval schema")
+    projection = snapshot["projection"]
+    core = projection["hosts"].get("herdr_core", {})
+    key = core.get("channels", {}).get(str(channel_id))
+    if not key:
+        raise ValueError(f"channel={channel_id} 채널의 엔진이 hc 가 아님")
+    node = core.get("endpoints", {}).get(key, {}).get("execution_node")
+    if not node or not projection.get("local_node"):
+        raise ValueError("hc endpoint binding unavailable")
+    if node.strip() != projection["local_node"]:
+        raise ForeignOwner(f"channel={channel_id} hc endpoint on another node")
+    if detail is not None and detail.get("session_cores", {}).get(f"hc/{key}") != "reachable":
+        raise ValueError("hc endpoint unreachable")
+    return key
 
 
 def configured_channel(channel_id, configured_channels):

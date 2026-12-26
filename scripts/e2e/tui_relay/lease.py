@@ -13,10 +13,13 @@ DEFAULT_LEASE_NAME = "agentdesk-e2e-relay"
 
 
 def lease_path_for(cell: str | None) -> Path:
-    """Per-cell lease path so different cells can run in parallel."""
     if cell:
-        return DEFAULT_LEASE_DIR / f"{DEFAULT_LEASE_NAME}.{cell}.lease"
+        return DEFAULT_LEASE_DIR / f"{DEFAULT_LEASE_NAME}.{cell.partition('-')[0]}.lease"
     return DEFAULT_LEASE_DIR / f"{DEFAULT_LEASE_NAME}.lease"
+
+
+class LeaseBusy(RuntimeError):
+    pass
 
 
 @contextlib.contextmanager
@@ -33,7 +36,7 @@ def acquire(
     now = time.time()
     existing = _read_lease(lease_path)
     if existing and now - existing["acquired_at"] < ttl_s:
-        raise RuntimeError(
+        raise LeaseBusy(
             f"existing lease at {lease_path} held by run={existing['run_id']} since "
             f"{existing['acquired_at']}; refusing to start"
         )
