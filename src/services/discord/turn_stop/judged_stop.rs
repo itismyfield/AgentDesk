@@ -305,7 +305,7 @@ async fn restarted_stop(
     channel: ChannelId,
     expected: Option<&crate::services::agents::turn::AgentHerdrStop>,
 ) -> Option<CommandStop> {
-    use super::codex_stop_delivery::{RestartedStop, stop_restarted};
+    use super::codex_stop_delivery::{HerdrStop, RestartedStop, stop_restarted};
     use crate::services::session_host::host_decision::{HostDecision, host_decision};
 
     if *provider == ProviderKind::Antigravity {
@@ -336,13 +336,18 @@ async fn restarted_stop(
     if !crate::services::tui_o::turn_mode::transcript_turns(channel.get()) {
         return Some(CommandStop::NoActiveTurn);
     }
-    Some(
-        match stop_restarted(shared, provider, channel, expected).await {
-            RestartedStop::Refused => CommandStop::HostRefused,
-            RestartedStop::Idle => CommandStop::NoActiveTurn,
-            RestartedStop::Stop(stop) => CommandStop::Herdr(stop),
-        },
-    )
+    let (reason, stop) = match stop_restarted(shared, provider, channel, expected).await {
+        RestartedStop::Idle => return Some(CommandStop::NoActiveTurn),
+        RestartedStop::Refused(reason) => (reason, CommandStop::HostRefused),
+        RestartedStop::Stop(stop @ HerdrStop::Refused(why)) => {
+            (why.reason(), CommandStop::Herdr(stop))
+        }
+        RestartedStop::Stop(stop) => return Some(CommandStop::Herdr(stop)),
+    };
+    let channel_id = channel.get();
+    let provider = provider.as_str();
+    tracing::warn!(channel_id, provider, reason, "restarted stop refused");
+    Some(stop)
 }
 
 async fn begin_judged_stop(
