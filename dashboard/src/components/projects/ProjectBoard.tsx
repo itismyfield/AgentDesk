@@ -29,15 +29,21 @@ export function ItemProgress({ item, tr, isKo }: { item: ProjectItem; tr: Tr; is
   const state = itemState(item, tr);
   const now = useNow(10_000);
   const at = item.stage_entered_at;
-  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
   const date = seoulDate(at);
-  const start = (date === seoulDate(now) ? "" : date.slice(5).replace("-", "/") + " ") + seoulTime(at);
-  const elapsed = seconds < 60 ? tr("1분 미만", "<1m") : formatDurationSeconds(seconds - seconds % 60, isKo);
+  const time = (date === seoulDate(now) ? "" : date.slice(5).replace("-", "/") + " ") + seoulTime(at);
+  let timeLabel: string;
+  if (isFinished(item)) {
+    timeLabel = tr(`${time}에 ${state.text}`, `${state.text} at ${time}`);
+  } else {
+    const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
+    const elapsed = seconds < 60 ? tr("1분 미만", "<1m") : formatDurationSeconds(seconds - seconds % 60, isKo);
+    timeLabel = tr(`${time}부터 · ${elapsed}`, `Since ${time} · ${elapsed}`);
+  }
   return (
     <span className="inline-flex min-w-0 flex-col items-start gap-0.5">
       <Chip data-status-chip tone={state.tone} dot={state.tone !== "err"} className="h-auto min-h-5 whitespace-normal leading-4 [word-break:keep-all]">{state.text}</Chip>
       <time dateTime={at} className="text-xs leading-4 whitespace-nowrap text-[var(--fg-muted)] tabular-nums">
-        {tr(`${start}부터 · ${elapsed}`, `Since ${start} · ${elapsed}`)}
+        {timeLabel}
       </time>
     </span>
   );

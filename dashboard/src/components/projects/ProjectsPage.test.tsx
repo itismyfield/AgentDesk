@@ -381,7 +381,7 @@ const folds = () => [...document.querySelectorAll<HTMLButtonElement>('[data-test
 
 const phase = (kind: string, stage = "implement", round = 1) => ({ kind, stage, round });
 
-it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, string | null]>([
+it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, string | null, string?]>([
   ["고치는 중 (2번째)", "fixing", {}, [step("implement", "started", 2), step("review", "waiting", 0)], "리뷰", null, "단계0/2"],
   ["심사 중", "reviewing", { board_stage: "review" }, [step("implement", "passed"), step("review", "started")], "끝남", null, "단계1/2"],
   ["자리 기다림", "seat", { pending: { reason: "seat", stage: "review", text: "시작할 자리가 나기를 기다려요" } }, [step("implement", "passed"), step("review", "reserved", 0)],
@@ -403,12 +403,14 @@ it.each<[string, string, Partial<ProjectItem>, object[], string, string | null, 
   ["실패", "failed", { status: "failed", waiting: { reason: "failed", text: "시험이 통과하지 못했어요", decision_request_id: null } }, [step("implement", "failed")],
     "다시 할지 취소할지 에이전트에게 알려 주세요", "시험이 통과하지 못했어요", "단계0/1"],
   ["준비 안 됨", "draft", { status: "draft", board_stage: "$todo" }, [step("implement", "waiting", 0)], "완료 기준을 적으면 시작해요", null, "단계0/1"],
-  ["끝남", "done", { status: "done", board_stage: "$done" }, [step("implement", "waiting", 0)], "더 할 일이 없어요", null, null],
-  ["취소됨", "cancelled", { status: "cancelled", board_stage: "$done" }, [step("implement", "passed"), step("review", "cancelled")], "더 할 일이 없어요", null, "단계1/2"],
-])("says what an item is, where it stands and what comes next: %s", async (label, kind, patch, stages, next, why, summary) => {
+  ["끝남", "done", { status: "done", board_stage: "$done" }, [step("implement", "waiting", 0)], "더 할 일이 없어요", null, null, "09:00에 끝남"],
+  ["취소됨", "cancelled", { status: "cancelled", board_stage: "$done", stage_entered_at: "2026-12-19T14:23:00Z" },
+    [step("implement", "passed"), step("review", "cancelled")], "더 할 일이 없어요", null, "단계1/2", "12/19 23:23에 취소됨"],
+])("says what an item is, where it stands and what comes next: %s", async (label, kind, patch, stages, next, why, summary, time = "09:00부터 · 3시간") => {
   await openItem({ ...patch, phases: [phase(kind, patch.board_stage, 2)] }, { stages });
   expect(container.querySelector('[data-board-card="a"] [data-status-chip]')?.textContent).toBe(label);
-  expect(["item-title", "item-now", "item-next", "item-why"].map(shown)).toEqual(["#11376 설계 리뷰: 대시보드", label + "09:00부터 · 3시간", next, why]);
+  expect(container.querySelector('[data-board-card="a"] time')?.textContent).toBe(time);
+  expect(["item-title", "item-now", "item-next", "item-why"].map(shown)).toEqual(["#11376 설계 리뷰: 대시보드", label + time, next, why]);
   expect(folds().map((fold) => fold.textContent)).toEqual(summary ? [summary] : []);
 });
 
