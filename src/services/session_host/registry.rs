@@ -874,9 +874,8 @@ pub async fn retire_proven(
     let created = CoreExecution::of(record).filter(|core| core.adopted.is_none());
     if let Some(core) = created.filter(|_| proof.ended) {
         let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
-        ended
-            .map_err(|error| RetireRefusal::Changed(error.to_string()))?
-            .map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
+        let ended = ended.unwrap_or(Err(NotEnded::Unanswered));
+        ended.map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
     }
     retire::on_reading(pool, row, record, &proof.reading, proof.ended).await
 }
