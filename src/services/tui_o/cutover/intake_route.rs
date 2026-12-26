@@ -59,13 +59,40 @@ pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, Stri
 
 pub fn routed_home(provider: &str, channel: u64) -> Option<(u64, String)> {
     let (policy, home, routed) = configured_home(provider, channel)?;
-    routed.then_some((policy, home))
+    match super::execution_node(channel) {
+        Some(result) => result.ok().map(|owner| (policy, owner)),
+        None => routed.then_some((policy, home)),
+    }
+}
+
+pub(crate) async fn opted_home(
+    pool: Option<&sqlx::PgPool>,
+    provider: &str,
+    channel: u64,
+) -> Result<bool, sqlx::Error> {
+    let (Some((policy, _, _)), Some(pool)) = (configured_home(provider, channel), pool) else {
+        return Ok(false);
+    };
+    let id = OwnerIdentity::new(provider, &policy.to_string());
+    if crate::db::channel_home_preferences::read(pool, &id)
+        .await?
+        .is_some_and(|row| row.mode == "override")
+    {
+        return Ok(true);
+    }
+    Ok(
+        crate::services::cluster::intake_router_hook::owner_record::plan::channel_proof(pool, &id)
+            .await?
+            .is_some_and(|proof| proof["o_gateway"].is_string()),
+    )
 }
 
 pub(crate) fn dormant_routed_child(provider: &str, channel: u64, target: &str) -> bool {
-    configured_home(provider, channel)
-        .is_some_and(|(parent, home, _)| parent != channel && home == target)
-        && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
+    configured_home(provider, channel).is_some_and(|(parent, home, _)| {
+        parent != channel
+            && (home == target
+                || super::execution_node(parent).is_some_and(|node| node.as_deref() == Ok(target)))
+    }) && super::with_boot_channels(|boot| boot.is_some_and(|boot| boot.child_dormant(channel)))
 }
 
 pub(crate) async fn routed_home_ready(
@@ -83,13 +110,13 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    if !configured_home(provider, channel)
-        .is_some_and(|(policy, home, _)| parent == policy && home == target)
-    {
-        return false;
-    }
     super::with_boot_channels(|snapshot| {
         snapshot.is_some_and(|boot| {
+            if boot.kind(channel) != provider_kind(provider)
+                || boot.writer_policy_channel(channel) != parent
+            {
+                return false;
+            }
             if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
                 return false;
             }
@@ -98,6 +125,7 @@ pub(crate) async fn routed_home_ready(
                 .is_some_and(|permit| {
                     permit.executor == target
                         && Some(permit.generation) == generation
+                        && permit.gate().current().epoch().is_some()
                         && permit.identity.provider() == provider
                         && permit.identity.raw_channel_id() == raw
                 })
@@ -112,7 +140,7 @@ pub fn worker_required(provider: &str) -> bool {
                 boot.kind(channel)
                     .is_some_and(|kind| Some(kind) == provider_kind(provider))
                     && boot.configured_id().is_some()
-                    && boot.site(channel) == &super::Site::Home
+                    && !matches!(boot.site(channel), super::Site::Unassigned)
             })
         })
     })

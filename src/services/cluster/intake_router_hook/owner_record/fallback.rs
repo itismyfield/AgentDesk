@@ -23,6 +23,7 @@ pub enum Held {
     InvalidPair,
     AvailabilityUnknown,
     NeitherAvailable,
+    OwnershipPending,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

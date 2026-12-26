@@ -2,8 +2,12 @@ use super::*;
 
 pub mod fallback_route;
 
-pub(super) async fn route(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
-    if let Some(decision) = fallback_route::route(pool, ctx).await {
+pub(super) async fn route(
+    pool: &PgPool,
+    ctx: &IntakeRouterContext<'_>,
+    local_quiet: bool,
+) -> IntakeRouterDecision {
+    if let Some(decision) = fallback_route::route(pool, ctx, local_quiet).await {
         return decision;
     }
     match intake_route::classify_text_input_placement(ctx.provider, ctx.channel_id).await {

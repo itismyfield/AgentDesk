@@ -40,6 +40,22 @@ pub struct StageRequest<'a> {
 }
 
 pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx::Error> {
+    stage_selected(pool, request, false).await
+}
+
+pub(crate) async fn unmanaged_session_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &OwnerIdentity,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active') AND EXISTS(SELECT 1 FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted'))")
+        .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut **tx).await
+}
+
+pub(crate) async fn stage_selected(
+    pool: &PgPool,
+    request: StageRequest<'_>,
+    selected: bool,
+) -> Result<i64, sqlx::Error> {
     let p = request.payload;
     let id = OwnerIdentity::new(&p.provider, &p.channel_id);
     if request.grace_seconds < 0 {
@@ -63,6 +79,9 @@ pub async fn stage(pool: &PgPool, request: StageRequest<'_>) -> Result<i64, sqlx
     let canonical = canonical(p, &id, sources);
     let mut tx = pool.begin().await?;
     lock(&mut tx, &id).await?;
+    if selected && unmanaged_session_on_tx(&mut tx, &id).await? {
+        return Err(invalid("existing session has not ended"));
+    }
     let receipt = write::register_or_reuse_on_tx(&mut tx, &canonical, &p.forwarded_by_instance_id)
         .await
         .map_err(invalid)?;
@@ -168,6 +187,21 @@ pub async fn promote(
     expected: Option<(&str, i64)>,
     readiness: SwitchReadiness,
 ) -> Result<bool, sqlx::Error> {
+    promote_with_end(pool, delivery, target, expected, readiness, None).await
+}
+
+pub(crate) async fn promote_with_end(
+    pool: &PgPool,
+    delivery: i64,
+    target: &str,
+    expected: Option<(&str, i64)>,
+    readiness: SwitchReadiness,
+    ended: Option<(
+        &super::cleanup::Record,
+        &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+        &serde_json::Value,
+    )>,
+) -> Result<bool, sqlx::Error> {
     crate::services::cluster::agent_execution_node::AgentExecutionNode {
         default_node_id: Some(target.to_owned()),
     }
@@ -196,6 +230,11 @@ pub async fn promote(
     {
         return Ok(false);
     }
+    if let Some((cleanup, _, _)) = ended
+        && !super::cleanup::respond_on_tx(&mut tx, cleanup, super::cleanup::Response::Ended).await?
+    {
+        return Ok(false);
+    }
     if let Some((_, generation)) = expected
         && readiness != SwitchReadiness::Wait
         && !super::cleanup::allows_on_tx(&mut tx, &id, generation, delivery, target, readiness)
@@ -215,6 +254,37 @@ pub async fn promote(
         }
     }
     let prior_generation = owner.as_ref().map(|owner| owner.generation);
+    if readiness == SwitchReadiness::Unavailable
+        && plan
+            .as_ref()
+            .is_some_and(|p| p.home_proof["o_gateway"].is_string())
+    {
+        let offline: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM worker_nodes WHERE instance_id=$1 AND last_heartbeat_at IS NOT NULL AND (status='offline' OR last_heartbeat_at<NOW()-make_interval(secs=>$2::DOUBLE PRECISION)))")
+            .bind(expected.map(|(node,_)|node)).bind(super::super::worker_heartbeat_lease_secs() as f64).fetch_one(&mut *tx).await?;
+        if !offline {
+            return Ok(false);
+        }
+    }
+    if (ended.is_some() || (readiness == SwitchReadiness::Unavailable && plan.as_ref().is_some_and(|p| p.home_proof["o_gateway"].is_string())))
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND NOT replay_only AND status IN ('claimed','accepted','spawned'))")
+            .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?
+    {
+        return Ok(false);
+    }
+    if let Some((cleanup, observed, fingerprint)) = ended {
+        if expected != Some((cleanup.owner_instance_id.as_str(), cleanup.generation))
+            || target == cleanup.owner_instance_id
+            || !crate::db::dispatched_sessions::hosted_execution::http_force::release_for_move_on_tx(&mut tx, observed, fingerprint).await?
+        {
+            return Ok(false);
+        }
+    } else if readiness != SwitchReadiness::Wait
+        && owner.is_some()
+        && sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2 AND hosted_execution IS NOT NULL)")
+            .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?
+    {
+        return Ok(false);
+    }
     if readiness != SwitchReadiness::Wait && owner.is_some() {
         retire_open_on_tx(&mut tx, &id, target).await?;
     }
@@ -260,7 +330,7 @@ pub async fn promote(
         .bind(id.provider()).bind(id.raw_channel_id()).fetch_optional(&mut *tx).await?;
     if head != Some(delivery) {
         tx.commit().await?;
-        return Ok(false);
+        return Ok(ended.is_some());
     }
     if existing_open_route_in_tx(&mut tx, &row.channel_id)
         .await?

@@ -16,7 +16,14 @@ async fn o_home_ready(row: &IntakeOutboxRow, provider: &str, channel: u64, targe
     else {
         return false;
     };
-    if proof["o_home"] != target || row.owner_instance_id.as_deref() != Some(target) {
+    let planned_target = if proof["o_gateway"].is_string() {
+        row.routing_plan
+            .as_ref()
+            .and_then(|plan| plan["target"].as_str())
+    } else {
+        proof["o_home"].as_str()
+    };
+    if planned_target != Some(target) || row.owner_instance_id.as_deref() != Some(target) {
         return false;
     }
     intake_route::routed_home_ready(

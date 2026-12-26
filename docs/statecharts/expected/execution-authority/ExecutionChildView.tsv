@@ -2,3 +2,6 @@ execution-authority/ExecutionChildViewAlias.cfg	ExecutionChildView	ChildOwnPermi
 execution-authority/ExecutionChildViewBefore.cfg	ExecutionChildView	-	ChildRecordRead
 execution-authority/ExecutionChildViewFixed.cfg	ExecutionChildView	-	-
 execution-authority/ExecutionChildViewRest.cfg	ExecutionChildView	ChildRecordedNoRest	-
+execution-authority/ExecutionChildViewMove.cfg	ExecutionChildView	-	-
+execution-authority/ExecutionChildViewMoveEarly.cfg	ExecutionChildView	ChildMovesAfterParent	-
+execution-authority/ExecutionChildViewMoveUnknown.cfg	ExecutionChildView	-	-

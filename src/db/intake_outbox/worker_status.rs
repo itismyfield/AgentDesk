@@ -136,7 +136,7 @@ pub(crate) async fn claim_pending_for_worker(
                 .push_bind(provider)
                 .push(" AND io.status='pending'");
             if o_home_only {
-                sql.push(" AND io.owner_instance_id=io.target_instance_id AND io.routing_plan #>> '{home_proof,o_home}' = io.target_instance_id");
+                sql.push(" AND io.owner_instance_id=io.target_instance_id AND (io.routing_plan #>> '{home_proof,o_home}' = io.target_instance_id OR (io.routing_plan #>> '{home_proof,o_gateway}' IS NOT NULL AND io.routing_plan->>'target'=io.target_instance_id))");
             }
             if !held_channels.is_empty() {
                 sql.push(" AND NOT (io.channel_id = ANY(")

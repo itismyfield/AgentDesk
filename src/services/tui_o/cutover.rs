@@ -318,6 +318,20 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
+pub(crate) fn execution_node(channel: u64) -> Option<Result<String, &'static str>> {
+    with_boot_channels(|snapshot| {
+        let view = snapshot?.execution(channel)?;
+        Some(match view.permit {
+            Ok(permit) if permit.gate().current().epoch().is_some() => Ok(permit.executor.clone()),
+            _ => view
+                .remote_owner
+                .filter(|(_, routed)| *routed)
+                .map(|(node, _)| node)
+                .ok_or("execution owner unresolved"),
+        })
+    })
+}
+
 pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
     test_override::with_channels(|boot| {
         let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;
@@ -514,7 +528,10 @@ pub mod test_override {
 
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
-        crate::services::session_host::surface_policy::install_relation(super::relation);
+        crate::services::session_host::surface_policy::install_relation(
+            super::relation,
+            super::execution_node,
+        );
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

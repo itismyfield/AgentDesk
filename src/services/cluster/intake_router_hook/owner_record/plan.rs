@@ -20,10 +20,16 @@ pub struct Plan {
 fn context_from_proof(proof: &Value, policy: &str, pair: [String; 2]) -> snapshot::Context {
     snapshot::Context {
         fixed: proof["o_home"].is_string(),
+        selected: proof["o_gateway"].is_string(),
         policy_channel: policy.into(),
         pair,
         gateway: Some(
-            crate::services::cluster::node_registry::resolve_self_instance_id_without_config(),
+            proof["o_gateway"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(
+                crate::services::cluster::node_registry::resolve_self_instance_id_without_config,
+            ),
         ),
         auth_profile: proof["auth_profile"].as_str().map(str::to_owned),
         lease_seconds: i64::try_from(super::super::worker_heartbeat_lease_secs())
@@ -47,9 +53,15 @@ impl Plan {
                 .iter()
                 .all(|part| home[*part] == proof[*part]));
         };
-        let context = context_from_proof(proof, policy, [target.into(), target.into()]);
+        let gateway = proof["o_gateway"].as_str().unwrap_or(target);
+        let context = context_from_proof(proof, policy, [target.into(), gateway.into()]);
         let fresh = snapshot::read_on_tx(tx, id, &context).await?;
-        Ok(fresh.proof == *proof && fresh.availability[0].is_available())
+        Ok(fresh.proof == *proof
+            && if context.selected {
+                fresh.target() == Target::Selected(self.target.as_str())
+            } else {
+                fresh.availability[0].is_available()
+            })
     }
 }
 
@@ -201,7 +213,10 @@ pub(crate) async fn replan_stale(
         .unwrap_or(id.raw_channel_id());
     let fixed = proof["o_home"].as_str();
     let pair = if let Some(home) = fixed {
-        [home.into(), home.into()]
+        [
+            home.into(),
+            proof["o_gateway"].as_str().unwrap_or(home).into(),
+        ]
     } else {
         let (fallback, _) = crate::services::cluster::input_fallback_config::current();
         let Some(pair) = fallback.pair_for(id.raw_channel_id(), policy).cloned() else {

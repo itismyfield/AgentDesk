@@ -34,11 +34,16 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
     THREAD_PARENTS.get(&thread.get()).map(|parent| *parent)
 }
 
-static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
+type ExecutionNode = fn(u64) -> Option<Result<String, &'static str>>;
+type PolicyReads = (fn(u64) -> Relation, ExecutionNode);
+static RELATION: std::sync::OnceLock<PolicyReads> = std::sync::OnceLock::new();
 
-/// Installs the boot policy's read of a thread's relation.
-pub(crate) fn install_relation(read: fn(u64) -> Relation) {
-    let _ = RELATION.set(read);
+pub(crate) fn install_relation(read: fn(u64) -> Relation, node: ExecutionNode) {
+    let _ = RELATION.set((read, node));
+}
+
+pub(super) fn execution_node(channel: u64) -> Option<Result<String, &'static str>> {
+    RELATION.get().and_then(|(_, node)| node(channel))
 }
 
 pub fn relation(channel: u64) -> Relation {
@@ -48,7 +53,7 @@ pub fn relation(channel: u64) -> Relation {
     }
     RELATION
         .get()
-        .map_or(Relation::NotChild, |read| read(channel))
+        .map_or(Relation::NotChild, |(read, _)| read(channel))
 }
 
 #[cfg(any(test, feature = "test-support"))]

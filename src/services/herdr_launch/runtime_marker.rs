@@ -109,3 +109,57 @@ fn clear_owned(
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(unix)]
+pub async fn clear_for_move(record: &HostedExecution) -> Result<(), String> {
+    clear_retired(record).await?;
+    let logical = record.owner.logical_key.clone();
+    let nonce = record.execution_nonce.clone();
+    tokio::task::spawn_blocking(move || {
+        let fence = RuntimeHintFence::acquire(&logical)?;
+        session_host::with_tmux_source_authority(&logical, |authority| {
+            let paths = |suffix| {
+                let mut paths = vec![
+                    PathBuf::from(session_host::session_temp_path_read_only(&logical, suffix)),
+                    PathBuf::from(session_host::legacy_tmp_session_path(&logical, suffix)),
+                ];
+                paths.dedup();
+                paths
+            };
+            let nonces = paths("spawn_nonce");
+            let mut owned = Vec::new();
+            for path in &nonces {
+                if let Some(bytes) = read_runtime(path)? {
+                    if std::str::from_utf8(&bytes).map(str::trim) != Ok(nonce.as_str()) {
+                        return Err("spawn nonce changed".into());
+                    }
+                    owned.push(path.clone());
+                }
+            }
+            let mut markers = paths("host_kind");
+            markers.extend(paths("generation"));
+            for path in &markers {
+                if read_runtime(path)?.is_some()
+                    && !owned.iter().any(|nonce| nonce.parent() == path.parent())
+                {
+                    return Err("marker without execution proof".into());
+                }
+            }
+            markers.extend(nonces);
+            fence.validate(&logical)?;
+            for path in markers {
+                if read_runtime(&path)?.is_some() {
+                    authority.invalidate();
+                    std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+                }
+                if path.parent().is_some_and(Path::is_dir) {
+                    crate::domain::file_sync::fsync_parent_dir(&path)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}

@@ -561,7 +561,14 @@ impl BootChannels {
             .zip(previous)
             .is_some_and(|(local, owner)| local != owner)
             && self.kind(channel).is_some()
-            && self.site(channel) == &Site::Home
+            && self
+                .execution(channel)
+                .map_or(self.site(channel) == &Site::Home, |view| {
+                    view.permit.is_ok_and(|permit| {
+                        self.configured_id() == Some(permit.executor.as_str())
+                            && permit.gate().current().epoch().is_some()
+                    })
+                })
     }
 
     /// `cluster.instance_id` when clustering is on: the id the home judgement used.
@@ -919,7 +926,10 @@ fn sites(
 }
 
 pub fn install(config: &Config) -> Result<()> {
-    crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
+    crate::services::session_host::surface_policy::install_relation(
+        super::cutover::relation,
+        super::cutover::execution_node,
+    );
     let candidate = BootChannels::validate(config)?;
     super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {

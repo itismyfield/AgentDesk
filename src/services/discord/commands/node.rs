@@ -200,27 +200,40 @@ async fn list_online_node_choices(
         .collect())
 }
 
+fn thread_node_rejection(channel: serenity::ChannelId) -> Option<&'static str> {
+    use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
+    (known_thread_parent(channel).is_some() || relation(channel.get()) != Relation::NotChild)
+        .then_some("스레드는 부모 채널의 실행 노드를 따릅니다. 부모 채널에서 변경하세요.")
+}
+
 fn node_selection_rejection(
     node: &NodeChoice,
     provider: &ProviderKind,
     channel: u64,
 ) -> Option<&'static str> {
-    use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-    use crate::services::tui_o::cutover::intake_route::configured_home;
+    use crate::services::session_host::thread_host::{PolicyHost, node_endpoint};
+    if provider == &ProviderKind::Antigravity {
+        return Some("agy 채널은 현재 실행 노드를 바꿀 수 없습니다.");
+    }
+    if let Some(reason) = thread_node_rejection(serenity::ChannelId::new(channel)) {
+        return Some(reason);
+    }
     if node.status != "online" || !node.session_api_routable {
         return Some("선택한 노드가 꺼져 있거나 세션 API 접속점이 없습니다.");
     }
-    if configured_home(provider.as_str(), channel)
-        .is_some_and(|(_, home, _)| home != node.instance_id)
-        || match parent_policy(channel) {
-            PolicyHost::Hosted { endpoint, .. } => endpoint.execution_node != node.instance_id,
-            PolicyHost::Unknown(_) => true,
-            PolicyHost::Unconfigured => false,
+    match node_endpoint(channel, &node.instance_id) {
+        PolicyHost::Hosted { .. } => None,
+        PolicyHost::Unconfigured
+            if crate::services::tui_o::cutover::intake_route::configured_home(
+                provider.as_str(),
+                channel,
+            )
+            .is_none() =>
+        {
+            None
         }
-    {
-        return Some("이 채널은 현재 지정된 실행 노드에서만 새 세션을 열 수 있습니다.");
+        _ => Some("선택한 노드에서 이 채널의 세션 호스트 접속점을 확인할 수 없습니다."),
     }
-    None
 }
 
 fn node_option(
@@ -315,6 +328,10 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     }
 
     let channel_id = ctx.channel_id();
+    if let Some(reason) = thread_node_rejection(channel_id) {
+        text_reply::say(ctx, reason).await?;
+        return Ok(());
+    }
     let nodes = match list_online_node_choices(&ctx.data().shared, &ctx.data().provider).await {
         Ok(nodes) => nodes,
         Err(error) => {
@@ -439,6 +456,9 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return Ok(());
     }
 
+    if let Some(reason) = thread_node_rejection(pending.target_channel_id) {
+        return ephemeral_reply(ctx, component, reason).await;
+    }
     let Some(selected) = selected_string_value(&component.data.kind) else {
         component
             .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
@@ -612,8 +632,10 @@ mod tests {
 
     #[test]
     fn node_choice_checks_current_status_and_endpoint_before_write() {
-        let _hosts =
-            crate::config::session_hosts::force_for_test(Some("node-a"), &[(723399, "node-a")]);
+        let _hosts = crate::config::session_hosts::force_for_test(
+            Some("node-a"),
+            &[(723399, "node-a"), (723400, "node-b")],
+        );
         let mut node = node_choice_from_json(&serde_json::json!({
             "instance_id": "node-a", "status": "offline", "session_api_routable": true,
         }))
@@ -625,6 +647,14 @@ mod tests {
         node.session_api_routable = true;
         assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_none());
         node.instance_id = "node-b".into();
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_none());
+        assert!(node_selection_rejection(&node, &ProviderKind::Antigravity, 723399).is_some());
+        let _thread = crate::services::session_host::surface_policy::force_relation_for_test(
+            723401,
+            crate::services::session_host::surface_policy::Relation::Child { parent: 723399 },
+        );
+        assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723401).is_some());
+        node.instance_id = "node-c".into();
         assert!(node_selection_rejection(&node, &ProviderKind::Claude, 723399).is_some());
     }
 

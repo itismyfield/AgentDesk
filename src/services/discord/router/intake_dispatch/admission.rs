@@ -307,7 +307,37 @@ pub(super) async fn admit_after_remote_check(
     let message = request.user_msg_id.get();
     let placement =
         crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
-    let decision = try_route_intake(pool, &ctx).await;
+    let transition = if intake_route::opted_home(Some(pool), ctx.provider, request.channel_id.get())
+        .await
+        .unwrap_or(false)
+    {
+        deps.shared
+            .session_transition_locks
+            .lock(request.channel_id)
+            .try_lock_owned()
+            .ok()
+    } else {
+        None
+    };
+    let local_quiet = transition.is_some()
+        && match deps.shared.mailbox_peek(request.channel_id) {
+            Some(actor) => actor.try_snapshot().await.is_ok_and(|m| {
+                m.cancel_token.is_none()
+                    && m.pending_user_dispatch.is_none()
+                    && m.queue_depth() == 0
+                    && !m.v2_queue.is_some_and(|(_, pending)| pending)
+            }),
+            None => true,
+        };
+    let decision = if local_quiet {
+        crate::services::cluster::intake_router_hook::try_route_intake_after_local_quiet(
+            pool, &ctx, true,
+        )
+        .await
+    } else {
+        try_route_intake(pool, &ctx).await
+    };
+    drop(transition);
     if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
         crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
             .finish("durable_outbox");

@@ -123,10 +123,24 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             Relation::Child { parent } => (boot(parent), Some(parent)),
         },
     };
+    let node = super::surface_policy::execution_node(channel)
+        .or_else(|| via_parent.and_then(super::surface_policy::execution_node));
+    let configured = match (configured, node) {
+        (Some(endpoint), Some(Ok(node))) => {
+            match crate::config::session_hosts::endpoint_on_node(&endpoint, &node) {
+                Some(endpoint) => Some(endpoint),
+                None => {
+                    return PolicyHost::Unknown("execution node has no configured session endpoint");
+                }
+            }
+        }
+        (_, Some(Err(reason))) => return PolicyHost::Unknown(reason),
+        (configured, _) => configured,
+    };
     let node = configured.as_ref().map(|endpoint| &endpoint.execution_node);
     let runs_here = node.is_none_or(|node| local_node().as_ref() == Some(node));
     let chosen = chosen_host(channel, via_parent).filter(|_| runs_here);
-    let mut endpoint = match (chosen, configured) {
+    let endpoint = match (chosen, configured) {
         (None, None) => return PolicyHost::Unconfigured,
         (None, Some(endpoint)) => endpoint,
         (Some(host), Some(endpoint)) if endpoint.host == host => endpoint,
@@ -135,12 +149,33 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             None => return PolicyHost::Unknown("chosen session host is not on this node"),
         },
     };
+    hosted_policy(channel, endpoint, via_parent)
+}
+
+fn hosted_policy(
+    channel: u64,
+    mut endpoint: ChannelEndpoint,
+    via_parent: Option<u64>,
+) -> PolicyHost {
     if endpoint.host != HostKind::Herdr {
         endpoint.herdr_session = build_hosted_session_name(channel);
     }
     PolicyHost::Hosted {
         endpoint,
         via_parent,
+    }
+}
+
+pub fn node_endpoint(channel: u64, node: &str) -> PolicyHost {
+    match parent_policy(channel) {
+        PolicyHost::Hosted {
+            endpoint,
+            via_parent,
+        } => crate::config::session_hosts::endpoint_on_node(&endpoint, node).map_or(
+            PolicyHost::Unknown("execution node has no configured session endpoint"),
+            |endpoint| hosted_policy(channel, endpoint, via_parent),
+        ),
+        other => other,
     }
 }
 

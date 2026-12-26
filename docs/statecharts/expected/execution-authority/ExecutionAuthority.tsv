@@ -12,3 +12,10 @@ execution-authority/ExecutionAuthoritySnapshot.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityStandby.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityUnknown.cfg	ExecutionAuthority	-	-
 execution-authority/ExecutionAuthorityWorker.cfg	ExecutionAuthority	-	-
+execution-authority/ExecutionAuthorityMove.cfg	ExecutionAuthority	-	-
+execution-authority/ExecutionAuthorityMoveUnknown.cfg	ExecutionAuthority	-	-
+execution-authority/ExecutionAuthorityMoveSkipEnd.cfg	ExecutionAuthority	MoveReleaseAuthorized	-
+execution-authority/ExecutionAuthorityMoveSkipMarker.cfg	ExecutionAuthority	MoveReleaseAuthorized	-
+execution-authority/ExecutionAuthorityMoveEarly.cfg	ExecutionAuthority	MoveReleaseAuthorized	-
+execution-authority/ExecutionAuthorityMoveSplit.cfg	ExecutionAuthority	MoveReleaseAtomic	-
+execution-authority/ExecutionAuthorityMoveMarkerFailure.cfg	ExecutionAuthority	-	-

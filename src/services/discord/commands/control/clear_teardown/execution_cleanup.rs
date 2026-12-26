@@ -21,18 +21,21 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
     let Some(pool) = &shared.pg_pool else {
         return Response::Retry;
     };
-    match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(owner)).await {
+    let observed = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(owner)).await {
         HostedLookup::Found(observed)
             if matches!(observed.record, HostedRecord::Known(ref known)
                 if known.execution_nonce == nonce
                     && known.owner.owner_node == row.owner_instance_id
                     && known.owner.channel_id == row.raw_channel_id
                     && known.owner.provider == row.provider
-                    && known.location.as_ref().is_none_or(|at| native["host"] == at.host)) => {}
+                    && known.location.as_ref().is_none_or(|at| native["host"] == at.host)) =>
+        {
+            observed
+        }
         HostedLookup::Found(_) => return Response::IdentityChanged,
         HostedLookup::Unknown(_) => return Response::Retry,
         _ => return Response::NeedsOperator,
-    }
+    };
     let Ok(transition) = shared.session_transition_locks.acquire(channel_id).await else {
         return Response::Busy;
     };
@@ -46,6 +49,14 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
         use discord::herdr_terminate::{
             OperatorTerminate, TerminationResult, terminate_explicit_herdr,
         };
+        let Ok(Some(fingerprint)) =
+            crate::db::dispatched_sessions::hosted_execution::http_force::move_fingerprint(
+                pool, &observed,
+            )
+            .await
+        else {
+            return Response::Retry;
+        };
         if !cleanup::begin_end(pool, row).await.unwrap_or(false) {
             return Response::Retry;
         }
@@ -58,7 +69,8 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
             execution_nonce: nonce.into(),
         }
         .after_retire(move |exclusion| async move {
-            let response = finish_herdr(&finish_shared, &finish_row, &exclusion).await;
+            let response =
+                finish_herdr(&finish_shared, &finish_row, &exclusion, &fingerprint).await;
             let _ = answer.send(response);
             if response == Response::Ended {
                 TerminationResult::Retired
@@ -93,6 +105,7 @@ async fn finish_herdr(
     shared: &Arc<SharedData>,
     row: &Record,
     exclusion: &discord::herdr_terminate::RetiredExclusion,
+    fingerprint: &serde_json::Value,
 ) -> Response {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
@@ -122,13 +135,34 @@ async fn finish_herdr(
     };
     let mut expected = original.clone();
     expected.state = HostedState::Retired;
-    match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
-        HostedLookup::Found(current) if matches!(current.record, HostedRecord::Known(ref record) if **record == expected) =>
-            {}
+    let observed = match hosted_execution::load_hosted_execution_pg(
+        pool,
+        HostedLookupKey::SessionKey(key),
+    )
+    .await
+    {
+        HostedLookup::Found(current) if matches!(&current.record, HostedRecord::Known(record) if **record == expected) => {
+            current
+        }
         HostedLookup::Unknown(_) => return Response::Retry,
         _ => return Response::IdentityChanged,
+    };
+    if !crate::services::session_host::registry::prove(&observed)
+        .await
+        .is_ok_and(|proof| proof.ended)
+    {
+        return Response::Retry;
     }
-    Response::Ended
+    if crate::services::herdr_launch::runtime_marker::clear_for_move(&expected)
+        .await
+        .is_err()
+    {
+        return Response::Retry;
+    }
+    match cleanup::advance_with_end(pool, row.id, Some((row, &observed, fingerprint))).await {
+        Ok(true) => Response::Ended,
+        _ => Response::Retry,
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,7 @@ pub(crate) async fn adopt_on_tx(
     local: &str,
     session_key: &str,
     binding: &Value,
+    selected: bool,
 ) -> Result<bool, Error> {
     let channel = id.raw_channel_id().parse().map_err(|_| {
         Error::Native(crate::services::tui_o::ownership::execution::NativeRefFailure::Malformed)
@@ -34,8 +35,8 @@ pub(crate) async fn adopt_on_tx(
     if external::thread_is_external_pg(&mut **tx, id.raw_channel_id()).await? {
         return Ok(false);
     }
-    let sessions: Vec<(i64, String, String)> = sqlx::query_as("SELECT id,session_key,instance_id FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted') ORDER BY id FOR UPDATE")
-        .bind(id.provider()).bind(id.raw_channel_id()).fetch_all(&mut **tx).await?;
+    let sessions: Vec<(i64, String, String)> = sqlx::query_as("SELECT id,session_key,instance_id FROM sessions WHERE LOWER(BTRIM(provider))=$1 AND channel_id=$2 AND (COALESCE(LOWER(BTRIM(status)),'') NOT IN ('disconnected','aborted') OR ($3 AND hosted_execution IS NOT NULL)) ORDER BY id FOR UPDATE")
+        .bind(id.provider()).bind(id.raw_channel_id()).bind(selected).fetch_all(&mut **tx).await?;
     let [(session_id, locator, instance)] = sessions.as_slice() else {
         return Ok(false);
     };

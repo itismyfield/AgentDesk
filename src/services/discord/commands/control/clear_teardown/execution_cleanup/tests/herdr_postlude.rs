@@ -181,8 +181,11 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         let pane=rig.record(&shared.token_hash,&key).location.unwrap().pane_id;
         assert!(writes.iter().all(|(method,actual)|method.ends_with(".close") && actual==&pane),"unexpected write: {writes:?}");
         assert_eq!(writes.len(),1);
-        assert!(cleanup::respond(&fx.pool,&row,Response::Ended).await.unwrap());
-        assert!(cleanup::advance(&fx.pool,row.id).await.unwrap());
+        assert_eq!(fx.row().await.routing_cleanup_state, "ended");
+        let released: bool = sqlx::query_scalar("SELECT hosted_execution IS NULL AND status='disconnected' FROM sessions WHERE session_key=$1").bind(&key).fetch_one(&fx.pool).await.unwrap();
+        assert!(released);
+        assert!(!cleanup::advance(&fx.pool,row.id).await.unwrap());
+        assert_eq!(crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(key.rsplit_once(':').unwrap().1), crate::services::tui_prompt_dedupe::binding_context::SpawnNonceMarker::Absent);
         use crate::services::tui_o::ownership::execution::{self,SessionRef};
         let fresh=execution::read(&fx.pool,"claude",channel,"mac-b",||Ok(false)).await.unwrap().unwrap();
         assert_eq!(fresh.session_ref,SessionRef::Fresh);

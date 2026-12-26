@@ -274,4 +274,78 @@ ServingRuntime == CanRecoverUnmanaged \/ pg # "none"
 AdmissionResumes == (IdentityUnchanged /\ [](hk # "stale") /\ []ServingRuntime) => <>[]Admitted
 UnconditionalAdmissionResumes == <>[]Admitted
 
+
+MoveInit ==
+    /\ pg = "A" /\ changes = 0 /\ output \in {"held", "done"}
+    /\ pend = [phase |-> "ready", target |-> "none", ended |-> "none",
+                marker |-> TRUE, predecessor |-> pg, replies |-> 0, inputHeld |-> FALSE]
+    /\ vk = "ok" /\ error = "none" /\ vo = "A" /\ vg = 0
+    /\ gs = [g \in Gates |-> "owned"] /\ ng = 0
+    /\ hk = "none" /\ ho = "-" /\ hg = 0 /\ pc = "idle"
+    /\ fails = 0 /\ boot = "running" /\ misclassified = FALSE
+    /\ recovered_gateway = FALSE /\ postAdm = FALSE /\ postChg = 0 /\ postFail = 0
+
+MoveOther == <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, fails, boot,
+                misclassified, recovered_gateway, postAdm, postChg, postFail>>
+
+ChooseMove ==
+    /\ changes < MaxChange /\ pend.phase \in {"ready", "served"}
+    /\ pend' = [pend EXCEPT !.phase = "selected", !.target = CHOOSE n \in Owners : n # pg,
+                             !.ended = "none", !.inputHeld = TRUE]
+    /\ UNCHANGED <<pg, changes, output, MoveOther>>
+
+FinishOldOutput ==
+    /\ output = "held" /\ output' = "done"
+    /\ UNCHANGED <<pg, changes, pend, MoveOther>>
+
+ObserveMoveEnd ==
+    /\ pend.phase = "selected" /\ (output = "done" \/ Fix = "moveEarly")
+    /\ pend' = [pend EXCEPT !.phase = "observed",
+               !.ended = IF Fix \in {"moveUnknown", "moveSkipEnd"} THEN "unknown" ELSE "confirmed"]
+    /\ UNCHANGED <<pg, changes, output, MoveOther>>
+
+CleanOldMarker ==
+    /\ pend.phase = "observed" /\ pend.ended = "confirmed" /\ pend.marker
+    /\ Fix # "moveMarkerFailure"
+    /\ pend' = [pend EXCEPT !.marker = FALSE]
+    /\ UNCHANGED <<pg, changes, output, MoveOther>>
+
+ReleaseAndTransfer ==
+    /\ pend.phase = "observed"
+    /\ (pend.ended = "confirmed" \/ Fix = "moveSkipEnd")
+    /\ (~pend.marker \/ Fix \in {"moveSkipEnd", "moveSkipMarker"})
+    /\ (output = "done" \/ Fix = "moveEarly")
+    /\ pg' = pend.target /\ changes' = changes + 1
+    /\ pend' = [pend EXCEPT !.phase = "released",
+                  !.predecessor = IF Fix = "moveSplit" THEN @ ELSE "none"]
+    /\ UNCHANGED <<output, MoveOther>>
+
+OpenFresh ==
+    /\ pend.phase = "released" /\ pend.predecessor = "none" /\ ~pend.marker
+    /\ pend' = [pend EXCEPT !.phase = "served", !.marker = TRUE, !.predecessor = pg,
+                             !.replies = @ + 1, !.inputHeld = FALSE]
+    /\ output' = "held"
+    /\ UNCHANGED <<pg, changes, MoveOther>>
+
+MoveNext == ChooseMove \/ FinishOldOutput \/ ObserveMoveEnd \/ CleanOldMarker \/ ReleaseAndTransfer \/ OpenFresh
+
+MoveFairness ==
+    /\ WF_vars(ChooseMove) /\ WF_vars(FinishOldOutput) /\ WF_vars(ObserveMoveEnd)
+    /\ WF_vars(CleanOldMarker) /\ WF_vars(ReleaseAndTransfer) /\ WF_vars(OpenFresh)
+
+MoveSpec == MoveInit /\ [][MoveNext]_vars /\ MoveFairness
+
+MoveReleaseAuthorized ==
+    pend.phase = "released" => pend.ended = "confirmed" /\ output = "done" /\ ~pend.marker
+MoveReleaseAtomic ==
+    pend.phase = "released" => pend.predecessor = "none" /\ pg = pend.target
+MoveInputPreserved ==
+    /\ (pend.phase \in {"selected", "observed", "released"} => pend.inputHeld)
+    /\ pend.replies <= changes /\ changes - pend.replies <= 1
+MoveFreshOnlyAfterTransfer ==
+    pend.phase = "served" => pend.predecessor = pg /\ pend.replies = changes /\ ~pend.inputHeld
+MoveReturns == <>(pend.replies = MaxChange /\ pg = "A")
+MoveHeldUnknown == <>[](pend.ended = "unknown" /\ pend.inputHeld /\ pg = "A" /\ changes = 0)
+MoveHeldMarker == <>[](pend.ended = "confirmed" /\ pend.marker /\ pend.inputHeld /\ pg = "A" /\ changes = 0)
+
 ====

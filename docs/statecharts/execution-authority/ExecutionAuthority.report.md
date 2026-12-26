@@ -133,3 +133,36 @@ python3 scripts/ci/statecharts_tlc.py \
 ```
 
 첫 명령은 scratch TemporaryDirectory에 모델/cfg를 복사하여 safety와 세 liveness를 10cfg×4=40회 실행한다. 원시 결과 `logs/*-r3.log`, 요약 `logs/authority-r3-summary.json`, 모델/cfg/expected SHA256은 `logs/authority-r3-source-hashes.json`이다. source 모델에 PROPERTY를 직접 넣지 않는다. 전체 CI는 `logs/statecharts-ci-r3.log`이며, 진행 중 로그를 PASS로 쓰지 않는다.
+
+## #9307: 명시적 실행 노드 이동
+
+기준 `0816517ce48d22141085b94dd6e65f0b30541706`. 기존 refresh 모델은 `PgChanges`를 외부 환경 사건으로 추상화하고, 이 별도 `MoveSpec`은 같은 PG generation 변경의 명시적 이동 전제(종료·표식·이전 실행 연결)를 정밀화한다. 두 spec은 독립된 투영이므로 이전 writer/view/lease 규칙을 변경하지 않는다. 모델의 phase, predecessor, marker, replies는 검증용 관측값이며 제품 상태나 새 장부를 요구하지 않는다.
+
+| 행동 | 생산 경계 |
+|---|---|
+| ChooseMove | `channel_home_preferences`의 선택 저장, `fallback_route`의 검증된 계획 및 기존 입력 receipt |
+| FinishOldOutput | `owner_record/output::EffectGuard`, 종료 전 현재 채널 턴 완료 및 기존 writer 정산 |
+| ObserveMoveEnd | `execution_cleanup::run`, `herdr_terminate`와 `RetiredExclusion`에서 정확한 옛 실행 종료 확인 |
+| CleanOldMarker | 이전 노드의 정확한 nonce/owner/runtime에 대한 내구성 있는 실행 표식 해제 |
+| ReleaseAndTransfer | `owner_record/custody::promote`의 기존 `channel_custody_lock` 거래 안에서 종료/표식/이전 실행 현재 연결 확인과 해제, `transfer_owner_in_tx` 및 대기 입력 승인 |
+| OpenFresh | `session_host/thread_host::parent_policy` endpoint 판정과 기존 `retired_hold`, `thread_launch`, `turn_host` launch 경계; 보존된 입력 한 번 전달 |
+| ChildObserveEnd / ChildReleaseAndTransfer | `ExecutionChildView`의 실제 부모 이동 완료 확인 후 같은 이전 실행 종료·연결 해제 거래. 부모의 실행이나 generation을 변경하는 자식 행동 없음. |
+
+A→B→A에서 기존 답변 완료 전 교체하지 않으며, 각 세대 승격은 이전 실행 슬롯을 함께 비우고 승인된 입력은 새 응답 전까지 보존한다. 확인 실패 및 marker 정리 실패에서는 세대·연결·입력을 그대로 유지한다. 비가용 노드 판정과 기존 별도 안전 자동 넘겨받기, DB/OS 장애의 실제 증명 구현 및 각 호스트 adapter의 물리 새 실행은 이 추상 모델에서 자동으로 성공한다고 가정하지 않는다. agy 이동은 모델 입력으로 제공하지 않는다.
+
+| cfg | 기대 검사 |
+|---|---|
+| ExecutionAuthorityMove | A→B→A 및 새 응답 두 건 완료(시간 속성) |
+| ExecutionAuthorityMoveUnknown | 종료 불명확, 기존 owner 및 대기 입력 영구 보존(시간 속성) |
+| ExecutionAuthorityMoveMarkerFailure | 종료 확인 후 표식 정리 실패, 이전 세대 및 대기 입력 보존(시간 속성) |
+| ExecutionAuthorityMoveEarly | MoveReleaseAuthorized 반례: 기존 출력 종료 전 세대 이전 |
+| ExecutionAuthorityMoveSkipEnd | MoveReleaseAuthorized 반례: 종료 불명확을 승인 |
+| ExecutionAuthorityMoveSkipMarker | MoveReleaseAuthorized 반례: marker를 남긴 채 이전 승인 |
+| ExecutionAuthorityMoveSplit | MoveReleaseAtomic 반례: PG generation만 새 owner로 이동 |
+| ExecutionChildViewMove | 부모 이동 이후 자식 입력 완료(시간 속성) |
+| ExecutionChildViewMoveUnknown | 부모 종료 불명확, 자식 이전 및 입력 완료 금지(시간 속성) |
+| ExecutionChildViewMoveEarly | ChildMovesAfterParent 반례: 부모가 옛 노드일 때 자식을 이동 |
+
+안전식과 시간식은 별도 TLC 실행으로 검사하고, expected TSV에 추가한 반례가 사라져도 실패하도록 한다. 실제 Rust, DB, 호스트 및 Discord 시험 결과를 대신하지 않는다.
+
+검증: TLC 1.7.4, Java `/opt/homebrew/opt/openjdk/bin/java`, `statecharts_tlc.py`의 별도 임시 root에 두 변경 모델과 해당 cfg·expected TSV만 두고 실행. 기존 16 + 신규 10 = **26/26**, 예상 반례 5개 신규 모두 일치, 미완료 0, 42.8초, `STEP_RC=0`. 최초 macOS 기본 Java stub은(JRE 없음) 실패했고 실제 설치 경로에서 재실행해 위 결과를 얻었다.

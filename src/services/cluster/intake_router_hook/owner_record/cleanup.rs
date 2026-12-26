@@ -131,19 +131,40 @@ pub async fn claim(pool: &PgPool, row: &Record) -> Result<Option<Record>, sqlx::
     Ok(picked)
 }
 pub async fn begin_end(pool: &PgPool, row: &Record) -> Result<bool, sqlx::Error> {
-    let changed=sqlx::query("UPDATE intake_session_owners SET routing_cleanup_attempts=routing_cleanup_attempts+1 WHERE id=$1 AND routing_cleanup=$2 AND routing_cleanup_claim=$3 AND routing_cleanup_state='running' AND routing_cleanup_attempts=$4 AND routing_cleanup_attempts<3")
+    let changed=sqlx::query("UPDATE intake_session_owners SET routing_cleanup_attempts=routing_cleanup_attempts+1 WHERE id=$1 AND routing_cleanup=$2 AND routing_cleanup_claim=$3 AND routing_cleanup_state='running' AND routing_cleanup_attempts=$4 AND routing_cleanup_attempts<3 AND NOT EXISTS(SELECT 1 FROM intake_outbox d WHERE d.provider=intake_session_owners.provider AND d.channel_id=intake_session_owners.raw_channel_id AND NOT d.replay_only AND d.status IN ('claimed','accepted','spawned'))")
         .bind(row.id).bind(&row.routing_cleanup).bind(row.routing_cleanup_claim).bind(row.routing_cleanup_attempts).execute(pool).await?.rows_affected();
     Ok(changed == 1)
 }
 pub async fn respond(pool: &PgPool, row: &Record, response: Response) -> Result<bool, sqlx::Error> {
     let mut tx = locked(pool, row).await?;
-    let changed=sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state=CASE WHEN $4='retry' AND (routing_cleanup_attempts>=3 OR routing_cleanup_deadline<=NOW()) THEN 'deferred' ELSE $4 END,routing_cleanup_seen=NOW(),routing_cleanup_next=NOW()+INTERVAL '2 seconds',routing_cleanup_deferred=($4 IN ('retry','needs_operator','identity_changed')) WHERE id=$1 AND routing_cleanup=$2 AND (routing_cleanup_claim=$3 OR $5) AND routing_cleanup_state='running'")
-        .bind(row.id).bind(&row.routing_cleanup).bind(row.routing_cleanup_claim).bind(response.state()).bind(false).execute(&mut *tx).await?.rows_affected();
+    let changed = respond_on_tx(&mut tx, row, response).await?;
     tx.commit().await?;
+    Ok(changed)
+}
+
+pub(crate) async fn respond_on_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    row: &Record,
+    response: Response,
+) -> Result<bool, sqlx::Error> {
+    let changed=sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state=CASE WHEN $4='retry' AND (routing_cleanup_attempts>=3 OR routing_cleanup_deadline<=NOW()) THEN 'deferred' ELSE $4 END,routing_cleanup_seen=NOW(),routing_cleanup_next=NOW()+INTERVAL '2 seconds',routing_cleanup_deferred=($4 IN ('retry','needs_operator','identity_changed')) WHERE id=$1 AND routing_cleanup=$2 AND (routing_cleanup_claim=$3 OR $5) AND routing_cleanup_state='running'")
+        .bind(row.id).bind(&row.routing_cleanup).bind(row.routing_cleanup_claim).bind(response.state()).bind(false).execute(&mut **tx).await?.rows_affected();
     Ok(changed == 1)
 }
 
 pub async fn advance(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
+    advance_with_end(pool, id, None).await
+}
+
+pub(crate) async fn advance_with_end(
+    pool: &PgPool,
+    id: i64,
+    ended: Option<(
+        &Record,
+        &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+        &Value,
+    )>,
+) -> Result<bool, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query_as::<_, Record>(
         "SELECT * FROM intake_session_owners WHERE id=$1 AND routing_cleanup IS NOT NULL",
@@ -156,6 +177,7 @@ pub async fn advance(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
     };
     let ready=sqlx::query_scalar::<_,bool>("SELECT routing_cleanup_deadline<=NOW() AND (routing_cleanup_seen IS NULL OR routing_cleanup_seen+make_interval(secs=>COALESCE((routing_cleanup->>'control_seconds')::INT,12)::DOUBLE PRECISION)<=NOW()) FROM intake_session_owners WHERE id=$1").bind(id).fetch_one(&mut *tx).await?;
     let readiness = match row.routing_cleanup_state.as_str() {
+        _ if ended.is_some() => custody::SwitchReadiness::NormalEnd,
         "ended" => custody::SwitchReadiness::NormalEnd,
         "needs_operator" | "identity_changed" | "deferred" => custody::SwitchReadiness::Unavailable,
         "retry" if row.routing_cleanup_attempts >= 3 => custody::SwitchReadiness::Unavailable,
@@ -177,12 +199,13 @@ pub async fn advance(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
         }
     }
 
-    custody::promote(
+    custody::promote_with_end(
         pool,
         pending,
         &target,
         Some((&row.owner_instance_id, row.generation)),
         readiness,
+        ended,
     )
     .await
 }

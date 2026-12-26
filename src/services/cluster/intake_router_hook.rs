@@ -114,7 +114,15 @@ pub async fn try_route_intake(
     pool: &PgPool,
     ctx: &IntakeRouterContext<'_>,
 ) -> IntakeRouterDecision {
-    o_input::route(pool, ctx).await
+    try_route_intake_after_local_quiet(pool, ctx, false).await
+}
+
+pub async fn try_route_intake_after_local_quiet(
+    pool: &PgPool,
+    ctx: &IntakeRouterContext<'_>,
+    local_quiet: bool,
+) -> IntakeRouterDecision {
+    o_input::route(pool, ctx, local_quiet).await
 }
 
 use admission_policy::AgentLabels;
