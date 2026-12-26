@@ -637,6 +637,47 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
 }
 
 #[tokio::test]
+async fn manual_repin_delivers_the_new_body_while_another_item_runs_pg() {
+    let mut world = World::open().await;
+    world.project("code", thread()).await;
+    let server = world.serve(SOON);
+    world.sync("OPEN", "", "").await;
+    let first = world.turn().await;
+    assert_eq!(world.write(&first).await["item"]["body"], world.body);
+    world.status("code", "issue-7", "done").await;
+
+    world.add("code", "other", "병행 작업").await;
+    let other = world.turn().await;
+    world
+        .until(&other.run(), "run", |run| run["state"] == "started")
+        .await;
+    let path = "/projects/code/items/issue-7";
+    let revision = world.site.get(path).await["item"]["revision"].take();
+    let body = "수정된 설계 요청";
+    let patch = json!({"expected_revision":revision,"body":body});
+    world.site.done("PATCH", path, patch).await;
+    world
+        .site
+        .done(
+            "POST",
+            &format!("{path}/repin"),
+            json!({"reason":"새 본문 반영"}),
+        )
+        .await;
+
+    let next = world.turn().await;
+    let input = world.write(&next).await;
+    assert_eq!(input["item"]["id"], "issue-7");
+    assert_eq!(input["item"]["body"], body);
+    assert_eq!(
+        world.site.get(&other.run()).await["run"]["state"],
+        "started"
+    );
+    world.write(&other).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
     let mut world = World::open().await;
     world.channels(json!({"codex":"4343"})).await;
@@ -660,7 +701,7 @@ async fn reopening_one_issue_does_not_wait_for_another_live_worker_pg() {
         .site
         .send(
             "POST",
-            "/projects/code/items/issue-7/repin",
+            "/projects/code/items/other/repin",
             json!({"reason":"manual"}),
         )
         .await

@@ -1549,6 +1549,13 @@ async fn project_controls_track_only_related_live_sessions_through_both_stops_pg
         assert_eq!(reply["project"]["control"], "stopping");
         assert_eq!(reply["project"]["controls"]["can_resume"], false);
         edge("c", "past").await.refused(409, "project_stopping");
+        site.send(
+            "POST",
+            "/projects/code/items/past/repin",
+            json!({"reason":"새 본문 반영"}),
+        )
+        .await
+        .refused(409, "project_stopping");
         site.send("POST", "/projects/code/resume", json!({"reason":"계속"}))
             .await
             .refused(409, "not_stopped");
