@@ -37,7 +37,7 @@ pub(crate) mod node;
 mod receipt;
 mod restart;
 mod session;
-pub(in crate::services::discord) mod session_owner;
+mod session_owner;
 mod sidecar;
 mod skill;
 pub(in crate::services::discord) mod stop;

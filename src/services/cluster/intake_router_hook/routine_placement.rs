@@ -43,8 +43,6 @@ pub(super) async fn resolve_channel(
         .and_then(|p| p.home_instance_id)
     };
     let ctx = Placement {
-        nodes: Default::default(),
-        agent: Default::default(),
         mode: IntakeRoutingMode::Enforce,
         provider,
         channel_id: channel,
@@ -52,9 +50,7 @@ pub(super) async fn resolve_channel(
         leader_instance_id: gateway,
         node_override_instance_id: home.as_deref(),
         preserve_on_cancel: true,
-        has_nonportable_uploads: false,
-        attachments: false,
-        message: None,
+        ..Default::default()
     };
     Ok(match resolve_target(pool, &ctx, !new_thread).await {
         Ok((_, Destination::Remote(target, ..)))
@@ -72,4 +68,31 @@ pub(super) async fn resolve_channel(
         }) => Some(gateway.into()),
         _ => None,
     })
+}
+
+pub async fn command_target(
+    pool: &PgPool,
+    provider: &str,
+    [channel, policy_channel]: [u64; 2],
+    node: Option<String>,
+) -> Result<Option<String>, IntakeBlockedReason> {
+    let writer = intake_route::remote_writer(provider, channel);
+    let node = writer.map(|writer| writer.owner).or(node);
+    let ctx = Placement {
+        mode: IntakeRoutingMode::Enforce,
+        provider,
+        channel_id: &channel.to_string(),
+        policy_channel_id: &policy_channel.to_string(),
+        node_override_instance_id: node.as_deref(),
+        command: true,
+        ..Default::default()
+    };
+    match resolve_target(pool, &ctx, true).await {
+        Ok((_, Destination::Remote(node, ..))) => Ok(Some(node)),
+        Err(IntakeRouterDecision::Blocked { reason }) => match reason {
+            IntakeBlockedReason::RemoteOWriter { owner_instance_id } => Ok(Some(owner_instance_id)),
+            reason => Err(reason),
+        },
+        _ => Ok(None),
+    }
 }

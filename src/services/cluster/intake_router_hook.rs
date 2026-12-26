@@ -40,7 +40,7 @@ pub use model::{
 };
 use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, required_block};
 use placement::{route_by_preference, route_node_override_without_owner};
-pub use routine_placement::routine_execution_target;
+pub use routine_placement::{command_target, routine_execution_target};
 
 fn switch_timeout() -> i32 {
     i32::try_from(
@@ -71,7 +71,7 @@ async fn check_required_target(
     target: &str,
     requirements: &ExecutionRequirements,
 ) -> Option<IntakeRouterDecision> {
-    if requirements.is_empty() {
+    if ctx.command || requirements.is_empty() {
         return None;
     }
     let nodes = match ctx.nodes(pool).await {
@@ -118,6 +118,7 @@ pub async fn try_route_intake(
 }
 
 use admission_policy::AgentLabels;
+#[derive(Default)]
 struct Placement<'a> {
     nodes: tokio::sync::OnceCell<Vec<serde_json::Value>>,
     agent: tokio::sync::OnceCell<Option<AgentLabels>>,
@@ -131,6 +132,7 @@ struct Placement<'a> {
     has_nonportable_uploads: bool,
     attachments: bool,
     message: Option<&'a str>,
+    command: bool,
 }
 impl Placement<'_> {
     async fn nodes(&self, pool: &PgPool) -> Result<Vec<serde_json::Value>, String> {
@@ -181,8 +183,6 @@ type Resolution = Result<(audit::Selection, Destination), IntakeRouterDecision>;
 
 async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRouterDecision {
     let query = Placement {
-        nodes: Default::default(),
-        agent: Default::default(),
         mode: ctx.mode,
         leader_instance_id: ctx.leader_instance_id,
         provider: ctx.provider,
@@ -193,6 +193,7 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
         has_nonportable_uploads: ctx.has_nonportable_uploads,
         attachments: !ctx.attachment_refs.is_empty(),
         message: Some(ctx.user_msg_id),
+        ..Default::default()
     };
     let (selected, destination) = match resolve_target(pool, &query, true).await {
         Ok(plan) => plan,
@@ -278,6 +279,7 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
     };
     use SessionOwnerResolution::*;
     let (resolved_owner, live_owner) = match owner {
+        StaleOwners { .. } if ctx.command => (ResolvedSessionOwner::NoOwner, None),
         StaleOwners { instance_ids } => {
             return Err(blocked(IntakeBlockedReason::StaleSessionOwners {
                 instance_ids,
@@ -324,6 +326,7 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
         NoOwner => (ResolvedSessionOwner::NoOwner, None),
     };
     if check_owner
+        && !ctx.command
         && let Some(decision) = open_route_precheck(
             existing_open_route(pool, ctx.channel_id).await,
             ctx.message.unwrap_or_default(),
@@ -367,10 +370,10 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
             None => local("agy_acp_home", RanLocalReason::AgentDefaultIsLeader),
         };
     }
-    if let Some(target) = explicit_node_override {
+    if let Some(target) = explicit_node_override.filter(|_| !ctx.command) {
         return route_node_override_without_owner(pool, ctx, target, &requirements).await;
     }
-    route_by_preference(pool, ctx, &requirements, agent_default.as_deref()).await
+    route_by_preference(pool, ctx, &requirements, node_override).await
 }
 
 fn log_shadowed_owner_state(
@@ -452,7 +455,7 @@ async fn remote(
         },
         Err(error) => Some(error),
     };
-    if let Some(detail) = detail {
+    if let Some(detail) = detail.filter(|_| !ctx.command) {
         return Err(apply_observe_mode(
             ctx.mode,
             required_block(format!("target {target} execution readiness: {detail}")),

@@ -1,8 +1,9 @@
 use crate::config::{ClusterIntakeRoutingConfig, ClusterIntakeRoutingMode};
 
 enum_labels!(
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum IntakeRoutingMode {
+        #[default]
         Disabled => "disabled",
         Observe => "observe",
         Enforce => "enforce",

@@ -1,5 +1,6 @@
 use super::*;
-use crate::services::cluster::node_registry::ClusterRuntime;
+use crate::services::channel_roles::config_projection::inherited_settings_parent;
+use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
@@ -234,30 +235,19 @@ impl CommandBot {
     }
 
     async fn owns(&self, data: &Data, channel: ChannelId) -> Result<bool, ()> {
-        let pool = data.shared.pg_pool.as_ref().ok_or(())?;
-        let target =
-            match host_defer_gate::host_decision_of(&data.shared, &data.provider, channel.get())
-                .await
-            {
-                HostDecision::Hosted { execution_node, .. } => Some(execution_node),
-                HostDecision::Unconfigured => {
-                    commands::channel_node_override(pool, &data.provider, channel)
-                        .await
-                        .map_err(|_| ())?
-                }
-                HostDecision::Hold(_) => return Err(()),
-            };
-        if let Some(target) = target
-            && self.cluster.is_clustered()
-        {
-            let online = commands::session_owner::online_nodes(pool)
-                .await
-                .map_err(|_| ())?;
-            if online.contains(&target) {
-                return Ok(target == self.cluster.instance_id());
-            }
-        }
-        Ok(self.leader())
+        let (shared, provider) = (&data.shared, &data.provider);
+        let pool = shared.pg_pool.as_ref().ok_or(())?;
+        let chosen = commands::channel_node_override(pool, provider, channel);
+        let node = match host_defer_gate::host_decision_of(shared, provider, channel.get()).await {
+            HostDecision::Hosted { execution_node, .. } => Some(execution_node),
+            HostDecision::Unconfigured => chosen.await.map_err(|_| ())?,
+            HostDecision::Hold(_) => return Err(()),
+        };
+        let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
+        let channels = [channel, policy].map(ChannelId::get);
+        let target = command_target(pool, provider.as_str(), channels, node).await;
+        let target = target.map_err(|_| ())?;
+        Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
     }
 
     async fn authorized(&self, data: &Data, user: &serenity::User, name: &str) -> Result<bool, ()> {
