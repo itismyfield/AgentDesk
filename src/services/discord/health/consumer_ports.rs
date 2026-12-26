@@ -12,13 +12,13 @@ use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
     FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
 };
+use crate::services::discord::router::SessionTransitionCompletion;
 #[cfg(unix)]
-use crate::services::discord::herdr_terminate::{
+use crate::services::discord::session_termination::{
     IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdleRuntime,
     http_force::{Expected, Released, terminate_for_http},
-    terminate_idle_herdr,
+    terminate_idle_session,
 };
-use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
@@ -153,7 +153,7 @@ impl HostedIdlePort for HealthRegistry {
                 {
                     return Err("idle_retry_deferred");
                 }
-                match terminate_idle_herdr(pool, key, guard, |provider, channel| {
+                match terminate_idle_session(pool, key, guard, |provider, channel| {
                     UnownedIdle::resolve(self, provider, channel)
                 })
                 .await

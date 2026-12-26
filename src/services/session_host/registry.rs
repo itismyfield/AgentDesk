@@ -9,12 +9,8 @@ use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
 #[cfg(unix)]
 use super::herdr::transport::socket_witness;
 use super::herdr_gate::{
-    CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
-    close_recorded,
+    CORE_MUTATION_WAIT, Mutation, MutationPermit, PermitResult, admit_recorded, close_recorded,
 };
-#[cfg(unix)]
-use super::herdr_registry::recorded_view;
-use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, HostStatusObservation, InterruptOutcome, SubmitAck, TerminateOutcome,
@@ -23,10 +19,9 @@ use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 #[cfg(unix)]
 use super::{
     HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading, ServerWitness,
-    SocketHerdrReader,
 };
 use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
-use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
@@ -459,16 +454,19 @@ pub struct CoreExecution {
     pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
-pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
-    match CoreExecution::of(record) {
-        Some(core) => Box::new(core),
-        None => Box::new(HerdrExecution::of(record)),
-    }
+pub fn recorded(record: &HostedExecution) -> Option<Box<dyn RecordedExecution>> {
+    Some(Box::new(CoreExecution::of(record)?))
 }
 
 #[cfg(unix)]
 pub async fn retired_ended(record: &HostedExecution) -> bool {
-    let execution = recorded(record);
+    if record.on_retired_host() {
+        return true;
+    }
+
+    let Some(execution) = recorded(record) else {
+        return false;
+    };
     let ended = tokio::task::spawn_blocking(move || execution.retired_ended()).await;
     ended.unwrap_or(false)
 }
@@ -753,86 +751,51 @@ impl RecordedExecution for CoreExecution {
     }
 }
 
-pub enum Execution {
-    Core(Box<CoreExecution>),
-    Herdr(HerdrTarget),
-}
-
-impl Execution {
-    pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
-        match self {
-            Self::Core(core) => core.fence(),
-            Self::Herdr(target) => target.termination_fence(),
-        }
-    }
-
+impl CoreExecution {
     #[cfg(unix)]
     pub fn check_child_close(&self) -> Result<(), String> {
-        match self {
-            Self::Core(core) => shown(core.closable()),
-            Self::Herdr(target) => target.check_child_close(),
-        }
+        shown(self.closable())
     }
 }
 
-pub fn execution_host(record: &HostedExecution) -> Option<Execution> {
-    match CoreExecution::of(record) {
-        Some(core) => Some(Execution::Core(Box::new(core))),
-        None => recorded_target(record).map(Execution::Herdr),
-    }
+pub fn execution_host(record: &HostedExecution) -> Option<Box<CoreExecution>> {
+    CoreExecution::of(record).map(Box::new)
 }
 
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
-    recorded(record).working_dir()
+    recorded(record)?.working_dir()
 }
 
 pub fn kept_dir(record: &HostedExecution) -> Option<Option<PathBuf>> {
-    recorded(record).kept_dir()
+    recorded(record)?.kept_dir()
 }
 
 #[cfg(unix)]
 pub fn keeps_turn_target(record: &HostedExecution) -> bool {
-    recorded(record).keeps_turn_target()
+    recorded(record).is_some_and(|execution| execution.keeps_turn_target())
 }
 
 pub fn capture_execution(
     record: &HostedExecution,
     history_lines: u32,
 ) -> Option<(&'static str, Result<String, HostError>)> {
-    recorded(record).capture(history_lines)
-}
-
-pub fn local_hosts(herdr_on: bool) -> Vec<HostKind> {
-    let herdr = (herdr_on && serves_herdr()).then_some(HostKind::Herdr);
-    let cores = local_cores().into_iter().map(|core| core.host);
-    cores.chain(herdr).collect()
+    recorded(record)?.capture(history_lines)
 }
 
 pub async fn execution_alive(record: &HostedExecution) -> bool {
     let Some(execution) = execution_host(record) else {
         return false;
     };
-    let read = tokio::task::spawn_blocking(move || match execution {
-        Execution::Core(core) => core.liveness() == HostLiveness::Live,
-        Execution::Herdr(target) => target.execution_alive(),
-    });
+    let read = tokio::task::spawn_blocking(move || execution.liveness() == HostLiveness::Live);
     read.await.unwrap_or(false)
 }
 
 #[cfg(unix)]
 pub fn end_reader(record: &HostedExecution) -> Option<Box<dyn Fn() -> Proof + Send>> {
-    if let Some(core) = CoreExecution::of(record) {
-        return Some(Box::new(move || {
-            let reading = core.reading();
-            let ended = matches!(reading, PaneReading::Missing);
-            Proof { reading, ended }
-        }));
-    }
-    let view = recorded_view(record)?;
-    let record = record.clone();
+    let core = CoreExecution::of(record)?;
     Some(Box::new(move || {
-        let reading = view.read_execution();
-        let ended = view.ended(&record, &reading);
+        let reading = core.reading();
+        let ended = matches!(reading, PaneReading::Missing);
         Proof { reading, ended }
     }))
 }
@@ -898,9 +861,7 @@ struct CoreReader {
 
 #[cfg(unix)]
 pub fn reader_of(record: &HostedExecution) -> Option<Box<dyn HerdrExecutionReader + Send + Sync>> {
-    let Some(core) = CoreExecution::of(record) else {
-        return Some(Box::new(SocketHerdrReader::of(record)?));
-    };
+    let core = CoreExecution::of(record)?;
     let expected = record.expected.as_ref()?;
     Some(Box::new(CoreReader {
         endpoint: HerdrEndpointId::of(&core.at),

@@ -296,15 +296,16 @@ fn herdr_routes() -> ApiRouter {
     let routes = routes
         .route(
             "/herdr/terminate",
-            post(super::super::herdr_terminate::terminate),
+            post(super::super::session_termination::terminate),
         )
         .route(
             "/sessions/adopt-external",
-            post(super::super::herdr_terminate::adopt).get(super::super::herdr_terminate::list),
+            post(super::super::session_termination::adopt)
+                .get(super::super::session_termination::list),
         )
         .route(
             "/sessions/adopt-external/{thread_id}",
-            delete(super::super::herdr_terminate::unbind),
+            delete(super::super::session_termination::unbind),
         );
     routes
 }

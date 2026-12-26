@@ -106,6 +106,6 @@ pub(super) fn admitted_at<'a>(
         &shared.token_hash,
         crate::config::runtime_root().as_deref(),
     )?;
-    crate::services::discord::recovery_engine::herdr_reader::admission(channel.get(), record)
+    crate::services::discord::recovery_engine::session_reader::admission(channel.get(), record)
         .map(|_| record)
 }

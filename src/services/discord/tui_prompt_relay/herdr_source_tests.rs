@@ -899,7 +899,7 @@ fn bind_codex(herdr: &Herdr, session: &str, nonce: String) -> (String, SourceId,
 
 #[test]
 fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
-    use crate::services::discord::recovery_engine::herdr_reader::reconnect_unless_pending;
+    use crate::services::discord::recovery_engine::session_reader::reconnect_unless_pending;
     use dedupe::binding_context::{self, CapturedContext, HookBindingEnvelope};
     for bound in [false, true] {
         let runtime = || {

@@ -15,8 +15,8 @@ use crate::krx_session_host_tests::herdr_terminate_real_tests::{
     print_panes, print_results, serve_api, stored, the_close,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::herdr_terminate::route_tests::capture;
-use crate::services::discord::herdr_terminate::test_turn;
+use crate::services::discord::session_termination::route_tests::capture;
+use crate::services::discord::session_termination::test_turn;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_prompt_dedupe::binding_events;

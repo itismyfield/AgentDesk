@@ -194,7 +194,7 @@ fn publish_restarted_source(id: u64, name: &str, path: &std::path::Path) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() {
-    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::recovery_engine::session_reader::first_input_waits;
     use crate::services::session_host::{
         surface_policy::{Relation, force_relation_for_test},
         thread_host,
@@ -814,7 +814,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::{
         pg_wakeup::{FALLBACK, Topic, subscribe},
-        recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared,
+        recovery_engine::session_reader::reconnect_restarted_sessions_with_shared,
         turn_presence::{activity::activity_now, supervisor::tests::LiveSupervisor},
     };
     use tokio::time::{Duration, Instant, timeout};
@@ -862,7 +862,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
             let dispatch = dispatch.clone();
             tokio::task::spawn_blocking(move || {
                 let _capture = tracing::dispatcher::set_default(&dispatch);
-                reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+                reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude);
             })
         };
         assert_eq!(settled_reason(&shared,&provider,id).await,"closed");

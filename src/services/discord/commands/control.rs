@@ -20,7 +20,7 @@ mod clear_report;
 mod clear_teardown;
 pub(in crate::services::discord) use clear_teardown::execution_cleanup;
 #[cfg(unix)]
-mod herdr_recovery;
+mod retired_clear;
 pub(in crate::services::discord) use clear_report::ClearReport;
 #[cfg(all(test, unix))]
 mod model_catalog_observation_tests;
@@ -350,7 +350,7 @@ async fn clear_channel_session_state_with_audit(
     };
     #[cfg(unix)]
     if !clear_epoch.overlapped_startup()
-        && Box::pin(herdr_recovery::clear(
+        && Box::pin(retired_clear::clear(
             shared,
             provider,
             channel_id,

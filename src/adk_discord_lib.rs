@@ -191,10 +191,6 @@ pub mod services {
         #[cfg(test)]
         #[path = "execution_identity/herdr_observation_tests.rs"]
         mod herdr_observation_tests;
-        #[cfg(any(unix, test, feature = "test-support"))]
-        pub mod herdr_owner_port;
-        #[cfg(unix)]
-        pub mod herdr_terminate;
         pub mod host_defer_gate;
         pub mod host_key_derivation;
         pub mod host_liveness;
@@ -238,6 +234,10 @@ pub mod services {
         pub mod queue_overflow_dlq;
         pub mod queue_reactions;
         pub mod reaction_lifecycle;
+        #[cfg(any(unix, test, feature = "test-support"))]
+        pub mod session_owner_port;
+        #[cfg(unix)]
+        pub mod session_termination;
 
         pub mod receipt_settle;
         pub mod recovery_engine;
@@ -308,8 +308,6 @@ pub mod services {
         pub(super) use bot_settings_state::UserRecord;
         use discord_io::rate_limit_wait;
         pub use discord_io::{send_file_to_channel, send_message_to_channel};
-        #[cfg(any(unix, test, feature = "test-support"))]
-        pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
         pub(in crate::services::discord) use mailbox_finish::mailbox_clear_recovery_marker;
         #[cfg(any(test, feature = "test-support"))]
         pub use mailbox_finish::{
@@ -321,6 +319,8 @@ pub mod services {
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]
         use mailbox_ops::mailbox_try_start_turn;
+        #[cfg(any(unix, test, feature = "test-support"))]
+        pub(crate) use session_owner_port::SESSION_OWNER_PORT;
 
         use poise::serenity_prelude as serenity;
         pub(crate) use prompt_builder::DispatchProfile;

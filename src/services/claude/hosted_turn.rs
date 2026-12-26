@@ -49,9 +49,7 @@ use crate::services::session_backend::{
     StreamLineState, process_claude_transcript_line,
     read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
 };
-use crate::services::session_host::{
-    EvidenceGap, HerdrTarget, SocketHerdrLaunchHost, herdr_endpoints,
-};
+use crate::services::session_host::{EvidenceGap, SocketHerdrLaunchHost, herdr_endpoints};
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -576,12 +574,6 @@ fn session_started<T: Seat>(
             )));
         }
     }
-}
-
-pub fn gate(record: &HostedExecution) -> Result<HerdrTarget, String> {
-    herdr_endpoints()
-        .target(record)
-        .ok_or_else(|| "hosted turn: the execution is not on a registered endpoint".into())
 }
 
 pub async fn load(pool: &PgPool, owner: &HostedOwner) -> HostedLookup {

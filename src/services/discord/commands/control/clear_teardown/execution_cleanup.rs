@@ -42,9 +42,8 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
     }
     #[cfg(unix)]
     {
-        use crate::services::termination_audit::host_terminate::herdr_terminate::HerdrTerminateResult;
-        use discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        use discord::session_termination::{
+            OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
         if !cleanup::begin_end(pool, row).await.unwrap_or(false) {
             return Response::Retry;
@@ -66,18 +65,14 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
                 TerminationResult::Indeterminate(format!("owner cleanup retained: {response:?}"))
             }
         });
-        let terminated = terminate_explicit_herdr(request, shared.clone(), pool).await;
+        let terminated = terminate_explicit_session(request, shared.clone(), pool).await;
         #[cfg(test)]
         eprintln!("owner cleanup Herdr termination: {terminated:?}");
         if let Ok(response) = result.await {
             return response;
         }
         match terminated {
-            TerminationResult::Disabled
-            | TerminationResult::Refused(_)
-            | TerminationResult::Close(
-                HerdrTerminateResult::ConfirmationRequired | HerdrTerminateResult::Refused(_),
-            ) => Response::NeedsOperator,
+            TerminationResult::Disabled | TerminationResult::Refused(_) => Response::NeedsOperator,
             _ => Response::Retry,
         }
     }
@@ -92,7 +87,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
 async fn finish_herdr(
     shared: &Arc<SharedData>,
     row: &Record,
-    exclusion: &discord::herdr_terminate::RetiredExclusion,
+    exclusion: &discord::session_termination::RetiredExclusion,
 ) -> Response {
     use crate::db::dispatched_sessions::hosted_execution::{
         self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,

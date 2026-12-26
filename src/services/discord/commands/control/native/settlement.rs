@@ -654,8 +654,8 @@ pub(in super::super) async fn settle(
         drop(transition);
     } else if let Some(host) = fence.host {
         drop(transition);
-        use adk_discord::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        use adk_discord::services::discord::session_termination::{
+            OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 
         let request = OperatorTerminate {
@@ -664,7 +664,7 @@ pub(in super::super) async fn settle(
         }
         .after_retire(|_| async { TerminationResult::Retired })
         .for_clear();
-        match terminate_explicit_herdr(request, shared.clone(), pool).await {
+        match terminate_explicit_session(request, shared.clone(), pool).await {
             TerminationResult::Retired => {}
             result => return Err(result.outcome().1),
         }

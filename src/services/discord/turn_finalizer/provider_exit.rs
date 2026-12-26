@@ -6,9 +6,9 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::codex::hosted_turn::restart_intent;
-use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};
+use crate::services::discord::session_termination::{ended_as, retire_confirmed};
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, OriginalGroup,

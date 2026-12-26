@@ -1,5 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_forced;
+use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_forced;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{HostKind, hosted_turn_launch::tests::Rig};
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -24,7 +24,7 @@ async fn a_restart_reconnects_a_running_core_session_and_retires_an_ended_one_pg
             runtime.token_hash = record.owner.discord_token_hash.clone();
             runtime.restart.current_generation = 1;
             tokio::task::block_in_place(|| {
-                reconnect_restarted_herdr_forced(&shared, &ProviderKind::Claude)
+                reconnect_restarted_sessions_forced(&shared, &ProviderKind::Claude)
             });
             dedupe::admitted_herdr_source_at(channel, logical, nonce)
         };

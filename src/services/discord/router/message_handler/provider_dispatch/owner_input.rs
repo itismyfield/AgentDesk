@@ -843,7 +843,6 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 mod pending_attached;
 #[cfg(test)]
 pub(super) use pending_attached::admits as admits_lineage;
-mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
 
@@ -868,7 +867,7 @@ pub(in crate::services::discord) fn start_idle(
 
 async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
-    use crate::services::discord::recovery_engine::herdr_reader::first_input_hold;
+    use crate::services::discord::recovery_engine::session_reader::first_input_hold;
     use crate::services::discord::turn_finalizer::{
         active_supply::settle_switched, native_prepare,
     };
@@ -898,7 +897,6 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             "writer_boot_held",
         )));
     }
-    preclaim_wait::before_claim(&shared, channel, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
     let seed = kept.as_ref().filter(|_| origin == InputOrigin::RestartSeed);
     if seed.is_none()

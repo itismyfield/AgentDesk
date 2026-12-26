@@ -15,14 +15,12 @@ use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
 use crate::config::session_hosts::boot::{local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedRecord, HostedState, LIVE, list_local_rows_pg, list_local_unplaced_pg,
+    HostedExecution, HostedRecord, LIVE, list_local_rows_pg, list_local_unplaced_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::services::discord::runtime_store::channel_prefs::{
     TerminalMove, begin_terminal_move, end_terminal_move, terminal_moves, terminals,
 };
-use crate::services::herdr_launch::runtime_marker::{HOST_KIND_TEMP_EXT, clean};
-use crate::services::herdr_launch::unplaced;
 use crate::services::provider::ProviderKind;
 
 const SETTLE_WAIT: Duration = Duration::from_secs(120);
@@ -51,32 +49,7 @@ pub async fn restore_choices(pool: &PgPool) -> Result<(), String> {
             begin_switch(channel, host, moved.resume);
         }
     }
-    for row in list_local_unplaced_pg(pool, &node, "retired").await? {
-        if let HostedRecord::Known(record) = row.record
-            && let Ok(channel) = record.owner.channel_id.parse()
-            && matches!(parent_policy(channel), PolicyHost::Hosted { .. })
-        {
-            clear_moved(&record).await;
-        }
-    }
     Ok(())
-}
-
-pub async fn clear_moved(record: &HostedExecution) {
-    let (owner, nonce) = (&record.owner, &record.execution_nonce);
-    let launch = nonce.clone();
-    if record.state == HostedState::Retired
-        && record.location.is_none()
-        && record.expected.is_none()
-        && record.launch.is_none()
-        && crate::config::runtime_root().as_deref() == Some(owner.runtime_root.as_ref())
-        && unplaced::valid_nonce(nonce)
-        && !unplaced::launch_in_flight(nonce)
-        && super::unrecorded_launch_may_run(move |seen| seen == launch, |_| true, |_| false).await
-            == Some(false)
-    {
-        let _ = clean(owner, nonce, Some(HOST_KIND_TEMP_EXT)).await;
-    }
 }
 
 async fn live_sessions(

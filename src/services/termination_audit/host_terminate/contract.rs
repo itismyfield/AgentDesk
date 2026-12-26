@@ -1,5 +1,8 @@
 #[cfg(unix)]
-use super::herdr_terminate::{ExpiredBound, HerdrCloseProof, PlacedRecoveryWarrant};
+use super::{
+    ExpiredBound,
+    herdr_terminate::{HerdrCloseProof, PlacedRecoveryWarrant},
+};
 #[cfg(unix)]
 use crate::services::codex::hosted_turn::ChangedOptions;
 

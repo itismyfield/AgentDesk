@@ -842,22 +842,9 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"other-agent", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
                 assert!(!supported().await);
-                let workspace = || async {
-                    let mut tx=pool.begin().await.unwrap();
-                    let (rows, busy)=crate::db::dispatched_sessions::hosted_execution::lock_idle_workspace_channel(
-                        &mut tx, &channel_id.to_string()).await.unwrap();
-                    tx.rollback().await.unwrap();
-                    assert_eq!(rows.len(), 1);
-                    (rows[0].1,busy)
-                };
-                assert_eq!(workspace().await,(false,false));
                 sqlx::query("UPDATE routine_runs SET result_json = $1 WHERE id = 'run'")
                     .bind(json!({"reason":"input_enqueued", "provider":"claude", "agent_id":"routine-owner", "input_thread_id":channel_id.to_string()}))
                     .execute(&pool).await.unwrap();
-                assert_eq!(workspace().await,(true,false));
-                sqlx::query("UPDATE sessions SET status='awaiting_user' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
-                assert_eq!(workspace().await,(true,true));
-                sqlx::query("UPDATE sessions SET status='idle' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
             }
             assert!(supported().await);
             let idle_minutes = match case {
@@ -952,7 +939,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
                     let mailbox = shared.mailbox(channel);
                     let writer = mailbox.clone();
-                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         admit_v2_fixture(&writer, channel, human(31, 1, "waiting"), &persistence).await.unwrap();
                     })));
                     scan.set_hosted_port(Some(registry));
@@ -984,7 +971,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     assert_eq!(read_row().await.unwrap(), preserved());
                     host.world().sessions[0].report("idle");
                     let world = host.shared_world();
-                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         world.lock().unwrap().sessions[0].block_label = json!("renamed");
                     })));
                 }
@@ -1095,7 +1082,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 IdleScanCase::Reappeared => {
                     let host = core.as_ref().unwrap();
                     let world = host.shared_world();
-                    crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
+                    crate::services::discord::session_termination::probe_after_fence(Box::new(move || Box::pin(async move {
                         world.lock().unwrap().unseen = 1;
                     })));
                     scan.set_hosted_port(Some(registry));

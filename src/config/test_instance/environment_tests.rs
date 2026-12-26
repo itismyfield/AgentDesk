@@ -923,7 +923,7 @@ mod login_admission_tests {
             }
 
             fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
-                crate::services::discord::HERDR_OWNER_PORT
+                crate::services::discord::SESSION_OWNER_PORT
             }
             fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
                 panic!("no launch host")

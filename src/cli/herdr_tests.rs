@@ -407,10 +407,10 @@ const RACE_CHANNEL: u64 = 900_000_000_084_794_002;
 
 #[test]
 fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
-    use crate::services::discord::herdr_terminate::{
-        OperatorTerminate, TerminationResult, terminate_explicit_herdr_for_test, test_turn,
-    };
     use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+    use crate::services::discord::session_termination::{
+        OperatorTerminate, TerminationResult, terminate_explicit_session_for_test, test_turn,
+    };
     let path = concat!(
         module_path!(),
         "::m2t_u9_manual_retire_inside_the_terminate_cas_window_pg"
@@ -452,7 +452,7 @@ fn m2t_u9_manual_retire_inside_the_terminate_cas_window_pg() {
             session_key: session_key.clone(),
             execution_nonce: herdr::EXECUTION.into(),
         };
-        let service = terminate_explicit_herdr_for_test(request, shared.clone(), &pool);
+        let service = terminate_explicit_session_for_test(request, shared.clone(), &pool);
         let (result, manual) = tokio::join!(service, manual);
         let won = Retired {
             nonce: herdr::EXECUTION.into(),

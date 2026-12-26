@@ -73,7 +73,7 @@ pub(in crate::services::discord) async fn recover(
         .pg_pool
         .as_ref()
         .ok_or_else(|| Retry("database unavailable".into()))?;
-    crate::services::discord::herdr_terminate::root_replaced::current(pool, row)
+    crate::services::discord::session_termination::retired_recovery::current(pool, row)
         .await
         .map_err(Retry)?;
     let proof = registry::prove(row).await.map_err(classify)?;

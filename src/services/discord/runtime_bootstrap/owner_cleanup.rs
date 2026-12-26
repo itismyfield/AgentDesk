@@ -550,8 +550,8 @@ mod tests {
         use crate::services::discord::commands::control::execution_cleanup::tests::herdr_postlude::{
             Selector, boot, bound,
         };
-        use crate::services::discord::herdr_terminate::{
-            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        use crate::services::discord::session_termination::{
+            OperatorTerminate, TerminationResult, terminate_explicit_session,
         };
 
         let name = concat!(
@@ -570,7 +570,7 @@ mod tests {
                 execution_nonce: herdr::EXECUTION.into(),
             };
             assert_eq!(
-                terminate_explicit_herdr(request, shared.clone(), &fx.pool).await,
+                terminate_explicit_session(request, shared.clone(), &fx.pool).await,
                 TerminationResult::Retired
             );
             periodic_pass(&rig, &fx, &shared, channel).await;

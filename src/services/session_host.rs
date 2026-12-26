@@ -35,8 +35,6 @@ pub mod hosted_run;
 #[cfg(unix)]
 pub mod hosted_turn_launch;
 mod idle_cleanup;
-#[cfg(unix)]
-pub mod idle_workspaces;
 pub mod surface_policy;
 pub(crate) mod terminal_choice;
 pub mod thread_host;
@@ -121,8 +119,6 @@ pub use herdr_gate::{
 };
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr_registry::registry as herdr_endpoints;
-#[cfg(unix)]
-pub use herdr_registry::unrecorded_launch_may_run;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,

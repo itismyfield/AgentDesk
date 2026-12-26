@@ -52,7 +52,7 @@ pub fn idle_cleanup_support(
         || at.execution_node != owner.owner_node
         || !local_execution_enabled(&record)
     {
-        return Err(Unsupported("herdr_idle_cleanup_requires_core"));
+        return Err(Unsupported("idle_cleanup_requires_core"));
     }
     let marker = HostKindMarker::Known(HostKind::from_persisted(&at.host).ok_or(NotHosted)?);
     if crate::config::runtime_root().as_deref() != Some(std::path::Path::new(&owner.runtime_root))

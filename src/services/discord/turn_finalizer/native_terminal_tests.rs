@@ -1053,7 +1053,7 @@ impl crate::services::codex::hosted_turn::CodexHostedPorts for NextCodexLaunch {
     }
 
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
-        crate::services::discord::HERDR_OWNER_PORT
+        crate::services::discord::SESSION_OWNER_PORT
     }
 
     fn effort_resume(
@@ -1265,7 +1265,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
         },
         Some(&root.join("codex")),
         &next,
-        crate::services::discord::HERDR_OWNER_PORT,
+        crate::services::discord::SESSION_OWNER_PORT,
     );
     let launch = launch.map(|launch| (launch.resume, launch.expected_native_session_id));
     pool.close().await;

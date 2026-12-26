@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::discord::recovery_engine::herdr_reader::{
-    ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
+use crate::services::discord::recovery_engine::session_reader::{
+    ReconnectCounts, reconnect_counts, reconnect_restarted_sessions_with_shared,
 };
 use crate::services::discord::turn_presence::activity::tests::{BindingRoot, log_turn_source};
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
@@ -26,7 +26,7 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
         let at = crate::config::session_hosts::herdr_endpoint(id).unwrap();
         let node = at.execution_node.as_str();
         let _registry = herdr.registry_as_on_this_thread(node, &at.key, &at.herdr_session);
-        reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
+        reconnect_restarted_sessions_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());

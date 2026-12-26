@@ -17,7 +17,7 @@ impl SessionTransitionHost for SharedData {
 }
 
 #[cfg(unix)]
-type AgyBootHost = (UnplacedLease, super::super::herdr_owner_port::BootOwner);
+type AgyBootHost = (UnplacedLease, super::super::session_owner_port::BootOwner);
 
 #[cfg(unix)]
 impl SharedData {
@@ -28,7 +28,7 @@ impl SharedData {
         let transition =
             UnplacedLease::try_acquire(self, poise::serenity_prelude::ChannelId::new(channel))
                 .map_err(|_| "agy Pending channel transition busy")?;
-        let owner = super::super::herdr_owner_port::agy_boot_host()?;
+        let owner = super::super::session_owner_port::agy_boot_host()?;
         Ok((transition, owner))
     }
 }

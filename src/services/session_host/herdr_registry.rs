@@ -16,7 +16,7 @@ use super::herdr::policy::permit::ExistingMutationEvidence;
 use super::herdr_gate::{HerdrPaneView, HerdrTarget, PaneProvider, PaneReading};
 use super::herdr_host::HerdrHost;
 use super::model::{HostError, HostPresence, HostSessionRef};
-use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
+use super::traits::InteractiveSessionHost;
 use crate::config::session_hosts::BootSessionHosts;
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedState};
 
@@ -84,70 +84,6 @@ type TestReads = (
     Result<ServerWitness, super::herdr::policy::Unverified>,
     Arc<dyn super::herdr::pane_probe::ProcessOs>,
 );
-
-pub(super) fn recorded_target(record: &HostedExecution) -> Option<HerdrTarget> {
-    registry().target(record)
-}
-
-#[cfg(unix)]
-pub(super) fn recorded_view(record: &HostedExecution) -> Option<HerdrPaneView> {
-    registry().view(record)
-}
-
-pub(super) fn serves_herdr() -> bool {
-    !registry().is_empty()
-}
-
-#[cfg(unix)]
-pub(super) fn listed_workspaces() -> Option<Vec<super::herdr::model::HerdrWorkspace>> {
-    let endpoints = registry().endpoints.iter();
-    let listed = endpoints.map(|entry| entry.host.listed_workspaces());
-    listed.collect::<Option<Vec<_>>>().map(|all| all.concat())
-}
-
-pub(super) struct HerdrExecution {
-    registry: &'static HerdrRegistry,
-    record: HostedExecution,
-}
-
-impl HerdrExecution {
-    pub(super) fn of(record: &HostedExecution) -> Self {
-        Self {
-            registry: registry(),
-            record: record.clone(),
-        }
-    }
-}
-
-impl RecordedExecution for HerdrExecution {
-    #[cfg(unix)]
-    fn retired_ended(&self) -> bool {
-        let probe = self.registry.retired_probe(&self.record);
-        let proof = probe.and_then(|probe| probe.observe().ok());
-        proof.is_some_and(|proof| proof.matches(&self.record))
-    }
-
-    fn working_dir(&self) -> Option<PathBuf> {
-        self.registry.working_dir(&self.record)
-    }
-
-    fn presence(&self) -> Option<HostPresence> {
-        self.registry.execution_presence(&self.record)
-    }
-
-    fn kept_dir(&self) -> Option<Option<PathBuf>> {
-        self.registry.view(&self.record).map(|_| None)
-    }
-
-    #[cfg(unix)]
-    fn keeps_turn_target(&self) -> bool {
-        self.registry.stale_turn_target_matches(&self.record, None)
-    }
-
-    fn capture(&self, history_lines: u32) -> Option<Captured> {
-        self.registry.capture_execution(&self.record, history_lines)
-    }
-}
 
 pub struct HerdrRegistry {
     pub(super) endpoints: Vec<Registered>,
@@ -621,17 +557,6 @@ pub fn registry() -> &'static HerdrRegistry {
     #[cfg(any(test, feature = "test-support"))]
     let supply = isolated_supply(supply);
     cached_registry(&REGISTRY, supply)
-}
-
-#[cfg(unix)]
-pub async fn unrecorded_launch_may_run(
-    owns: impl Fn(&str) -> bool + Send + 'static,
-    runs: impl Fn(&Path) -> bool + Send + 'static,
-    no_server: impl Fn(&Path) -> bool + Send + 'static,
-) -> Option<bool> {
-    let host = registry().launch_host()?;
-    let read = move || host.launch_may_run(owns, runs, no_server);
-    Some(tokio::task::spawn_blocking(read).await.unwrap_or(true))
 }
 
 #[cfg(any(test, feature = "test-support"))]

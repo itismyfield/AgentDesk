@@ -695,7 +695,7 @@ mod movement_tests {
             cluster::node_registry::force_kill::Authority,
             discord::{
                 health::HealthRegistry,
-                herdr_terminate::route_tests::{JSON, post_to},
+                session_termination::route_tests::{JSON, post_to},
             },
             tui_o::cutover,
         };

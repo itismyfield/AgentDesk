@@ -138,7 +138,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
             let operation = row.routing_cleanup.operation;
             let transition = shared.session_transition_locks.lock(ChannelId::new(channel));
             let (sent, stopped)=tokio::sync::oneshot::channel();
-            discord::herdr_terminate::probe_after_settlement(Box::new(move || Box::pin(async move {
+            discord::session_termination::probe_after_settlement(Box::new(move || Box::pin(async move {
                 assert!(transition.try_lock_owned().is_err());
                 sent.send(()).unwrap();std::future::pending::<()>().await;
             })));
@@ -163,7 +163,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         }
         if selector != Selector::Absent {
             let shared = shared.clone();
-            discord::herdr_terminate::probe_after_settlement(Box::new(move || Box::pin(async move {
+            discord::session_termination::probe_after_settlement(Box::new(move || Box::pin(async move {
                 discord::rebind_channel_session(&shared,ChannelId::new(channel),"/tmp","provider-successor").await;
                 let mut core=shared.core.lock().await;
                 let session=core.sessions.get_mut(&ChannelId::new(channel)).unwrap();
@@ -286,7 +286,7 @@ async fn child_clear(
     );
     if selector == Selector::AgyChild {
         assert!(
-            crate::services::discord::herdr_terminate::root_replaced::local(shared, &child)
+            crate::services::discord::session_termination::retired_recovery::local(shared, &child)
                 .is_err()
         );
     }
@@ -329,7 +329,7 @@ async fn child_clear(
     let id = ChannelId::new(channel);
     let mut guard = Some(shared.session_transition_locks.acquire(id).await.unwrap());
     let mut resumed = ClearReport::default();
-    let recovery = crate::services::discord::commands::control::herdr_recovery::clear(
+    let recovery = crate::services::discord::commands::control::retired_clear::clear(
         shared,
         &shared.provider,
         id,

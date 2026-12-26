@@ -310,8 +310,11 @@ mod waiting_input_cancel {
         ) -> (StatusCode, serde_json::Value) {
             use tower::ServiceExt;
             let registry = Some(self.registry.clone());
-            let app =
-                crate::server::routes::herdr_terminate_test_app(None, registry, Some(pool.clone()));
+            let app = crate::server::routes::session_termination_test_app(
+                None,
+                registry,
+                Some(pool.clone()),
+            );
             let request = axum::http::Request::builder().method(method).uri(uri);
             let request = match content_type {
                 Some(value) => request.header("content-type", value),

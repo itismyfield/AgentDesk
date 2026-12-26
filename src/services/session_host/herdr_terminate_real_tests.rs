@@ -19,8 +19,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedState, bind_pg, load_hosted_execution_pg,
 };
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::herdr_terminate::route_tests::{capture, results_of};
-use crate::services::discord::herdr_terminate::test_turn;
+use crate::services::discord::session_termination::route_tests::{capture, results_of};
+use crate::services::discord::session_termination::test_turn;
 use crate::services::herdr_launch::{
     HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
@@ -1018,7 +1018,3 @@ fn a_p11_m2_confirmation_required_has_no_escalation() {
         db.drop().await;
     });
 }
-
-#[cfg(target_os = "linux")]
-#[path = "herdr_gate/missing_marker_rig_tests.rs"]
-pub(crate) mod missing_marker_rig;

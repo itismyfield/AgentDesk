@@ -49,7 +49,7 @@ pub(super) async fn survived_restart(
             .collect()
     };
     if open_turns.is_empty()
-        || crate::services::discord::recovery_engine::herdr_reader::first_input_hold(
+        || crate::services::discord::recovery_engine::session_reader::first_input_hold(
             shared, provider, id, None,
         )
         .await

@@ -276,8 +276,8 @@ pub(super) async fn end_herdr(
     report: &mut ClearReport,
     expected_child: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
 ) -> HerdrEnd {
-    use super::super::super::herdr_terminate::{
-        OperatorTerminate, TerminationResult, root_replaced, terminate_explicit_herdr,
+    use super::super::super::session_termination::{
+        OperatorTerminate, TerminationResult, retired_recovery, terminate_explicit_session,
     };
     use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -370,7 +370,8 @@ pub(super) async fn end_herdr(
         _ => return unconfirmed(report),
     };
     if parent.is_some() {
-        if let Err(reason) = root_replaced::check_child_clear(&shared.token_hash, pool, &row).await
+        if let Err(reason) =
+            retired_recovery::check_child_clear(&shared.token_hash, pool, &row).await
         {
             tracing::warn!(session_key = key, %reason, "child end unconfirmed");
             return unconfirmed(report);
@@ -423,7 +424,7 @@ pub(super) async fn end_herdr(
     })
     .for_clear();
     drop(transition);
-    let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
+    let result = terminate_explicit_session(request, shared.clone(), pool).await;
     let mut settled = false;
     if let Ok((cleared, end, delivery)) = forgotten.await {
         settled = note_retired_selector(cleared, report) && end.is_ok() && delivery.is_ok();

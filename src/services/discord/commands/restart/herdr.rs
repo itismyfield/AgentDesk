@@ -16,10 +16,10 @@ use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
 };
-use crate::services::discord::herdr_terminate::http_force::{self, Released};
-pub(in crate::services::discord::commands) use crate::services::discord::herdr_terminate::restart_recovery::{Selected, Target, select};
-use crate::services::discord::herdr_terminate::restart_recovery::{Applied, REFUSED, apply_restart, end_exact, terminate_restart};
-use crate::services::discord::herdr_terminate::{
+use crate::services::discord::session_termination::http_force::{self, Released};
+pub(in crate::services::discord::commands) use crate::services::discord::session_termination::restart_recovery::{Selected, Target, select};
+use crate::services::discord::session_termination::restart_recovery::{Applied, REFUSED, apply_restart, end_exact, terminate_restart};
+use crate::services::discord::session_termination::{
     self, OperatorTerminate, TerminationResult,
 };
 use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
@@ -30,7 +30,7 @@ use crate::services::discord::queue_io::waiting_inputs::list_waiting_inputs;
 use crate::services::discord::turn_finalizer::active_supply::{interrupts_response, restart_ended};
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::terminal_switch::{Switch, clear_moved};
+use crate::services::session_host::terminal_switch::Switch;
 use crate::services::session_host::thread_host::order;
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
@@ -198,7 +198,7 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
     let switching = switch.is_some();
     let expected = match target.as_deref().filter(|target| target.live()) {
         Some(target) => {
-            let expect = herdr_terminate::restart_recovery::expected_for_restart;
+            let expect = session_termination::restart_recovery::expected_for_restart;
             match expect(&shared, &target.record, target.dispatch.clone()).await {
                 Ok(expected) => Some(expected),
                 Err(result) => return (refused(switching, failure(result)), None),
@@ -260,9 +260,6 @@ async fn restart(request: Request) -> (String, Option<Seed>) {
             return (said.into(), seed.filter(|_| own));
         }
     };
-    if let Some(target) = target.as_deref().filter(|t| switching && !t.live()) {
-        clear_moved(&target.record).await;
-    }
     let ended = match target {
         None => Ok(Applied::Vacant),
         Some(target) => match expected {
@@ -428,7 +425,7 @@ async fn resume_inner(
     {
         return Err(resume_refusal());
     }
-    herdr_terminate::require_resume_idle(&shared, channel, &target.record.execution_nonce)
+    session_termination::require_resume_idle(&shared, channel, &target.record.execution_nonce)
         .await
         .map_err(resume_close_error)?;
     match (agy, method) {
@@ -955,7 +952,7 @@ pub(in crate::services::discord) async fn seed_permit(
         session_key: key,
         execution_nonce: record.execution_nonce.clone(),
     };
-    let recover = herdr_terminate::restart_recovery::recover_ended;
+    let recover = session_termination::restart_recovery::recover_ended;
     let recovered = recover(request, expected, shared.clone(), &pool).await;
     let outcome = recovered
         .as_ref()

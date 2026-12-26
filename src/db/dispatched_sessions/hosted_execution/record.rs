@@ -175,6 +175,14 @@ pub(super) fn filled(values: &[&str]) -> bool {
 }
 
 impl HostedExecution {
+    pub fn on_retired_host(&self) -> bool {
+        let at = self.location.as_ref().map(|at| at.host.as_str());
+        let launch = self.launch.as_ref().map(|launch| launch.host.as_str());
+        self.external().is_none()
+            && at.or(launch) == Some(HERDR_HOST)
+            && launch.or(at) == Some(HERDR_HOST)
+    }
+
     pub fn bound_as(&self, current: &Self) -> bool {
         if self.state != HostedState::Pending || current.state != HostedState::Bound {
             return false;

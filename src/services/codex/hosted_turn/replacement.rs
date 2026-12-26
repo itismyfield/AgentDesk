@@ -234,17 +234,12 @@ struct Bound {
 
 pub struct ChangedOptions {
     bound: Arc<Bound>,
-    pane: Option<HerdrTarget>,
     cancel: Option<Arc<CancelToken>>,
 }
 
 impl ChangedOptions {
     pub fn row(&self) -> &HostedObservation {
         &self.bound.row
-    }
-
-    pub fn pane(&self) -> Option<&HerdrTarget> {
-        self.pane.as_ref()
     }
 
     pub(crate) fn cancelled(&self) -> bool {
@@ -311,7 +306,6 @@ pub(super) fn retire<T: Seat>(
         let authority = match reason {
             LaunchOptionsMismatch::Changed(_) => CloseAuthority::Replacement(ChangedOptions {
                 bound: bound.clone(),
-                pane: gate(record).ok(),
                 cancel: turn.cancel.clone(),
             }),
             _ => CloseAuthority::Operator,

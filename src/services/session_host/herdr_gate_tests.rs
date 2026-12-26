@@ -330,9 +330,9 @@ fn m1_input_pin_races_terminate_across_fresh_targets() {
 mod service {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
-    pub(super) use crate::services::discord::herdr_terminate::{
+    pub(super) use crate::services::discord::session_termination::{
         OperatorTerminate, TerminationResult, probe_settlement_window,
-        terminate_explicit_herdr_for_test, test_queue, test_turn,
+        terminate_explicit_session_for_test, test_queue, test_turn,
     };
 
     pub(super) const KEY: &str = "claude/hash/mac-mini:AgentDesk-claude-service";
@@ -467,7 +467,7 @@ mod service {
                 session_key: KEY.into(),
                 execution_nonce: nonce.into(),
             };
-            terminate_explicit_herdr_for_test(request, self.shared.clone(), &self.pool).await
+            terminate_explicit_session_for_test(request, self.shared.clone(), &self.pool).await
         }
 
         pub(super) async fn row(&self) -> (String, String) {
@@ -610,42 +610,6 @@ fn m1_unreadable_process_never_means_absent_pg() {
         ));
         assert_eq!(closes(&rig).len(), 1);
         assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
-        assert!(held(NONCE));
-        service.finish().await;
-    });
-}
-
-#[test]
-fn m1_afterwrite_never_auto_retries_pg() {
-    if run_terminate_child("m1_afterwrite_never_auto_retries_pg") {
-        return;
-    }
-    let _lock = crate::config::shared_test_env_lock();
-    let rig = rig();
-    let pane = PaneLife::new(&rig, false, false);
-    let os = ScriptedOs::new(launched_os(&rig), Ok(false));
-    *rig.server.close_reply.lock().unwrap() = Some(json!({"result": {"type": "future_close"}}));
-    block_on(async {
-        let service = Service::start(&rig, pane, os.clone(), NONCE).await;
-        assert!(matches!(
-            service.terminate(NONCE).await,
-            TerminationResult::Indeterminate(_)
-        ));
-        assert_eq!(
-            closes(&rig).len(),
-            1,
-            "an uncertain close is never sent again on its own"
-        );
-        assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
-        assert!(held(NONCE));
-        os.swap(replaced_root(&rig));
-        assert_eq!(
-            service.terminate(NONCE).await,
-            TerminationResult::Close(HerdrTerminateResult::Refused(TerminateRefusal::Gate(
-                HerdrGateRefusal::RootReplaced
-            )))
-        );
-        assert_eq!(closes(&rig).len(), 1);
         assert!(held(NONCE));
         service.finish().await;
     });

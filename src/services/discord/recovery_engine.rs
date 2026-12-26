@@ -6,14 +6,11 @@ pub mod consent_endpoint;
 #[path = "recovery_engine/herdr_attach.rs"]
 pub mod herdr_attach;
 #[cfg(unix)]
-#[path = "recovery_engine/herdr_reader.rs"]
-pub mod herdr_reader;
-#[cfg(unix)]
-#[path = "recovery_engine/herdr_server_replaced.rs"]
-pub mod herdr_server_replaced;
-#[cfg(unix)]
 #[path = "recovery_engine/host_reconcile.rs"]
 pub mod host_reconcile;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
 pub mod o_cut_recorder;
+#[cfg(unix)]
+#[path = "recovery_engine/session_reader.rs"]
+pub mod session_reader;

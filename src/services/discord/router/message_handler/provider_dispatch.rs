@@ -449,7 +449,7 @@ mod hosted {
         }
 
         fn owner_port(&self) -> OwnerPort {
-            crate::services::discord::HERDR_OWNER_PORT
+            crate::services::discord::SESSION_OWNER_PORT
         }
     }
 
@@ -494,7 +494,7 @@ mod hosted {
         }
 
         fn owner_port(&self) -> OwnerPort {
-            crate::services::discord::HERDR_OWNER_PORT
+            crate::services::discord::SESSION_OWNER_PORT
         }
 
         fn observe_model(&self, selector: &str, answer: &serde_json::Value) {

@@ -2032,7 +2032,7 @@ async fn complete_independent_cancel(
     .await;
     let (key, token) = b2b_active(&f, shared).await;
     let mailbox = shared.mailbox(key.channel_id);
-    use crate::services::discord::herdr_terminate::{
+    use crate::services::discord::session_termination::{
         TerminationResult, capture_turn, settle_captured,
     };
     let captured = capture_turn(shared, &ProviderKind::Claude, key.channel_id)

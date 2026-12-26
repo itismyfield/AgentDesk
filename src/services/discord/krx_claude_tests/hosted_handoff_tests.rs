@@ -29,7 +29,7 @@ fn test_instance_claude_hosted_default_profile_refuses_before_launch_subscriptio
                 }
 
                 fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
-                    crate::services::discord::HERDR_OWNER_PORT
+                    crate::services::discord::SESSION_OWNER_PORT
                 }
                 fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
                     panic!("default profile must refuse before launch subscription")

@@ -56,7 +56,10 @@ async fn first_http_row_mismatch_releases_only_its_claim_for_periodic_recheck() 
                         recovery: Default::default(),
                         refusal: Default::default(),
                     };
-                    let expiry = ["expired_herdr_row_changed", "expired_herdr_start_pending"];
+                    let expiry = [
+                        "expired_session_row_changed",
+                        "expired_session_start_pending",
+                    ];
                     if let Some(reason) = expiry.get(reads.fetch_add(1, Ordering::SeqCst)) {
                         owner.hold_before_submit(reason).await;
                     } else {

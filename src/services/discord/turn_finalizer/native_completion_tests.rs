@@ -1064,12 +1064,15 @@ mod work_dispatch {
         assert!(stamp.is_file());
         if channel == T2_CHANNEL + 2 {
             let recovery = shared.clone();
-            crate::services::discord::herdr_terminate::probe_after_capture(Box::new(move || {
-                Box::pin(async move {
-                    let ports = crate::services::discord::commands::control::native::clear_ports();
-                    (ports.resume)(&recovery, ChannelId::new(channel)).await;
-                })
-            }));
+            crate::services::discord::session_termination::probe_after_capture(Box::new(
+                move || {
+                    Box::pin(async move {
+                        let ports =
+                            crate::services::discord::commands::control::native::clear_ports();
+                        (ports.resume)(&recovery, ChannelId::new(channel)).await;
+                    })
+                },
+            ));
         }
         let _trace = tracing::subscriber::set_default(
             tracing_subscriber::fmt()

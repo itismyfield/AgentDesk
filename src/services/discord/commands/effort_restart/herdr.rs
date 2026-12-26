@@ -19,11 +19,11 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::provider::ProviderKind;
 use crate::services::codex::hosted_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
-use crate::services::discord::herdr_terminate::http_force::{
+use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
+use crate::services::discord::session_termination::http_force::{
     Released, terminate_for_http_with_transition,
 };
-use crate::services::discord::herdr_terminate::{OperatorTerminate, RetiredExclusion};
-use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
+use crate::services::discord::session_termination::{OperatorTerminate, RetiredExclusion};
 
 type Target = super::super::restart::herdr::Target;
 
@@ -153,7 +153,8 @@ async fn restart(
         );
     };
     let kept = |reason: String| (Restart::Kept(reason), None);
-    let expect = crate::services::discord::herdr_terminate::restart_recovery::expected_for_restart;
+    let expect =
+        crate::services::discord::session_termination::restart_recovery::expected_for_restart;
     let expected = match expect(shared, &target.record, target.dispatch.clone()).await {
         Ok(expected) => expected,
         Err(result) => {
@@ -167,7 +168,7 @@ async fn restart(
         Ok((_, source)) => source.session_id,
         Err(reason) => return kept(format!("이어갈 세션을 특정하지 못했습니다({reason})")),
     };
-    let capture = crate::services::discord::herdr_terminate::capture_turn;
+    let capture = crate::services::discord::session_termination::capture_turn;
     let turn = match capture(shared, provider, channel).await {
         Ok(turn) => turn,
         Err(reason) => return kept(format!("진행 중인 턴을 특정하지 못했습니다({reason})")),

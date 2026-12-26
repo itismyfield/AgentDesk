@@ -1,6 +1,6 @@
 use super::{Arc, CancelToken, ProviderKind, SharedData};
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
+use crate::services::discord::session_termination::{ExecutionEnd, execution_end};
 use crate::services::provider::cancel_token_claude_interrupt::{
     HerdrInterruptState, HerdrSubmission, HostedTurnStart,
 };

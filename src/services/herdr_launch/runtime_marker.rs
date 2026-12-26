@@ -36,7 +36,7 @@ pub async fn release(record: &HostedExecution) -> Result<bool, String> {
     clean(&record.owner, &record.execution_nonce, Some("spawn_nonce")).await
 }
 
-pub(crate) async fn clean(
+async fn clean(
     owner: &HostedOwner,
     nonce: &str,
     extra: Option<&'static str>,
@@ -82,12 +82,7 @@ fn clear_owned(
     let mut paths = vec![(path(ext), runtime), (legacy.into(), runtime)];
     paths.dedup();
     if let Some(ext) = extra {
-        let expected = match ext {
-            HOST_KIND_TEMP_EXT => "herdr",
-            "spawn_nonce" => nonce,
-            _ => return Err("unknown marker".into()),
-        };
-        paths.push((path(ext), expected));
+        paths.push((path(ext), nonce));
     }
     let mut markers = Vec::new();
     let mut has_runtime = false;

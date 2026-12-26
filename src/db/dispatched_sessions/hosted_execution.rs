@@ -369,31 +369,6 @@ pub async fn list_local_unplaced_pg(
     listed.map_err(|error| format!("decode unplaced herdr rows: {error}"))
 }
 
-#[cfg(unix)]
-pub async fn lock_idle_workspace_channel(
-    connection: &mut sqlx::PgConnection,
-    channel: &str,
-) -> Result<(Vec<(HostedRecord, bool)>, bool), sqlx::Error> {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id, session_key, provider, identity_kind, discord_token_hash, channel_id, hosted_execution,
-                {ROUTINE_THREAD_PROVENANCE} IS TRUE AS routine,
-                ({UNOCCUPIED}) IS TRUE AS unoccupied
-         FROM sessions s WHERE channel_id = $1 OR thread_channel_id = $1
-         ORDER BY id FOR UPDATE OF s NOWAIT"
-    )))
-    .bind(channel)
-    .fetch_all(connection)
-    .await?;
-    let mut busy = false;
-    let mut records = Vec::new();
-    for row in &rows {
-        let routine = row.try_get("routine")?;
-        busy |= routine && !row.try_get::<bool, _>("unoccupied")?;
-        records.push((observe_listed(row)?.record, routine));
-    }
-    Ok((records, busy))
-}
-
 fn observe_listed(row: &PgRow) -> Result<HostedObservation, sqlx::Error> {
     let source = CleanupRow::read_base(row)?;
     let record = source
@@ -731,7 +706,13 @@ impl CleanupRow {
         })
     }
 
-    fn observed(self, record: HostedRecord, status: Option<String>) -> HostedObservation {
+    fn observed(self, mut record: HostedRecord, status: Option<String>) -> HostedObservation {
+        if let HostedRecord::Known(execution) = &mut record
+            && execution.on_retired_host()
+        {
+            execution.state = HostedState::Retired;
+        }
+
         HostedObservation {
             session_id: self.id,
             session_key: self.session_key,

@@ -643,7 +643,7 @@ fn recovery_probe(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
-    use crate::services::discord::herdr_terminate::root_replaced::current;
+    use crate::services::discord::session_termination::retired_recovery::current;
     let TurnHost::Hosted(plan) = host else {
         return None;
     };

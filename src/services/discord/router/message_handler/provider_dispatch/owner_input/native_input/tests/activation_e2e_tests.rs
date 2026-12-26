@@ -625,7 +625,7 @@ async fn isolated(kind: &str) {
             .unwrap();
     }
     let (key, actor) = prepare_actor(&shared, channel, first).await;
-    use crate::services::discord::herdr_terminate::{capture_turn, settle_captured};
+    use crate::services::discord::session_termination::{capture_turn, settle_captured};
     let captured = capture_turn(&shared, &ProviderKind::Claude, channel)
         .await
         .unwrap();

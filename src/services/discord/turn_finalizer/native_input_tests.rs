@@ -131,7 +131,7 @@ async fn native_8148_b2b2_registered_scope_defers_host_termination() {
     r3_keyed(&shared, channel, &id, &attempt).await;
     let mailbox = shared.mailbox(key.channel_id);
     let actor = mailbox.snapshot().await.cancel_token.unwrap();
-    use crate::services::discord::herdr_terminate::{
+    use crate::services::discord::session_termination::{
         TerminationResult, capture_turn, settle_captured,
     };
     for _ in 0..2 {
@@ -166,7 +166,7 @@ async fn native_8148_review_v2_release_keeps_terminal_accounting() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(81489850);
     let shared = b2b_shared(None);
-    use crate::services::discord::herdr_terminate::{
+    use crate::services::discord::session_termination::{
         TerminationResult, capture_turn, settle_captured,
     };
     let provider = ProviderKind::Claude;

@@ -26,7 +26,7 @@ impl CodexHostedPorts for Owed {
         Err("no bound".into())
     }
     fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
-        crate::services::discord::HERDR_OWNER_PORT
+        crate::services::discord::SESSION_OWNER_PORT
     }
     #[cfg(unix)]
     fn effort_resume(&self) -> Result<Option<EffortResume>, String> {
@@ -80,7 +80,7 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
         &turn,
         Some(Path::new("/test")),
         &Owed(Ok(None)),
-        crate::services::discord::HERDR_OWNER_PORT,
+        crate::services::discord::SESSION_OWNER_PORT,
     )
     .unwrap();
     assert!(
@@ -377,7 +377,7 @@ mod greeting {
                 &turn,
                 Some(Path::new("/test")),
                 &ports,
-                crate::services::discord::HERDR_OWNER_PORT,
+                crate::services::discord::SESSION_OWNER_PORT,
             )
         })
     }
@@ -609,7 +609,7 @@ mod greeting {
                     &turn,
                     Some(&home),
                     &super::Owed(effort),
-                    crate::services::discord::HERDR_OWNER_PORT,
+                    crate::services::discord::SESSION_OWNER_PORT,
                 )
                 .unwrap();
                 let resumed = matches!(case, "resume" | "idle");

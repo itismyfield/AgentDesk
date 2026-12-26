@@ -545,7 +545,7 @@ mod leader_takeover_tests {
     #[cfg(unix)]
     #[test]
     fn an_idle_mailbox_sleeps_until_a_request_or_its_expiry_pg() {
-        use crate::services::discord::herdr_terminate::route_tests;
+        use crate::services::discord::session_termination::route_tests;
         use crate::test_support::wait::{WAIT_CAP, await_within};
         use adk_runtime::services::remote_agent_mailbox::{NewRequest, accept, install};
         use axum::{Router, http::StatusCode, routing::post};

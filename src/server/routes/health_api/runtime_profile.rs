@@ -62,7 +62,7 @@ fn hosts_health(config: &crate::config::Config) -> serde_json::Value {
 
 fn attach_reconnect(view: &mut serde_json::Value) {
     #[cfg(unix)]
-    if let Some((counts, holds)) = crate::services::discord::herdr_reconnect_health() {
+    if let Some((counts, holds)) = crate::services::discord::session_reconnect_health() {
         view["reconnect"] = serde_json::json!(counts);
         view["input_holds"] = match holds {
             Some(Ok(held)) => held.into(),

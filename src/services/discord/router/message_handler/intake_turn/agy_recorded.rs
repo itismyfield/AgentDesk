@@ -21,7 +21,7 @@ use crate::services::cluster::intake_router_hook::owner_record::output::{self, O
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
+use crate::services::discord::{SESSION_OWNER_PORT, session_transition::UnplacedLease};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::tui_o::{
     cutover,
@@ -377,7 +377,7 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
-            (&transition, gateway, HERDR_OWNER_PORT),
+            (&transition, gateway, SESSION_OWNER_PORT),
         )
         .await
         .map_err(recorded_failure)?;
@@ -1603,7 +1603,7 @@ mod tests {
                     Ok(Some((
                         transition,
                         (
-                            crate::services::discord::HERDR_OWNER_PORT,
+                            crate::services::discord::SESSION_OWNER_PORT,
                             Arc::new(AbsentHost(Arc::clone(&witnessed))),
                         ),
                     )))
