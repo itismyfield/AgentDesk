@@ -566,7 +566,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if let Some(step) = self.exclude_tool_result_at(&piece.unit_key, settled_coord.as_ref()) {
             return step;
         }
-        let reply_to = match self.reply_for(piece).await {
+        let mut origin = piece.output_origin.clone();
+        let reply_to = match self.reply_for(piece, &mut origin).await {
             Ok(reply_to) => reply_to,
             Err(step) => return step,
         };
@@ -619,7 +620,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                             Refusal::Store { detail: format!("{error:?}"), unsent: None }
                         })?;
                     } else {
-                        prepared::append_origins(store, serial, piece.output_origin.clone(), reply_to)
+                        prepared::append_origins(store, serial, origin.clone(), reply_to)
                             .map_err(Refusal::Violation)?;
                     }
                     store
@@ -638,11 +639,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     let running = posts.take().map(Running::start);
                     let post: Request = match attachment {
                         Some(image) => Box::pin(port.post_unit_attachment(
-                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            channel, piece.payload.clone(), origin.clone(),
                             image.bytes.clone(), image.filename.clone(),
                         )),
                         None => Box::pin(port.post_origin_reply(
-                            channel, piece.payload.clone(), piece.output_origin.clone(),
+                            channel, piece.payload.clone(), origin.clone(),
                             reply_to, nonce.clone(), piece.unit_key.kind == UnitKind::Body,
                         )),
                     };

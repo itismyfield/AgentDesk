@@ -185,13 +185,7 @@ pub(in crate::services::tui_o::writer) fn hold_after_policy(
     detail: &str,
     policy_alarm: adk_failure_policy::Alarm,
 ) {
-    tracing::error!(
-        channel,
-        detail,
-        ?policy_alarm,
-        "[tui_o] writer host held the channel"
-    );
-    let detail = format!("writer host: {detail}");
+    let detail = format!("writer host: {detail} ({policy_alarm:?})");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }
 

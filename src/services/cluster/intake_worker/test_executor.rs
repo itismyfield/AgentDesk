@@ -56,6 +56,10 @@ pub async fn wait_for_intake_work(
     super::wait_for_intake_work(wakeup, cancelled, cancel_interval, sleep_for).await;
 }
 
+pub fn request(row: &super::IntakeOutboxRow) -> super::IntakeRequest {
+    super::intake_request_from_row(row).unwrap()
+}
+
 pub fn fail_execution() {
     FAIL.with(|fail| *fail.borrow_mut() = true);
 }

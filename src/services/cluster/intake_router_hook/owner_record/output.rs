@@ -65,6 +65,20 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Er
 }
 
 impl Scope {
+    pub async fn seal_reply(
+        &self,
+        channel: &str,
+        message: &str,
+        generation: i64,
+        body: &str,
+    ) -> Result<Option<Artifact>, String> {
+        let origin =
+            source_origin(Some(&self.pool), &self.provider, channel, message, None).await?;
+        Ok(origin
+            .filter(|o| o.generation == generation)
+            .map(|o| o.seal(body)))
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn acquire_for_test(
         &self,

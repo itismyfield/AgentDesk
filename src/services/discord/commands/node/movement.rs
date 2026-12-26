@@ -88,13 +88,17 @@ async fn check_idle(
     let persistence = shared.queue_persistence_context(&shared.provider);
     let (busy, attached, answering): (bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH activity AS (SELECT * FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2))
-         SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
-           AND (routing_state='held' OR NOT replay_only AND status IN ({open})))
+         SELECT EXISTS(SELECT 1 FROM intake_outbox d WHERE provider=$1 AND channel_id=$2
+           AND (routing_state='held' OR NOT replay_only AND status IN ({open}))
+           AND NOT ($4 AND routing_state IN ('held','admitted') AND status <> 'dispatched' AND EXISTS (SELECT 1 FROM intake_outbox r
+             WHERE r.id=d.routing_receipt_id AND r.replay_disposition='registered_not_started')))
          OR EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
            OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
            OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected') OR hosted_execution->'ownership' IS NOT NULL)
            OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
-         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working'))"
+         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working') OR active_dispatch_id IS NOT NULL)
+         OR EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id
+           WHERE d.provider=$1 AND d.channel_id=$2 AND d.status IN ({open}) AND r.replay_disposition='started_unclassified')"
         )))
         .bind(shared.provider.as_str())
         .bind(channel.to_string())
@@ -218,10 +222,7 @@ pub(super) async fn apply(
     if home.as_ref().map_or(0, |h| h.revision) != pick.revision {
         return Ok(WriteOutcome::Conflict(home));
     }
-    let default = cutover::with_boot_channels(|boot| boot?.configured_home(parent))
-        .map(|(_, h, _)| h)
-        .or_else(crate::config::session_hosts::local_node)
-        .context("home unknown")?;
+    let default = default_home(parent).context("home unknown")?;
     let target = next.unwrap_or(&default);
     let old = owner
         .as_ref()
@@ -271,6 +272,9 @@ pub(super) async fn apply(
     let WriteOutcome::Applied(saved) = &outcome else {
         anyhow::bail!("home conflict")
     };
+    for (_, channel, _) in &rows {
+        plan::move_unstarted_on_tx(&mut tx, channel, id.raw_channel_id(), target).await?;
+    }
     tx.commit().await?;
     crate::services::session_host::thread_host::observe_home(
         parent,

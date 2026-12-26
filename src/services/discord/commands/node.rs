@@ -139,6 +139,12 @@ async fn list_online_node_choices(
     Ok(choices)
 }
 
+fn default_home(channel: u64) -> Option<String> {
+    crate::services::tui_o::cutover::with_boot_channels(|boot| boot?.configured_home(channel))
+        .map(|(_, home, _)| home)
+        .or_else(crate::config::session_hosts::local_node)
+}
+
 fn node_selection_rejection(
     node: &NodeChoice,
     provider: &ProviderKind,
@@ -162,7 +168,9 @@ fn node_selection_rejection(
         PolicyHost::Unknown(_) => true,
         PolicyHost::Unconfigured => home.is_some_and(|(_, h, _)| h != node.instance_id),
     } {
-        return Some("선택한 컴퓨터에서 이 채널의 세션을 열 수 없습니다.");
+        return Some(
+            "선택한 컴퓨터에 이 채널과 같은 종류의 세션 호스트가 하나로 지정돼 있지 않아요. 다른 컴퓨터를 선택해 주세요.",
+        );
     }
     None
 }
@@ -287,7 +295,7 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let posted = text_reply::send(
         ctx,
         CreateReply::default()
-            .content(format!("현재 선택: `{current}` · 노드 {count}개\n선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."))
+            .content(format!("현재 선택: `{current}` · 노드 {count}개\n선택하면 현재 채널과 스레드의 대화를 비우고 아직 시작하지 않은 글도 새 컴퓨터에서 처리합니다."))
             .components(components),
     )
     .await?
@@ -368,35 +376,33 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return Ok(());
     };
 
-    let selected_instance = if selected == NODE_PICKER_RESET_VALUE {
-        None
-    } else {
-        let nodes = match list_online_node_choices(&data.shared, &data.provider).await {
-            Ok(nodes) => nodes,
-            Err(error) => {
-                return ephemeral_reply(
-                    ctx,
-                    component,
-                    format!("클러스터 노드 목록을 다시 확인할 수 없습니다: {error}"),
-                )
-                .await;
-            }
-        };
-        let Some(node) = nodes.iter().find(|node| node.instance_id == selected) else {
+    let channel = pending.target_channel_id.get();
+    let selected_instance = (selected != NODE_PICKER_RESET_VALUE).then_some(selected);
+    let Some(target) = selected_instance.clone().or_else(|| default_home(channel)) else {
+        return ephemeral_reply(ctx, component, "이 채널의 기본 컴퓨터를 확인할 수 없어요.").await;
+    };
+    let nodes = match list_online_node_choices(&data.shared, &data.provider).await {
+        Ok(nodes) => nodes,
+        Err(error) => {
             return ephemeral_reply(
                 ctx,
                 component,
-                "선택한 노드가 현재 provider의 intake worker를 광고하지 않습니다. `/node`를 다시 실행하세요.",
+                format!("컴퓨터 목록을 확인하지 못했어요. {error}"),
             )
             .await;
-        };
-        if let Some(reason) =
-            node_selection_rejection(node, &data.provider, pending.target_channel_id.get())
-        {
-            return ephemeral_reply(ctx, component, reason).await;
         }
-        Some(selected)
     };
+    let Some(node) = nodes.iter().find(|node| node.instance_id == target) else {
+        return ephemeral_reply(
+            ctx,
+            component,
+            "선택한 컴퓨터에서 이 채널의 엔진을 실행할 수 없어요. 다른 컴퓨터를 선택해 주세요.",
+        )
+        .await;
+    };
+    if let Some(reason) = node_selection_rejection(node, &data.provider, channel) {
+        return ephemeral_reply(ctx, component, reason).await;
+    }
 
     component
         .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
@@ -412,7 +418,6 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     .await;
     #[cfg(not(unix))]
     let result: anyhow::Result<WriteOutcome> = Err(anyhow::anyhow!("node selection unavailable"));
-    let target = selected_instance.as_deref().unwrap_or("기본 라우팅");
     let content = match result {
         Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
@@ -422,7 +427,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
             } else if error.is::<Answering>() {
                 "지금 답이 끝난 뒤에 다시 골라 주세요."
             } else {
-                "옮기지 못했어요. 기다려도 해결되지 않으니 채널과 노드를 확인해 주세요."
+                "현재 컴퓨터에서 대화를 안전하게 종료할 수 있는지 확인하지 못했어요. 연결과 대기 중인 글을 확인한 뒤 다시 시도해 주세요."
             }
             .to_owned()
         }

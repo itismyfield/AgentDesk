@@ -28,7 +28,7 @@ pub trait AlarmNotifier: Send + Sync {
 
 #[derive(Default)]
 pub struct AlarmHealth {
-    raised: Mutex<BTreeSet<String>>,
+    raised: Mutex<BTreeMap<String, Option<String>>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
     active: Mutex<BTreeMap<String, Option<String>>>,
     agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
@@ -112,8 +112,9 @@ fn within_window(hit: Instant, now: Instant) -> bool {
 }
 
 impl AlarmHealth {
-    fn latch(&self, reason: &str) -> bool {
-        locked(&self.raised).insert(reason.to_string())
+    fn latch(&self, reason: &str, detail: Option<&str>) -> bool {
+        let last = locked(&self.raised).insert(reason.to_owned(), detail.map(str::to_owned));
+        last.as_ref().map(Option::as_deref) != Some(detail)
     }
 
     fn activate(&self, reason: &str, incident: Option<String>) -> Option<String> {
@@ -154,7 +155,11 @@ impl AlarmHealth {
 
     fn clear_halted(&self, channel: u64) {
         let mut active = locked(&self.active);
-        active.remove(&format!("tui_o:halted:{channel}"));
+        let reason = format!("tui_o:halted:{channel}");
+        active.remove(&reason);
+        if let Some(last) = locked(&self.raised).get_mut(&reason) {
+            *last = None;
+        }
         active.remove(&format!("tui_o:blocked:{channel}"));
     }
 
@@ -181,7 +186,7 @@ impl AlarmHealth {
 
     #[cfg(test)]
     fn history(&self) -> Vec<String> {
-        locked(&self.raised).iter().cloned().collect()
+        locked(&self.raised).keys().cloned().collect()
     }
 }
 
@@ -318,7 +323,11 @@ impl AlarmRouter {
             None => return,
         };
         let reason = format!("tui_o:{kind}:{channel}");
-        if self.health.latch(&reason) {
+        let detail = match alarm {
+            WriterAlarm::Halted { detail } => Some(detail.as_str()),
+            _ => None,
+        };
+        if self.health.latch(&reason, detail) {
             if matches!(alarm, WriterAlarm::BindingMissing) {
                 tracing::warn!(
                     channel,
