@@ -1530,7 +1530,7 @@ async fn prompt_post_failure_keeps_routine_succeeded_and_records_run_error_pg() 
 async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg() {
     use crate::services::discord::test_fixtures::discord_http::serve_recording_rest;
     use poise::serenity_prelude::HttpBuilder;
-    use std::time::{Duration as StdDuration, Instant};
+    use tokio::time::{self, Duration as StdDuration, Instant};
 
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -1544,11 +1544,12 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     let app = axum::Router::new().route(
         &format!("/api/v10/channels/{PARENT}/messages"),
         axum::routing::post(move || {
-            let counter = counter.clone();
+            let first = counter.fetch_add(1, Ordering::SeqCst) == 0;
             async move {
-                let index = counter.fetch_add(1, Ordering::SeqCst);
-                if index == 0 {
-                    tokio::time::sleep(StdDuration::from_secs(6)).await;
+                if first {
+                    time::pause();
+                    time::advance(StdDuration::from_secs(6)).await;
+                    time::resume();
                     return axum::Json(message_json(
                         900_001,
                         PARENT,
@@ -1576,7 +1577,7 @@ async fn prompt_post_uses_one_deadline_and_timeout_does_not_block_turn_start_pg(
     )
     .await;
     let started = Instant::now();
-    let (_, outcomes) = tokio::time::timeout(
+    let (_, outcomes) = time::timeout(
         StdDuration::from_secs(14),
         run_due_tick(&store, &loader, Some(&bot), None, 1, false),
     )

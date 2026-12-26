@@ -435,9 +435,15 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
                 return Err("transient acquisition failure".into());
             }
             if calls == 3 {
+                tokio::time::resume();
                 held.take().unwrap().unlock().await.unwrap();
             }
-            try_acquire_observing_handback(pool, token, provider, breaker, diagnostics).await
+            let result =
+                try_acquire_observing_handback(pool, token, provider, breaker, diagnostics).await;
+            if calls == 1 {
+                tokio::time::pause();
+            }
+            result
         },
     )
     .await;
@@ -469,8 +475,10 @@ async fn preferred_wait_recovers_from_acquire_error_after_held_but_never_calls_i
         async |_, _, _, _, _| {
             calls += 1;
             if calls == 1 {
+                tokio::time::pause();
                 return Ok(None);
             }
+            tokio::time::resume();
             shared.restart.shutting_down.store(true, Ordering::SeqCst);
             Err("unconfirmed during shutdown".into())
         },

@@ -86,7 +86,9 @@ async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg(
     assert!(tokio::time::timeout(window, &mut parked).await.is_err());
     let warm = missing();
     assert!(warm > 0);
+    tokio::time::pause();
     assert!(tokio::time::timeout(window, &mut parked).await.is_err());
+    tokio::time::resume();
     assert_eq!(missing() - warm, 0);
     sqlx::query(
         "INSERT INTO sessions (session_key,channel_id,status) VALUES ('parked', $1, 'turn_active')",
