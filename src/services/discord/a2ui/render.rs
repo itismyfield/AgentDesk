@@ -346,7 +346,8 @@ fn sends(node: &Value, menu: &Value) -> bool {
     let menu = menu["@path"].as_str().unwrap_or_default().to_owned() + "/";
     let referenced = sources.any(|source| {
         let path = source["@path"].as_str().map(|p| p.trim_end_matches('/'));
-        path.is_some_and(|path| menu.starts_with(&format!("{path}/")))
+        let path = path.map(|path| format!("{path}/"));
+        path.is_some_and(|path| menu.starts_with(&path) || path.starts_with(&menu))
     });
     referenced || (node["component"] == "Button" && context.is_null())
 }
