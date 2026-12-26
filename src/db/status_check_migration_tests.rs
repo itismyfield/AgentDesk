@@ -321,6 +321,51 @@ async fn core_status_checks_are_validated_after_full_migration_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn session_with_heartbeat_after_close_reappears_after_upgrade_pg() {
+    use sqlx::Row;
+    let db = TestPostgresDb::create().await;
+    let pool =
+        crate::db::postgres::connect_test_pool(&db.database_url, "stale session close upgrade")
+            .await
+            .unwrap();
+    let migrator = sqlx::migrate!("../../migrations/postgres");
+    migrator.run_to(20261226091000, &pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO sessions(session_key, provider, status, last_heartbeat, closed_at) VALUES
+         ('reused', 'codex', 'turn_active', '2026-12-26', '2026-08-11'),
+         ('closed', 'codex', 'turn_active', '2026-08-10', '2026-08-11'),
+         ('equal', 'codex', 'turn_active', '2026-08-11', '2026-08-11'),
+         ('unknown', 'codex', 'turn_active', NULL, '2026-08-11'),
+         ('already-open', 'codex', 'turn_active', '2026-12-26', NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let listed = || async {
+        crate::db::agent_read::list_open_session_rows(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("session_key"))
+            .collect::<Vec<_>>()
+    };
+    let all = || {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s",
+        )
+        .fetch_one(&pool)
+    };
+    assert_eq!(listed().await, ["already-open"]);
+    let mut expected = all().await.unwrap();
+    expected[0]["closed_at"] = serde_json::Value::Null;
+    migrator.run(&pool).await.unwrap();
+    assert_eq!(listed().await, ["reused", "already-open"]);
+    assert_eq!(all().await.unwrap(), expected);
+    pool.close().await;
+    db.drop().await;
+}
+
 fn schema_expectations() -> BTreeMap<i64, Vec<String>> {
     let dir = Path::new(crate::runtime_layout::REPO_ROOT).join("migrations/postgres/expectations");
     let mut expected = BTreeMap::new();
