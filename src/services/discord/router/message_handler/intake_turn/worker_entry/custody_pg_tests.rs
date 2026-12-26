@@ -566,6 +566,25 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
         .await;
         adopted::forget(&record.execution_nonce);
         assert!(matches!(admitted, Ok(Some(_))), "{host:?}: {admitted:?}");
+
+        let heartbeat = "UPDATE worker_nodes SET last_heartbeat_at=NOW()-make_interval(mins=>$2) WHERE instance_id=$1";
+        let silent = sqlx::query(heartbeat).bind(NODE).bind(10_i32);
+        silent.execute(pool).await.unwrap();
+        ctx.user_msg_id = "20002";
+        let outage = try_route_intake(pool, &ctx).await;
+        let back = sqlx::query(heartbeat).bind(NODE).bind(0_i32);
+        back.execute(pool).await.unwrap();
+        let targets: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT target_instance_id FROM intake_outbox WHERE channel_id=$1",
+        )
+        .bind(&raw)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert!(
+            targets == [NODE] && !matches!(outage, IntakeRouterDecision::RanLocal { .. }),
+            "{host:?}: {outage:?}, {targets:?}"
+        );
     }
     f.finish().await;
 }
