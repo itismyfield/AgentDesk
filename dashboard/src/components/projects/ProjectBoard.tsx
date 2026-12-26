@@ -4,6 +4,9 @@ import type { Project, ProjectItem } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
+import { formatDurationSeconds } from "../../lib/formatDuration";
+import { seoulDate, seoulTime } from "../../lib/seoulTime";
+import { useNow } from "../../lib/useNow";
 import { plainLine } from "../../lib/plainLine";
 import type { Agent } from "../../types";
 import AgentPersona from "../AgentPersona";
@@ -22,11 +25,28 @@ interface Column extends BoardStage {
   total: number;
 }
 
+export function ItemProgress({ item, tr, isKo }: { item: ProjectItem; tr: Tr; isKo: boolean }) {
+  const state = itemState(item, tr);
+  const now = useNow(10_000);
+  const at = item.stage_entered_at;
+  const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
+  const date = seoulDate(at);
+  const start = (date === seoulDate(now) ? "" : date.slice(5).replace("-", "/") + " ") + seoulTime(at);
+  const elapsed = seconds < 60 ? tr("1분 미만", "<1m") : formatDurationSeconds(seconds - seconds % 60, isKo);
+  return (
+    <span className="inline-flex min-w-0 flex-col items-start gap-0.5">
+      <Chip data-status-chip tone={state.tone} dot={state.tone !== "err"} className="h-auto min-h-5 whitespace-normal leading-4 [word-break:keep-all]">{state.text}</Chip>
+      <time dateTime={at} className="text-xs leading-4 whitespace-nowrap text-[var(--fg-muted)] tabular-nums">
+        {tr(`${start}부터 · ${elapsed}`, `Since ${start} · ${elapsed}`)}
+      </time>
+    </span>
+  );
+}
+
 function BoardCard({ item, selected, controls, onOpen, roster, language, tr }: {
   item: ProjectItem; selected: boolean; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; language: string; tr: Tr;
 }) {
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
-  const state = itemState(item, tr);
   const number = itemNumber(item);
   const why = waitingLine(item);
   const done = isFinished(item);
@@ -46,8 +66,8 @@ function BoardCard({ item, selected, controls, onOpen, roster, language, tr }: {
       {number ? <span className="max-w-full truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)]">{number}</span> : null}
       <span className={cn("line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] [word-break:keep-all]", done ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
       {why ? <span title={why} className="line-clamp-2 text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{why}</span> : null}
-      <span className="flex min-w-0 items-center gap-2">
-        <Chip data-status-chip tone={state.tone} dot={state.tone !== "err"}>{state.text}</Chip>
+      <span className="flex w-full min-w-0 flex-wrap items-center gap-2">
+        <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[var(--fg-faint)]">
           {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
           {agent ? <span title={localeName(language, agent)}><AgentPersona agent={agent} size={20} /></span> : null}
