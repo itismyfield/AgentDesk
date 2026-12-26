@@ -1257,6 +1257,7 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             desk.bash("t1", "make").await;
             desk.ask("permission", "approve Bash: make").await;
             let first = desk.shown(1).await;
+            assert!(first.to_string().contains("Claude 권한 요청"), "{first}");
             let labels: Vec<_> = buttons(&first).into_iter().map(|it| it.0).collect();
             assert_eq!(labels, ["이번 한 번 허용", "거절"]);
             desk.tick().await;
@@ -1307,6 +1308,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         desk.ask("question", "answer: Which color? (Red · Blue)")
             .await;
         let bare = desk.card(Method::POST, 1, "터미널에서 답해").await;
+        assert!(bare.to_string().contains("Claude 질문"), "{bare}");
         assert!(buttons(&bare).is_empty());
         desk.answerable(1).await;
         desk.hook("PermissionRequest", tool, None, asked.clone())
@@ -1330,6 +1332,74 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         let twins = desk.card(Method::POST, 2, "터미널에서 답해").await;
         assert!(buttons(&twins).is_empty());
         assert_eq!(desk.posts(), 2);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn background_subagent_choices_keep_names_and_exact_calls_after_root_stop_pg() {
+    let kind = crate::services::session_host::HostKind::HerdrCore;
+    on_desk(kind, (86_030_025, Some(86_030_026)), async |desk| {
+        let bash = json!({"agent_id":"child-a","agent_type":"Explore\u{200b}","tool_input":{"command":"make"}});
+        desk.hook("PreToolUse", "Bash", Some("a1"), bash.clone())
+            .await;
+        desk.hook("PermissionRequest", "Bash", None, bash).await;
+        let question = json!({"agent_id":"child-b","agent_type":"Review","tool_input":{"questions":[{"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"}]}]}});
+        desk.hook(
+            "PreToolUse",
+            "AskUserQuestion",
+            Some("b1"),
+            question.clone(),
+        )
+        .await;
+        desk.hook(
+            "PermissionRequest",
+            "AskUserQuestion",
+            None,
+            question.clone(),
+        )
+        .await;
+
+        desk.hook("Stop", "", None, json!({})).await;
+        desk.ask("permission", "approve Bash: make").await;
+        let card = desk.shown(1).await;
+        assert!(
+            card.to_string()
+                .contains("Claude의 서브에이전트 Explore · 권한 요청"),
+            "{card}"
+        );
+        assert!(card.to_string().contains("make"), "{card}");
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["이번 한 번 허용", "거절"]
+        );
+        assert!(desk.press(1, &card, 1).await);
+        assert!(!desk.press(1, &card, 1).await);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        desk.closed_with(1, "거절").await;
+        assert_eq!(desk.keys(), ["esc"]);
+
+        desk.tick().await;
+        desk.ask("question", "answer: Which color? (Red · Blue)")
+            .await;
+        let card = desk.shown(2).await;
+        assert!(
+            card.to_string()
+                .contains("Claude의 서브에이전트 Review · 질문"),
+            "{card}"
+        );
+        assert_eq!(
+            buttons(&card).into_iter().map(|b| b.0).collect::<Vec<_>>(),
+            ["1. Red", "2. Blue"]
+        );
+        assert!(desk.press(2, &card, 1).await);
+        await_within(desk.keyed.notified(), WAIT_CAP).await;
+        let mut answered = question;
+        answered["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
+        desk.hook("PostToolUse", "AskUserQuestion", Some("b1"), answered)
+            .await;
+        desk.closed_with(2, "<@77>: 2. Blue").await;
+        assert_eq!(desk.keys(), ["esc", "2"]);
     });
 }
 
