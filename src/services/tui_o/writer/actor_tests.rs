@@ -19,6 +19,21 @@ use crate::services::tui_o::writer::test_support::{
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
+    for _ in 0..20 {
+        polls(1).await;
+        if harness.port.posts().len() >= expected || task.is_finished() {
+            break;
+        }
+    }
+    assert_eq!(
+        harness.port.posts().len(),
+        expected,
+        "{:?}",
+        harness.alarms.taken()
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn waiting_alarm_logs_replayed_piece_and_first_drain_refusal() {
     let prefix = row("before-observation", "before the switch");

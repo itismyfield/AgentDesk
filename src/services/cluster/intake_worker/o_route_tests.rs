@@ -36,7 +36,11 @@ async fn seed(pool: &PgPool, channel: u64, message: u64) -> i64 {
         provider: "claude".into(),
     };
     let id = insert_pending(pool, &payload, 1, None).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    sqlx::query("UPDATE intake_outbox SET created_at = TIMESTAMPTZ '2025-01-01 00:00:00+00' + $1::bigint * INTERVAL '1 second' WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
     id
 }
 
