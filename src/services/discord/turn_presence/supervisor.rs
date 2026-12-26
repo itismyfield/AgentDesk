@@ -688,8 +688,7 @@ pub fn apply(
     agent: Option<String>,
 ) -> Vec<Action> {
     let (token, head, owned) = mailbox;
-    let observed = reading.observed;
-    let mut actions = Vec::new();
+    let (observed, mut actions) = (reading.observed, Vec::new());
     let first = presence.observed_at.is_none();
     let moved = presence.activity != observed.activity;
     presence.observed_at = Some(Utc::now());
