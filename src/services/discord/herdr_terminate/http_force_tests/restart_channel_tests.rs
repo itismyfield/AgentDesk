@@ -1973,6 +1973,27 @@ use crate::services::turn_orchestrator::queued_head::v2::Fault;
 use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
 use crate::services::discord::turn_finalizer::active_supply;
 
+async fn assert_join_not_replayed(
+    node: &Node,
+    original: crate::services::turn_orchestrator::PendingQueueItem,
+) {
+    let admitted = node
+        .shared
+        .mailbox(channel())
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .unwrap()
+                .enqueue(&original)
+                .map_err(String::from)
+        })
+        .await
+        .unwrap();
+    assert!(!admitted);
+    assert!(items(node).await.is_empty());
+    assert!(retained(node).await.is_empty());
+    assert!(!writer_check(node).await);
+}
+
 #[test]
 fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
     use crate::services::discord::commands::control::native::{AFTER_CLEAR_CAPTURE, clear_ports};
@@ -2010,6 +2031,16 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
             "execution_nonce":record.execution_nonce});
         let receipt = prepare_steered_group(shared, &root, CHANNEL, target, "", &["second"]).await;
+        let original = shared
+            .mailbox(channel())
+            .v2_request(|slot| {
+                Ok(slot.as_ref().unwrap().snapshot.retained_inputs[0]
+                    .input
+                    .original
+                    .clone())
+            })
+            .await
+            .unwrap();
         let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
             .scope(std::cell::Cell::new(Some(receipt)), clear)
@@ -2028,18 +2059,31 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
             rig.writes(),
             [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
         );
-        assert!(items(&node).await.is_empty());
-        assert!(retained(&node).await.is_empty());
-        assert!(!writer_check(&node).await);
+        assert_join_not_replayed(&node, original).await;
         node.finish().await;
     });
 }
 
 #[test]
 fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
-    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_group;
+    recover_receipted_join(
+        "restart_channel_tests::codex_clear_recovers_a_receipted_join_after_restart_pg",
+        true,
+    );
+}
 
-    let name = "restart_channel_tests::codex_clear_recovers_a_receipted_join_after_restart_pg";
+#[test]
+fn codex_writer_releases_a_receipted_join_after_exit_pg() {
+    recover_receipted_join(
+        "restart_channel_tests::codex_writer_releases_a_receipted_join_after_exit_pg",
+        false,
+    );
+}
+
+fn recover_receipted_join(name: &str, clear: bool) {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_group;
+    use crate::services::discord::herdr_terminate::terminate_explicit_herdr_for_test;
+
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
@@ -2047,7 +2091,7 @@ fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
     let root = guard.path().canonicalize().unwrap();
     runtime.block_on(async {
         let provider = ProviderKind::Codex;
-        let state = herdr::HostedState::Retired;
+        let state = herdr::HostedState::Bound;
         let mut node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
         let stored = StoredRuntime::at(&root);
         stored.attach(&node.shared);
@@ -2079,6 +2123,14 @@ fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
         let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
             "execution_nonce":record.execution_nonce});
         steered_group(&node.shared, &root, CHANNEL, target, "second", &["second"]).await;
+        let request = OperatorTerminate {
+            session_key: node.key.clone(),
+            execution_nonce: record.execution_nonce,
+        };
+        assert_eq!(
+            terminate_explicit_herdr_for_test(request, node.shared.clone(), &node.pool).await,
+            TerminationResult::Retired
+        );
         node.registry = Arc::new(HealthRegistry::new());
         node.shared = stored.restart(node.shared);
         install_owner(&node).await;
@@ -2094,30 +2146,36 @@ fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
         assert_eq!(kept["input"]["phase"], "may_have_sent");
         assert_eq!(kept["disposition"], "native_held");
         assert_eq!(kept["reason"]["kind"], "unconfirmed");
-        let report =
-            clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
-                .await
-                .unwrap();
-        assert!(report.confirmed(), "{report:?}");
-        assert_eq!(report.discarded_count(), Some(0));
+        if clear {
+            let report =
+                clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
+                    .await
+                    .unwrap();
+            assert!(report.confirmed(), "{report:?}");
+            assert_eq!(report.discarded_count(), Some(0));
+        } else {
+            assert!(writer_check(&node).await);
+        }
         assert!(retained(&node).await.is_empty());
         node.shared = stored.restart(node.shared);
         install_owner(&node).await;
         let owners = node.shared.restart.native_channel_owners.get().unwrap();
         let owner = owners.channel(CHANNEL).await.unwrap();
-        assert!(
+        assert_eq!(
             owner
                 .lock()
                 .await
                 .settlement()
                 .clear_fence()
-                .unwrap()
-                .confirmed()
+                .map(|progress| progress.confirmed()),
+            clear.then_some(true)
         );
-        assert!(!writer_check(&node).await);
-        assert!(items(&node).await.is_empty());
-        assert!(retained(&node).await.is_empty());
-        assert!(rig.writes().is_empty());
+        let original = serde_json::from_value(kept["input"]["original"].clone()).unwrap();
+        assert_join_not_replayed(&node, original).await;
+        assert_eq!(
+            rig.writes(),
+            [(herdr::SINGLE_PANE_TERMINATION.to_owned(), at.pane_id)]
+        );
         node.finish().await;
     });
 }
