@@ -679,7 +679,7 @@ pub async fn unbind_offline(pool: &PgPool, thread: ChannelId) -> Result<Value, R
 }
 
 pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
-    let lock_idle = async |channel| {
+    let lock_idle = move |channel| async move {
         let transition = shared.session_transition_locks.lock(channel).lock_owned();
         let guard = tokio::time::timeout(LOCK_WAIT, transition).await.ok()?;
         if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await

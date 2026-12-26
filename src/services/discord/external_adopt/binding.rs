@@ -149,11 +149,11 @@ pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bo
     }
 }
 
-pub(super) async fn settle(
+pub(super) async fn settle<F: Future<Output = Option<tokio::sync::OwnedMutexGuard<()>>> + Send>(
     pool: &PgPool,
     provider: &ProviderKind,
     token_hash: &str,
-    lock_idle: impl AsyncFn(ChannelId) -> Option<tokio::sync::OwnedMutexGuard<()>>,
+    lock_idle: impl Fn(ChannelId) -> F + Send,
 ) {
     let rows = sqlx::query_as::<_, (String, bool)>(
         "SELECT e.thread_id,e.release_requested
