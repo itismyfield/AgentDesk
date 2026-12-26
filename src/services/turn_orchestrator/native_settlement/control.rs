@@ -223,11 +223,13 @@ impl ChannelSettlement {
             .filter_map(|(id, input)| {
                 let attr = input.attribution.as_ref()?;
                 let target = &attr.key.attempt.target;
-                let keyed = matches!(input.phase, AttemptPhase::Keyed { .. });
-                ((keyed || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
+                let cancel = matches!(input.phase, AttemptPhase::Keyed { .. })
+                    || attr.owning_episode.is_none()
+                        && matches!(input.phase, AttemptPhase::Receipted { .. });
+                ((cancel || matches!(input.phase, AttemptPhase::OutcomeCommitted { .. }))
                     && target.execution().is_some()
                     && attr.key.attempt.provider == provider)
-                    .then(|| (id.clone(), attr.original_group(), keyed))
+                    .then(|| (id.clone(), attr.original_group(), cancel))
             })
             .collect()
     }
