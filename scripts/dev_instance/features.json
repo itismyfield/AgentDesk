@@ -1,0 +1,11 @@
+{
+  "env": {
+    "ADK_BUSY_INJECT_DISCORD_CHANNELS": "all",
+    "ADK_TURN_PRESENCE_TAIL": "1",
+    "ADK_INTAKE_ROUTING_MODE": "enforce",
+    "ADK_IMSG_OBLIGATIONS": "0"
+  },
+  "tui_writer": true,
+  "tui_turn": true,
+  "preferred_node": "local"
+}

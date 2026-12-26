@@ -22,6 +22,12 @@ from scripts.dev_instance.profile import Unevaluable, require_preconditions, val
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 SENTINEL = "FAKE_SENTINEL_NEVER_FORWARD_DISCORD_TOKEN"
+FEATURES = Path("scripts/dev_instance/features.json")
+
+
+def install_features(worktree):
+    (worktree / FEATURES).parent.mkdir(parents=True)
+    shutil.copyfile(REPOSITORY / FEATURES, worktree / FEATURES)
 
 
 def profile():
@@ -76,7 +82,8 @@ class InstanceDeclarationTests(unittest.TestCase):
         (self.worktree / "fixture").write_text("committed fixture\n")
         (self.worktree / "prompts").mkdir()
         (self.worktree / "prompts/fixture.md").write_text("Synthetic prompt.\n")
-        self.git("add", "fixture", "prompts")
+        install_features(self.worktree)
+        self.git("add", "fixture", "prompts", FEATURES)
         self.git("commit", "-qm", "fixture")
         self.instance_id = str(uuid.uuid4())
 
@@ -139,8 +146,8 @@ class InstanceDeclarationTests(unittest.TestCase):
         selected["features"]["routines"] = "true"
         with self.assertRaises(InstanceError):
             validate_profile(selected)
-        selected["features"]["routines"] = True
-        validate_profile(selected)
+        selected["features"] = {"routines": True}
+        selected = self.prepare(selected)["profile"]
         self.assertEqual(settings(), {**default, "enabled": True})
         self.assertEqual(settings()["dir"], str(root / "routines"))
 
@@ -619,23 +626,40 @@ allowed_bot_ids: [900003]
             else:
                 self.assertIsNotNone(child.poll())
 
-    def test_missing_feature_flags_are_unevaluable_before_creating_root(self):
+    def commit_features(self, features):
+        (self.worktree / FEATURES).write_text(json.dumps(features))
+        self.git("commit", "-qm", "feature declaration", "--", FEATURES)
+
+    def test_prepare_uses_worktree_features_with_missing_or_stale_profile_features(self):
+        features = read_json(self.worktree / FEATURES)
+        features["env"]["ADK_TURN_PRESENCE_TAIL"] = "0"
+        self.commit_features(features)
         selected = profile()
         del selected["features"]
-        with self.assertRaises(Unevaluable):
-            self.prepare(selected)
-        for key in list(profile()["features"]["env"]):
-            with self.subTest(key=key):
-                selected = profile()
-                del selected["features"]["env"][key]
-                with self.assertRaises(Unevaluable):
-                    self.prepare(selected)
-                self.assertFalse((self.base / self.instance_id).exists())
+        selected["channels"].reverse()
+        channel_flag = "ADK_BUSY_INJECT_DISCORD_CHANNELS"
+        features["env"][channel_flag] = selected["channels"]
+        stale = {"herdr_claude": True, "tui_writer": False, "env": {"ADK_BUSY_INJECT": "all", "DISCORD_TOKEN": SENTINEL}}
+        for external in (selected, dict(selected, features=stale)):
+            with self.subTest(stale="features" in external):
+                profile_file = self.home / "profile.json"
+                profile_file.write_text(json.dumps(external))
+                result = self.cli("prepare", self.worktree, "--profile", profile_file)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                receipt = read_json(Path(json.loads(result.stdout)["root"]) / "receipt.json")
+                self.assertEqual(receipt["features"], features)
+                self.assertEqual(receipt["applied_env"], {**features["env"], channel_flag: ",".join(selected["channels"])})
+
+    def test_missing_feature_flags_are_unevaluable_before_creating_root(self):
+        features = read_json(self.worktree / FEATURES)
+        del features["env"]["ADK_TURN_PRESENCE_TAIL"]
+        self.commit_features(features)
         profile_file = self.home / "profile.json"
-        profile_file.write_text(json.dumps(selected))
-        result = self.cli("prepare", self.worktree, "--profile", profile_file)
+        profile_file.write_text(json.dumps(profile()))
+        result = self.cli("prepare", self.worktree, "--profile", profile_file, "--instance", self.instance_id)
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertEqual(json.loads(result.stdout)["status"], "UNEVALUABLE(precondition)")
+        self.assertFalse((self.base / self.instance_id).exists())
 
     def test_profiles_reject_inline_secrets_external_overrides_and_channel_wildcards(self):
         mutations = [
@@ -646,12 +670,7 @@ allowed_bot_ids: [900003]
             lambda p: p.update(root=str(self.home / "outside")),
             lambda p: p.update(database={"url": "postgresql://prod@127.0.0.1:15432/agentdesk"}),
             lambda p: p.update(env_file=str(self.home / "launchd.env")),
-            lambda p: p["features"].update(capacity_aware=True),
             lambda p: p["features"].update(routines={"token": SENTINEL}),
-            lambda p: p["features"]["env"].update({"ADK_*": "1"}),
-            lambda p: p["features"]["env"].update({"DISCORD_TOKEN": SENTINEL}),
-            lambda p: p["features"]["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),
-            lambda p: p["features"]["env"].update(ADK_BUSY_INJECT_DISCORD_CHANNELS=["*"]),
         ]
         for index, mutate in enumerate(mutations):
             with self.subTest(index=index):
@@ -662,13 +681,29 @@ allowed_bot_ids: [900003]
                 self.assertNotIn(SENTINEL, str(caught.exception))
                 self.assertFalse((self.base / self.instance_id).exists())
 
+        for mutate in (
+            lambda f: f.update(capacity_aware=True),
+            lambda f: f["env"].update({"ADK_*": "1"}),
+            lambda f: f["env"].update(DISCORD_TOKEN=SENTINEL),
+            lambda f: f["env"].update(ADK_TURN_PRESENCE_TAIL=SENTINEL),
+            lambda f: f["env"].update(ADK_BUSY_INJECT_DISCORD_CHANNELS=["*"]),
+        ):
+            features = read_json(REPOSITORY / FEATURES)
+            mutate(features)
+            self.commit_features(features)
+            with self.assertRaises(InstanceError) as caught:
+                self.prepare()
+            self.assertNotIn(SENTINEL, str(caught.exception))
+            self.assertFalse((self.base / self.instance_id).exists())
+
     def test_profiles_reject_the_removed_busy_paste_switches(self):
         for key, value in (("ADK_BUSY_INJECT", "all"), ("ADK_QUEUED_HEAD_INJECT", "1")):
             with self.subTest(key=key):
-                selected = profile()
-                selected["features"]["env"][key] = value
+                features = read_json(REPOSITORY / FEATURES)
+                features["env"][key] = value
+                self.commit_features(features)
                 with self.assertRaises(InstanceError):
-                    self.prepare(selected)
+                    self.prepare()
                 self.assertFalse((self.base / self.instance_id).exists())
 
     def test_database_environment_is_rejected_even_when_empty_before_writes(self):
