@@ -68,12 +68,6 @@ export function createProjectLive(client: QueryClient): { handle: (signal: LiveS
     if (!onBoard) reread(boardKey(project));
     if (!open) client.removeQueries({ queryKey: itemKey(project, change.id), exact: true });
     if (!onBoard && !open) return;
-    const stage = change.hint && "board_stage" in change.hint ? change.hint.board_stage : null;
-    if (stage) {
-      patchBoard(project, (cards) => cards.map((card) => (card.id === change.id && change.revision === card.revision + 1
-        ? { ...card, board_stage: stage, revision: change.revision }
-        : card)));
-    }
     void readItem(project, change.id);
   }
 

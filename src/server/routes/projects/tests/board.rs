@@ -11,13 +11,14 @@ use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
 
-const CARD: [&str; 15] = [
+const CARD: [&str; 16] = [
     "agent",
     "board_stage",
     "id",
     "issue",
     "labels",
     "pending",
+    "phases",
     "pinned_pipeline_revision",
     "project_id",
     "pull_request",
@@ -386,7 +387,7 @@ async fn a_reason_recorded_before_conditions_existed_does_not_stop_work_pg() {
     assert_eq!(site.item("fix").await["waiting"]["text"], "예전 글");
     let made = json!({"status": "ok", "outputs": {"doc": 1}});
     site.finish("fix", "make", made).await;
-    assert_eq!(site.item("fix").await["board_stage"], "make");
+    assert_eq!(site.item("fix").await["board_stage"], "check");
     site.close().await;
 }
 
@@ -585,7 +586,7 @@ async fn a_sub_issue_taken_off_the_umbrella_leaves_only_what_never_began_pg() {
     assert_eq!(seqs(&json!(told)), ["issue-3"]);
     let left = site.pages("limit=50").await;
     assert_eq!(seqs(&json!(left)), ["issue-4", "issue-2"]);
-    assert_eq!(left[1]["board_stage"], "make");
+    assert_eq!(left[1]["board_stage"], "check");
     assert_eq!(left[1]["revision"], revision);
     drop(listener);
     site.close().await;
@@ -1059,6 +1060,83 @@ async fn a_hold_ends_when_its_decision_is_answered_without_a_selection_event_pg(
 }
 
 #[tokio::test]
+async fn board_lists_parallel_review_and_ci_once_after_implementation_pg() {
+    use crate::db::projects::runs::{NO_SEAT, Seat, plan};
+
+    let site = Site::open().await;
+    let mut definition = pipeline("checked");
+    definition["stages"][1]["id"] = json!("review");
+    let mut ci = definition["stages"][1].clone();
+    ci["id"] = json!("ci");
+    definition["stages"].as_array_mut().unwrap().insert(2, ci);
+    let project = json!({"id":"code","workspace_id":"lab","name":"code","status":"active"});
+    site.done(
+        "POST",
+        "/projects",
+        json!({"project":project,"pipeline":definition}),
+    )
+    .await;
+    site.done(
+        "PUT",
+        "/projects/code/stages/make/owner",
+        json!({"owner":"coord","reason":"시험"}),
+    )
+    .await;
+    site.add("fix").await;
+    site.finish("fix", "make", json!({"status":"ok","outputs":{"doc":1}}))
+        .await;
+    let ready = site.item("fix").await;
+    assert_eq!(ready["phases"][0]["kind"], "seat");
+    site.done(
+        "PUT",
+        "/projects/code/stages/review/owner",
+        json!({"owner":"coord","reason":"시험"}),
+    )
+    .await;
+    assert_eq!(site.item("fix").await["phases"][0]["kind"], "coord");
+    site.done(
+        "POST",
+        "/projects/code/items/fix/runs",
+        json!({"stage":"review"}),
+    )
+    .await;
+    let uid = ready["uid"].as_str().unwrap().parse().unwrap();
+    let seat = Seat {
+        seat: true,
+        ..NO_SEAT
+    };
+    plan(&site.pool, &site.config.workspaces, uid, seat, "시험")
+        .await
+        .unwrap();
+    site.sql(r#"UPDATE stage_runs SET state='started', started_at=now(),
+        verdict='{"report":{"status":"pending","reason":"CI required가 도는 중입니다."}}' WHERE stage_id='ci'"#)
+        .await;
+    assert_eq!(site.item("fix").await["board_stage"], "review");
+    site.sql("UPDATE project_items SET board_stage='make'")
+        .await;
+    let item = site.item("fix").await;
+    assert_eq!(item["board_stage"], "review");
+    assert_eq!(
+        item["phases"],
+        json!([
+            {"stage":"review","kind":"reviewing","round":1},
+            {"stage":"ci","kind":"checking","round":1}
+        ])
+    );
+    let cards = site.pages("board_stage=review").await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["phases"], item["phases"]);
+    assert_eq!(cards[0]["stage_entered_at"], item["stage_entered_at"]);
+    assert!(site.pages("board_stage=make").await.is_empty());
+    let project = site.get("/projects/code").await;
+    assert_eq!(
+        project["project"]["stage_counts"],
+        json!([{"board_stage":"review","count":1}])
+    );
+    site.close().await;
+}
+
+#[tokio::test]
 async fn board_stage_follows_each_engine_transition_pg() {
     let site = Site::open().await;
     site.project("code", "checked").await;
@@ -1079,9 +1157,15 @@ async fn board_stage_follows_each_engine_transition_pg() {
     let judged = json!({"status": "ok", "measures": {"score": 9}});
     let shipped = json!({"status": "ok", "outputs": {"done": {
         "url": "https://github.com/Owner/Repo/pull/12"}}});
-    let revision = site.item("fix").await["revision"].as_i64().unwrap();
     let todo = at().await;
     assert_eq!(todo.0, "$todo");
+    site.done(
+        "POST",
+        "/projects/code/items/fix/runs",
+        json!({"stage":"make"}),
+    )
+    .await;
+    let revision = site.item("fix").await["revision"].as_i64().unwrap();
     site.finish("fix", "make", made).await;
     let first = at().await;
     assert_eq!(site.item("fix").await["revision"], revision + 1);
@@ -1089,7 +1173,10 @@ async fn board_stage_follows_each_engine_transition_pg() {
     site.send("PUT", "/projects/code/items/fix/waiting", stale)
         .await
         .refused(409, "item_revision_conflict");
-    assert!(first.0 == "make" && first.1 != todo.1);
+    assert!(first.0 == "check" && first.1 != todo.1);
+    let waiting = site.item("fix").await;
+    assert_eq!(waiting["phases"][0]["kind"], "coord");
+    assert!(waiting["stages"][0]["duration_ms"].is_number());
     site.sql("UPDATE project_items SET title = '같은 칸'").await;
     assert_eq!(at().await, first);
     site.finish("fix", "check", judged.clone()).await;
@@ -1101,6 +1188,24 @@ async fn board_stage_follows_each_engine_transition_pg() {
         .await;
     site.hub(|_, _| Value::Null).await;
     assert_eq!(at().await.0, "make");
+    site.finish(
+        "fix",
+        "make",
+        json!({"status":"pending","check_after_s":60}),
+    )
+    .await;
+    let repair = site.item("fix").await;
+    assert_eq!(
+        repair["phases"][0],
+        json!({"stage":"make","kind":"fixing","round":2})
+    );
+    let pending = json!({"status":"pending","reason":"시험","check_after_s":60});
+    site.finish("fix", "make", pending.clone()).await;
+    let testing = site.item("fix").await;
+    assert_eq!(testing["phases"][0]["kind"], "result");
+    assert_ne!(repair["stage_entered_at"], testing["stage_entered_at"]);
+    site.finish("fix", "make", pending).await;
+    assert_eq!(at().await.1, testing["stage_entered_at"]);
     let remade = json!({"status": "ok", "outputs": {"doc": 2}});
     site.finish("fix", "make", remade).await;
     site.finish("fix", "check", judged).await;
@@ -1651,6 +1756,7 @@ async fn planned_graph_explains_invalid_edges_and_only_the_next_ready_successors
     assert!(tasks[3]["ready_after"].is_null());
     assert_eq!(tasks[2]["status"], "ready");
     assert_eq!(tasks[1]["pending"]["text"], "앞선 일감을 기다려요");
+    assert_eq!(tasks[1]["phases"][0]["kind"], "needs");
     assert_eq!(tasks[2]["pending"]["text"], "프로젝트를 켜면 시작해요");
     let hold = json!({"expected_item_revision":tasks[1]["revision"], "waiting":{
         "reason":"blocked","text":"대기","condition":{"kind":"after","at":"2099-01-01T00:00:00Z"}}});
