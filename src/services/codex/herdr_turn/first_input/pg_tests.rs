@@ -138,6 +138,7 @@ fn run_case(case: Case) {
         rig.show_titles(&[None]);
     }
     let turn = CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner,
         channel_id: 7272392,
@@ -199,6 +200,7 @@ fn run_case(case: Case) {
                     "actual Codex Herdr submit requires owner scope"
                 );
                 let turn = CodexHerdrTurn {
+                    session_id: None,
                     pool: &effect_pool,
                     owner: effect_owner,
                     channel_id: 7272392,
