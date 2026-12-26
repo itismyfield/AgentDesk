@@ -116,9 +116,25 @@ pub(in crate::services::discord) async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    if let serenity::FullEvent::Message { new_message } = event {
+    let _order = if let serenity::FullEvent::Message { new_message } = event {
         intake_stage::mark(new_message.id.get(), "gate_enter", None);
-    }
+        let channel = new_message.channel_id;
+        if new_message.guild_id.is_some()
+            && !settings::has_configured_channel_binding(channel, None)
+        {
+            let lock = data.shared.dispatch.cold_intake.lock(channel);
+            match lock.clone().try_lock_owned() {
+                Ok(guard) => session_runtime::known_thread_parent(channel)
+                    .is_none()
+                    .then_some(guard),
+                Err(_) => Some(lock.lock_owned().await),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(modal)=interaction.as_modal_submit().filter(|m|m.guild_id.is_some()){
@@ -192,21 +208,33 @@ pub(in crate::services::discord) async fn handle_event(
             }
             let message = new_message.id.get();
             let dedup = Span::start(message, "dedup");
-            let now = std::time::Instant::now();
-            let entries = &data.shared.dispatch.intake_dedup;
-            gate::sweep_message_ids(entries, now);
             let thread_read = Span::start(message, "dedup_thread_http");
-            let thread_parent = session_runtime::resolve_thread_parent_and_record(
-                &ctx.http,
-                new_message.channel_id,
-            )
-            .await;
-            let forum = thread_parent.as_ref().map(|(parent, _)| *parent);
-            thread_read.finish(if forum.is_some() {
-                "thread"
-            } else {
-                "no_thread_proof"
-            });
+            let channel_id = new_message.channel_id;
+            let mut changes = data.shared.restart.grant_fence().changes();
+            let mut observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
+            loop {
+                let owned = settings::has_configured_channel_binding(observation.effective_channel_id(), None);
+                match observation.read_completed() {
+                    Ok(true) => break,
+                    _ if owned => break,
+                    Err(serenity::Error::Http(error)) if error.status_code().is_some_and(|status| matches!(status.as_u16(), 403 | 404)) => return Ok(()),
+                    Ok(false) => return Ok(()),
+                    _ => {}
+                }
+                if data.shared.restart.shutting_down.load(std::sync::atomic::Ordering::Acquire) {
+                    return Ok(());
+                }
+                tokio::select! {
+                    _ = changes.changed() => {}
+                    next = async {
+                        tokio::time::sleep(super::intake_dispatch::boot_custody::RECHECK).await;
+                        session_runtime::restart_intake_reads();
+                        session_runtime::observe_intake_channel(&ctx.http, channel_id).await
+                    } => observation = next
+                }
+            }
+            let forum = (observation.effective_channel_id() != channel_id).then_some(observation.effective_channel_id());
+            thread_read.finish(if forum.is_some() { "thread" } else { "no_thread_proof" });
             #[cfg(unix)]
             let bot = ctx.cache.current_user().id;
             #[cfg(unix)]
@@ -233,6 +261,9 @@ pub(in crate::services::discord) async fn handle_event(
                 dedup.finish("remote_mailbox");
                 return Ok(());
             }
+            let now = std::time::Instant::now();
+            let entries = &data.shared.dispatch.intake_dedup;
+            gate::sweep_message_ids(entries, now);
             let original = new_message.id;
             let arrival = gate::admit_message_id(
                 entries,
@@ -299,11 +330,9 @@ pub(in crate::services::discord) async fn handle_event(
             let user_name = &new_message.author.name;
             let channel_id = new_message.channel_id;
             let policy = Span::start(message, "policy_http");
-            let observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
             let effective_channel_id = observation.effective_channel_id();
             let allowed = observation
-                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(false))
-                .await
+                .validate(&data.provider, &settings_snapshot, Some(false))
                 .is_ok();
             policy.finish(if allowed { "accepted" } else { "rejected" });
             if !allowed {
