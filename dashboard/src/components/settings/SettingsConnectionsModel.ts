@@ -85,7 +85,8 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
     const { skill_count: count, broken_links: broken, source } = connector;
     if (source) facts.push([tr("연결된 폴더", "Linked folders"), source]);
     if (broken.length) facts.push([tr("끊어진 연결", "Broken links"), broken.join(", ")]);
-    const value = count ? tr(`연결됨 · 스킬 ${count}개`, `Connected · ${count} ${count === 1 ? "skill" : "skills"}`) : tr("설정 안 함", "Not set up");
+    const empty = connector.state === "invalid_config" ? tr("폴더 확인 실패", "Could not read folders") : tr("설정 안 함", "Not set up");
+    const value = count ? tr(`연결됨 · 스킬 ${count}개`, `Connected · ${count} ${count === 1 ? "skill" : "skills"}`) : empty;
     return statusItem(connector.id, undefined, value, { tone: broken.length ? "warn" : connectorTone(connector.state), facts }, isKo);
   }
   const setup = connectorSetupSteps(connector, isKo);

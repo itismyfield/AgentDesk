@@ -141,10 +141,14 @@ fn linked_skills(home: Option<PathBuf>) -> OptionalConnectorStatus {
     let mut files = BTreeSet::new();
     let mut folders = BTreeSet::new();
     let mut broken = BTreeSet::new();
+    let mut unreadable = home.is_none();
     if let Some(home) = home {
         let roots = ["claude", "codex", "antigravity"].map(|id| provider_target_dir(id, &home));
         for root in roots.into_iter().chain([home.join(".claude/skills")]) {
-            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            let entries = std::fs::read_dir(root).inspect_err(|err| {
+                unreadable |= err.kind() != std::io::ErrorKind::NotFound;
+            });
+            for entry in entries.into_iter().flatten().flatten() {
                 let path = entry.path();
                 if !path.is_symlink() {
                     continue;
@@ -167,6 +171,8 @@ fn linked_skills(home: Option<PathBuf>) -> OptionalConnectorStatus {
     if !files.is_empty() {
         status.state = OptionalConnectorState::Ready;
         status.source = Some(Vec::from_iter(folders).join(", "));
+    } else if unreadable {
+        status.state = OptionalConnectorState::InvalidConfig;
     }
     status
 }
@@ -307,33 +313,32 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         let status = || super::linked_skills(Some(home.into()));
-        let folder = home.join("vault/demo");
-        fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("SKILL.md"), "# Demo").unwrap();
-        fs::create_dir_all(home.join(".claude/skills/local")).unwrap();
-        fs::write(home.join(".claude/skills/local/SKILL.md"), "# Local").unwrap();
-        assert_eq!(status().state, OptionalConnectorState::MissingConfig);
-        symlink("../../vault/demo", home.join(".claude/skills/demo")).unwrap();
-        symlink("absent", home.join(".claude/skills/gone")).unwrap();
-        fs::create_dir_all(home.join(".claude/commands")).unwrap();
-        symlink(
-            folder.join("SKILL.md"),
-            home.join(".claude/commands/demo.md"),
-        )
-        .unwrap();
-        let result = status();
-        assert_eq!(result.state, OptionalConnectorState::Ready);
-        assert_eq!(result.skill_count, Some(1));
         assert_eq!(
-            result.source,
-            Some(
-                home.join("vault")
-                    .canonicalize()
-                    .unwrap()
-                    .display()
-                    .to_string()
-            )
+            super::linked_skills(None).state,
+            OptionalConnectorState::InvalidConfig
         );
+        let vault = home.join("vault");
+        for dir in ["vault/demo", "vault/other", ".claude/skills/local"] {
+            fs::create_dir_all(home.join(dir)).unwrap();
+            fs::write(home.join(dir).join("SKILL.md"), "# Skill").unwrap();
+        }
+        assert_eq!(status().state, OptionalConnectorState::MissingConfig);
+        for (link, target) in [
+            (".claude/skills/demo", "../../vault/demo"),
+            (".claude/commands/demo.md", "../../vault/demo/SKILL.md"),
+            (".codex/skills/demo", "../../vault/demo"),
+            (".agents/skills/other", "../../vault/other"),
+            (".claude/skills/gone", "absent"),
+        ] {
+            let path = home.join(link);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            symlink(target, path).unwrap();
+        }
+        let result = status();
+        let source = vault.canonicalize().unwrap().display().to_string();
+        assert_eq!(result.state, OptionalConnectorState::Ready);
+        assert_eq!(result.skill_count, Some(2));
+        assert_eq!(result.source, Some(source));
         assert_eq!(result.broken_links, ["gone"]);
     }
 
