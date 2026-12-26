@@ -443,22 +443,22 @@ async fn recover_channel(
             queue.recover()?;
             Ok(candidates
                 .into_iter()
-                .filter_map(|(id, group, keyed)| {
+                .filter_map(|(id, group, cancel)| {
                     (protected.as_ref() != Some(&id)
-                        && !(keyed
+                        && !(cancel
                             && ordinary
                             && (restarting
                                 || queue.restarting(&group.0.attempt.target.execution_nonce)))
                         && queue.holds_native_group(&group))
-                    .then_some((id, keyed))
+                    .then_some((id, cancel))
                 })
                 .collect::<Vec<_>>())
         })
         .await?;
     let mut complete = true;
     let mut failure = None;
-    for (id, keyed) in ended {
-        match settle_ended(shared, owner, &id, keyed).await {
+    for (id, cancel) in ended {
+        match settle_ended(shared, owner, &id, cancel).await {
             Ok(settled) => complete &= settled,
             Err(detail) => {
                 tracing::warn!(channel_id = channel.get(), attempt = %id.key, %detail, "native execution recovery pending");
@@ -473,13 +473,13 @@ async fn recover_channel(
     }
 }
 
-async fn settle_ended(
+pub async fn settle_ended(
     shared: &Arc<SharedData>,
     owner: &ChannelOwner,
     id: &AttemptId,
-    keyed: bool,
+    cancel: bool,
 ) -> Result<bool, String> {
-    if keyed {
+    if cancel {
         cancel_captured(owner, id).await?;
     }
     NativeEffectPorts::new(shared)

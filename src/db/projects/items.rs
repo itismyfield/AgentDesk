@@ -407,10 +407,7 @@ pub(super) async fn valid(
 pub async fn create(pool: &PgPool, project: &str, input: ItemInput, actor: &str) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.editable()?;
-    if !input.depends_on.is_empty() {
-        project.graph_editable(&mut tx).await?;
-    }
+    project.edit_at(&mut tx, false).await?;
     let item = add(&mut tx, &project, input, actor, false).await?;
     tx.commit().await?;
     Ok(item)
