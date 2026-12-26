@@ -1494,13 +1494,14 @@ async fn persist_onboarding_pg(
         .await
         .map_err(|error| format!("failed to persist postgres onboarding kv_meta: {error}"))?;
 
+    let config = saved_config()?;
     for mapping in representatives(resolved_channels) {
+        let index = onboarding_agent_index(&config, &mapping.role_id, mapping.kind)?
+            .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", mapping.role_id))?;
         crate::db::agents::store_onboarded_agent_pg(
             &mut tx,
             &crate::db::agents::OnboardedAgent {
                 id: &mapping.role_id,
-                provider,
-                channel_id: &mapping.channel_id,
                 description: mapping.description.as_deref(),
                 system_prompt: mapping.system_prompt.as_deref(),
                 new_status: ONBOARDING_NEW_AGENT_STATUS,
@@ -1513,6 +1514,7 @@ async fn persist_onboarding_pg(
                 mapping.role_id
             )
         })?;
+        crate::db::postgres::upsert_agent_from_config_pg(&mut tx, &config.agents[index]).await?;
     }
 
     tx.commit()
@@ -2651,7 +2653,7 @@ mod role_map_retirement_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn yaml_conflicts_remain_when_legacy_json_is_invalid_pg() {
         let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let db_root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         crate::config::test_env::write_bindings_for_test(
@@ -2715,6 +2717,7 @@ mod role_map_retirement_tests {
                 ..channels[0].clone()
             },
         ];
+        write_agentdesk_config(db_root.path(), &body, "claude", &stored).unwrap();
         persist_onboarding_pg(pool.begin().await.unwrap(), &body, "claude", &stored)
             .await
             .unwrap();
