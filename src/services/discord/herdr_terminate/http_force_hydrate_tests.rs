@@ -34,6 +34,8 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
         for row in [
             "ownerless-own",
             "ownerless-own-idle",
+            "ownerless-no-file",
+            "ownerless-no-file-idle",
             "foreign",
             "corrupt",
             "unsupported",
@@ -66,7 +68,9 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
                 .unwrap();
                 own
             } else {
-                filed_elsewhere(&own).await;
+                if !row.starts_with("ownerless-no-file") {
+                    filed_elsewhere(&own).await;
+                }
                 if row == "adopted" {
                     let p = QueuePersistenceContext::new(&ProviderKind::Claude, &own, None);
                     let (path, namespace) = v2_queue(&p, channel()).unwrap();
@@ -74,18 +78,22 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
                 }
                 own
             };
-            if row != "ownerless-own-idle" {
+            if !row.ends_with("-idle") {
                 node.start(51, "turn-a").await;
             }
+            let ownerless = mailbox.v2_request(|slot| Ok(slot.is_none())).await;
+            assert_eq!(ownerless.unwrap(), row != "adopted", "{row}");
             let path = own_file(&token);
-            let before = std::fs::read(&path).unwrap();
+            let before = std::fs::read(&path).ok();
             let (status, reply) = node.cancel().await;
             let recorded = node.effects(&rig).await.dead_lettered;
-            if row == "adopted" {
+            if row == "adopted" || row.starts_with("ownerless-") {
+                let queued: &[u64] = if before.is_some() { &[61] } else { &[] };
                 assert_eq!(status, StatusCode::OK, "{row}: {reply}");
-                assert_purged(&reply, &[61], row);
-                assert_eq!(recorded, dead(&[61]));
-                assert!(restarted(&token).await.is_empty());
+                assert_purged(&reply, queued, row);
+                assert_eq!(recorded, dead(queued), "{row}: the removal is recorded");
+                assert_eq!(actor(&mailbox).await, (vec![], None), "{row}");
+                assert!(restarted(&token).await.is_empty(), "{row}");
             } else {
                 assert_eq!(
                     termination(status, &reply),
@@ -96,7 +104,7 @@ fn e07_force_absorbs_unhydrated_own_queue_pg() {
                     "{row}: {reply}"
                 );
                 assert!(recorded.is_empty(), "{row}: {recorded:?}");
-                assert_eq!(std::fs::read(&path).unwrap(), before, "{row}: bytes kept");
+                assert_eq!(std::fs::read(&path).ok(), before, "{row}: bytes kept");
                 assert!(actor(&mailbox).await.0.is_empty());
             }
             node.finish().await;

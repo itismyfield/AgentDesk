@@ -592,6 +592,23 @@ fn cancel_queued_t9_clear_errors_never_become_zero_success() {
     });
 }
 #[test]
+fn cancel_queued_on_a_never_queued_channel_answers_empty() {
+    isolated(async {
+        let data = authorized().await;
+        let waiting = crate::services::discord::queue_io::waiting_inputs::loaded_waiting_inputs(
+            &data.shared,
+            &data.provider,
+            channel(),
+        );
+        assert!(waiting.await.unwrap().is_empty());
+        let one = Some(B.to_string());
+        let reply = content(&Rig::new().await.invoke_cancel(&data, one.as_deref()).await);
+        assert!(reply.contains("대기열에 없어요"), "{reply}");
+        let reply = content(&Rig::new().await.invoke_cancel(&data, None).await);
+        assert!(reply.contains("총 0개를 비웠어요"), "{reply}");
+    });
+}
+#[test]
 fn cancel_queued_t10_invalid_explicit_id_never_clears() {
     isolated(async {
         let data = authorized().await;
