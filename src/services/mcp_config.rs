@@ -88,9 +88,10 @@ fn sync_provider_file(
     if resolved.is_empty() && managed.is_empty() {
         return Ok(());
     }
-    crate::services::platform::resolve_provider_binary(provider)
-        .resolved_path
-        .ok_or_else(|| format!("{provider} CLI not found"))?;
+    let cli = crate::services::platform::resolve_provider_binary(provider);
+    if cli.failure_kind.is_some() {
+        return Err(format!("{provider} CLI not found"));
+    }
     let (mut managed, removed): (BTreeSet<_>, BTreeSet<_>) =
         (managed.into_iter()).partition(|name| resolved.contains_key(name));
     managed.extend(resolved.keys().filter(|name| !known(path, name)).cloned());

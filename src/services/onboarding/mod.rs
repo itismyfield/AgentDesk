@@ -2241,6 +2241,133 @@ mod role_map_retirement_tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_new_default_engine_survives_reload_and_leaves_existing_channels_alone() {
+        use crate::config::session_hosts;
+        use crate::services::session_host::{registry, thread_host};
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let [hc, rex] = ["hc.sock", "rex.sock"].map(|name| root.path().join(name));
+        let _hc = root.set_value("HC_SOCKET", hc.to_str().unwrap());
+        let _rex = root.set_value("REX_SERVER", &format!("unix://{}", rex.display()));
+        let binary = root.path().join("fake-core");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for socket in [&hc, &rex] {
+            registry::use_core_binary_for_test(socket.clone(), binary.clone());
+        }
+        let host = |config: &crate::config::Config, channel| {
+            let _guard = session_hosts::force_config_for_test(config);
+            match thread_host::parent_policy(channel) {
+                thread_host::PolicyHost::Hosted { endpoint, .. } => endpoint.host,
+                other => panic!("{other:?}"),
+            }
+        };
+        let web = |id: u64, engine: Option<&str>| {
+            let body: CompleteBody = serde_json::from_value(json!({
+                "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [],
+                "engine": engine
+            }))
+            .unwrap();
+            let mapping = ResolvedChannelMapping {
+                channel_id: id.to_string(),
+                channel_name: format!("room-{id}"),
+                requested_channel_name: format!("room-{id}"),
+                role_id: format!("role-{id}"),
+                kind: None,
+                description: None,
+                system_prompt: None,
+                secretary_answers: None,
+                created: false,
+                resolution: ChannelResolutionKind::ProvidedId,
+            };
+            write_agentdesk_config(root.path(), &body, "codex", &[mapping]).unwrap();
+            crate::config::load_from_path(&onboarding_config_path(root.path())).unwrap()
+        };
+        let [first, second, third] = [918734100011, 918734100012, 918734100013];
+        assert_eq!(host(&web(first, Some("rex")), first), HostKind::Rex);
+        let switched = web(second, Some("hc"));
+        assert_eq!(host(&switched, first), HostKind::Rex);
+        assert_eq!(host(&switched, second), HostKind::HerdrCore);
+        assert_eq!(
+            session_hosts::onboarding_default(&switched),
+            Some(HostKind::HerdrCore)
+        );
+        let kept = web(third, None);
+        assert_eq!(host(&kept, first), HostKind::Rex);
+        assert_eq!(host(&kept, third), HostKind::HerdrCore);
+    }
+
+    #[test]
+    fn init_saves_the_same_workspace_as_the_web_and_keeps_an_existing_one() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let id = "918734100021";
+        let path = onboarding_config_path(root.path());
+        let workspace = || {
+            let config = crate::config::load_from_path(&path).unwrap();
+            let channel = config.agents[0].channels.get("claude").unwrap();
+            channel.workspace.clone()
+        };
+        let cli = || {
+            init::PrimaryBot {
+                guild_id: "918734100000",
+                token: "onboarding-fixture",
+                provider: "claude",
+                owner_id: None,
+                engine: None,
+            }
+            .write_config(
+                root.path(),
+                &[init::InitChannel {
+                    id: id.into(),
+                    name: "help".into(),
+                    role: "helper".into(),
+                }],
+                &Default::default(),
+                &crate::config::DatabaseConfig::default(),
+                true,
+            )
+            .unwrap();
+            workspace()
+        };
+        let web = || {
+            let body: CompleteBody = serde_json::from_value(json!({
+                "token": "onboarding-fixture", "guild_id": "918734100000", "channels": []
+            }))
+            .unwrap();
+            let mapping = ResolvedChannelMapping {
+                channel_id: id.into(),
+                channel_name: "help".into(),
+                requested_channel_name: "help".into(),
+                role_id: "helper".into(),
+                kind: None,
+                description: None,
+                system_prompt: None,
+                secretary_answers: None,
+                created: false,
+                resolution: ChannelResolutionKind::ProvidedId,
+            };
+            write_agentdesk_config(root.path(), &body, "claude", &[mapping]).unwrap();
+            workspace()
+        };
+        let created = cli();
+        assert!(root.path().join("workspaces/helper").is_dir());
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(created, web());
+        assert!(created.unwrap().ends_with("workspaces/helper"));
+
+        let mut config = crate::config::load_from_path(&path).unwrap();
+        let agent = &mut config.agents[0];
+        let mut channel = agent.channels.get("claude").unwrap().clone();
+        channel.workspace = Some("/example/kept".into());
+        agent.channels.insert("claude", channel);
+        crate::config::save_to_path(&path, &config).unwrap();
+        assert_eq!(cli().as_deref(), Some("/example/kept"));
+        assert_eq!(web().as_deref(), Some("/example/kept"));
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn completion_reloads_secretary_kind_and_distinguishes_omission_from_general() {
         use crate::config::{AgentKind, SecretaryScope};

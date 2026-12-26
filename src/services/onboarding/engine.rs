@@ -74,3 +74,42 @@ pub fn install(engine: &str) -> OnboardingEngineInstallResponse {
         error: registry::install_engine(engine).err(),
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn found_engines_decide_the_next_step_and_the_preselected_default() {
+        const OK: Option<&str> = Some("exit 0");
+        const BAD: Option<&str> = Some("printf 'socket refused\\n' >&2; exit 3");
+        let rex = Some(HostKind::Rex);
+        for (hc, other, current, step, selected) in [
+            (OK, None, None, EngineStep::Chosen, Some("hc")),
+            (None, OK, None, EngineStep::Chosen, Some("rex")),
+            (BAD, OK, None, EngineStep::Chosen, Some("rex")),
+            (OK, OK, None, EngineStep::Ask, Some("hc")),
+            (OK, OK, rex, EngineStep::Ask, Some("rex")),
+            (None, None, None, EngineStep::Install, None),
+            (BAD, None, None, EngineStep::Recheck, None),
+        ] {
+            let root = crate::config::TestRuntimeRootGuard::new();
+            for (name, body) in [("hc", hc), ("rex", other)] {
+                let Some(body) = body else { continue };
+                let path = root.path().join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                registry::use_core_binary_for_test(path.clone(), path);
+            }
+            let found = select(registry::onboarding_engines(), current);
+            assert_eq!((found.step, found.selected), (step, selected));
+            let shown = serde_json::to_value(&found.engines).unwrap();
+            if hc == BAD {
+                assert_eq!(shown[0]["usability"]["state"], "unanswered");
+                assert_eq!(shown[0]["usability"]["error"], "socket refused\n");
+            }
+        }
+        assert!(install("unknown").error.is_some());
+    }
+}
