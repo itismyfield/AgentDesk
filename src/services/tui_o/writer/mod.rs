@@ -285,6 +285,7 @@ pub enum WriterAlarm {
     Unresolved {
         serial: u64,
         reason: String,
+        stalls_output: bool,
     },
     NotFound {
         serial: u64,

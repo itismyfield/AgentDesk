@@ -30,6 +30,7 @@ impl AlarmRouter {
             WriterAlarm::Unresolved {
                 serial: post.serial,
                 reason: post.reason.into(),
+                stalls_output: !post.is_card,
             }
         };
         if self.health.latch(&incident) {

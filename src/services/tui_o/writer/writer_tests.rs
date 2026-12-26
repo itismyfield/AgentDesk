@@ -14,7 +14,7 @@ use super::test_support::*;
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, UnitKey, UnitKind};
 use crate::services::tui_o::store::InitSource;
-use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
+use crate::services::tui_o::store::ledger::{LedgerEntry, LocalRetryMark, PieceOutcome};
 
 #[tokio::test(start_paused = true)]
 async fn a_piece_is_prepared_under_ownership_then_posted_once() {
@@ -150,22 +150,32 @@ impl DiscordPort for SlowPages {
 }
 
 fn interrupted_posts(earlier: &str, current: &str) -> Harness {
+    interrupted_last(earlier, current, unit("c1"), None)
+}
+
+fn interrupted_last(
+    earlier: &str,
+    current: &str,
+    key: UnitKey,
+    mark: Option<LocalRetryMark>,
+) -> Harness {
     let harness = Harness::new();
     harness.gate.acquired();
     let mut channel = harness.channel();
-    for (serial, payload) in [(0, earlier), (1, current)] {
-        let (unit_key, payload) = (unit(&format!("c{serial}")), payload.to_string());
+    for (serial, unit_key, payload, local_retry) in
+        [(0, unit("c0"), earlier, None), (1, key, current, mark)]
+    {
         let anchor_id = channel.ledger().anchor();
         let prepared = LedgerEntry::Prepared {
             tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             nonce: None,
-            local_retry: None,
+            local_retry,
             serial,
             unit_key,
             piece_index: 0,
-            payload,
+            payload: payload.to_owned(),
             anchor_id,
             epoch: 1,
         };
@@ -209,6 +219,90 @@ async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
     assert_eq!(outcome(&mut writer, "c1"), Some(PieceOutcome::Posted(1000)));
     assert_eq!(outcome(&mut writer, "m1"), Some(PieceOutcome::Posted(1001)));
     assert_eq!(harness.port.posts(), ["next"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_misses_a_prepared_tool_line_without_reading_history_or_delaying_the_reply() {
+    let key = UnitKey {
+        kind: UnitKind::Tool,
+        ..unit("tool:0#card")
+    };
+    let harness = interrupted_last("earlier", "tool status", key, Some(LocalRetryMark::Budget));
+    harness.port.say(BOT, "unrelated bot text");
+    let start = tokio::time::Instant::now();
+    for _ in 0..2 {
+        let mut writer = harness.writer();
+        assert_eq!(writer.deliver(&piece("reply", "answer")).await, Step::Done);
+        let ledger = writer.store().ledger();
+        assert!(
+            matches!(&ledger.piece(1).unwrap().outcome, Some(PieceOutcome::Unresolved(reason)) if reason == "tool line missed at restart without message ID")
+        );
+        assert!(ledger.unresolved().is_none() && !ledger.awaits_send(1));
+    }
+    assert_eq!(harness.port.posts(), ["answer"]);
+    assert!(start.elapsed().is_zero());
+    assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 0);
+    assert_eq!(harness.port.message_reads.load(Ordering::SeqCst), 0);
+    assert!(harness.alarms.taken().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_still_waits_and_alarms_for_an_unconfirmed_reply_body() {
+    let harness = interrupted_posts("earlier", "missing reply");
+    harness.port.say(BOT, "unrelated bot text");
+    let start = tokio::time::Instant::now();
+    let mut writer = harness.writer();
+    assert_eq!(
+        writer.deliver(&piece("next", "next answer")).await,
+        Step::Done
+    );
+    let reason = "same-author non-exact message observed";
+    assert_eq!(
+        outcome(&mut writer, "c1"),
+        Some(PieceOutcome::Unresolved(reason.into()))
+    );
+    assert!(matches!(
+        harness.alarms.taken().as_slice(),
+        [WriterAlarm::Unresolved {serial: 1, reason: observed, ..}] if observed == reason
+    ));
+    assert_eq!(start.elapsed(), confirm::LAST_LOOK);
+    assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 2);
+    assert_eq!(harness.port.posts(), ["next answer"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_tool_post_keeps_its_strict_confirmation_without_an_answer_alarm() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    harness.port.say(BOT, "unrelated bot text");
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    let Derived::Piece(mut tool) = piece("tool:0#card", "tool status") else {
+        unreachable!()
+    };
+    tool.unit_key.kind = UnitKind::Tool;
+    let start = tokio::time::Instant::now();
+    let mut writer = harness.writer();
+    let tool = Derived::Piece(tool);
+    let (release, hold) = tokio::sync::oneshot::channel();
+    harness.port.lazy.store(true, Ordering::SeqCst);
+    *harness.port.hold.lock().unwrap() = Some(hold);
+    let mut sending = Box::pin(writer.deliver(&tool));
+    assert!(futures::poll!(&mut sending).is_pending());
+    drop(sending);
+    release.send(()).unwrap();
+    writer.settle_open().await.unwrap();
+    assert!(matches!(
+        &writer.store().ledger().piece(0).unwrap().outcome,
+        Some(PieceOutcome::Unresolved(reason)) if reason == "same-author non-exact message observed"
+    ));
+    assert_eq!(start.elapsed(), confirm::LAST_LOOK);
+    assert_eq!(harness.port.history_reads.load(Ordering::SeqCst), 2);
+    assert!(harness.alarms.taken().is_empty());
 }
 
 /// A writer opened after a restart learns O's newest post from the recovered ledger.
