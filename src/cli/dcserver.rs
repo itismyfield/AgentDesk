@@ -675,7 +675,6 @@ pub fn handle_dcserver(
             std::process::exit(1);
         }
     };
-    let settings_path = instance_agentdesk_config_path();
 
     let title = format!("  AgentDesk v{}  |  Discord Bot Server  ", VERSION);
     let width = title.chars().count();
@@ -800,27 +799,25 @@ pub fn handle_dcserver(
         let _config_hot_reload_guard =
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
 
-        let http_port = ad_config.server.port;
-                crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
-                let http_config = ad_config.clone();
-                let registry_for_http = health_registry.clone();
-                let http_pg_pool = Some(discord_pg_pool.clone());
-                tokio::spawn(async move {
-                    if let Err(e) = server::run(
-                        http_config,
-                        Some(registry_for_http),
-                        http_pg_pool,
-                    )
-                    .await
-                    {
-                        eprintln!("  ⚠ HTTP server error: {e}");
-                    }
-                });
-                println!(
-                    "  ▸ HTTP    : listening on {}:{} (unified API + health)",
-                    ad_config.server.host, http_port
-                );
         let api_port = ad_config.server.port;
+        services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
+        let auth_token = ad_config.server.auth_token.clone();
+        let http = server::run(
+            ad_config.clone(),
+            Some(health_registry.clone()),
+            Some(discord_pg_pool.clone()),
+            move |addr| {
+                println!("  ▸ HTTP    : listening on {addr} (unified API + health)");
+                if onboarding_mode {
+                    tokio::spawn(startup::announce_onboarding_once_http_ready(addr, auth_token));
+                }
+            },
+        );
+        let http = tokio::spawn(async move {
+            if let Err(error) = http.await {
+                eprintln!("  ✖ HTTP 서버 오류: {error}");
+            }
+        });
         let reconcile = services::discord::ReconcileBarrier::new(
             startup_provider_count, health_registry.clone(), api_port,
         );
@@ -861,17 +858,8 @@ pub fn handle_dcserver(
             None => {
                 let configs = launch_configs;
                 if onboarding_mode {
-                    let settings_display = settings_path
-                        .as_deref()
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|| "agentdesk.yaml".to_string());
-                    eprintln!(
-                        "  ⚠ No configured Discord bots found in {} — waiting for HTTP server...",
-                        settings_display
-                    );
-                    startup::announce_onboarding_once_http_ready(api_port, &settings_display).await;
-                    std::future::pending::<()>().await;
-                    return;
+                    let _ = http.await;
+                    std::process::exit(1);
                 }
 
                 println!(
