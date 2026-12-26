@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
-use super::events::record;
+use super::events::{pending_rules, record};
 use super::{Project, conflict, invalid, lock, missing, revise, write};
 use crate::domain::pipeline::{Definition, Problem};
 
@@ -76,16 +76,30 @@ pub struct Saved {
 pub async fn save(
     pool: &PgPool,
     project: &str,
+    wanted: (i64, bool),
+    source: &Value,
+    actor: &str,
+    why: &str,
+) -> Result<Saved> {
+    let mut tx = pool.begin().await?;
+    let p = lock(&mut tx, project).await?;
+    let saved = save_locked(&mut tx, p, wanted, source, actor, why, false).await?;
+    tx.commit().await?;
+    Ok(saved)
+}
+
+pub async fn save_locked(
+    tx: &mut PgConnection,
+    mut project: Project,
     (expected, dry_run): (i64, bool),
     definition: &Value,
     actor: &str,
     reason: &str,
+    reviewed: bool,
 ) -> Result<Saved> {
-    let mut tx = pool.begin().await?;
-    let mut project = lock(&mut tx, project).await?;
-    project.edit_at(&mut tx, true).await?;
+    project.edit_at(tx, true).await?;
     if expected != project.pipeline_revision {
-        let current = get(&mut tx, &project.id, project.pipeline_revision).await?;
+        let current = get(tx, &project.id, project.pipeline_revision).await?;
         let changed = conflict(
             "pipeline_revision_conflict",
             "정의가 그사이 바뀌었습니다. 다시 읽고 고치세요.",
@@ -101,17 +115,58 @@ pub async fn save(
          FROM project_items WHERE project_id = $1 AND eval IS NULL",
     ).bind(&project.id).fetch_one(&mut *tx).await?;
     if !dry_run {
+        let id = &project.id;
+        let blocks = |r: &Value| r["actor"] == actor && r["revision"] == expected;
+        if !reviewed && pending_rules(tx, id, true).await?.iter().any(blocks) {
+            let rule = "검토 수정안은 사용자가 선택해야 합니다.";
+            return Err(conflict("rule_approval_required", rule));
+        }
         project.pipeline_revision += 1;
-        revise(&mut tx, &project, definition, actor, reason).await?;
-        write(&mut tx, &project).await?;
+        revise(tx, &project, definition, actor, reason).await?;
+        write(tx, &project).await?;
         let saved = json!({"revision": project.pipeline_revision, "reason": reason});
-        record(&mut tx, project.at(), "pipeline_saved", actor, saved).await?;
+        record(tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
-    tx.commit().await?;
     Ok(Saved {
         dry_run,
         revision: project.pipeline_revision,
         new_definition_items,
         old_definition_items,
     })
+}
+
+type Edit = (Value, Value, Option<i64>);
+pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) -> Result<Vec<Edit>> {
+    Ok(sqlx::query_as(
+        "WITH changes AS (
+            SELECT edit, pos, path, $1::jsonb #> path AS before, edit->'value' AS val,
+                $1 #> path[1:2] AS stage, $1 #> path[1:4] AS gate
+            FROM jsonb_array_elements(CASE WHEN jsonb_typeof($2::jsonb)='array' THEN $2 ELSE '[]' END) WITH ORDINALITY p(edit,pos)
+            CROSS JOIN LATERAL (SELECT string_to_array(substr(edit->>'path',2),'/') AS path) k
+            WHERE pos<=4 AND edit ? 'value' AND jsonb_typeof(edit->'reason')='string' AND length(trim(edit->>'reason'))>0
+              AND edit->>'path' ~ '^(/[a-zA-Z0-9_-]+)+$'
+              AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
+        )
+        SELECT edit || jsonb_build_object('before',before,'kind',CASE WHEN path[1]='stages'
+                    THEN coalesce(path[3],'stage') ELSE path[1] END),
+               CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
+               CASE WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'
+                    AND jsonb_typeof(val)='number' AND jsonb_typeof(before)='number'
+                    AND (gate->>'op'='>=' AND val>before OR gate->>'op'='<=' AND val<before)
+               THEN (
+                  SELECT nullif(count(*),0) FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+                  CROSS JOIN LATERAL (SELECT r.verdict->'report'->'measures'->(gate->>'measure') AS x) m
+                  WHERE r.pipeline_revision_id=$3 AND r.stage_id=stage->>'id' AND r.kind='work'
+                    AND r.outcome='passed' AND i.eval IS NULL AND i.project_id=$4
+                    AND CASE WHEN jsonb_typeof(x)='number' THEN CASE WHEN gate->>'op'='>='
+                        THEN x::float8 < val::float8 ELSE x::float8 > val::float8 END ELSE true END
+                  HAVING bool_and(coalesce(jsonb_typeof(x)='number',false) AND EXISTS (
+                      SELECT 1 FROM stage_runs d JOIN decision_requests q ON q.stage_run_id=d.id
+                      JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
+                      JOIN jsonb_array_elements($1->'stages') s ON s->>'id'=d.stage_id
+                      WHERE d.item_uid=r.item_uid AND d.pipeline_revision_id=$3 AND d.kind='work'
+                        AND s->>'judges'=stage->>'judges' AND d.outcome IN ('passed','failed')
+                        AND d.input->'refs'=r.input->'refs' HAVING bool_and(d.outcome='failed')))
+               ) END FROM changes ORDER BY pos")
+        .bind(&base.definition).bind(edits).bind(base.id).bind(&base.project_id).fetch_all(db).await?)
 }
