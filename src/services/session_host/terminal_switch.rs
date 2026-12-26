@@ -8,8 +8,8 @@ use tokio::time::{Instant, sleep};
 
 use super::registry::{CoreExecution, core_host, hosted_kinds};
 use super::thread_host::{
-    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, switch_resume,
-    switching,
+    PolicyHost, begin_switch, install_choices, note_live, order, parent_policy, registration,
+    switch_resume, switching,
 };
 use super::thread_launch::host_of;
 use super::{HostKind, HostResumeObservation};
@@ -110,7 +110,17 @@ impl Moving {
         if ended {
             begin_switch(channel, outcome.host, self.1);
             outcome.begun.store(true, Ordering::Release);
-        } else if let Err(error) = end_terminal_move(&self.0.pool, channel, None).await {
+            return;
+        }
+        let pool = &self.0.pool;
+        let undone = match (switching(channel), registration(channel)) {
+            (Some(host), resume @ Some(_)) => {
+                let host = host.as_str().into();
+                begin_terminal_move(pool, channel, &TerminalMove { host, resume }).await
+            }
+            _ => end_terminal_move(pool, channel, None).await,
+        };
+        if let Err(error) = undone {
             tracing::warn!(channel, error, "an unmade move is kept");
         }
     }
@@ -175,6 +185,7 @@ impl Switch {
         if let (Some(resume), Some(told)) = (&mut resume, self.told.take()) {
             resume.native_session = told;
         }
+        let resume = registration(self.outcome.channel).or(resume);
         let moved = TerminalMove {
             host: self.outcome.host.as_str().into(),
             resume,

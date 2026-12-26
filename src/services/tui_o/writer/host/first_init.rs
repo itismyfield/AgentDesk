@@ -330,17 +330,6 @@ fn activate_external<I: HostIo>(
             })
             .collect())
     };
-    takeover(&**io, (channel, provider), store, candidate, gate, bound)
-}
-
-fn takeover<I: HostIo>(
-    io: &I,
-    (channel, provider): (u64, ShadowProvider),
-    store: &OStore,
-    candidate: &Candidate,
-    gate: &OwnershipGate,
-    bound: impl FnOnce() -> Result<Vec<InitSource>, String>,
-) -> Result<(), String> {
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     admitted(channel, gate, None, || {
         activation::activate_takeover(
@@ -451,16 +440,24 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
             return Err("waiting for external session".into());
         }
         let path = intent.original.ok_or("missing registration")?.path;
-        let bound = || {
+        let settled = || {
+            let floor = settled_prefix(&log.binding_history(channel)?, channel)?;
             let pin = adopted::pin_transcript(&intent.native_session, &path)
                 .map_err(|e| e.to_string())?;
-            Ok(vec![InitSource {
+            let source = InitSource {
                 source_id: source_id(&pin),
                 delivery_start: pin.delivery_start,
                 prefix_hash: pin.prefix_hash,
-            }])
+            };
+            Ok((vec![source], floor))
         };
-        return takeover(io, (channel, provider), store, candidate, gate, bound).map(|()| true);
+        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+        let facts = Default::default();
+        let activate =
+            || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
+        return admitted(channel, gate, None, activate)
+            .unwrap_or_else(|| Err("execution gate closed before init".into()))
+            .map(|()| true);
     }
     let fresh_thread = !prelaunch
         && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
