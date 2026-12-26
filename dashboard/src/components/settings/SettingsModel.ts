@@ -36,6 +36,7 @@ export type StatusTone = "ok" | "warn" | "unknown";
 /** Read-only detail for a connection or status row: facts, server signals and setup steps. */
 export interface StatusDetail {
   tone: StatusTone;
+  prefixWarning?: boolean;
   /** Label, value and an optional note such as "진행 중 3 · 마무리 중 1". */
   facts: Array<[string, string, string?]>;
   notes?: Array<{ title: string; detail: string; tone: "warn" | "danger"; tooltip?: string; count?: number }>;

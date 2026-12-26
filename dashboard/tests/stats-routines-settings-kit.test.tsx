@@ -269,7 +269,7 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
       }),
       "GET /api/health/detail": () => ({
         body: {
-          status: "healthy",
+          status: "degraded",
           version: "2.4.1",
           db: true,
           dashboard: true,
@@ -299,8 +299,9 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
               setup_actions: [],
               capabilities: ["prompts"],
             },
+            { id: "obsidian_skill_root", name: "Obsidian skills", state: "ready", skill_count: 2, broken_links: ["gone"], setup_actions: [] },
           ],
-          summary: { ready: 1, skipped: 0, missing_config: 0, missing_path: 0, missing_provider: 0, invalid_config: 0, invalid: 0, total: 1, core_runtime_blocking: false },
+          summary: { ready: 2, skipped: 0, missing_config: 0, missing_path: 0, missing_provider: 0, invalid_config: 0, invalid: 0, total: 2, core_runtime_blocking: false },
         },
       }),
       "GET /api/settings/prompt-manifest-retention": () => ({
@@ -323,6 +324,8 @@ describe("Slice 4 — Settings: live runtime health truth and one flat catalog",
 
     const row = (key: string) => view.querySelector<HTMLElement>(`[data-testid="setting-row-${key}"]`);
     const toggle = (key: string) => row(key)!.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(row("health.status")!.textContent?.match(/주의/g)).toHaveLength(1);
+    expect(row("obsidian_skill_root")!.textContent).toContain("주의 · 연결됨 · 스킬 2개");
     expect(row("rateLimitStaleSec")).not.toBeNull();
     expect(row("context_compact_percent_codex")!.textContent).toContain("기본값과 다름 (70)");
     expect(row("server_port")!.textContent).toContain("설정 파일에서만 바꿔요");
