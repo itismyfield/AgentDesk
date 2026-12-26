@@ -42,38 +42,25 @@ pub(super) fn onboarding(path: Option<&Path>) -> ! {
         finish(steps::failed("runtime", "Check process and memory limits"))
     };
     let result = runtime.block_on(steps::run(input));
-    let (channel, start) = result.unwrap_or_else(|reply| finish(reply));
+    let (reply, start) = result.unwrap_or_else(|reply| finish(reply));
     let running = || {
-        super::client::get_json_at(
-            &crate::config::runtime_config().server.local_base_url(),
-            "/api/health",
-        )
-        .is_ok()
+        let base = crate::config::runtime_config().server.local_base_url();
+        super::client::get_json_at(&base, "/api/health").is_ok()
     };
     if !running() {
+        let wait = |action| finish(steps::waiting("start", action));
         if !start {
-            finish(steps::waiting(
-                "start",
-                "Approve service registration with start=true or run agentdesk dcserver",
-            ))
+            wait("Approve service registration with start=true or run agentdesk dcserver")
         }
         if !super::dcserver::dcserver_process_running() && register().is_err() {
-            finish(steps::failed(
-                "start",
-                "Check the service and binary, then run agentdesk onboarding again",
-            ))
+            let action = "Check the service and binary, then run agentdesk onboarding again";
+            finish(steps::failed("start", action))
         }
         if !running() {
-            finish(steps::waiting(
-                "start",
-                "Check startup with agentdesk doctor and rerun agentdesk onboarding",
-            ))
+            wait("Check startup with agentdesk doctor and rerun agentdesk onboarding")
         }
     }
-    finish((
-        0,
-        serde_json::json!({"state":"saved","next":"first_reply","action":format!("Send a message, then verify the bot reply with agentdesk discord read {channel}")}),
-    ))
+    finish((0, reply))
 }
 
 fn register() -> Result<(), String> {

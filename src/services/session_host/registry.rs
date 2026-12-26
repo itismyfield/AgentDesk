@@ -273,14 +273,15 @@ pub fn install_engine(label: &str) -> Result<(), String> {
     let host = HostKind::from_label(label).and_then(registered);
     match host.and_then(|host| host.onboarding) {
         Some((_, install)) => install_selected(install),
-        _ => Err(format!("{label:?} has no install command here")),
+        _ => Err("No install command for this selection".into()),
     }
 }
 
 pub fn install_selected(install: EngineInstall) -> Result<(), String> {
     match install {
-        EngineInstall::Run(script) => run_install(script, Duration::from_secs(600)),
-        EngineInstall::Open(_) => Err("installation requires manual action".into()),
+        EngineInstall::Run(script) => run_install(script, Duration::from_secs(600))
+            .map_err(|error| format!("{error}\nRun manually:\n{script}")),
+        EngineInstall::Open(url) => Err(format!("installation requires manual action: {url}")),
     }
 }
 
