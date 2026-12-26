@@ -1,6 +1,5 @@
 use super::claude_stop_delivery::ClaudeTuiInterruptPhase;
 use crate::services::claude_tui::activity::{self, Foreground, Snapshot};
-use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
 use std::path::Path;
 
 pub(super) fn spawn_blocking<R: Send + 'static>(
@@ -22,19 +21,9 @@ pub(super) struct ForegroundEvidence {
 }
 
 impl ForegroundEvidence {
-    pub(super) fn observe(
-        session: &str,
-        path: &str,
-        nonce: Option<&str>,
-        owned: Option<&SourceBinding>,
-    ) -> Self {
-        let path = Path::new(path);
+    pub(super) fn observe(session: &str, path: &str, nonce: Option<&str>) -> Self {
         let snapshot = activity::observe_for_stop(session);
-        let file = owned.map(|owned| (owned.source.dev, owned.source.ino));
-        let channel = owned.map(|owned| owned.channel_id);
-        let matches_source = owned.is_none_or(|owned| {
-            owned.provider == ShadowProvider::Claude && owned.source.path == path
-        }) && snapshot.foreground_matches(path, nonce, file, channel);
+        let matches_source = snapshot.foreground_matches(Path::new(path), nonce, None, None);
         Self {
             snapshot,
             matches_source,
@@ -52,7 +41,7 @@ impl ForegroundEvidence {
     }
 
     pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
-        let now = Self::observe(session, path, nonce, None);
+        let now = Self::observe(session, path, nonce);
         self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
 }
