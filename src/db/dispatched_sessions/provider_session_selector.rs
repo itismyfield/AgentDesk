@@ -8,6 +8,9 @@ pub struct ProviderSessionIds {
     pub resolved_session_key: String,
     pub claude_session_id: Option<String>,
     pub raw_provider_session_id: Option<String>,
+    pub id: i64,
+    pub provider_resume_fence: Option<serde_json::Value>,
+    pub codex_recorded_at: Option<chrono::DateTime<chrono::Utc>>,
     pub cwd: Option<String>,
     pub cache_entry_age_secs: Option<i64>,
     pub raw_provider_transcript_len_watermark: Option<i64>,
@@ -19,7 +22,11 @@ macro_rules! selector_query {
     ($predicate:literal) => {
         concat!(
             "SELECT session_key AS resolved_session_key, channel_id, discord_token_hash, instance_id, claude_session_id,
-                    raw_provider_session_id, cwd,
+                    raw_provider_session_id, cwd, id, provider_resume_fence,
+                    CASE WHEN provider = 'codex' AND NOT EXISTS (
+                        SELECT 1 FROM channel_session_clear_boundaries b WHERE b.channel_id = sessions.channel_id
+                          AND b.recent_context #>> '{previous_session,session_id}' IN (claude_session_id, raw_provider_session_id))
+                         THEN claude_session_id_recorded_at END AS codex_recorded_at,
                     EXTRACT(EPOCH FROM (NOW() - COALESCE(claude_session_id_recorded_at, created_at)))::BIGINT
                         AS cache_entry_age_secs,
                     raw_provider_transcript_len_watermark, raw_provider_transcript_watermark_session_id,
