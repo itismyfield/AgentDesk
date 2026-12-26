@@ -7,6 +7,8 @@ pub fn routine_with_thread(
     discord_thread_id: Option<&str>,
 ) -> RoutineRecord {
     RoutineRecord {
+        description: None,
+        is_test: false,
         id: "routine-1".to_string(),
         agent_id: Some("agent-1".to_string()),
         fallback_agent_id: None,
