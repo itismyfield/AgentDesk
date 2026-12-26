@@ -948,8 +948,8 @@ mod tests {
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
-        let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
-        let started = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
+        let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 600_000).unwrap();
+        let started = "2026-09-21T14:13:15Z".to_owned();
         let duration = completed_duration_ms(&started, confirmed_at);
         let transcript = async |turn: &str, duration_ms: Option<i64>| {
             let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
