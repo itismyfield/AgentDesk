@@ -15,7 +15,7 @@ fn deriver() -> UnitDeriver {
     UnitDeriver::new(7, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {
         known: BTreeSet::new(),
         recorded_cards: BTreeSet::new(),
-        switch: Arc::new(|| true),
+        switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
     })
 }
 
@@ -199,4 +199,32 @@ fn a_failed_command_marks_the_script_that_started_it() {
             .collect();
         assert_eq!(marks, expected, "{name}: {posted:?}");
     }
+}
+
+#[test]
+fn codex_direct_tool_cards_have_the_same_projection_in_minimal_and_detail() {
+    let project = |level| {
+        let mut derive =
+            UnitDeriver::new(7, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {
+                known: BTreeSet::new(),
+                recorded_cards: BTreeSet::new(),
+                switch: Arc::new(move || level),
+            });
+        let work: Vec<_> = [
+            call("one"),
+            output("one", Some(("exit_code", json!(1)))),
+            end(),
+        ]
+        .iter()
+        .flat_map(|record| derive.derive(record))
+        .collect();
+        cards(&work)
+            .into_iter()
+            .map(|piece| piece.payload.clone())
+            .collect::<Vec<_>>()
+    };
+    let detail = project(Level::Detail);
+    assert_eq!(detail.len(), 1);
+    assert_eq!(project(Level::Minimal), detail);
+    assert!(project(Level::Off).is_empty());
 }
