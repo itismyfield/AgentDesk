@@ -294,11 +294,8 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|bindings| match placement.choice.provider.as_deref() {
-                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
-                            .filter(|kind| kind.is_supported())
-                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
-                        None => bindings.primary_channel(),
+                    .and_then(|bindings| {
+                        bindings.selected_channel(placement.choice.provider.as_deref())
                     })
                     .as_deref()
                     .and_then(snowflake);
