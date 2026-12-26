@@ -46,7 +46,6 @@ struct Watch {
     stats: Option<WatchStats>,
     actor: Option<ChannelMailboxHandle>,
     next_look: Option<tokio::time::Instant>,
-    warn_long: bool,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
 }
@@ -67,7 +66,7 @@ impl Watch {
     }
 
     fn warn_if_long(&mut self, channel: u64) -> Option<tokio::time::Instant> {
-        if !self.warn_long {
+        if self.queued_generation.is_some() {
             return None;
         }
         let stats = self.stats.as_mut()?;
@@ -289,23 +288,18 @@ pub fn discard_for_test(drive: &Drive) {
 }
 
 pub fn watch(drive: Arc<Drive>, message: u64) {
-    start(drive, message, None, false);
+    rewatch(drive, message, None, false);
 }
 
 pub(super) fn rewatch(
     drive: Arc<Drive>,
-    (message, queued_generation): (u64, u64),
+    message: u64,
+    queued_generation: Option<u64>,
     same_hold: bool,
 ) {
-    start(drive, message, Some(queued_generation), same_hold);
-}
-
-fn start(drive: Arc<Drive>, message: u64, queued_generation: Option<u64>, same_hold: bool) -> u64 {
-    let mut all = watches();
-    let Some(watch) = all.get_mut(&drive.channel) else {
-        return 0;
-    };
-    start_watch(drive, watch, message, queued_generation, same_hold)
+    if let Some(watch) = watches().get_mut(&drive.channel) {
+        start_watch(drive, watch, message, queued_generation, same_hold);
+    }
 }
 
 fn start_watch(
@@ -338,12 +332,13 @@ fn start_watch(
     watch.finish_stats(drive.channel, "replaced");
     watch.generation = next_generation();
     watch.stats = Some(WatchStats::new());
-    watch.warn_long = queued_generation.is_none();
     watch.message = message;
     watch.queued_generation = queued_generation;
     watch.probe = Some(probe);
     watch.schedule();
-    arm_deadline(drive);
+    if queued_generation.is_none() {
+        arm_deadline(drive);
+    }
     watch.generation
 }
 

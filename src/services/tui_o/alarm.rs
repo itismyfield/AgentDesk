@@ -296,9 +296,10 @@ impl AlarmRouter {
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
         let mut incident = match alarm {
             WriterAlarm::WaitingTooLong { incident, .. } => Some(incident.clone()),
-            WriterAlarm::Blocked { .. }
-            | WriterAlarm::Halted { .. }
-            | WriterAlarm::HaltedMissingSource { .. } => Some(uuid::Uuid::new_v4().to_string()),
+            WriterAlarm::Blocked { serial, .. } => Some(format!("blocked:{serial}")),
+            WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => {
+                Some(uuid::Uuid::new_v4().to_string())
+            }
             _ => None,
         };
         let kind = match alarm_kind(alarm) {
@@ -488,6 +489,13 @@ mod tests {
     const ALERT: u64 = 900;
     const FAILING: u64 = 42;
 
+    pub(super) fn blocked(serial: u64) -> WriterAlarm {
+        WriterAlarm::Blocked {
+            serial,
+            status: 403,
+        }
+    }
+
     #[test]
     fn waiting_clear_keeps_other_health_and_owned_retry_slots() {
         let health = Arc::new(AlarmHealth::default());
@@ -497,7 +505,7 @@ mod tests {
             ready: 1,
             prepared: None,
         };
-        router.raise(FAILING, WriterAlarm::Blocked { status: 403 });
+        router.raise(FAILING, blocked(1));
         router.raise(FAILING, waiting("first"));
         let reason = format!("tui_o:{WAITING_TOO_LONG}:{FAILING}");
         let first_key = format!("{reason}:first");
@@ -968,7 +976,7 @@ mod tests {
         let (router, recorder, health) = router(Some(ALERT));
         let start = Instant::now();
         router.raise_at(FAILING, &WriterAlarm::PausedNoGateway, start);
-        router.raise_at(FAILING, &WriterAlarm::Blocked { status: 403 }, start);
+        router.raise_at(FAILING, &blocked(1), start);
         health.resume_gateway(FAILING);
         let later = start + NOT_FOUND_WINDOW * 3;
         assert_eq!(health.current_at(later), ["tui_o:blocked:42"]);
@@ -1051,6 +1059,7 @@ mod tests {
 
 #[cfg(test)]
 mod postgres_tests {
+    use super::tests::blocked;
     use super::*;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
 
@@ -1070,15 +1079,16 @@ mod postgres_tests {
         )
         .await;
         let pool = db.connect_and_migrate().await;
-        for _ in 0..2 {
+        let mut rows = Vec::new();
+        for serial in [1, 1, 2] {
             let health = Arc::new(AlarmHealth::default());
-            pg_router(&pool, health.clone()).raise(42, WriterAlarm::Blocked { status: 403 });
+            pg_router(&pool, health.clone()).raise(42, blocked(serial));
             settled(&health).await;
+            rows.push(row_count(&pool).await);
         }
-        let actual = row_count(&pool).await;
         pool.close().await;
         db.drop().await;
-        assert_eq!(actual, 1);
+        assert_eq!(rows, [1, 1, 2]);
     }
 
     #[tokio::test]
@@ -1097,15 +1107,15 @@ mod postgres_tests {
         ));
         let mut tasks = Vec::new();
         for (channel, alarm) in [
-            (42, WriterAlarm::Blocked { status: 403 }),
-            (7, WriterAlarm::Blocked { status: 403 }),
+            (42, blocked(1)),
+            (7, blocked(1)),
             (
                 42,
                 WriterAlarm::Halted {
                     detail: "io".into(),
                 },
             ),
-            (42, WriterAlarm::Blocked { status: 403 }),
+            (42, blocked(1)),
         ] {
             let router = router.clone();
             tasks.push(tokio::spawn(async move { router.raise(channel, alarm) }));

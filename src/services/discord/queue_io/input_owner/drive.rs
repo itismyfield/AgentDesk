@@ -398,7 +398,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             pass = Some(Box::pin(run_pass(drive.clone(), kind)));
         }
         if pass.is_none() {
-            if state.is_none() && !super::held_watch::keeps_actor(&drive) {
+            if super::held_watch::keeps_actor(&drive) {
+                recheck.at = None;
+            } else if state.is_none() {
                 return;
             } else if !shutdown && source.is_some() && !custody_retry {
                 recheck.at.get_or_insert_with(|| {
@@ -641,7 +643,7 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                         if slot.as_ref().and_then(|owner| owner.front()).is_some_and(
                             |(_, front)| (front.message_id, front.queued_generation) == source,
                         ) {
-                            super::held_watch::rewatch(watched, source, repeated);
+                            super::held_watch::rewatch(watched, source.0, Some(source.1), repeated);
                         }
                         Ok(())
                     })
