@@ -854,6 +854,8 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let tick = LiveSupervisor::SUPERVISOR_TICK;
         worker.tick_at(at).await;
         assert_eq!(worker.state()["reason"], "closed");
+        let signal = || crate::services::discord::turn_presence::supervisor::snapshot()[id.to_string()][0].clone();
+        assert_eq!(signal(), "done");
         let labels = ["turn_presence.supervisor", "turn_presence.rehydrate"];
         let warm = labels.map(&counts);
         assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
@@ -887,6 +889,7 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert_eq!(settled_reason(&shared,&provider,id).await,"open");
         worker.tick_at(at + tick * 6).await;
         assert_eq!(worker.state()["reason"], "open");
+        assert_eq!(signal(), "working");
         for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
             let mut tx = pool.begin().await.unwrap();
             if i == 9 {
