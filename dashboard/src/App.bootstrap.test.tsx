@@ -23,6 +23,7 @@ vi.mock("./app/bootstrapQuery", () => ({
 }));
 
 import App from "./App";
+import { beginAuthentication } from "./api/authState";
 import { OverlayProvider } from "./components/common/overlay";
 
 async function settle() {
@@ -47,6 +48,7 @@ describe("dashboard bootstrap", () => {
     container.remove();
     bootstrapClient?.clear();
     bootstrapClient = undefined;
+    beginAuthentication(null);
     fetchDashboardBootstrap.mockReset();
     fetchBootstrapSessions.mockReset();
     fetchBootstrapStats.mockReset();
@@ -302,6 +304,7 @@ describe("dashboard bootstrap", () => {
     }
     for (const [result, text] of [
       [Response.json({ ok: true, resume_status: "failed" }), "전달하지 못했어요"],
+      [Response.json({ ok: true, resume_status: "unconfirmed" }), "확인할 수 없어요"],
       [new Response(null, { status: 503 }), "확인할 수 없어요"],
     ] as const) {
       await mount();
