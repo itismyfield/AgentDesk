@@ -216,15 +216,30 @@ pub async fn repin(
     }))
 }
 
+#[derive(Deserialize)]
+pub struct ItemAction {
+    expected: Option<control::ItemVersion>,
+    #[serde(flatten)]
+    action: Action,
+}
+
 pub async fn act(
     scope: Scope,
     Author(actor): Author,
     Path((id, item)): At,
-    body: Body<Action>,
+    body: Body<ItemAction>,
 ) -> AppResult<Json<ProjectItemActionResponse>> {
-    let action = strict_body(body)?;
+    let ItemAction { expected, action } = strict_body(body)?;
     let workspaces = &scope.config.workspaces;
-    let cancel = control::act(&scope.pool, workspaces, (&id, &item), &action, &actor).await;
+    let cancel = control::act_at(
+        &scope.pool,
+        workspaces,
+        (&id, &item),
+        &action,
+        &actor,
+        expected,
+    )
+    .await;
     let cancel = cancel.map_err(error)?;
     let view = view(&scope, &id, &item).await?;
     Ok(Json(ProjectItemActionResponse { item: view, cancel }))

@@ -615,6 +615,7 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::services::discord::router::offer_seat;
     use crate::services::tui_o::writer::agy_delivery::{custody_open, finish_recorded};
     use std::sync::atomic::Ordering;
 
@@ -642,6 +643,20 @@ mod tests {
         for id in [100_000_833_900_004, http_id("acp-http-steer")] {
             Box::pin(recorded_sealed_exit(true, Some(id), None, None)).await;
         }
+    }
+
+    const STOP_JOIN_PROBE: u64 = 100_000_833_900_050;
+    const STOPPED_INPUTS: [&str; 3] = ["stopped discord", "stopped http", "stopped imessage"];
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn global_stop_blocks_all_new_acp_joins_and_resumes_once_pg() {
+        Box::pin(recorded_sealed_exit(
+            false,
+            Some(STOP_JOIN_PROBE),
+            Some((100_000_833_900_002, &["recovered answer"])),
+            None,
+        ))
+        .await;
     }
 
     fn http_id(origin: &str) -> u64 {
@@ -942,9 +957,10 @@ mod tests {
         let seat = active(channel).expect("the recovery timeout must not release an active prompt");
         let key = unfinished(root, channel).unwrap()[0].lease.key;
         assert_eq!(
-            seat.offer(
+            offer_seat(
+                shared,
+                &seat,
                 shared.pg_pool.as_ref().unwrap(),
-                &shared.token_hash,
                 key.id.get(),
                 "original".into(),
             )
@@ -1004,6 +1020,225 @@ mod tests {
         }
     }
 
+    fn received_by_acp(root: &std::path::Path, text: &str) -> usize {
+        let frames = std::fs::read_to_string(root.join("acp-received")).unwrap();
+        frames.lines().filter(|line| line.contains(text)).count()
+    }
+
+    fn acp_launch(
+        channel: ChannelId,
+        root: std::path::PathBuf,
+    ) -> Box<dyn FnOnce(super::super::OwnerTurn, &str) -> Result<(), String>> {
+        Box::new(move |owner, text| {
+            let next = acp_launch(channel, root.clone());
+            std::mem::forget(super::super::install_root_recovery_launch(channel, next));
+            let turn = TurnKey {
+                destination: channel.into(),
+                id: NonZeroU64::new(owner.front().1.message_id).unwrap(),
+                nonce: uuid::Uuid::new_v4(),
+            };
+            let text = text.to_owned();
+            tokio::spawn(async move {
+                send_fresh_prompt(&root, turn, uuid::Uuid::new_v4(), &text).await;
+                owner.settle(OwnedEnd::HandOff).await;
+            });
+            Ok(())
+        })
+    }
+
+    async fn stopped_join_inputs(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        user: serenity::UserId,
+        mut request: crate::services::discord::health::turn_deliver::HumanInputRequest,
+    ) -> (Vec<u64>, tokio::task::JoinHandle<()>) {
+        use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission};
+        use crate::domain::human_input::HumanInputDelivery;
+        use crate::services::agy_acp::recorded_steering::SteeringOffer;
+        use crate::services::discord::router::intake_gate::busy_inject::acp_steer;
+        use crate::services::discord::{
+            Data, health::HealthRegistry, router, runtime_bootstrap::agy_imessage_writer,
+            tui_prompt_relay::relay_e2e::discord_mock,
+        };
+        use crate::services::imsg_reply::{
+            AdmissionInput, ReplyObligation,
+            agy_input::{self, ADMITTED_DELIVERY, Admitted},
+        };
+        use crate::services::tui_o::store::agy_spool::ImessageSource;
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, StatusCode},
+        };
+        use tower::ServiceExt;
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let mock = discord_mock::DiscordMockState::new();
+        mock.allow_guild_channel(channel.get(), "agy-fixture");
+        let (proxy, gateway, server) = discord_mock::start(mock).await;
+        let ctx = discord_mock::serenity_context(proxy, gateway).await;
+        crate::services::discord::ready_gateway_for_test(shared, ctx.clone());
+        {
+            let mut settings = shared.settings.write().await;
+            settings.provider = ProviderKind::Antigravity;
+            settings.owner_user_id = Some(user.get());
+            settings.allowed_channel_ids = vec![channel.get()];
+        }
+        let registry = Arc::new(HealthRegistry::new());
+        registry
+            .register("antigravity".into(), shared.clone())
+            .await;
+        sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('acp-http','acp-http','antigravity',$1)")
+            .bind(channel.to_string()).execute(pool).await.unwrap();
+        let text = "bot update";
+        let input = std::future::ready(Some(text.to_owned()));
+        let joined = acp_steer::offer_body(shared, channel.get(), STOP_JOIN_PROBE, text, input);
+        assert_eq!(joined.await, Some(SteeringOffer::Joined));
+
+        crate::db::global_stop::stop(pool, None).await.unwrap();
+        shared.restart.input_grants.set_stopped(true);
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Antigravity,
+        };
+        let stopped_message = STOP_JOIN_PROBE + 1;
+        for (id, text) in [
+            (STOP_JOIN_PROBE, text),
+            (stopped_message, STOPPED_INPUTS[0]),
+        ] {
+            let mut message = discord_mock::user_message(id, text);
+            message.channel_id = channel;
+            message.author.id = user;
+            let event = serenity::FullEvent::Message {
+                new_message: message,
+            };
+            Box::pin(router::handle_event(&ctx, &event, &data))
+                .await
+                .unwrap();
+        }
+
+        let tx = crate::eventbus::new_broadcast();
+        let app = crate::server::routes::api_router_with_pg(
+            crate::config::Config::default(),
+            tx.clone(),
+            crate::eventbus::spawn_batch_flusher(tx),
+            Some(registry.clone()),
+            Some(pool.clone()),
+        );
+        let body = serde_json::json!({"prompt":STOPPED_INPUTS[1], "origin_id":"stopped-http"});
+        let start = Request::builder()
+            .method("POST")
+            .uri("/agents/acp-http/turn/start")
+            .header("content-type", "application/json")
+            .extension(crate::server::routes::auth::loopback_peer())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = Box::pin(app.oneshot(start)).await.unwrap();
+        let status = response.status();
+        let result: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
+                .unwrap();
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["status"], "accepted", "{result}");
+
+        request.text = STOPPED_INPUTS[2].into();
+        let origin = "steering-fixture";
+        let channel_text = channel.to_string();
+        let input = AdmissionInput {
+            origin_id: origin,
+            agent_id: "acp-http",
+            provider: "antigravity",
+            channel_id: channel.get(),
+            author_id: user.get(),
+            source: "imessage",
+            text: &request.text,
+        };
+        let hash = agy_input::request_hash(&input, channel.get());
+        let identity = AdmissionIdentity {
+            origin_id: origin,
+            agent_id: "acp-http",
+            channel_id: &channel_text,
+            person_id: user.get() as i64,
+            request_hash: &hash,
+        };
+        assert!(reserve_admission(pool, &identity).await.unwrap());
+        let (person_message, _) = crate::services::discord::queue_io::input_owner::origin::InputOrigin::imessage_identity(channel.get(), Some("imessage"), request.metadata.as_ref()).unwrap();
+        agy_input::install_writer_lookup(agy_imessage_writer);
+        let writer =
+            agy_input::ready(&ProviderKind::Antigravity, channel.get(), channel.get()).unwrap();
+        let prepared = registry
+            .prepare_recorded_imessage_on(request, None, None, &writer)
+            .await
+            .unwrap();
+        let admitted = Admitted::new(
+            writer.clone(),
+            ImessageSource::from_guid(origin).unwrap(),
+            origin.into(),
+            user.get(),
+            ReplyObligation::new(pool.clone(), origin),
+        );
+        let delivered = Box::pin(ADMITTED_DELIVERY.scope(admitted, prepared))
+            .await
+            .unwrap();
+        assert!(
+            matches!(delivered, HumanInputDelivery::Queued { .. }),
+            "{delivered:?}"
+        );
+        let mut queued = owned_inputs(shared, channel).await;
+        let mut expected = vec![stopped_message, http_id("stopped-http"), person_message];
+        queued.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(
+            queued, expected,
+            "stop queues each new original once and leaves the joined one alone"
+        );
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT message_id FROM agy_acp_steering WHERE channel_id=$1")
+                .bind(channel.to_string())
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, [STOP_JOIN_PROBE.to_string()]);
+        (expected, server)
+    }
+
+    async fn resume_join_inputs(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        root: &std::path::Path,
+    ) {
+        use crate::services::discord::{global_stop, queue_io::input_owner::drive};
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        let pool = shared.pg_pool.as_ref().unwrap();
+        let received = || STOPPED_INPUTS.map(|text| received_by_acp(root, text));
+        assert_eq!(received(), [0; 3]);
+        crate::db::global_stop::resume(pool).await.unwrap();
+        for _ in 0..2 {
+            assert!(global_stop::apply(shared, pool, &mut None).await.unwrap());
+            super::super::owner_wake(shared, channel);
+            poll_within(
+                async || {
+                    let waiting = owned_inputs(shared, channel).await;
+                    let counts = received();
+                    assert!(
+                        counts.iter().all(|&n| n <= 1),
+                        "duplicate ACP delivery {counts:?}"
+                    );
+                    (counts == [1; 3]
+                        && waiting.is_empty()
+                        && !drive::running_for_test(channel.get()))
+                    .then_some(())
+                    .ok_or_else(|| format!("waiting {waiting:?} received {counts:?}"))
+                },
+                WAIT_CAP,
+                "every stopped original reaches the ACP",
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(received(), [1; 3]);
+        assert_eq!(received_by_acp(root, "bot update"), 1);
+    }
+
     async fn recorded_sealed_exit(
         restart: bool,
         bot: Option<u64>,
@@ -1045,7 +1280,9 @@ mod tests {
 
         let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let _outgoing = restart.then(|| boot(true));
+        let stop_probe = bot == Some(STOP_JOIN_PROBE);
+        let booted = restart || stop_probe;
+        let _outgoing = booted.then(|| boot(true));
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let provider = ProviderKind::Antigravity;
@@ -1102,7 +1339,7 @@ mod tests {
             data.restart.current_generation = generation;
             shared
         };
-        let mut shared = fixture(if restart { process_generation() } else { 2 });
+        let mut shared = fixture(if booted { process_generation() } else { 2 });
         let gate = ownership::gate(provider.as_str());
         let gateway = gate.acquired();
         let _enabled = bot.map(|id| {
@@ -1117,6 +1354,10 @@ mod tests {
             enabled
         });
 
+        let _launch = stop_probe.then(|| {
+            let launch = acp_launch(channel, root.path().to_owned());
+            super::super::install_root_recovery_launch(channel, launch)
+        });
         let execution = Uuid::new_v4();
         let archived_nonce = execution.simple().to_string();
         let relay_dir = root.path().join("relay");
@@ -1202,9 +1443,11 @@ mod tests {
             channel.get(), Some("imessage"), steering_person.metadata.as_ref(),
         ).unwrap();
         let mut steered_bot = None;
+        let mut stopped_inputs = Vec::new();
+        let mut stopped_server = None;
         let mut replacement = None;
         await_within(Box::pin(async {
-        let child = payload_tests::acp_child(execution, said);
+        let child = payload_tests::acp_child(execution, said, &root.path().join("acp-received"));
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
@@ -1232,6 +1475,11 @@ mod tests {
             } else {
                 Some(steering_tests::seat(completion.as_mut().unwrap(), &relay_dir, &header, turn, gateway).await)
             };
+            if stop_probe {
+                let (inputs, server) = Box::pin(ingress::ADOPTS.scope(true, stopped_join_inputs(&shared, channel, user, steering_person))).await;
+                stopped_inputs = inputs;
+                stopped_server = Some(server);
+            } else {
             if id >= crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE {
                 Box::pin(steer_http(&shared, channel, id)).await;
             } else {
@@ -1280,6 +1528,7 @@ mod tests {
             if let Some(bot) = &steered_bot {
                 assert_steering_input(input(id), &bot.author.name, bot.author.id.get(), &bot.content);
             }
+            }
         }
         let mut controller = match completion {
             Some(controller) => controller,
@@ -1293,7 +1542,7 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         }
         running.await.unwrap().unwrap();
-        if let Some(id) = bot {
+        if let Some(id) = bot.filter(|_| !stop_probe) {
             steering_tests::assert_steered(&relay_dir, &header, turn, id);
             steering_tests::assert_steered(&relay_dir, &header, turn, person_message);
             if restart_live.is_some() {
@@ -1429,6 +1678,26 @@ mod tests {
             shared.restart.reconcile_done.store(true, Ordering::Release);
         } else {
             recover().await;
+        }
+        if stop_probe {
+            assert!(!custody_open(channel.get()));
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            let mut queued = owned_inputs(&shared, channel).await;
+            queued.sort_unstable();
+            assert_eq!(queued, stopped_inputs);
+            resume_join_inputs(&shared, channel, root.path()).await;
+            stopped_server.take().unwrap().abort();
+            gate.close();
+            pool.close().await;
+            db.drop().await;
+            return;
         }
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), original.get());
         let verify = || async {
@@ -3498,13 +3767,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(
-                seat.offer(
-                    pool,
-                    &shared.token_hash,
-                    joined.get(),
-                    "joined input".into()
-                )
-                .await,
+                offer_seat(shared, &seat, pool, joined.get(), "joined input".into()).await,
                 SteeringOffer::Joined
             );
             shared
@@ -3816,39 +4079,23 @@ mod tests {
         server.abort();
     }
 
-    async fn deliver_fresh_prompt(
+    async fn send_fresh_prompt(
         root: &std::path::Path,
         turn: TurnKey,
         fresh: uuid::Uuid,
         text: &str,
-        wire: &super::super::super::intake_gate::busy_inject::payload_tests::AcpSink,
-        projection: &AgyProjection,
-    ) {
+    ) -> (PathBuf, crate::services::agy_acp::relay::Header) {
         use super::super::super::intake_gate::busy_inject::payload_tests::acp_child;
         use crate::services::agy_acp::relay::{
             Action, Controller, Direction, Header, Relay, output,
         };
-        use crate::services::session_host::HostRecovery;
-        use crate::services::tui_o::writer::agy_delivery::{LiveReplay, recover_custody};
         use serde_json::json;
 
-        let gate = ownership::gate(projection.0.provider.as_str());
-        let channel = turn.destination.get();
-        let dir = root.join("fresh-relay");
-        let header = Header::new(channel, fresh, "fixture".into());
+        let dir = root.join(format!("r{:x}", fresh.as_u64_pair().0));
+        let header = Header::new(turn.destination.get(), fresh, "fixture".into());
         let relay = Relay::create(&dir, header.clone()).unwrap();
-        let lease = TurnLease {
-            key: turn,
-            revision: NonZeroU64::MIN,
-        };
-        LiveReplay::reserve_for_test(
-            root,
-            &gate,
-            gate.current().epoch().unwrap(),
-            lease,
-            (fresh, &[], None),
-        );
-        let running = tokio::spawn(relay.run(acp_child(fresh, &["fresh answer"])));
+        let child = acp_child(fresh, &["fresh answer"], &root.join("acp-received"));
+        let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&dir, &header).await.unwrap();
         let cause = controller
             .intent(output::prompt_intent(turn))
@@ -3888,6 +4135,34 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         }
         running.await.unwrap().unwrap();
+        (dir, header)
+    }
+
+    async fn deliver_fresh_prompt(
+        root: &std::path::Path,
+        turn: TurnKey,
+        fresh: uuid::Uuid,
+        text: &str,
+        wire: &super::super::super::intake_gate::busy_inject::payload_tests::AcpSink,
+        projection: &AgyProjection,
+    ) {
+        use crate::services::session_host::HostRecovery;
+        use crate::services::tui_o::writer::agy_delivery::{LiveReplay, recover_custody};
+
+        let gate = ownership::gate(projection.0.provider.as_str());
+        let channel = turn.destination.get();
+        let lease = TurnLease {
+            key: turn,
+            revision: NonZeroU64::MIN,
+        };
+        LiveReplay::reserve_for_test(
+            root,
+            &gate,
+            gate.current().epoch().unwrap(),
+            lease,
+            (fresh, &[], None),
+        );
+        let (dir, header) = send_fresh_prompt(root, turn, fresh, text).await;
         let leases = ChannelLeases::from_shared(projection.0.clone());
         for _ in 0..2 {
             assert!(

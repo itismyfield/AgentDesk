@@ -74,7 +74,9 @@ const CONTRACT_ERRORS: ReadonlyArray<{ category: string; tools: ReadonlySet<stri
 
 const SECRET_PATTERNS = [
   /\b(sk-[A-Za-z0-9_-]{12,})\b/g,
-  /\b(gh[pousr]_[A-Za-z0-9]{16,})\b/g,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b/g,
+  /\bA(?:KIA|SIA)[A-Z0-9]{16}\b/g,
+  /(?<![\w/])\/(?:Users|home)\/[^/\s]+/g,
   /\b(xox[baprs]-[A-Za-z0-9-]{12,})\b/g,
   /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi,
   /\b(AIza[0-9A-Za-z_-]{20,})\b/g,
