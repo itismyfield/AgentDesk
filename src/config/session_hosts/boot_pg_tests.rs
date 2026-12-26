@@ -112,11 +112,13 @@ fn boot_entries_select_approved_hosts_pg() {
                     use std::os::unix::fs::PermissionsExt;
                     let home = tempfile::tempdir().unwrap();
                     let codex = home.path().join("codex");
-                    std::fs::write(
-                        &codex,
-                        "#!/bin/sh\necho \"$*\" > \"$HOME/codex.args\"\nexit 1\n",
-                    )
-                    .unwrap();
+                    std::fs::write(&codex, "#!/bin/sh\necho 9.9.9\n").unwrap();
+                    let codex_config = home.path().join(".codex/config.toml");
+                    let broken_codex_config = entry == "runserver" && scenario == "first";
+                    if broken_codex_config {
+                        std::fs::create_dir(codex_config.parent().unwrap()).unwrap();
+                        std::fs::write(&codex_config, "[broken").unwrap();
+                    }
                     std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o700))
                         .unwrap();
                     let output = template
@@ -144,9 +146,15 @@ fn boot_entries_select_approved_hosts_pg() {
                     );
                     assert!(stdout.contains("1 passed; 0 failed"));
                     if entry != "cli" && scenario == "first" {
-                        let args = std::fs::read_to_string(home.path().join("codex.args"))
-                            .expect("boot must attempt Codex MCP publication");
-                        assert_eq!(args.trim(), format!("mcp add memento --url {MCP_URL}"));
+                        let codex = std::fs::read_to_string(&codex_config)
+                            .expect("boot must publish Codex MCP servers");
+                        if broken_codex_config {
+                            assert_eq!(codex, "[broken");
+                        } else {
+                            let codex = codex.parse::<toml_edit::DocumentMut>().unwrap();
+                            let url = &codex["mcp_servers"]["memento"]["url"];
+                            assert_eq!(url.as_str(), Some(MCP_URL));
+                        }
                         let published: serde_json::Value = serde_json::from_slice(
                             &std::fs::read(home.path().join(".gemini/config/mcp_config.json"))
                                 .expect("Antigravity publication must survive Codex failure"),
