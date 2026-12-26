@@ -29,21 +29,16 @@ pub(crate) async fn execute_intake_turn_core(
     }
     let replay =
         crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "worker_source_proof");
-    let stopped = worker_replay_admission(shared, &request).await;
+    let queued = ingress::takes_start(&shared.provider, request.channel_id.get());
+    let stopped = worker_replay_admission(shared, &request, queued).await;
     replay.finish(stopped.map_or("eligible", |(_, reason)| reason));
     if let Some((stopped, _)) = stopped {
         return Ok(stopped);
     }
-    if let Some(intake) = ingress::intake(
-        shared,
-        &shared.provider,
-        &request,
-        uploads.clone(),
-        IntakeSource::RoutedWorker,
-    )
-    .await
-    {
-        return intake.worker();
+    if queued {
+        let source = IntakeSource::RoutedWorker;
+        let offered = ingress::intake(shared, &shared.provider, &request, uploads, source).await;
+        return offered.map_or(Ok(IntakeExecution::Deferred), ingress::Intake::worker);
     }
     super::handle_text_message(
         &IntakeDeps {
@@ -64,8 +59,9 @@ pub(crate) async fn execute_intake_turn_core(
 pub(in crate::services::discord) async fn worker_replay_admission(
     shared: &Arc<SharedData>,
     request: &IntakeRequest,
+    queued: bool,
 ) -> Option<(IntakeExecution, &'static str)> {
-    use crate::services::cluster::intake_router_hook::owner_record::input_start;
+    use crate::services::cluster::intake_router_hook::owner_record::input_start::admit_source;
     use crate::services::discord::router::intake_dispatch::replay_admission::{
         self as admission, ReplayPreflight,
     };
@@ -80,17 +76,17 @@ pub(in crate::services::discord) async fn worker_replay_admission(
         request.source_message_ids.iter().map(|source| source.get()),
         &request.user_text,
     );
+    let protected = Some((IntakeExecution::ConsumedProtected, "protected"));
     match admission::preflight_source(pool, &input).await {
         ReplayPreflight::Defer(admission::ReplayDefer::UnstartedReceipt) => {
-            (!input_start::start_delivery(pool, &input, delivery)
-                .await
-                .unwrap_or(false))
-            .then_some((IntakeExecution::Deferred, "deferred_custody"))
+            match admit_source(pool, &input, Some((delivery, queued)), None).await {
+                Ok(Some(row)) if row.local => None,
+                Ok(Some(row)) if row.done => protected,
+                _ => Some((IntakeExecution::Deferred, "deferred_custody")),
+            }
         }
         ReplayPreflight::LegacyUnprotected => None,
-        ReplayPreflight::ConsumeProtected => {
-            Some((IntakeExecution::ConsumedProtected, "protected"))
-        }
+        ReplayPreflight::ConsumeProtected => protected,
         ReplayPreflight::Defer(_) => Some((IntakeExecution::Deferred, "deferred_preflight")),
     }
 }

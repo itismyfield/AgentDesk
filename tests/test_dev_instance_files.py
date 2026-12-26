@@ -120,7 +120,7 @@ from unittest.mock import patch
 import uuid
 
 from scripts.dev_instance import files, manifest
-from tests.test_dev_instance import profile
+from tests.test_dev_instance import FEATURES, REPOSITORY, profile
 
 
 class InstanceLiveFilesTests(unittest.TestCase):
@@ -134,6 +134,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         templates.start()
         self.addCleanup(templates.stop)
         with patch.object(manifest, "worktree_identity", return_value="1" * 40), \
+                patch.object(manifest, "_committed_text", return_value=(REPOSITORY / FEATURES).read_text()), \
                 patch.object(manifest, "check_port", side_effect=lambda port, pool: port):
             self.declaration = manifest.prepare(self.base, self.instance_id, self.worktree, profile(), {},
                                                 api_port=18791, pg_port=25432)
