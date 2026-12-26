@@ -2,8 +2,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
-#[cfg(test)]
-use std::time::Duration;
 use std::time::Instant;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -12,9 +10,6 @@ use serde::{Deserialize, Serialize};
 use super::recovery_known_ids::RecoveryKnownIdArm;
 use super::runtime_store;
 use crate::services::provider::ProviderKind;
-
-#[cfg(test)]
-pub(crate) use crate::services::tui_prompt_dedupe::terminal_sources::MEMORY_CAP;
 use crate::services::tui_prompt_dedupe::terminal_sources::memory_terminals;
 pub use crate::services::tui_prompt_dedupe::terminal_sources::{
     InjectionOutcome, MEMORY_TTL, note_terminal, terminal,
