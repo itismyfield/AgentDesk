@@ -36,7 +36,6 @@ fn enabled(source: &str, public: bool) -> String {
 }
 
 pub fn validate_views(fixture: &Value) -> Result<(), &'static str> {
-    // Enable the service's test vocabulary without changing parser logic.
     if enabled(
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),

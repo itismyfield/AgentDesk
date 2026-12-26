@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::pieces::{Derived, ToolCardInputs, UnitDeriver};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider};
 
-fn record(value: Value) -> CapturedRecord {
+pub(super) fn record(value: Value) -> CapturedRecord {
     CapturedRecord {
         start: 0,
         end: 1,

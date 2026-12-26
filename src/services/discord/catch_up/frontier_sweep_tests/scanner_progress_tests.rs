@@ -327,8 +327,10 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
 
     let requests = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&requests);
+    let (arrived, mut arrivals) = tokio::sync::mpsc::unbounded_channel();
     let serve = move |uri: axum::http::Uri| {
         seen.fetch_add(1, SeqCst);
+        let _ = arrived.send(());
         async move {
             let mut forum = serenity::GuildChannel::default();
             forum.id = ChannelId::new(700);
@@ -372,7 +374,12 @@ async fn i10742_guild_and_forum_lists_wait_for_a_discord_request_slot_pg() {
         )
     };
     let release = async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), arrivals.recv())
+                .await
+                .is_err(),
+            "a list request bypassed the occupied slots"
+        );
         let sent_past_the_cap = requests.load(SeqCst);
         answers.add_permits(10);
         sent_past_the_cap

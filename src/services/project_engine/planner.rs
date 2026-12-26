@@ -188,21 +188,20 @@ impl Room {
         role: &str,
         by: &Candidate,
     ) -> Result<usize, &'static str> {
+        let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
+        if asked.is_some_and(|asked| *asked != json!(by)) {
+            return Err("not_asked");
+        }
         let limits = &config.projects;
         let makes = stage.role() == Some(role) && stage.judges().is_none();
         let code = stage.role() == Some(role) && open.case.definition.code_stage(stage);
         let claude_lane = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
         let routed = claude_lane || code && by.agent.is_some();
         self.provider(&by.provider, routed, makes && !claude_lane)?;
-        let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         let judged = stage.gate(role, by);
         let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));
-        match asked {
-            Some(asked) if *asked != json!(by) => return Err("not_asked"),
-            None if judged.is_some_and(|key| !self.trusted.contains(&key)) => {
-                return Err("judge_not_evaluated");
-            }
-            _ => {}
+        if asked.is_none() && judged.is_some_and(|key| !self.trusted.contains(&key)) {
+            return Err("judge_not_evaluated");
         }
         let held = |run: &&Run| {
             !self.parked(run)

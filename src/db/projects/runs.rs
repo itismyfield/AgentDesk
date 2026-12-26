@@ -148,11 +148,19 @@ pub(super) async fn load(
         let (definition, workspace) = known
             .get(&revision_id)
             .ok_or_else(|| missing("revision", revision_id))?;
+        let mut definition = definition.clone();
+        if let Some(eval) = &item.eval
+            && let Some(text) = eval["brief"].as_str()
+            && let Some(stage) = definition.stages.iter_mut().find(|s| eval["stage"] == s.id)
+            && let crate::domain::pipeline::Work::Agent { brief, .. } = &mut stage.run
+        {
+            text.clone_into(brief);
+        }
         let mine = needs.iter().filter(|(uid, ..)| *uid == item.uid);
         let runs = runs_of.remove(&item.uid).unwrap_or_default();
         Ok(Open {
             case: Case {
-                definition: definition.clone(),
+                definition,
                 tools: workspace.map(|by| by.tools.clone()).unwrap_or_default(),
                 item_uid: item.uid,
                 revision_id,

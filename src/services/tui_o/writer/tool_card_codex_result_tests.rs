@@ -1,15 +1,8 @@
 use super::super::pieces::UnitDeriver;
 use super::*;
 use crate::services::tui_o::shadow::CapturedRecord;
+use crate::services::tui_o::writer::tool_card_tests::record;
 use serde_json::json;
-
-fn record(value: Value) -> CapturedRecord {
-    CapturedRecord {
-        start: 0,
-        end: 1,
-        line: serde_json::to_vec(&value).unwrap(),
-    }
-}
 
 fn deriver() -> UnitDeriver {
     UnitDeriver::new(7, ShadowProvider::Codex).with_tool_cards(ToolCardInputs {

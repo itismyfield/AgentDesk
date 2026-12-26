@@ -907,7 +907,7 @@ async fn autonomous_end_uses_the_provider_signal_not_silence() {
                 stream.watch(&wire);
                 until(|| !stream.journals().is_empty()).await;
                 skip(Duration::from_secs(60)).await;
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                skip(Duration::from_millis(200)).await;
                 assert_eq!(stream.journals()[0]["recorded"], Value::Null, "{dialect:?}");
                 assert!(autonomous::watched(CHANNEL, stream.execution()));
                 if claude {

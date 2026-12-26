@@ -156,11 +156,7 @@ fn age_sentinel_treats_zero_as_never() {
 fn accepted_but_silent_server_is_classified_as_no_response() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr").to_string();
-    let accepted = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().expect("accept");
-        std::thread::sleep(Duration::from_millis(600));
-        drop(stream);
-    });
+    let accepted = std::thread::spawn(move || listener.accept().expect("accept").0);
 
     let outcome = probe_health_once(
         &addr,
@@ -168,7 +164,7 @@ fn accepted_but_silent_server_is_classified_as_no_response() {
         Instant::now() + Duration::from_millis(150),
     )
     .outcome;
-    accepted.join().expect("listener thread");
+    drop(accepted.join().expect("listener thread"));
 
     assert_eq!(outcome.stage(), "no_response", "got {outcome:?}");
     assert!(!outcome.is_ok());
@@ -316,12 +312,12 @@ fn a_peer_that_takes_the_request_and_closes_without_answering_is_a_failure() {
         let mut buf = [0u8; 1024];
         let _ = stream.read(&mut buf);
         let _ = stream.shutdown(std::net::Shutdown::Write);
-        std::thread::sleep(Duration::from_millis(200));
+        stream
     });
 
     let outcome =
         probe_health_once(&addr, "127.0.0.1", Instant::now() + Duration::from_secs(2)).outcome;
-    closer.join().expect("closer thread");
+    drop(closer.join().expect("closer thread"));
 
     assert!(
         !outcome.is_ok(),

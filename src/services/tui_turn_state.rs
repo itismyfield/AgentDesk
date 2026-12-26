@@ -1093,181 +1093,172 @@ mod tests {
     }
 
     #[test]
-    fn structured_jsonl_ready_idle_terminator_overrides_offset_behind() {
-        let file =
-            write_jsonl(&[r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
+    fn structured_jsonl_ready_tracks_the_last_turn_at_stale_and_current_offsets() {
+        use TuiReadyState::{Busy, Ready};
 
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len.saturating_sub(1)),
+        let claude = (&ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui);
+        let codex = (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
+        let halfway: fn(u64) -> u64 = |len| len / 2;
+        let one_behind: fn(u64) -> u64 = |len| len.saturating_sub(1);
+        let five_behind: fn(u64) -> u64 = |len| len.saturating_sub(5);
+        let current: fn(u64) -> u64 = |len| len;
+
+        let duration = r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#;
+        let user = r#"{"type":"user","message":{"content":"hi"}}"#;
+        let done = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#;
+        let result = r#"{"type":"result","result":"done","session_id":"s"}"#;
+        let working =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#;
+        let fragment = r#"{"ty"#;
+        let completed = r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#;
+        let torn_permission = r#"{"type":"permission-mode","mode":"def"#;
+        let model_mode = r#"{"type":"model-mode","model":"opus"}"#;
+        let assistant =
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#;
+
+        let cases: &[(&str, _, &[&str], _, _)] = &[
+            ("idle terminator", claude, &[duration], one_behind, Ready),
+            ("idle terminator", claude, &[duration], current, Ready),
+            (
+                "trailing housekeeping",
+                claude,
+                &[
+                    user,
+                    done,
+                    r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
+                    duration,
+                    r#"{"type":"last-prompt","prompt":"hi"}"#,
+                    r#"{"type":"ai-title","title":"chat"}"#,
+                    r#"{"type":"mode","mode":"default"}"#,
+                    r#"{"type":"permission-mode","mode":"default"}"#,
+                    r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
+                ],
+                halfway,
+                Ready,
             ),
-            Some(TuiReadyState::Ready),
-            "trailing turn_duration envelope must report Ready even when the \
-             relay's consumed offset lags the transcript file size"
-        );
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len),
+            (
+                "inflight user",
+                claude,
+                &[
+                    result,
+                    r#"{"type":"user","message":{"content":"next question"}}"#,
+                    r#"{"type":"attachment","path":"/tmp/x"}"#,
+                ],
+                halfway,
+                Busy,
             ),
-            Some(TuiReadyState::Ready)
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_terminator_with_trailing_housekeeping_is_ready() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"system","subtype":"stop_hook_summary","session_id":"s"}"#,
-            r#"{"type":"system","subtype":"turn_duration","session_id":"s"}"#,
-            r#"{"type":"last-prompt","prompt":"hi"}"#,
-            r#"{"type":"ai-title","title":"chat"}"#,
-            r#"{"type":"mode","mode":"default"}"#,
-            r#"{"type":"permission-mode","mode":"default"}"#,
-            r#"{"type":"pr-link","url":"https://example.com/pr/1"}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
+            ("streaming", claude, &[user, working], one_behind, Busy),
+            ("quick exit", claude, &[user, done, result], halfway, Ready),
+            (
+                "partial new user",
+                claude,
+                &[result, fragment],
+                five_behind,
+                Busy,
             ),
-            Some(TuiReadyState::Ready),
-            "a terminator followed by `/model` housekeeping envelopes \
-             (permission-mode, pr-link, …) must still report Ready"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_inflight_user_after_terminator_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"user","message":{"content":"next question"}}"#,
-            r#"{"type":"attachment","path":"/tmp/x"}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
+            (
+                "partial after turn.completed",
+                codex,
+                &[completed, fragment],
+                five_behind,
+                Busy,
             ),
-            Some(TuiReadyState::Busy),
-            "a new `user` envelope after the terminator must keep the session \
-             Busy even when a housekeeping line trails it"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_streaming_with_offset_behind_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len.saturating_sub(1)),
+            (
+                "turn.completed",
+                codex,
+                &[
+                    r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
+                    r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+                    r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
+                ],
+                one_behind,
+                Ready,
             ),
-            Some(TuiReadyState::Busy)
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_result_envelope_after_quick_exit_offset_is_ready() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-        let stale_offset = len / 2;
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(stale_offset),
+            (
+                "torn housekeeping",
+                claude,
+                &[user, done, result, torn_permission],
+                halfway,
+                Ready,
             ),
-            Some(TuiReadyState::Ready)
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_partial_new_user_after_result_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"ty"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len.saturating_sub(5)),
+            (
+                "unidentifiable fragment",
+                claude,
+                &[result, fragment],
+                five_behind,
+                Busy,
             ),
-            Some(TuiReadyState::Busy),
-            "partial trailing fragment after a result envelope must not be \
-             treated as a turn terminator"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_codex_partial_after_turn_completed_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-            r#"{"ty"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-                Some(len.saturating_sub(5)),
+            (
+                "torn active user",
+                claude,
+                &[result, r#"{"type":"user","message":{"content":"new prompt"#],
+                halfway,
+                Busy,
             ),
-            Some(TuiReadyState::Busy)
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_codex_turn_completed_overrides_offset_behind() {
-        let file = write_jsonl(&[
-            r#"{"type":"session_meta","payload":{"id":"s","cwd":"/repo"}}"#,
-            r#"{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-                Some(len.saturating_sub(1)),
+            (
+                "interior corruption",
+                claude,
+                &[result, r#"{interior-corruption"#, torn_permission],
+                halfway,
+                Busy,
             ),
-            Some(TuiReadyState::Ready)
-        );
+            (
+                "torn mode above streaming",
+                claude,
+                &[user, working, r#"{"type":"mode","mode":"def"#],
+                halfway,
+                Busy,
+            ),
+            (
+                "renamed mode after terminator",
+                claude,
+                &[
+                    result,
+                    model_mode,
+                    r#"{"type":"permission_mode","permissionMode":"default"}"#,
+                ],
+                halfway,
+                Ready,
+            ),
+            (
+                "renamed mode without terminator",
+                claude,
+                &[user, assistant, model_mode],
+                halfway,
+                Busy,
+            ),
+            (
+                "unknown above streaming",
+                claude,
+                &[
+                    user,
+                    assistant,
+                    r#"{"type":"some-brand-new-envelope","data":1}"#,
+                ],
+                halfway,
+                Busy,
+            ),
+            (
+                "torn Codex event",
+                codex,
+                &[
+                    completed,
+                    r#"{"type":"event_msg","payload":{"type":"token_co"#,
+                ],
+                halfway,
+                Busy,
+            ),
+        ];
+        for &(case, (provider, runtime), lines, offset, expected) in cases {
+            let file = write_jsonl(lines);
+            let len = std::fs::metadata(file.path()).unwrap().len();
+            let consumed = offset(len);
+            assert_eq!(
+                jsonl_ready_for_input(provider, Some(runtime), file.path(), Some(consumed)),
+                Some(expected),
+                "{case} at {consumed}/{len}"
+            );
+        }
     }
 
     #[test]
@@ -1365,179 +1356,6 @@ mod tests {
     }
 
     #[test]
-    fn structured_jsonl_ready_torn_trailing_housekeeping_partial_is_ready() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}"#,
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"permission-mode","mode":"def"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Ready),
-            "a torn trailing housekeeping partial must be skipped to reveal the \
-             prior result terminator"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_torn_trailing_unidentifiable_partial_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"ty"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len.saturating_sub(5)),
-            ),
-            Some(TuiReadyState::Busy),
-            "an unidentifiable torn trailing fragment could be a new turn — \
-             must stay Busy"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_torn_trailing_active_user_partial_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"user","message":{"content":"new prompt"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "a torn trailing partial that identifies as a new user envelope \
-             must stay Busy"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_torn_trailing_then_interior_partial_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{interior-corruption"#,
-            r#"{"type":"permission-mode","mode":"def"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "a second (interior) unparseable line after the torn trailing skip \
-             must keep the session Busy"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_torn_trailing_above_streaming_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}"#,
-            r#"{"type":"mode","mode":"def"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "skipping a torn housekeeping partial must reveal the underlying \
-             streaming assistant → Busy"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_renamed_mode_housekeeping_uncovers_terminator() {
-        let file = write_jsonl(&[
-            r#"{"type":"result","result":"done","session_id":"s"}"#,
-            r#"{"type":"model-mode","model":"opus"}"#,
-            r#"{"type":"permission_mode","permissionMode":"default"}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Ready),
-            "renamed mode/permission housekeeping envelopes must be skipped to \
-             uncover the real terminator"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_renamed_mode_without_terminator_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
-            r#"{"type":"model-mode","model":"opus"}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "a mode housekeeping envelope is Unknown, never an idle terminator"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_unknown_envelope_above_streaming_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"user","message":{"content":"hi"}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"x"}]}}"#,
-            r#"{"type":"some-brand-new-envelope","data":1}"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                Some(RuntimeHandoffKind::ClaudeTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "a genuinely-unknown envelope must never be classified idle"
-        );
-    }
-
-    #[test]
     fn claude_trailing_renamed_mode_walks_back_to_terminator() {
         let file = write_jsonl(&[
             r#"{"type":"result","result":"done","session_id":"s"}"#,
@@ -1611,27 +1429,6 @@ mod tests {
             ),
             Some(TuiReadyState::Busy),
             "no terminator anywhere in a large streaming file must stay Busy"
-        );
-    }
-
-    #[test]
-    fn structured_jsonl_ready_codex_torn_trailing_partial_stays_busy() {
-        let file = write_jsonl(&[
-            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-            r#"{"type":"event_msg","payload":{"type":"token_co"#,
-        ]);
-        let len = std::fs::metadata(file.path()).unwrap().len();
-
-        assert_eq!(
-            jsonl_ready_for_input(
-                &ProviderKind::Codex,
-                Some(RuntimeHandoffKind::CodexTui),
-                file.path(),
-                Some(len / 2),
-            ),
-            Some(TuiReadyState::Busy),
-            "Codex has no skippable housekeeping family — torn trailing line \
-             stays Busy"
         );
     }
 
