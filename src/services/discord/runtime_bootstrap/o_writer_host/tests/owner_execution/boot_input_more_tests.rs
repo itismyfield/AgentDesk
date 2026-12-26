@@ -333,7 +333,7 @@ async fn scenario_with_lock_timeout(
     };
     let selection = select(&ProviderKind::Claude, channel, "mac-a", "mac-a");
     execution::tests::admission(&pool, "claude", channel, owner).await;
-    let result = execution::read(&pool, "claude", channel, "mac-a", || Ok(false)).await;
+    let result = execution::read(&pool, "claude", channel, "mac-a").await;
     let local = result
         .as_ref()
         .ok()

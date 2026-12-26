@@ -18,4 +18,10 @@ ChildSpec == ChildInit /\ [][ChildNext]_allVars /\ WF_allVars(ReadChild) /\ Fair
 ChildRecordRead == <>childVisible
 ChildOwnPermit == childPermit = "none"
 ChildRecordedNoRest == childRest = 0
+Family == Parent \cup {"child"}
+FamilySpec ==
+    /\ MoveInit(Family)
+    /\ childRecorded = TRUE /\ childVisible = TRUE /\ childPermit = "none" /\ childRest = 0
+    /\ [][MoveNext(Family) /\ UNCHANGED childVars]_allVars
+FamilyAligned == Aligned(Family) /\ ChildOwnPermit /\ ChildRecordedNoRest
 =============================================================================

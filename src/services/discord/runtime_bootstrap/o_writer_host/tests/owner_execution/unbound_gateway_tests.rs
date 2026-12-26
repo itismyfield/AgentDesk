@@ -96,7 +96,7 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
 
             let rebound = boot(&config(f.channel, true), f.channel);
             let pool = f.shared.pg_pool.as_ref().unwrap().clone();
-            let permit = execution::read(&pool, "claude", f.channel, "mac-a", || Ok(false))
+            let permit = execution::read(&pool, "claude", f.channel, "mac-a")
                 .await.unwrap().unwrap();
             cutover::boot_snapshot().unwrap().install_execution(f.channel, Some(Ok(permit)));
             let (registry, shared) = runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;

@@ -145,7 +145,7 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                         .set(old.http.cached_serenity_ctx.get().unwrap().clone())
                         .is_ok()
                 );
-                let permit = execution::read(&pool, "claude", f.channel, "mac-a", || Ok(false))
+                let permit = execution::read(&pool, "claude", f.channel, "mac-a")
                     .await
                     .unwrap()
                     .unwrap();

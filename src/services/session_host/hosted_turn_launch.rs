@@ -652,5 +652,5 @@ fn undelivered(logical: &str, detail: String) -> SubmissionError {
     })
 }
 
-#[cfg(test)]
-pub(super) mod tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests;

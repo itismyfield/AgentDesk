@@ -725,3 +725,121 @@ fn discard_native_cleared(
         discarded.into_iter(),
     );
 }
+
+#[cfg(unix)]
+use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
+#[cfg(unix)]
+use adk_discord::services::discord::shared_state::IdleClear;
+#[cfg(unix)]
+async fn clear_idle(
+    IdleClear(http, shared): IdleClear<'_>,
+    channels: &[u64],
+    actor: &str,
+) -> Result<Vec<Option<ClearHostTarget>>, bool> {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedRecord, HostedState,
+    };
+    use crate::services::turn_orchestrator::native_settlement::ClearHostResult;
+    use adk_discord::services::discord::turn_finalizer::active_supply::canonical_host;
+    use clear_audit::ClearAudit;
+    use serenity::ChannelId;
+    let pool = shared.pg_pool.as_ref().ok_or(false)?;
+    let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
+    let provider = &shared.provider;
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return Err(false);
+    }
+    let mut family = Vec::new();
+    for &id in channels {
+        let channel = ChannelId::new(id);
+        let owner = owners.channel(id).await.map_err(|_| false)?;
+        let state = owner.try_lock().map_err(|_| false)?;
+        if state
+            .settlement()
+            .clear_fence()
+            .is_some_and(|c| !c.confirmed())
+            || state
+                .settlement()
+                .attempts()
+                .any(|(_, a)| a.phase.awaits_native_clear() && a.attribution.is_some())
+        {
+            return Err(false);
+        }
+        drop(state);
+        let mailbox = shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
+            .await
+            .map_err(|_| false)?;
+        let current = mailbox.try_snapshot().await.map_err(|_| false)?;
+        if current.cancel_token.is_some()
+            || current.pending_user_dispatch.is_some()
+            || current.v2_queue != Some((0, false))
+            || !current.intervention_queue.is_empty()
+            || shared
+                .session_transition_locks
+                .lock(channel)
+                .try_lock()
+                .is_err()
+        {
+            return Err(false);
+        }
+        match canonical_host(shared, pool, channel).await {
+            HostedLookup::Missing => {}
+            HostedLookup::Found(row) => match &row.record {
+                HostedRecord::Legacy => {}
+                HostedRecord::Known(host)
+                    if host.state == HostedState::Retired
+                        || host.state == HostedState::Bound
+                            && crate::services::session_host::hosted_run::of(host)
+                                .is_some_and(|run| run.rests()) => {}
+                _ => return Err(false),
+            },
+            _ => return Err(false),
+        }
+        family.push((channel, owner));
+    }
+    let mut ended = Vec::new();
+    for (channel, owner) in family {
+        let partial = !ended.is_empty();
+        let _order = crate::services::session_host::thread_host::order(channel.get()).await;
+        let _driver = owner.clear_driver.try_lock().map_err(|_| partial)?;
+        let mut audit = ClearAudit::new(pool, channel, actor, "/node");
+        let progress = Box::pin(native::settlement::settle(
+            shared,
+            channel,
+            &owner,
+            false,
+            Some(&mut audit),
+            native::APPLY,
+            true,
+        ))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "idle clear failed");
+            partial
+        })?;
+        let report = ClearReport {
+            channel_id: channel.get(),
+            ..ClearReport::from_native(&progress)
+        };
+        let report = clear_teardown::finish(http, shared, provider, channel, report)
+            .await
+            .map_err(|_| true)?;
+        audit.finish(&report).await;
+        if !report.confirmed() || !report.conversation_reset {
+            return Err(true);
+        }
+        ended.push(match (progress.host_result(), &progress.fence().host) {
+            (Some(ClearHostResult::ExactEnd(exact)), Some(host)) if exact.as_ref() == host => {
+                crate::services::herdr_launch::runtime_marker::release(&host.execution)
+                    .await
+                    .map_err(|_| true)?;
+                Some(host.clone())
+            }
+            (Some(ClearHostResult::VerifiedAbsent), None) => None,
+            _ => return Err(true),
+        });
+    }
+    Ok(ended)
+}

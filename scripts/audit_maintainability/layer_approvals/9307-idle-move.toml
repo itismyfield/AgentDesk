@@ -1,0 +1,6 @@
+schema_version = 1
+issue = 9307
+summary = "실행 권한을 읽은 시점의 부모 노드 선택 리비전을 기존 스레드 호스트 선택 상태에 전달해 워커와 접수 노드가 같은 위치를 사용한다."
+increase = [
+  { section = "reverse_dependencies", id = "ad579cbe2200e558ae88e85a5c454003f89e1c9eb2613fb7466ef33c93f4edbb", source = "src/adk_runtime_lib.rs::crate::services::tui_o::ownership::execution", target = "src/adk_runtime_lib.rs::crate::services::session_host::thread_host", kind = "path", max_count = 1, reason = "accepted-debt" },
+]
