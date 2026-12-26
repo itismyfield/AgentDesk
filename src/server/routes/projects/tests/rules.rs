@@ -12,6 +12,7 @@ use crate::server::routes::{
 use uuid::Uuid;
 
 const PIPE: &str = "/projects/code/pipeline";
+const BRIEF: &str = "/stages/0/run/brief";
 const GATE: &str = "/stages/1/pass/0/value";
 
 async fn setup(numeric: bool, approval: bool) -> World {
@@ -31,6 +32,11 @@ async fn setup(numeric: bool, approval: bool) -> World {
                     {"key":"yes","label":"승인","result":"pass"},{"key":"no","label":"반려","result":"fail"}]}}}));
         }
     }).await;
+    assign_to_coord(&world).await;
+    world
+}
+
+async fn assign_to_coord(world: &World) {
     for stage in ["make", "check"] {
         let path = format!("/projects/code/stages/{stage}/owner");
         world
@@ -38,7 +44,6 @@ async fn setup(numeric: bool, approval: bool) -> World {
             .done("PUT", &path, json!({"owner":"coord","reason":"재생"}))
             .await;
     }
-    world
 }
 
 async fn tick(world: &World) {
@@ -82,7 +87,7 @@ async fn send(world: &World, turn: &Turn, mut report: Value) -> (u16, Value) {
         .await
 }
 
-async fn reply(world: &World, turn: &Turn, changes: Value) {
+async fn reply(world: &World, turn: &Turn, changes: Value) -> Value {
     assert_ne!(turn.channel, turn.parent);
     let (status, response) = send(world, turn, json!({"proposals":changes})).await;
     if status == 409 {
@@ -94,6 +99,7 @@ async fn reply(world: &World, turn: &Turn, changes: Value) {
         assert_eq!(status, 200, "{response}");
     }
     tick(world).await;
+    response["context"].clone()
 }
 
 fn rule_options(context: &Value) -> Value {
@@ -283,7 +289,7 @@ async fn mixed() -> (World, Value) {
     }
     let turn = world.rules.try_recv().unwrap();
     let before = world.site.get(PIPE).await["pipeline"].take();
-    reply(
+    let context = reply(
         &world,
         &turn,
         json!([{"path":GATE,"value":4,"reason":"정상 통과도 차단"},
@@ -291,6 +297,11 @@ async fn mixed() -> (World, Value) {
                 {"path":GATE,"value":2,"reason":"반려 차단"}]),
     )
     .await;
+    let left = context["proposals"].as_array().unwrap();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[0]["path"], GATE);
+    assert_eq!(left[0]["before"], 2);
+    assert_eq!(left[1]["path"], "/stages/2");
     (world, before)
 }
 
@@ -506,16 +517,10 @@ async fn self_rule_auto_save_asks_remaining_on_new_revision_pg() {
     let (world, _) = mixed().await;
     let pool = &world.site.pool;
     let id = question(pool).await;
-    let answers = events::list(pool, "code", Some("rule_answer"), 0)
-        .await
-        .unwrap();
-    let answer = &answers[0].payload;
-    assert_eq!(answer["revision"], 2);
-    let left = answer["proposals"].as_array().unwrap();
-    assert_eq!(left.len(), 2);
-    assert_eq!(left[0]["path"], GATE);
-    assert_eq!(left[0]["before"], 2);
-    assert_eq!(left[1]["path"], "/stages/2");
+    let auto = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(auto["revision"], 2);
+    assert_eq!(auto["definition"].pointer(GATE), Some(&json!(2)));
+    assert_eq!(load(pool, id).await.unwrap().unwrap().options.len(), 3);
     select_as_owner(pool, id, 1).await;
     tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
@@ -638,10 +643,62 @@ async fn self_rule_asking_agent_can_close_with_the_submission_receipt_pg() {
     world.site.close().await;
 }
 
+async fn running(review: bool) -> (World, Turn) {
+    let mut world = World::open().await;
+    world
+        .shaped("code", world::thread(), |body| {
+            let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
+            stages.truncate(2);
+            stages[0]["limit"] = json!(8);
+        })
+        .await;
+    assign_to_coord(&world).await;
+    world.add("code", "one", "첫째").await;
+    if review {
+        for doc in ["a", "b"] {
+            attempt(&world, "one", doc, json!({"measures":{"score":0}})).await;
+        }
+    }
+    world
+        .site
+        .done(
+            "PUT",
+            "/projects/code/stages/make/owner",
+            json!({"owner":"server","reason":"작업 재개"}),
+        )
+        .await;
+    tick(&world).await;
+    tick(&world).await;
+    let work = world.turn().await;
+    (world, work)
+}
+
 #[tokio::test]
-async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
+async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
+    let (mut world, work) = running(true).await;
+    let turn = world.rules.try_recv().unwrap();
+    let value = "빠진 조건을 확인한다";
+    let edit = json!({"proposals":[{"path":BRIEF,"value":value,"reason":"누락"}]});
+    let (status, response) = send(&world, &turn, edit).await;
+    world.leave(&turn).await;
+    tick(&world).await;
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
+    world.write(&work).await;
+    tick(&world).await;
+    let saved = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(
+        saved["definition"].pointer(BRIEF),
+        Some(&json!(value)),
+        "{status} {response}"
+    );
+    assert_eq!(status, 200);
+    assert_eq!(saved["revision"], 2);
+    silent(&world).await;
+    world.site.close().await;
+}
+
+async fn pending_question(world: &World, path: &str, value: Value) -> Uuid {
     use crate::services::discord::decisions;
-    let world = setup(false, false).await;
     let pool = &world.site.pool;
     let review = format!("project-rule:{}", Uuid::new_v4());
     let actor = "lab-agent";
@@ -654,9 +711,6 @@ async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
     let (id, _, _) = decisions::store(pool, &ask, (4242, 4242), &owner)
         .await
         .unwrap();
-    publish(pool, id).await;
-    let path = "/stages/1/run/brief";
-    let value = "설계 누락을 확인한다";
     let legacy = json!({"review":review,"revision":1,"request":id,
         "proposals":[{"path":path,"value":value,"reason":"확인 범위 명시"}]});
     let mut conn = pool.acquire().await.unwrap();
@@ -664,15 +718,38 @@ async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
     events::record(&mut conn, project.at(), "rule_answer", actor, legacy)
         .await
         .unwrap();
-    drop(conn);
-    for _ in 0..2 {
-        decisions::project::close_brief(pool, &world.site.config)
-            .await
-            .unwrap();
-    }
+    id
+}
+
+#[tokio::test]
+async fn self_rule_keyless_selection_saves_the_chosen_proposal_pg() {
+    let world = setup(true, false).await;
+    let pool = &world.site.pool;
+    let id = pending_question(&world, GATE, json!(0)).await;
+    select_as_owner(pool, id, 1).await;
+    tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
     assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["definition"].pointer(path), Some(&json!(value)));
+    assert_eq!(saved["definition"].pointer(GATE), Some(&json!(0)));
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
+    let (world, work) = running(false).await;
+    let pool = &world.site.pool;
+    let value = "설계 누락을 확인한다";
+    let id = pending_question(&world, BRIEF, json!(value)).await;
+    publish(pool, id).await;
+    tick(&world).await;
+    assert!(load(pool, id).await.unwrap().unwrap().conclusion.is_none());
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
+    world.write(&work).await;
+    tick(&world).await;
+    tick(&world).await;
+    let saved = world.site.get(PIPE).await["pipeline"].take();
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["definition"].pointer(BRIEF), Some(&json!(value)));
     let closed = load(pool, id).await.unwrap().unwrap();
     let why = closed.conclusion.unwrap();
     assert!(why.contains("설명"));
