@@ -1285,6 +1285,99 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         .await
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
+        use crate::services::discord::health::{
+            hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
+        };
+        use crate::services::provider::ProviderKind;
+
+        let _isolation = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = 1_016_005_u64;
+        let destination = channel.to_string();
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            None,
+            Some(&destination),
+        )
+        .await;
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime_for_provider(
+            &registry,
+            &[channel],
+            Some(pool.clone()),
+            ProviderKind::Codex,
+        )
+        .await;
+        let busy = hold_busy_channel(&runtime, channel).await;
+        let app = handoff_app(
+            root.path(),
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            Fake::default(),
+        );
+        let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
+        let created = send(
+            &app,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            create,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let body = json_body(created).await;
+        let id = body["url"].as_str().unwrap().rsplit('/').next().unwrap();
+        let path = format!("/api/handoff/{id}");
+        let screen = send(
+            &app,
+            "GET",
+            &format!("{path}/screen"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        assert_eq!(screen.status(), StatusCode::OK);
+        let cookie = screen.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let done = format!("{path}/done");
+        let viewer = [("cookie", cookie)];
+        let submit = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+        let (left, right) = tokio::join!(submit(), submit());
+        let (accepted, refused) = if left.status() == StatusCode::OK {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        assert_eq!(refused.status(), StatusCode::GONE);
+        assert_eq!(json_body(accepted).await["resume_status"], "delivered");
+        let messages = queue_texts(&runtime, channel).await;
+        assert_eq!(
+            messages.as_slice(),
+            [
+                "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue exact channel"
+            ]
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE channel_id=$1 AND origin_id LIKE 'handoff:%' AND source='external' AND admission='admitted'").bind(destination).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, 1);
+        drop(busy);
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
+    }
+
     async fn issue(app: &Router) -> String {
         let response = create_link(app).await;
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -1921,6 +2014,9 @@ mod dashboard_response_types {
         bindings.response::<crate::services::onboarding::OnboardingDraftResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftSavedResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftDeletedResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEnginesResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEngineInstallResponse>();
+        bindings.response::<crate::services::onboarding::memory::OnboardingMemoryResponse>();
         bindings.response::<crate::receipt::ReceiptData>();
         bindings.response::<crate::receipt::TokenAnalyticsData>();
         bindings.response::<super::super::provider_auth_profiles::ProviderAuthProfilesResponse>();

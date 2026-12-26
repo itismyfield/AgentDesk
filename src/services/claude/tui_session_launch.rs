@@ -830,7 +830,8 @@ invalid
 
     #[test]
     fn a_trust_record_and_a_running_claude_keep_each_others_writes() {
-        use super::project_trust::{ClaudeConfigLock, record};
+        use super::project_trust::record;
+        use crate::utils::secret_file::ConfigLock as ClaudeConfigLock;
         use serde_json::{Value, json};
         use std::os::unix::fs::{PermissionsExt, symlink};
         const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -871,7 +872,8 @@ invalid
 
     #[test]
     fn a_busy_or_broken_claude_config_is_left_as_it_was() {
-        use super::project_trust::{ClaudeConfigLock, record};
+        use super::project_trust::record;
+        use crate::utils::secret_file::ConfigLock as ClaudeConfigLock;
         const NOW: std::time::Duration = std::time::Duration::ZERO;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".claude.json");
@@ -909,7 +911,8 @@ invalid
 
     #[test]
     fn config_alias_respects_the_target_lock() {
-        use super::project_trust::{ClaudeConfigLock, record};
+        use super::project_trust::record;
+        use crate::utils::secret_file::ConfigLock as ClaudeConfigLock;
         use std::os::unix::fs::symlink;
         const NOW: std::time::Duration = std::time::Duration::ZERO;
         let root = tempfile::tempdir().unwrap();

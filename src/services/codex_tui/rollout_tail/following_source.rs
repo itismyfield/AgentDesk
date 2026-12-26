@@ -38,6 +38,7 @@ pub(super) fn tail_with_clock<L: Into<HostLiveness>>(
             crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&file),
         ),
         session_id: initial_session_id,
+        prior_turn: token.codex_prior_at(&file, seek_offset),
         ..RolloutParseState::default()
     };
     let mut current_offset = seek_offset;

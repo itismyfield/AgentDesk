@@ -971,17 +971,12 @@ class FastCheckCiWiringTests(unittest.TestCase):
                     self.assertGreater(index, installs[0], "nextest consumer must follow its install in this job")
         self.assertEqual(len(consumers), 2)
 
-    def test_engine_runtime_lease_and_frontier_owners_select_windows(self) -> None:
+    def assert_windows_jobs_selected(self, paths: tuple[str, ...]) -> None:
+        self.assertTrue(paths)
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
         jobs = yaml.safe_load(workflow)["jobs"]
-        for path in (
-            "src/services/discord/health/state.rs",
-            "src/services/discord/health/relay_state.rs",
-            "src/services/discord/health/relay_state/coord.rs",
-            "src/services/discord/health/relay_state/lease.rs",
-            "src/services/provider_usage/pressure.rs",
-        ):
+        for path in paths:
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
                 for selector in ("rust_compile", "cross_os_rust"):
@@ -991,14 +986,17 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 for job in ("check_fast_cross_os", "check_fast_cross_os_targets"):
                     self.assertTrue(eval_step_if(jobs[job]["if"], context), job)
 
+    def test_engine_runtime_lease_and_frontier_owners_select_windows(self) -> None:
+        self.assert_windows_jobs_selected((
+            "src/services/discord/health/state.rs",
+            "src/services/discord/health/relay_state.rs",
+            "src/services/discord/health/relay_state/coord.rs",
+            "src/services/discord/health/relay_state/lease.rs",
+            "src/services/provider_usage/pressure.rs",
+        ))
+
     def test_cfg_consumers_across_src_select_windows(self) -> None:
-        workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        filters = paths_filter_definitions(workflow)
-        consumers = cross_os_walk()["src_paths"]
-        self.assertTrue(consumers)
-        for selector in ("rust_compile", "cross_os_rust"):
-            with self.subTest(filter=selector):
-                self.assertEqual([path for path in consumers if not selects(filters[selector], path)], [])
+        self.assert_windows_jobs_selected(cross_os_walk()["src_paths"])
 
     def test_historical_diff_selects_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
