@@ -104,6 +104,20 @@ impl HostedIdleGuard {
         &self.record.owner.channel_id
     }
 
+    pub async fn disconnected(&self, pool: &PgPool) -> bool {
+        let mut retired = self.record.as_ref().clone();
+        retired.state = HostedState::Retired;
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id=$1
+                            AND hosted_execution=$2 AND status='disconnected')",
+        )
+        .bind(self.row)
+        .bind(sqlx::types::Json(retired))
+        .fetch_one(pool)
+        .await
+        .unwrap_or(false)
+    }
+
     pub async fn current(
         &self,
         pool: &PgPool,
@@ -132,6 +146,7 @@ pub async fn eligible_hosted_pg(
          WHERE s.id = ANY($3) AND s.closed_at IS NULL AND s.status = 'idle'
            AND s.provider IN ('claude', 'codex') AND s.hosted_execution->>'state' = 'bound'
            AND s.hosted_execution->'ownership' IS NULL
+           AND session_idle_status(s, NULL) = 'disconnected'
            AND EXTRACT(EPOCH FROM COALESCE(s.last_heartbeat, s.created_at))
                <= EXTRACT(EPOCH FROM NOW()) - idle.minutes * 60
            AND (NULLIF(BTRIM(s.instance_id), '') IS NULL

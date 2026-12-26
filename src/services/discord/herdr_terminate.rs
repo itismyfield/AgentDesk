@@ -73,13 +73,11 @@ impl From<OperatorTerminate> for ExplicitTerminate {
 }
 impl OperatorTerminate {
     pub fn for_idle_cleanup(self, guard: HostedIdleGuard, pool: PgPool) -> ExplicitTerminate {
+        let check = guard.clone();
         let mut request = self.after_retire(move |held| async move {
-            let marked = super::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup(
-                Some(&pool),
-                super::session_idle_cleanup::IdleCleanupRow::Retired(&held),
-            )
-            .await;
-            if marked {
+            let disconnected = check.disconnected(&pool).await;
+            drop(held);
+            if disconnected {
                 TerminationResult::Retired
             } else {
                 TerminationResult::Indeterminate("retired idle session changed".into())
@@ -1525,16 +1523,7 @@ async fn terminate_unowned_idle(
     if release_hold(&record.execution_nonce) != HoldRelease::Released {
         return Err(Indeterminate("retired but hold release incomplete".into()));
     }
-    let marked = hosted_execution::http_force::disconnect_retired_pg(
-        pool,
-        row.session_id(),
-        record,
-        None,
-        true,
-    )
-    .await
-    .map_err(Indeterminate)?;
-    if !marked {
+    if !guard.disconnected(pool).await {
         return Err(Indeterminate("retired idle session changed".into()));
     }
     let mut retired = record.clone();

@@ -1,5 +1,3 @@
-use super::mark_session_disconnected_for_idle_cleanup;
-
 struct TestPostgresDb {
     _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
     admin_url: String,
@@ -73,7 +71,25 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
     .await
     .unwrap();
 
-    assert!(mark_session_disconnected_for_idle_cleanup(Some(&pool), session_key).await);
+    sqlx::query(
+        r#"INSERT INTO sessions(session_key, status, hosted_execution, last_heartbeat, active_turn_nonce, channel_id) VALUES
+           ('old', 'idle', '{"state":"retired"}', NOW() - INTERVAL '25 hours', NULL, NULL),
+           ('recent', 'idle', '{"state":"retired"}', NOW(), NULL, NULL),
+           ('bound', 'idle', '{"state":"bound"}', NULL, NULL, NULL),
+           ('unknown', 'idle', '{"schema":999}', NULL, NULL, NULL),
+           ('busy', 'idle', NULL, NULL, 'running', NULL),
+           ('queued', 'idle', NULL, NULL, NULL, '42'),
+           ('active', 'turn_active', NULL, NULL, NULL, NULL)"#,
+    ).execute(&pool).await.unwrap();
+    crate::db::replay_disposition::tests::legacy_on(&pool, "42", "claude", "19", "pending")
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../../migrations/postgres/20261227010000_disconnect_ended_idle_sessions.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
         "SELECT status, claude_session_id, raw_provider_session_id
@@ -88,25 +104,15 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
     assert_eq!(row.1.as_deref(), Some("claude-selector-1841"));
     assert_eq!(row.2.as_deref(), Some("raw-selector-1841"));
 
-    sqlx::query(
-        "UPDATE sessions SET status = 'idle', hosted_execution = jsonb_build_object('schema', 999) WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(!mark_session_disconnected_for_idle_cleanup(Some(&pool), session_key).await);
-    let preserved: (String, String) = sqlx::query_as(
-        "SELECT status, raw_provider_session_id FROM sessions WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        preserved,
-        ("idle".to_owned(), "raw-selector-1841".to_owned())
-    );
+    let query = "SELECT session_key FROM sessions WHERE status=$1 ORDER BY session_key";
+    let keys = async |status: &str| {
+        let rows = sqlx::query_scalar::<_, String>(query).bind(status);
+        rows.fetch_all(&pool).await.unwrap()
+    };
+    let idle = ["bound", "busy", "queued", "recent", "unknown"];
+    assert_eq!(keys("idle").await, idle);
+    assert_eq!(keys("turn_active").await, ["active"]);
+    assert_eq!(keys("disconnected").await, [session_key, "old"]);
 
     pool.close().await;
     pg_db.drop().await;

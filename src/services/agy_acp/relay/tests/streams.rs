@@ -1343,6 +1343,7 @@ async fn recorded_sessions_settle_for_every_provider_pg() {
                 .await
                 .unwrap();
             assert_eq!(total, 91, "another execution's tokens");
+            assert_eq!(status().await, ("disconnected".into(), None));
         }
         sqlx::query("DELETE FROM sessions")
             .execute(&pool)
