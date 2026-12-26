@@ -531,26 +531,36 @@ async fn a_front_behind_an_unreadable_screen_is_handed_on_again() {
         let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
         let attempts = AtomicUsize::new(0);
         let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+        let watched = Arc::new(std::sync::OnceLock::<std::sync::Weak<Drive>>::new());
+        let from_handoff = watched.clone();
+        let message = original(channel, 0).message_id;
         let answer = move |frame: &str| {
             if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
                 sent.send(frame.to_owned()).unwrap();
                 return Completion::Submitted;
             }
             held_watch::arm(channel, Box::new(move || screen));
+            held_watch::watch(from_handoff.get().unwrap().upgrade().unwrap(), message);
             Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         };
-        wake(Arc::new(Drive {
+        let drive = Arc::new(Drive {
             shutdown: None,
             notice: None,
             mailbox: mailbox.clone(),
             channel,
             handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
             settled: None,
-        }));
+        });
+        assert!(watched.set(Arc::downgrade(&drive)).is_ok());
+        wake(drive);
         let resent = await_within(sends.recv(), Duration::from_secs(10)).await;
         assert_eq!(resent.as_deref(), Some("input 0"), "{screen:?}");
         let after = await_within(settled(&mailbox), WAIT_CAP).await;
         assert_eq!(after["items"], json!([]), "{after}");
+        assert!(
+            sends.try_recv().is_err(),
+            "duplicate submission: {screen:?}"
+        );
     }
 }
 
