@@ -35,7 +35,7 @@ pub(crate) enum FailureCause {
 }
 
 impl FailureCause {
-    pub(crate) fn from_code(code: &str) -> Self {
+    fn from_code(code: &str) -> Self {
         match code {
             "rate_limit" => Self::Limit,
             "model_not_found" => Self::Model,
@@ -44,7 +44,6 @@ impl FailureCause {
             | "cloud_credential_error"
             | CODEX_UNAUTHORIZED => Self::Authentication,
             _ if is_codex_safety_block(code) => Self::Safety,
-            _ if has_connection_failure_marker(code) => Self::Connection,
             _ => Self::Other,
         }
     }
@@ -62,14 +61,16 @@ impl FailureEvidence {
         if row["isSidechain"] == true || row["message"]["stop_reason"] == "refusal" {
             return Self::Excluded;
         }
-        let code = row.get("error").filter(|code| !code.is_null());
-        match code.map(|code| FailureCause::from_code(code.as_str().unwrap_or_default())) {
-            None if diagnostic(has_account_quota_marker) => Self::Diagnostic(FailureCause::Limit),
-            None | Some(FailureCause::Other) if diagnostic(has_connection_failure_marker) => {
-                Self::Diagnostic(FailureCause::Connection)
-            }
-            Some(cause) => Self::Recorded(cause),
-            None => Self::Diagnostic(FailureCause::Other),
+        let code = row["error"].as_str().unwrap_or_default();
+        let cause = FailureCause::from_code(code);
+        if cause != FailureCause::Other {
+            Self::Recorded(cause)
+        } else if diagnostic(has_account_quota_marker) {
+            Self::Diagnostic(FailureCause::Limit)
+        } else if has_connection_failure_marker(code) || diagnostic(has_connection_failure_marker) {
+            Self::Diagnostic(FailureCause::Connection)
+        } else {
+            Self::Diagnostic(FailureCause::Other)
         }
     }
 
@@ -105,7 +106,7 @@ pub(crate) fn claude_failure(row: &Value) -> Option<FailureEvidence> {
 
 const CODEX_UNAUTHORIZED: &str = "unauthorized";
 
-pub(crate) fn is_codex_quota_code(value: &str) -> bool {
+fn is_codex_quota_code(value: &str) -> bool {
     [
         "usage_limit_exceeded",
         "usageLimitExceeded",
@@ -128,7 +129,7 @@ fn is_codex_safety_block(code: &str) -> bool {
     )
 }
 
-pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
+pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String, FailureCause)> {
     if payload["type"] != "task_complete" {
         return None;
     }
@@ -163,24 +164,35 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
         .as_str()
         .or_else(|| raw["message"].as_str())
         .or_else(|| payload["message"].as_str());
-    let refused = status.is_none()
-        && !message.is_some_and(has_account_quota_marker)
-        && codes().chain(message).any(has_connection_failure_marker);
-    let code = codes()
-        .find(|value| is_codex_quota_code(value))
-        .or_else(|| (status == Some(401)).then_some(CODEX_UNAUTHORIZED))
-        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
-        .or_else(|| codes().find(|value| FailureCause::from_code(value) != FailureCause::Other))
-        .or_else(|| refused.then_some("ECONNREFUSED"))
-        .or_else(|| codes().next())
-        .unwrap_or_default();
-    if code.is_empty()
+    if codes().next().is_none()
         && (raw.is_null()
             || raw == &Value::Bool(false)
             || message.is_some_and(|text| text.trim().is_empty()))
     {
         return None;
     }
+    let code = codes()
+        .find(|value| is_codex_quota_code(value) || has_account_quota_marker(value))
+        .or_else(|| (status == Some(401)).then_some(CODEX_UNAUTHORIZED))
+        .or_else(|| codes().find(|value| is_codex_safety_block(value)))
+        .or_else(|| codes().find(|value| FailureCause::from_code(value) != FailureCause::Other))
+        .or_else(|| codes().next())
+        .unwrap_or_default();
+    let diagnostic = format!("{} {code}", message.unwrap_or_default());
+    let cause = FailureCause::from_code(code);
+    let cause = if cause != FailureCause::Other {
+        cause
+    } else if has_account_quota_marker(&diagnostic)
+        || diagnostic
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(is_codex_quota_code)
+    {
+        FailureCause::Limit
+    } else if status.is_none() && codes().chain(message).any(has_connection_failure_marker) {
+        FailureCause::Connection
+    } else {
+        FailureCause::Other
+    };
     let reset = raw["resets_at"]
         .as_i64()
         .or_else(|| payload["resets_at"].as_i64())
@@ -195,6 +207,7 @@ pub(crate) fn task_complete_error(payload: &Value) -> Option<(String, String)> {
             |time| format!("{message} ({{\"resets_at\":{time}}})"),
         ),
         code.to_owned(),
+        cause,
     ))
 }
 

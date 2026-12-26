@@ -372,7 +372,7 @@ impl TurnSummaryRun {
                     .as_deref()
                     .zip(id)
                     .is_some_and(|(ours, closing)| ours != closing)
-                    || error.as_ref().is_some_and(|(_, own)| {
+                    || error.as_ref().is_some_and(|(_, _, own)| {
                         !own || source.is_none() || turn.codex_source.as_ref() != source
                     })
             })
@@ -384,15 +384,17 @@ impl TurnSummaryRun {
         };
         let mut work = Vec::new();
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
-            && let Some(((error, _), id)) = error.as_ref().zip(id)
+            && let Some(((error, cause, _), id)) = error.as_ref().zip(id)
         {
             let observed = timestamp(value);
-            let payload = codex_terminal_notice(&error.message, &error.code, observed, || {
-                let (source, started) = source.zip(turn.started)?;
-                let root = codex_footer_root(self.channel, source, started, &binding_origin()?)?;
-                let profile = (self.codex_profile_for_sessions)(&root)?;
-                quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
-            });
+            let payload =
+                codex_terminal_notice([&error.message, &error.code], *cause, observed, || {
+                    let (source, started) = source.zip(turn.started)?;
+                    let root =
+                        codex_footer_root(self.channel, source, started, &binding_origin()?)?;
+                    let profile = (self.codex_profile_for_sessions)(&root)?;
+                    quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
+                });
             work.push(Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
                 unit_key: UnitKey {
@@ -437,7 +439,7 @@ impl TurnSummaryRun {
             return work;
         };
         let closing = claude_failure(value).or_else(|| {
-            let cause = FailureCause::from_code(&error.as_ref()?.0.code);
+            let cause = error.as_ref()?.1;
             (cause == FailureCause::Connection).then_some(FailureEvidence::Recorded(cause))
         });
         let failure = FailureEvidence::terminal(turn.failure, closing);

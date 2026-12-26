@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use chrono_tz::Asia::Seoul;
 
 use crate::domain::provider::ProviderKind;
-use crate::domain::provider_error::{FailureCause, has_account_quota_marker, is_codex_quota_code};
+use crate::domain::provider_error::FailureCause;
 
 mod quota_reset;
 
@@ -69,41 +69,22 @@ pub(crate) fn reset_notice(reset: DateTime<Utc>) -> String {
     format!("\n재설정 시각은 {reset}입니다.")
 }
 
-fn codex_account_limit(diagnostic: &str) -> bool {
-    diagnostic
-        .split(|value: char| !(value.is_ascii_alphanumeric() || value == '_'))
-        .any(is_codex_quota_code)
-}
-
-fn codex_quota_summary(
-    message: &str,
-    code: &str,
-    observed: Option<DateTime<Utc>>,
-    fallback: impl FnOnce() -> Option<DateTime<Utc>>,
-) -> Option<String> {
-    let combined = format!("{message} {code}");
-    if !has_account_quota_marker(&combined) && !codex_account_limit(&combined) {
-        return None;
-    }
-    let reset = [message, code]
-        .into_iter()
-        .find_map(|err| quota_reset::from_error(err, observed))
-        .or_else(fallback);
-    let summary = quota_summary(&ProviderKind::Codex, reset);
-    Some(format!("{PROVIDER_FAILURE_SUMMARY}\n{summary}"))
-}
-
 pub(crate) fn codex_terminal_notice(
-    message: &str,
-    code: &str,
+    diagnostics: [&str; 2],
+    cause: FailureCause,
     observed: Option<DateTime<Utc>>,
     fallback: impl FnOnce() -> Option<DateTime<Utc>>,
 ) -> String {
-    let summary = match FailureCause::from_code(code) {
-        FailureCause::Limit | FailureCause::Connection | FailureCause::Other => {
-            codex_quota_summary(message, code, observed, fallback)
-                .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned())
+    let summary = match cause {
+        FailureCause::Limit => {
+            let reset = diagnostics
+                .into_iter()
+                .find_map(|err| quota_reset::from_error(err, observed))
+                .or_else(fallback);
+            let summary = quota_summary(&ProviderKind::Codex, reset);
+            format!("{PROVIDER_FAILURE_SUMMARY}\n{summary}")
         }
+        FailureCause::Connection => PROVIDER_FAILURE_SUMMARY.to_owned(),
         cause => failure_notice(&ProviderKind::Codex, cause, None),
     };
     format!("⚠️ {summary}")

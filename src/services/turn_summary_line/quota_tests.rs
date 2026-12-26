@@ -882,7 +882,7 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
 
 #[test]
 fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile() {
-    use crate::services::agent_protocol::CodexTurnError;
+    use crate::domain::provider_error::task_complete_error;
     use crate::services::turn_summary_line::codex_terminal_notice;
     use chrono::TimeZone;
 
@@ -909,12 +909,12 @@ fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile
             (now, buckets(data, now, provider == "claude").unwrap()),
         );
     }
-    let error = CodexTurnError {
-        message: "request failed".into(),
-        code: "usage_limit_exceeded".into(),
-    };
+    let (message, code, cause) = task_complete_error(&serde_json::json!({
+        "type":"task_complete","error":{"message":"request failed","code":"usage_limit_exceeded"}
+    }))
+    .unwrap();
     let notice = |profile| {
-        codex_terminal_notice(&error.message, &error.code, Some(now), || {
+        codex_terminal_notice([&message, &code], cause, Some(now), || {
             codex_cache_reset(&cache, profile, now, now)
         })
     };
@@ -931,12 +931,9 @@ fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile
         codex_cache_reset(&cache, "bound", now, after_freshness),
         None
     );
-    let explicit = CodexTurnError {
-        message: "Try again at Dec 13th, 2026 10:29 AM".into(),
-        ..error
-    };
+    let explicit = "Try again at Dec 13th, 2026 10:29 AM";
     assert!(
-        codex_terminal_notice(&explicit.message, &explicit.code, Some(now), || panic!(
+        codex_terminal_notice([explicit, &code], cause, Some(now), || panic!(
             "explicit reset must win"
         ))
         .contains("2026-12-13 10:29:00 KST")
