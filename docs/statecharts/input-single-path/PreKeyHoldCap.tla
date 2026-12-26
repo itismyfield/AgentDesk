@@ -16,11 +16,9 @@ Tick == /\ Queued /\ session = "unproven" /\ clock < CapT
 \* Mutant only: time behind a live turn advances the clock.
 TurnTick == /\ ~TurnStops /\ Queued /\ session = "turn" /\ clock < CapT /\ clock' = clock + 1
             /\ UNCHANGED <<input, session, run, told, grant, sends, awaitRead>>
-\* A turn the owner must wait behind (agy) ends the episode: its hold goes.
 TurnStarts == /\ Queued /\ ~awaitRead /\ session = "unproven" /\ session' = "turn" /\ run' = 0
               /\ clock' = IF TurnStops THEN 0 ELSE clock
               /\ UNCHANGED <<input, told, grant, sends, awaitRead>>
-\* The owner's next grant opens a new episode from zero; a screen read never opens one.
 TurnEnds == /\ ~awaitRead /\ session = "turn" /\ session' \in {"unproven", "ready"}
             /\ UNCHANGED <<input, clock, run, told, grant, sends, awaitRead>>
 Proven == /\ ~awaitRead /\ session = "unproven" /\ session' = "ready"
