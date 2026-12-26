@@ -192,6 +192,9 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
         tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
     }
+    if crate::services::mcp_config::sync_claude_mcp_servers(config).is_err() {
+        tracing::warn!("  [mcp] Failed to sync Claude MCP servers");
+    }
     if crate::services::mcp_config::sync_antigravity_mcp_servers(config).is_err() {
         tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers");
     }

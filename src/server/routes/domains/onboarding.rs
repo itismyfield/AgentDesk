@@ -29,6 +29,15 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/onboarding/check-provider",
                 post(onboarding::check_provider),
             )
+            .route("/onboarding/engines", get(onboarding::engines))
+            .route(
+                "/onboarding/install-engine",
+                post(onboarding::install_engine),
+            )
+            .route(
+                "/onboarding/memory",
+                get(onboarding::memory_get).post(onboarding::memory_post),
+            )
             .route(
                 "/onboarding/generate-prompt",
                 post(onboarding::generate_prompt),

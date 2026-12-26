@@ -1,30 +1,10 @@
 use crate::domain::bot_role::UtilityBotRole;
+pub use crate::utils::secret_file::is_valid_bot_name;
+use crate::utils::secret_file::read_trimmed_token;
 use std::path::{Path, PathBuf};
 
 fn agentdesk_root() -> Option<PathBuf> {
     crate::config::runtime_root()
-}
-
-fn read_trimmed_token(path: &Path) -> Option<String> {
-    if !crate::utils::secret_file::audit_or_harden_secret_file(path, "discord-bot-token") {
-        return None;
-    }
-    let token = std::fs::read_to_string(path).ok()?;
-    let trimmed = token.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        crate::utils::redact::register_known_secret(&trimmed);
-        Some(trimmed)
-    }
-}
-
-pub fn is_valid_bot_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 32 {
-        return false;
-    }
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub fn read_bot_token(name: &str) -> Option<String> {

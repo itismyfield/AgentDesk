@@ -246,3 +246,13 @@ fn engine_usability_checks_the_list_command_and_bounds_failure_output() {
         format!("{}\n[output truncated]", "0".repeat(16 * 1024))
     );
 }
+
+#[test]
+fn install_reports_the_scripts_own_reason() {
+    let wait = Duration::from_secs(5);
+    assert_eq!(run_install("exit 0", wait), Ok(()));
+    assert_eq!(
+        run_install("printf 'no network\\n' >&2; exit 4", wait),
+        Err("no network\n".into())
+    );
+}

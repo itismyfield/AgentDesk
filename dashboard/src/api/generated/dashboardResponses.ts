@@ -54,6 +54,7 @@ export type Check = { probe: Probe, due_h: number, deadline: string | null, rece
 export type CheckKind = "ci" | "log" | "api" | "e2e" | "human";
 export type CheckReceipt = { verdict: Verdict, evidence_ref: string, };
 export type Claim = { id: string, expires_at: string, };
+export type CoreEngineUsability = { "state": "absent" } | { "state": "usable" } | { "state": "unanswered", "error": string };
 export type DailyTokenUsage = { date: string, input_tokens: number, output_tokens: number, cache_read_tokens: number, cache_creation_tokens: number, total_tokens: number, cost: number, };
 export type DashboardDispatchedSession = { agent_id: string | null, avatar_emoji: string, connected_at: number | null, cwd: string | null, id: string, instance_id: string | null, last_heartbeat: string | null, last_seen_at: string | null, linked_agent_id: string | null, model: string | null, name: string | null, owner?: SessionOwnerResponse, provider: string | null, recovery_identifiers: DashboardRecoveryIdentifiers, resolved_thread_channel_id: string | null, session_info: string | null, session_info_raw: string | null, status_raw: string | null, session_key: string | null, sprite_number: number | null, status: string, thread_channel_id: string | null, tmux_session: string | null, tokens: number, };
 export type DashboardRecoveryIdentifiers = { session_key: string | null, thread_channel_id: string | null, tmux_session: string | null, };
@@ -82,6 +83,8 @@ export type DispatchedSessionView = { id: number, session_key: string | null, ag
 export type DmState = "pending" | "sent" | "failed";
 export type DriftEntry = { node_id: string, issue_url: string, node_status: NodeStatus, reason: DriftReason, observed_at: string, };
 export type DriftReason = "open_issue" | "changed_after_auto_close";
+export type EngineInstall = { "kind": "run", "value": string } | { "kind": "open", "value": string };
+export type EngineStep = "chosen" | "ask" | "recheck" | "install";
 export type EvidenceRecord = { summary: string, command: string | null, result: string | null, head_sha: string | null, recorded_at: string | null, references: Array<string>, };
 export type ExecutionProjection = { execution_mode: string | null, effective_execution_mode: string | null, execution_compatibility: string, runner: JsonValue, };
 export type ForceKillResponse = { ok: boolean, tmux_killed: boolean, inflight_cleared: boolean, lifecycle_path: string, queued_remaining: number | null, queue_preserved: boolean | null, termination?: ForceKillTermination, };
@@ -134,7 +137,11 @@ export type OnboardingDraftProviderStatus = { installed: boolean, logged_in: boo
 export type OnboardingDraftResponse = { available: boolean, completed: boolean, draft: OnboardingDraft | null, setup_mode: OnboardingSetupMode, resume_state: OnboardingResumeState, completion_state: OnboardingCompletionState | null, secret_policy: OnboardingDraftSecretPolicy, };
 export type OnboardingDraftSavedResponse = { ok: boolean, available: boolean, draft: OnboardingDraft, secret_policy: OnboardingDraftSecretPolicy, };
 export type OnboardingDraftSecretPolicy = { stores_raw_tokens: boolean, returns_raw_tokens_in_draft: boolean, masked_in_status_after_completion: boolean, cleared_on_complete: boolean, cleared_on_delete: boolean, };
+export type OnboardingEngine = { engine: string, note: string, usability: CoreEngineUsability, install: EngineInstall, };
+export type OnboardingEngineInstallResponse = { error: string | null, };
+export type OnboardingEnginesResponse = { engines: Array<OnboardingEngine>, selected: string | null, step: EngineStep, };
 export type OnboardingGuild = { id: string, name: string, channels: Array<OnboardingChannel>, };
+export type OnboardingMemoryResponse = { connected: boolean, error: string | null, first_message: string | null, };
 export type OnboardingPromptResponse = { prompt: string, source: string, };
 export type OnboardingProviderCheckResponse = { installed: boolean, logged_in: boolean, version: string | null, path: string | null, canonical_path: string | null, source: string | null, failure_kind: string | null, attempts: Array<string>, } | { error: string, };
 export type OnboardingRerunPolicy = "reuse_existing" | "replace_existing";
@@ -365,6 +372,9 @@ export interface DashboardResponses {
   OnboardingDraftResponse: OnboardingDraftResponse;
   OnboardingDraftSavedResponse: OnboardingDraftSavedResponse;
   OnboardingDraftDeletedResponse: OnboardingDraftDeletedResponse;
+  OnboardingEnginesResponse: OnboardingEnginesResponse;
+  OnboardingEngineInstallResponse: OnboardingEngineInstallResponse;
+  OnboardingMemoryResponse: OnboardingMemoryResponse;
   ReceiptData: ReceiptData;
   TokenAnalyticsData: TokenAnalyticsData;
   ProviderAuthProfilesResponse: ProviderAuthProfilesResponse;

@@ -1,0 +1,111 @@
+use serde::{Deserialize, Serialize};
+
+use crate::services::session_host::registry::{self, CoreEngineUsability, OnboardingEngine};
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingEnginesResponse {
+    pub engines: Vec<OnboardingEngine>,
+    pub selected: Option<&'static str>,
+    pub step: EngineStep,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineStep {
+    Chosen,
+    Ask,
+    Recheck,
+    Install,
+}
+
+#[derive(Deserialize)]
+pub struct InstallEngineBody {
+    pub engine: String,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct OnboardingEngineInstallResponse {
+    pub error: Option<String>,
+}
+
+pub fn status() -> OnboardingEnginesResponse {
+    let saved = super::saved_config().unwrap_or_default();
+    let current = crate::config::session_hosts::onboarding_default(&saved);
+    select(registry::onboarding_engines(), current)
+}
+
+fn select(
+    engines: Vec<OnboardingEngine>,
+    current: Option<&'static str>,
+) -> OnboardingEnginesResponse {
+    let usable: Vec<_> = engines
+        .iter()
+        .filter(|engine| engine.usability == CoreEngineUsability::Usable)
+        .map(|engine| engine.engine)
+        .collect();
+    let selected = current
+        .filter(|engine| usable.contains(engine))
+        .or_else(|| usable.first().copied());
+    let step = match usable.len() {
+        0 if (engines.iter()).any(|engine| engine.usability != CoreEngineUsability::Absent) => {
+            EngineStep::Recheck
+        }
+        0 => EngineStep::Install,
+        1 => EngineStep::Chosen,
+        _ => EngineStep::Ask,
+    };
+    OnboardingEnginesResponse {
+        step,
+        selected,
+        engines,
+    }
+}
+
+pub fn install(engine: &str) -> OnboardingEngineInstallResponse {
+    OnboardingEngineInstallResponse {
+        error: registry::install_engine(engine).err(),
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn found_engines_decide_the_next_step_and_the_preselected_default() {
+        const OK: Option<&str> = Some("exit 0");
+        const BAD: Option<&str> = Some("printf 'socket refused\\n' >&2; exit 3");
+        let rex = Some("rex");
+        for (hc, other, current, step, selected) in [
+            (OK, None, None, EngineStep::Chosen, Some("hc")),
+            (None, OK, None, EngineStep::Chosen, Some("rex")),
+            (BAD, OK, None, EngineStep::Chosen, Some("rex")),
+            (OK, OK, None, EngineStep::Ask, Some("hc")),
+            (OK, OK, rex, EngineStep::Ask, Some("rex")),
+            (None, None, None, EngineStep::Install, None),
+            (BAD, None, None, EngineStep::Recheck, None),
+        ] {
+            let root = crate::config::TestRuntimeRootGuard::new();
+            for (name, body) in [("hc", hc), ("rex", other)] {
+                let Some(body) = body else { continue };
+                let path = root.path().join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+                registry::use_core_binary_for_test(path.clone(), path);
+            }
+            let found = select(registry::onboarding_engines(), current);
+            assert_eq!((found.step, found.selected), (step, selected));
+            let shown = serde_json::to_value(&found.engines).unwrap();
+            if hc == BAD {
+                assert_eq!(shown[0]["usability"]["state"], "unanswered");
+                assert_eq!(shown[0]["usability"]["error"], "socket refused\n");
+            }
+        }
+        assert!(install("unknown").error.is_some());
+    }
+}
