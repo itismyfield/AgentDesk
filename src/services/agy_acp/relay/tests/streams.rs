@@ -354,13 +354,13 @@ async fn stop_reaches_a_recovered_prompt_while_its_driver_holds_the_seat() {
                 agent.ask("resume").await;
                 let blocked = loop {
                     let state = recorded_state(CHANNEL).unwrap();
-                    if state.permission_pending() {
+                    if state.permission_pending {
                         break state.state_since.unwrap();
                     }
                     tokio::task::yield_now().await;
                 };
                 agent.allowed("resume").await;
-                until(|| !recorded_state(CHANNEL).unwrap().permission_pending()).await;
+                until(|| !recorded_state(CHANNEL).unwrap().permission_pending).await;
                 assert!(recorded_state(CHANNEL).unwrap().state_since.unwrap() > blocked);
             }
             for _ in 0..2 {

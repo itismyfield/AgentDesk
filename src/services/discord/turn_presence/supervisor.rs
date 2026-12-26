@@ -187,7 +187,6 @@ pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
 }
 
 fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
-    use adk_runtime::services::session_host::Osc7501State::*;
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         return Some(read(&lock(&presence)));
@@ -201,23 +200,16 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     {
         return None;
     }
-    let state = match &turn.terminal {
-        None if turn.permission_pending() => Blocked,
-        None => Working,
-        Some(Stop(StopReason::Cancelled)) => Idle,
-        Some(Stop(StopReason::Other(_))) => return None,
-        Some(Stop(StopReason::Refusal)) => Error,
-        Some(Stop(_)) if !turn.failed => Done,
-        Some(_) => Error,
-    };
     let mut presence = Presence::new();
     (presence.observed_at, presence.known.1) = (turn.since, turn.state_since);
-    (presence.activity, presence.reason) = match state {
-        Working => (Activity::Busy, "working"),
-        Blocked => (Activity::Busy, "permission_pending"),
-        Done => (Activity::Idle, "done"),
-        Idle => (Activity::Idle, "idle"),
-        Error => (Activity::Idle, "error"),
+    (presence.activity, presence.reason) = match turn.terminal {
+        None if turn.permission_pending => (Activity::Busy, "permission_pending"),
+        None => (Activity::Busy, "working"),
+        Some(Stop(StopReason::Cancelled)) => (Activity::Idle, "idle"),
+        Some(Stop(StopReason::Other(_))) => return None,
+        Some(Stop(StopReason::Refusal)) => (Activity::Idle, "error"),
+        Some(Stop(_)) if !turn.failed => (Activity::Idle, "done"),
+        Some(_) => (Activity::Idle, "error"),
     };
     Some(read(&presence))
 }
@@ -718,11 +710,11 @@ pub fn apply(
         }
     }
     let state = presence.state();
-    if state != "unknown" && presence.known.0 != state {
-        let closed = reading.closed_boundary().ok().filter(|_| state == "done");
-        let ended = closed.and_then(|end| end.source.metadata().ok()?.modified().ok());
-        let witnessed = (presence.known.0 != "unknown").then(Utc::now);
-        presence.known = (state, ended.map(Into::into).or(witnessed));
+    if observed.reason == "closed" {
+        let end = reading.closed_boundary().ok().and_then(|end| end.ended_at);
+        presence.known = (state, end);
+    } else if state != "unknown" && presence.known.0 != state {
+        presence.known = (state, (presence.known.0 != "unknown").then(Utc::now));
     }
     if let Some(notice) = &presence.notice {
         let unknown =
