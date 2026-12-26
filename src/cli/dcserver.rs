@@ -806,10 +806,13 @@ pub fn handle_dcserver(
                 let registry_for_http = health_registry.clone();
                 let http_pg_pool = Some(discord_pg_pool.clone());
                 tokio::spawn(async move {
-                    if let Err(e) = server::run(
+                    if let Err(e) = server::run_with_cluster(
                         http_config,
                         Some(registry_for_http),
                         http_pg_pool,
+                        |registry, cluster, config| {
+                            drop(services::discord::start_command_bot(registry, cluster, config));
+                        },
                     )
                     .await
                     {

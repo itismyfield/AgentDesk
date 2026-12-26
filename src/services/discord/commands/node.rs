@@ -13,7 +13,7 @@ use crate::services::cluster::intake_router_hook::{
 };
 use crate::services::cluster::node_registry::node_supports_intake_provider;
 
-use super::super::picker_components::{ephemeral_reply, selected_string_value};
+use super::super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::super::{Context, Data, Error, SharedData, check_auth};
 use crate::db::channel_home_preferences::{self as homes, WriteOutcome};
 use crate::services::cluster::intake_router_hook::owner_record::OwnerIdentity;
@@ -329,9 +329,13 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     }
 
     let message_id = component.message.id;
-    prune_node_picker_pending();
     let Some(pending) = NODE_PICKER_PENDING
         .get(&message_id)
+        .filter(|entry| {
+            entry.updated_at.elapsed() <= NODE_PICKER_TTL
+                && entry.target_channel_id == component.channel_id
+                && entry.provider == data.provider.as_str()
+        })
         .map(|entry| entry.clone())
     else {
         return ephemeral_reply(
@@ -345,26 +349,23 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
     }
 
+    component
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
     let intake_routing = effective_intake_routing_config();
     if !intake_routing.mode_is_enforce() {
         NODE_PICKER_PENDING.remove(&message_id);
         component
-            .create_response(
+            .edit_response(
                 ctx,
-                serenity::CreateInteractionResponse::UpdateMessage(
-                    text_reply::response()
-                        .content(intake_routing_unavailable_message(&intake_routing))
-                        .components(Vec::new()),
-                ),
+                text_reply::edit()
+                    .content(intake_routing_unavailable_message(&intake_routing))
+                    .components(Vec::new()),
             )
             .await?;
         return Ok(());
     }
-
     let Some(selected) = selected_string_value(&component.data.kind) else {
-        component
-            .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-            .await?;
         return Ok(());
     };
 
@@ -373,17 +374,17 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     } else {
         let nodes = match list_online_node_choices(&data.shared, &data.provider).await {
             Ok(nodes) => nodes,
-            Err(error) => {
-                return ephemeral_reply(
+            Err(_) => {
+                return private_followup(
                     ctx,
                     component,
-                    format!("클러스터 노드 목록을 다시 확인할 수 없습니다: {error}"),
+                    "클러스터 노드 목록을 다시 확인할 수 없습니다.",
                 )
                 .await;
             }
         };
         let Some(node) = nodes.iter().find(|node| node.instance_id == selected) else {
-            return ephemeral_reply(
+            return private_followup(
                 ctx,
                 component,
                 "선택한 노드가 현재 provider의 intake worker를 광고하지 않습니다. `/node`를 다시 실행하세요.",
@@ -393,18 +394,18 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         if let Some(reason) =
             node_selection_rejection(node, &data.provider, pending.target_channel_id.get())
         {
-            return ephemeral_reply(ctx, component, reason).await;
+            return private_followup(ctx, component, reason).await;
         }
         Some(selected)
     };
 
-    component
-        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-        .await?;
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        adk_discord::services::discord::shared_state::IdleClear(&ctx.http, &data.shared),
+        adk_discord::services::discord::shared_state::IdleClear(
+            &data.shared.provider_http(ctx),
+            &data.shared,
+        ),
         &pending,
         selected_instance.as_deref(),
         &mut cleared,
