@@ -37,7 +37,7 @@ async function mailboxAddresses() {
     if (mcp) await stop(mcp)
   }
 }
-async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
+async function fixture(t, { version = '2025-11-25', verificationMs = 0, modern = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'adk-sidecar-'))
   let now = Date.now(),
     wire = [],
@@ -49,8 +49,16 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const replies = await listen(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
-    assert.equal(req.url, '/replies')
-    assert.equal(req.headers.authorization, undefined)
+    const authenticated = !!cfg.publishToken && req.headers.authorization === 'Bearer ' + cfg.publishToken
+    if (req.url === '/capabilities') {
+      if (!modern) return res.writeHead(404).end()
+      return res.writeHead(200).end(JSON.stringify({ max_utf16: 8000, publish: authenticated }))
+    }
+    if (req.url === '/publish') assert.ok(modern && authenticated)
+    else {
+      assert.equal(req.url, '/replies')
+      assert.equal(req.headers.authorization, undefined)
+    }
     const m = JSON.parse(Buffer.concat(chunks))
     wire.push(m)
     if (mode === 204 || mode === 0) {
@@ -72,6 +80,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     ...await mailboxAddresses(),
     ADK_MAILBOX_REPLIES: at(replies),
     ADK_MAILBOX_STATE: dir,
+    ADK_MAILBOX_PUBLISH_TOKEN: modern ? randomBytes(32).toString('hex') : undefined,
     ADK_MAILBOX_KEY: randomBytes(32).toString('base64'),
     ADK_MAILBOX_RESOURCE: 'https://mailbox.example.invalid/mcp',
     ADK_MAILBOX_ISSUER: 'https://idp.example.invalid',
@@ -187,6 +196,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     advance: (ms) => {
       now += ms
     },
+    setModern: (value) => { modern = value },
     setReply: (status) => {
       mode = status
     },
@@ -465,6 +475,72 @@ test('private endpoints, prospectively public metadata, methods, hosts, origins 
     assert.throws(() => callbackUrl(raw, f.cfg.origin))
   assert.throws(() => config({ ...f.env, ADK_MAILBOX_REGISTER: '0.0.0.0:12345' }))
   assert.throws(() => config({ ...f.env, ADK_MAILBOX_REPLIES: f.cfg.register.host }))
+})
+
+test('publication requires its own grant and negotiated credential, never selects a destination or wakes a request', async (t) => {
+  const f = await fixture(t, { modern: true })
+  const list = async () => (await (await f.rpc('tools/list')).json()).result.tools
+  const args = { publication_id: randomUUID(), text: '작업 완료 🧪'.repeat(400) }
+  const send = (changes = {}) => f.call('publish_message', { ...args, ...changes })
+  assert.ok(!(await list()).some((x) => x.name === 'publish_message'))
+  assert.ok((await send()).isError)
+  f.claims.scope = 'mailbox:publish'
+  await f.restart({ publishToken: undefined })
+  assert.ok((await send()).isError)
+  await f.restart()
+  const [tool] = await list()
+  assert.equal(tool.name, 'publish_message')
+  assert.equal(tool.inputSchema.additionalProperties, false)
+  for (const extra of [{ channel: 'elsewhere' }, { text: ' ' }, { text: '😀'.repeat(4001) }, { publication_id: 'bad' }])
+    assert.ok((await send(extra)).isError)
+  f.setReply(503)
+  assert.match((await send()).content[0].text, /pending/)
+  const db = await readFile(join(f.dir, 'mailbox.sqlite'))
+  assert.ok(!db.includes(args.text) && !db.includes(f.cfg.publishToken))
+  f.setModern(false)
+  await f.restart()
+  f.advance(2000)
+  await f.flush()
+  assert.deepEqual(await list(), [])
+  assert.deepEqual(f.wire, [args])
+  f.setModern(true)
+  f.setReply(204)
+  f.advance(5000)
+  await f.flush()
+  assert.match((await send()).content[0].text, /accepted/)
+  assert.match((await send({ text: 'changed' })).content[0].text, /409/)
+  assert.deepEqual(f.delivered, [args])
+  assert.deepEqual(f.events, [])
+})
+
+test('a long progress report and final survive a legacy peer and resume in order', async (t) => {
+  const f = await fixture(t, { modern: true }), request_id = randomUUID()
+  const progress = '한'.repeat(4000), text = '😀'.repeat(4000)
+  const limit = async () => (await (await f.rpc('tools/list')).json()).result.tools
+    .find((x) => x.name === 'reply').inputSchema.properties.text.maxLength
+  await f.subscribe()
+  await f.register(request_id)
+  await f.flush()
+  assert.equal(await limit(), 8000)
+  f.setReply(503)
+  await f.call('report_progress', { request_id, text: 'first' })
+  await f.call('report_progress', { request_id, text: progress })
+  assert.ok((await f.call('reply', { request_id, text: text + 'x' })).isError)
+  assert.match((await f.call('reply', { request_id, text })).content[0].text, /pending/)
+  f.setModern(false)
+  f.setReply(204)
+  await f.restart()
+  f.advance(2000)
+  await f.flush()
+  await f.flush()
+  assert.equal(await limit(), 1600)
+  assert.deepEqual(f.delivered.map((x) => x.text), ['first'])
+  assert.ok(f.wire.every((x) => x.text === 'first'))
+  f.setModern(true)
+  f.advance(5000)
+  await f.flush()
+  await f.flush()
+  assert.deepEqual(f.delivered.map((x) => x.text), ['first', progress, text])
 })
 
 test('nonblank 1600 UTF-16 limit; identical progress suppressed and nothing follows final', async (t) => {
@@ -822,7 +898,7 @@ for (const [tool, kind, down] of [
   })
 }
 
-test('a final fences a pending wake retry and pending progress across process restart', async (t) => {
+test('a final fences wake retries and follows pending progress across process restart', async (t) => {
   const f = await fixture(t),
     id = randomUUID()
   await f.subscribe()
@@ -836,11 +912,9 @@ test('a final fences a pending wake retry and pending progress across process re
   await f.restart()
   f.advance(10000)
   await f.flush()
+  await f.flush()
   assert.equal(f.events.length, 1)
-  assert.deepEqual(
-    f.wire.map((m) => m.kind),
-    ['progress', 'final'],
-  )
+  assert.deepEqual(f.delivered.map((m) => [m.kind, m.text]), [['progress', 'midway'], ['final', 'done']])
 })
 
 test('changing the service label or the OAuth issuer cannot inherit a former account or dispatch its wake', async (t) => {
@@ -921,6 +995,7 @@ test(
         seenAgain = resolve
       })
     const endpoint = await listen(async (q, r) => {
+      if (q.url === '/capabilities') return r.writeHead(404).end()
       assert.equal(q.url, '/replies')
       const chunks = []
       for await (const c of q) chunks.push(c)
