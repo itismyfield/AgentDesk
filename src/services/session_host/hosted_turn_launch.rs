@@ -97,7 +97,9 @@ pub fn claude(
             return after(Lineage::Created);
         }
         let nonce = record.execution_nonce.clone();
-        let session = execution_context("claude", &nonce)?
+        let context = execution_context("claude", &nonce)?;
+        let resumed = context.launch_mode == "resume";
+        let session = context
             .expected_native_session_id
             .ok_or("the pending launch named no session")?;
         if !start_logged(turn.channel_id, &owner.logical_key, &nonce, &session) {
@@ -105,7 +107,7 @@ pub fn claude(
             let cause = RetryCause::PendingUnstarted { nonce };
             return Err(retry_probe::refused(turn, &session, cause, &detail));
         }
-        let attached = attach(turn, runtime, ports, &nonce, (&session, false))?;
+        let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
     let ran = dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, source);
@@ -388,7 +390,7 @@ impl<'a> Place<'a> {
                 kind: self.kind,
                 name: &found.handle,
             };
-            end_session(&*host, session, nonce, &|| host.liveness(session))
+            end_session(&*host, session, nonce, false, &|| host.liveness(session))
                 .map_err(|why| format!("launch {nonce}: {why:?}"))?;
         }
         let retired = retire_own_pending(self.pool, self.owner, nonce, None);

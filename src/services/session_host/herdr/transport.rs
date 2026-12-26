@@ -19,6 +19,16 @@ use super::provenance::{self, ProcessStart};
 use super::wire::{self, HerdrFraming, LineJsonFraming, MAX_FRAME_BYTES};
 use crate::config::test_instance;
 
+pub(crate) fn socket_witness(socket: &Path) -> Witnessed {
+    let stream = UnixStream::connect(socket).map_err(|_| RestoreUnverified::NoPeer)?;
+    let (pid, start) = provenance::socket_peer(&stream)?;
+    Ok(ServerWitness {
+        socket: socket.to_owned(),
+        pid,
+        start: start.identity,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HerdrSocketConfig {
     /// Per read or write on the socket.

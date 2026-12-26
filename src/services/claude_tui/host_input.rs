@@ -90,6 +90,7 @@ impl Step<'_> {
             Self::Key(HostKey::Enter) => "enter",
             Self::Key(HostKey::Escape) => "escape",
             Self::Key(HostKey::CtrlS) => "set-draft-aside",
+            Self::Key(HostKey::Digit(_)) => "choice",
             Self::Key(HostKey::CtrlU) | Self::EmptyComposer => "empty-composer",
         }
     }

@@ -37,6 +37,10 @@ pub(super) async fn handle_component_if_applicable(
     if crate::services::discord::chat_cards::component(ctx, component, data).await? {
         return Ok(true);
     }
+    #[cfg(unix)]
+    if crate::services::discord::session_choice::component(ctx, component, data).await? {
+        return Ok(true);
+    }
     if crate::services::discord::decisions::discussion::component(ctx, component, data).await? {
         return Ok(true);
     }
