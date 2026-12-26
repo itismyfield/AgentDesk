@@ -49,6 +49,8 @@ interface UseOnboardingDraftLifecycleArgs {
   ownerId: string;
   providerStatuses: Record<string, ProviderStatus>;
   selectedGuild: string;
+  engine: string | null;
+  setEngine: Setter<string | null>;
   selectedTemplate: string | null;
   setAgents: Setter<AgentDef[]>;
   setCommandBotInfo: Setter<BotInfo | null>;
@@ -101,6 +103,7 @@ export function useOnboardingDraftLifecycle({
   ownerId,
   providerStatuses,
   selectedGuild,
+  engine,
   selectedTemplate,
   setAgents,
   setCommandBotInfo,
@@ -125,6 +128,7 @@ export function useOnboardingDraftLifecycle({
   setProviderStatuses,
   setResumeState,
   setSelectedGuild,
+  setEngine,
   setSelectedTemplate,
   setStep,
   step,
@@ -144,6 +148,7 @@ export function useOnboardingDraftLifecycle({
       setCommandBotInfo(draft.commandBotInfo);
       setNotifyBotInfo(draft.notifyBotInfo);
       setProviderStatuses(draft.providerStatuses);
+      setEngine(draft.engine);
       setSelectedTemplate(draft.selectedTemplate);
       setAgents(draft.agents);
       setCustomName(draft.customName);
@@ -182,6 +187,7 @@ export function useOnboardingDraftLifecycle({
       setOwnerId,
       setProviderStatuses,
       setSelectedGuild,
+      setEngine,
       setSelectedTemplate,
       setStep,
     ],
@@ -197,6 +203,7 @@ export function useOnboardingDraftLifecycle({
     setCommandBotInfo(null);
     setNotifyBotInfo(null);
     setProviderStatuses({});
+    setEngine(null);
     setSelectedTemplate(null);
     setAgents([]);
     setCustomName("");
@@ -240,6 +247,7 @@ export function useOnboardingDraftLifecycle({
     setProviderStatuses,
     setResumeState,
     setSelectedGuild,
+    setEngine,
     setSelectedTemplate,
     setStep,
   ]);
@@ -337,6 +345,7 @@ export function useOnboardingDraftLifecycle({
       commandBotInfo,
       notifyBotInfo,
       providerStatuses,
+      engine,
       selectedTemplate,
       agents,
       customName,
@@ -395,6 +404,7 @@ export function useOnboardingDraftLifecycle({
           command_bot_info: nextDraft.commandBotInfo,
           notify_bot_info: nextDraft.notifyBotInfo,
           provider_statuses: nextDraft.providerStatuses,
+          engine: nextDraft.engine,
           selected_template: nextDraft.selectedTemplate,
           agents: nextDraft.agents.map(agentToServerDraft),
           custom_name: nextDraft.customName,
@@ -443,6 +453,7 @@ export function useOnboardingDraftLifecycle({
     ownerId,
     providerStatuses,
     selectedGuild,
+    engine,
     selectedTemplate,
     step,
     suppressNextServerDraftSyncRef,
