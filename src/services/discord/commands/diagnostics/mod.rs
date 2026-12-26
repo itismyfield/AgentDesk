@@ -3,6 +3,7 @@ use super::super::{Context, Error, check_auth};
 
 mod reports;
 mod session_details;
+mod status_all;
 
 pub(in crate::services::discord) use reports::{
     build_health_report, build_queue_report, build_status_report,
@@ -31,7 +32,10 @@ pub(super) async fn run_health(ctx: Context<'_>) -> Result<(), Error> {
 
 /// /status — Show concise per-channel runtime state
 #[poise::command(slash_command, rename = "status")]
-pub(in crate::services::discord) async fn cmd_status(ctx: Context<'_>) -> Result<(), Error> {
+pub(in crate::services::discord) async fn cmd_status(
+    ctx: Context<'_>,
+    #[description = "Show all visible channels"] all: Option<bool>,
+) -> Result<(), Error> {
     let user_id = ctx.author().id;
     let user_name = &ctx.author().name;
     if !check_auth(user_id, user_name, &ctx.data().shared, &ctx.data().token).await {
@@ -39,6 +43,16 @@ pub(in crate::services::discord) async fn cmd_status(ctx: Context<'_>) -> Result
     }
 
     log_command_received!(ctx.channel_id().get(), user_name, "/status");
+    if all == Some(true) {
+        ctx.defer_ephemeral().await?;
+        let text = status_all::report(ctx)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "status all could not read channels"))
+            .unwrap_or_else(|_| "채널 상태를 읽지 못했습니다.".into());
+        let reply = poise::CreateReply::default().content(text).ephemeral(true);
+        crate::services::discord::text_reply::send(ctx, reply).await?;
+        return Ok(());
+    }
     run_status(ctx).await
 }
 

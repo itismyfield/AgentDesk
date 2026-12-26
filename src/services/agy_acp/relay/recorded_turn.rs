@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::{pending, poll_fn};
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -164,6 +164,7 @@ fn error(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+type Owner = (TurnKey, uuid::Uuid);
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
@@ -177,15 +178,15 @@ pub struct TurnDisplay {
     pub terminal: Option<output::RecordedTerminal>,
     pub failed: bool,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
-    permission: Weak<()>,
+    pub state_since: Option<chrono::DateTime<chrono::Utc>>,
+    pub permission_pending: bool,
 }
 
 static DISPLAYS: LazyLock<Mutex<BTreeMap<u64, TurnDisplay>>> = LazyLock::new(Default::default);
 
-impl TurnDisplay {
-    pub fn permission_pending(&self) -> bool {
-        self.permission.strong_count() != 0
-    }
+pub fn recorded_channels() -> Vec<u64> {
+    let entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    entries.keys().copied().collect()
 }
 
 pub fn recorded_state(channel: u64) -> Option<TurnDisplay> {
@@ -216,7 +217,8 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
         terminal: None,
         failed: false,
         since: None,
-        permission: Weak::new(),
+        state_since: fresh.then(chrono::Utc::now),
+        permission_pending: false,
     };
     entries.insert(header.destination, display);
 }
@@ -225,25 +227,41 @@ impl output::RecordedPrompt {
     pub(crate) fn recover_display(&self, dir: &Path, header: &Header, authority: Authority<'_>) {
         if !self.output.dialect.streams() {
             begin_display((dir, header, self.ownership().0), authority, false);
-            self.display(authority.1, Weak::new());
+            self.display(authority.1);
         }
     }
 
-    fn display(&self, epoch: u64, permission: Weak<()>) {
-        let (key, execution) = self.ownership();
-        let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(current) = entries.get_mut(&key.destination.get())
-            && (current.key, current.execution) == (key, execution)
-            && current.epoch == epoch
-            && current.terminal.is_none()
-        {
+    fn display(&self, epoch: u64) {
+        update_display(self.ownership(), epoch, |current| {
             if current.since.is_none() || self.terminal.is_some() {
                 current.since = Some(chrono::Utc::now());
-                current.terminal = self.terminal.as_ref().map(|(_, end)| end.clone());
                 current.failed = self.failure.is_some();
             }
-            current.permission = permission;
-        }
+            if let Some((_, end)) = &self.terminal {
+                (current.terminal, current.state_since) = (Some(end.clone()), self.terminal_at);
+            }
+        });
+    }
+}
+
+fn update_display((key, execution): Owner, epoch: u64, update: impl FnOnce(&mut TurnDisplay)) {
+    let mut entries = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(current) = entries.get_mut(&key.destination.get())
+        && (current.key, current.execution) == (key, execution)
+        && current.epoch == epoch
+        && current.terminal.is_none()
+    {
+        update(current);
+    }
+}
+
+struct PermissionWait(Owner, u64);
+
+impl Drop for PermissionWait {
+    fn drop(&mut self) {
+        update_display(self.0, self.1, |turn| {
+            (turn.permission_pending, turn.state_since) = (false, Some(chrono::Utc::now()));
+        });
     }
 }
 
@@ -595,7 +613,7 @@ async fn drive(
                     return Ok(true);
                 }
                 let prompt = reader.prompt().ok_or("agy foreground receipt changed")?;
-                prompt.display(authority.1, Weak::new());
+                prompt.display(authority.1);
                 observer.observed(prompt).await?;
                 if terminal {
                     return Ok(false);
@@ -824,7 +842,7 @@ async fn observe_recovered(
         if !driven {
             let done = reader.into_result().0.filter(|p| p.terminal.is_some());
             if let Some(prompt) = &done {
-                prompt.display(epoch, Weak::new());
+                prompt.display(epoch);
             }
             return Ok(done);
         }
@@ -1239,7 +1257,7 @@ impl Driver<'_> {
             let epoch = self.authority.1;
             let next = while_observing(observer, self.next_prompt(relay, seat)).await??;
             if let Some(done) = next.filter(|p| p.terminal.is_some()) {
-                done.display(epoch, Weak::new());
+                done.display(epoch);
                 return Ok(self
                     .prompt_reader
                     .take()
@@ -1411,9 +1429,12 @@ impl Driver<'_> {
         let session = self.session.as_deref();
         let for_session = permission && session.is_some_and(|s| params["sessionId"] == s);
         let _pending = self.prompt().filter(|_| for_session).map(|prompt| {
-            let request = Arc::new(());
-            prompt.display(self.authority.1, Arc::downgrade(&request));
-            request
+            let wait = PermissionWait(prompt.ownership(), self.authority.1);
+            update_display(wait.0, wait.1, |turn| {
+                turn.since.get_or_insert_with(chrono::Utc::now);
+                (turn.permission_pending, turn.state_since) = (true, Some(chrono::Utc::now()));
+            });
+            wait
         });
         let mut grant = for_session && !self.cancelling && !cancel_requested(self.cancel);
         loop {
