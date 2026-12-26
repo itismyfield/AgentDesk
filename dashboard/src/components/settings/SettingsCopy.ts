@@ -1,5 +1,7 @@
 // User-facing settings copy in one place: the catalog's categories and known-key notes, plus provider and connector words.
 
+import { rateLimitBucketName } from "../dashboard/MiniRateLimitBarModel";
+
 type Tr = (ko: string, en: string) => string;
 
 export const SETTINGS_CATEGORIES = [
@@ -133,7 +135,7 @@ export function providerDisplayName(id: string): string {
 
 /** "5h" → "5시간 한도", "7d Fable" / "7일 Fable" → "7일 한도 · 상위 모델 (Fable)". */
 export function usageBucketLabel(name: string, tr: Tr): string {
-  const match = /^(\d+)\s*(?:([hd])\b|(시간|일))\s*(.*)$/i.exec(name.trim());
+  const match = /^(\d+)\s*(?:([hd])\b|(시간|일))\s*(.*)$/i.exec(rateLimitBucketName(name.trim()));
   if (!match) return name;
   const [, amount, unitEn, unitKo, model] = match;
   const isHour = unitEn ? unitEn.toLowerCase() === "h" : unitKo === "시간";

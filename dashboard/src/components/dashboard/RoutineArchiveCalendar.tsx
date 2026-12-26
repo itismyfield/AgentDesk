@@ -155,7 +155,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
       </div>
       {listError && <p role="alert" className="m-0 text-[13px] text-[var(--fg-muted)]">{m("루틴 목록을 새로 읽지 못했어요.", "Could not refresh routines.", "ルーチンを更新できませんでした。", "无法刷新例程。")}</p>}
       <div className="grid min-w-0 grid-cols-1 items-start gap-3 @[52rem]/archive:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <SectionCard title={`${title} · KST`} testId="routine-archive-calendar">
+        <SectionCard title={title} testId="routine-archive-calendar">
           {days && (
             <p className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-3 pb-3 text-xs leading-5 text-[var(--fg-dim)] tabular-nums sm:px-4">
               <span>{m("활동 일수", "Active days", "稼働日数", "活跃天数")} {active}</span>
