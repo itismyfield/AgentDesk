@@ -244,12 +244,9 @@ pub(super) fn onboarding_channel(
     name: &str,
 ) -> Result<crate::config::AgentChannelConfig, String> {
     let workspace = root.join("workspaces").join(&agent.id);
-    fs::create_dir_all(&workspace).map_err(|error| {
-        format!(
-            "failed to create workspace {}: {error}",
-            workspace.display()
-        )
-    })?;
+    let shown = super::tilde_display_path(&workspace);
+    fs::create_dir_all(&workspace)
+        .map_err(|error| format!("failed to create workspace {shown}: {error}"))?;
     agent.provider = provider.to_string();
     let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
     if let Some(existing) = channel.name.clone().filter(|existing| existing != name) {
@@ -263,7 +260,7 @@ pub(super) fn onboarding_channel(
         channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
         channel.aliases.extend(moved.aliases);
     }
-    channel.workspace = (channel.workspace).or_else(|| Some(super::tilde_display_path(&workspace)));
+    channel.workspace = channel.workspace.or(Some(shown));
     Ok(channel)
 }
 

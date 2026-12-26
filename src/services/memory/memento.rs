@@ -210,20 +210,15 @@ impl MementoBackend {
         };
         let backend = Self::new(ResolvedMemorySettings::default());
         let session = backend.initialize_session(&config).await?;
-        let response = (backend
-            .mcp_request(&config)
-            .header("MCP-Session-Id", session))
-        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
-        .send()
-        .await
-        .map_err(|err| format!("memento tools/list request failed: {err}"))?;
+        let request = (backend.mcp_request(&config)).header("MCP-Session-Id", session);
+        let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let sent = request.json(&body).send().await;
+        let response = sent.map_err(|err| format!("memento tools/list request failed: {err}"))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        let tools = serde_json::from_str::<Value>(&text).ok();
-        let tools = tools
-            .as_ref()
-            .and_then(|body| body.pointer("/result/tools")?.as_array());
-        if status.is_success() && tools.is_some_and(|tools| !tools.is_empty()) {
+        let listed = serde_json::from_str::<Value>(&text)
+            .is_ok_and(|body| body.pointer("/result/tools/0").is_some());
+        if status.is_success() && listed {
             return Ok(mcp_url(&config.endpoint));
         }
         let safe = redact_memento_secret(&text, &config.access_key);

@@ -847,6 +847,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("  1. 프롬프트 파일을 편집하여 에이전트 성격을 정의하세요");
     println!("  2. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
     println!("  3. `agentdesk doctor`로 기능마다 상태와 고칠 명령을 확인하세요");
+    println!("  4. 기억 저장소(AnchorMind)는 대시보드의 처음 설정에서 연결할 수 있어요");
     Ok(())
 }
 

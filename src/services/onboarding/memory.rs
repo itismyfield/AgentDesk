@@ -47,13 +47,16 @@ fn configured(config: &Config) -> Option<(&str, String)> {
 pub async fn status() -> OnboardingMemoryResponse {
     let root = crate::config::runtime_root();
     let config = root.and_then(|root| load_onboarding_config(&onboarding_config_path(&root)).ok());
-    let checked = match config.as_ref().and_then(configured) {
-        Some((url, key)) => Some(MementoBackend::verify_connection(url, &key).await),
-        None => None,
+    let (connected, error) = match config.as_ref().and_then(configured) {
+        Some((url, key)) => {
+            let error = MementoBackend::verify_connection(url, &key).await.err();
+            (error.is_none(), error)
+        }
+        None => (false, None),
     };
     OnboardingMemoryResponse {
-        connected: matches!(checked, Some(Ok(_))),
-        error: checked.and_then(Result::err),
+        connected,
+        error,
         first_message: None,
     }
 }

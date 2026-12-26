@@ -120,12 +120,8 @@ pub fn tui_channels(config: &Config) -> BTreeSet<u64> {
 }
 
 pub fn onboarding_default(config: &Config) -> Option<HostKind> {
-    Some(
-        configured_assignments(&config.session_hosts)
-            .ok()?
-            .default?
-            .host,
-    )
+    let assigned = configured_assignments(&config.session_hosts).ok()?;
+    Some(assigned.default?.host)
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {

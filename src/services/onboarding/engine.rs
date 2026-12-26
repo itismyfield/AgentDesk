@@ -54,10 +54,10 @@ fn select(engines: Vec<OnboardingEngine>, current: Option<HostKind>) -> Onboardi
         .map(HostKind::label)
         .find(|engine| usable.contains(engine))
         .or_else(|| usable.first().copied());
-    let waiting =
-        |engine: &OnboardingEngine| matches!(engine.usability, CoreEngineUsability::Unanswered(_));
     let step = match usable.len() {
-        0 if engines.iter().any(waiting) => EngineStep::Recheck,
+        0 if (engines.iter()).any(|engine| engine.usability != CoreEngineUsability::Absent) => {
+            EngineStep::Recheck
+        }
         0 => EngineStep::Install,
         1 => EngineStep::Chosen,
         _ => EngineStep::Ask,
