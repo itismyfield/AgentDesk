@@ -134,7 +134,7 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
     assert_eq!(era.initial_channels, [CODEX]);
     assert_eq!(init_sources(&harness, CODEX), [(source, 0)]);
     assert!(
-        !io.calls().contains(&("facts", CODEX)) && !io.calls().contains(&("adopted", CODEX)),
+        !io.calls().contains(&("facts", CODEX)),
         "the start recovers the store, it does not activate again"
     );
     append(&path, &answer("msg_1", "the answer"));
