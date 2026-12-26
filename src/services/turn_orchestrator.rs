@@ -398,7 +398,7 @@ impl ChannelMailboxHandle {
             turn_kind: ActiveTurnKind::UserOrAgent,
             admission_order: TurnAdmissionOrder::BehindQueue,
             fence_episode: None,
-            owner_front: Some(front),
+            owner_front: Some(Box::new(front)),
             persistence: Some(persistence),
             reply,
         })
@@ -610,7 +610,7 @@ enum ChannelMailboxMsg {
         turn_kind: ActiveTurnKind,
         admission_order: TurnAdmissionOrder,
         fence_episode: Option<Option<String>>,
-        owner_front: Option<OwnerFront>,
+        owner_front: Option<Box<OwnerFront>>,
         persistence: Option<QueuePersistenceContext>,
         reply: oneshot::Sender<TryStartTurnResult>,
     },
@@ -995,6 +995,7 @@ fn input_mailbox_step(
             persistence,
             reply,
         } => {
+            let owner_front = owner_front.as_deref();
             let fence = &state.remint_fence;
             let refused_released_episode = fence_episode
                 .is_some_and(|episode| fence.refuses(user_message_id, episode.as_deref()));
@@ -1010,7 +1011,7 @@ fn input_mailbox_step(
                 && (queued_head::blocks_claims(
                     &mut state,
                     (channel_id, persistence.as_ref()),
-                    (user_message_id.get(), admission_order, owner_front.as_ref()),
+                    (user_message_id.get(), admission_order, owner_front),
                 ) || state.injected_owns(persistence.as_ref(), user_message_id));
             let can_start = idle && !yields;
             let _ = reply.send(TryStartTurnResult {
@@ -1028,8 +1029,7 @@ fn input_mailbox_step(
                     state.active_user_message_id = Some(user_message_id);
                     state.active_turn_kind = turn_kind;
                     state.active_absorbed_source_ids.clear();
-                    if let (Some(front), Some(owner)) =
-                        (owner_front.as_ref(), state.queued_head.v2.as_ref())
+                    if let (Some(front), Some(owner)) = (owner_front, state.queued_head.v2.as_ref())
                     {
                         for item in std::iter::once(front.1.clone()).chain(owner.followers()) {
                             for id in
