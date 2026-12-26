@@ -847,9 +847,9 @@ export interface UsageRow {
   expectedPct?: number | null;
 }
 
-export function accountName(profile: string, isKo: boolean): string {
-  if (profile === "default") return isKo ? "기본 계정" : "default account";
-  return profile.replace(/^acct(\d+)$/, isKo ? "$1번" : "#$1");
+function accountName(provider: string, profile: string, isKo: boolean): string {
+  if (!isKo) return `${provider} · ${profile.replace(/^acct(\d+)$/, "#$1")}`;
+  return `${provider} ${profile === "default" ? "기본 계정" : profile.replace(/^acct(\d+)$/, "$1번")}`;
 }
 
 export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow[] {
@@ -860,7 +860,7 @@ export function buildUsageRows(raw: RawUsageProvider[], isKo: boolean): UsageRow
   return providers.flatMap(({ source, provider }): UsageRow[] => {
     const fetchedAt = coerceTimestampMs(source.fetched_at ?? null);
     const alone = provider.profileId === "default" && !providers.some(({ provider: other }) => other !== provider && other.provider === provider.provider && other.buckets.length > 0);
-    const name = join(alone ? provider.provider : `${provider.provider} ${accountName(provider.profileId, isKo)}`, inUse.has(source) && (isKo ? "쓰는 중" : "in use"));
+    const name = join(alone ? provider.provider : accountName(provider.provider, provider.profileId, isKo), inUse.has(source) && (isKo ? "쓰는 중" : "in use"));
     const displayOnly = source.provider.toLowerCase() === "antigravity";
     if (provider.unsupported || provider.buckets.length === 0) {
       return [{ group: null, label: name, pct: null, displayOnly, stale: provider.stale, measuredAt: null, note: provider.reason, resetAtMs: null }];

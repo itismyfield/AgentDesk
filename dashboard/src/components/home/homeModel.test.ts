@@ -241,9 +241,9 @@ describe("home routines and usage", () => {
       { provider: "codex", profile_id: "copy", source_profile_id: "default", buckets: [bucket], stale: false },
     ], false);
     expect(rows.map(({ group, label, pct, stale }) => [group, label, pct, stale])).toEqual([
-      ["Claude main", "5h", 35, false],
-      ["Claude default account", "5h", 91, false],
-      ["Claude work", "5h", 12, true],
+      ["Claude · main", "5h", 35, false],
+      ["Claude · default", "5h", 91, false],
+      ["Claude · work", "5h", 12, true],
       ["Codex · in use", "5h", 35, false],
     ]);
   });

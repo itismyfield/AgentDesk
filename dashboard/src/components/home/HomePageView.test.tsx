@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
 import HomePageView from "./HomePageView";
-import { loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
@@ -250,6 +250,23 @@ describe("HomePageView stale session cleanup", () => {
     queueDepth = 4;
     await render();
     expect(rows()).toBe(4);
+    await act(async () => root.unmount());
+  });
+
+  it("folds limits nobody used but keeps a line per account and every limit it could not read", async () => {
+    const limit = (name: string, used: number | null) => ({ name, limit: 100, used, remaining: used === null ? null : 100 - used, reset: 0 });
+    const usage = [
+      { provider: "claude", profile_id: "default", buckets: [limit("5h", 40), limit("7d", 0), limit("7d Opus", null)], stale: false },
+      { provider: "claude", profile_id: "acct2", buckets: [limit("5h", 0), limit("7d", 0)], stale: false },
+    ];
+    useLiveReadMock.mockImplementation((load: unknown) => ({ data: load === loadHomeUsage ? usage : null, failed: false, at: 1 }));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>));
+    const shown = () => [...container.querySelectorAll('[data-testid="home-usage"] li [aria-label]')].map((row) => row.getAttribute("aria-label"));
+    expect(shown()).toEqual(["Claude 기본 계정 5시간", "Claude 기본 계정 7일 Opus: 측정 안 됨", "Claude 2번 5시간"]);
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "안 쓴 한도 2개 보기")!.click());
+    expect(shown()).toHaveLength(5);
     await act(async () => root.unmount());
   });
 
