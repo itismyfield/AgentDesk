@@ -1,11 +1,6 @@
 import type { Dispatch, RefObject, SetStateAction } from "react";
 
-import {
-  clearOnboardingDraft,
-  type BotInfo,
-  type ChannelAssignment,
-  type ProviderBotEntry,
-} from "../onboardingDraft";
+import type { BotInfo, ChannelAssignment, ProviderBotEntry } from "../onboardingDraft";
 import { Cap, cn } from "../common/KitPrimitives";
 import { DetailItem, DetailList, SettingsNotice } from "../settings/SettingsPrimitives";
 import { providerLabel } from "./providerConfig";
@@ -50,7 +45,6 @@ interface Step5OwnerConfirmProps {
   hasExistingSetup: boolean;
   inputStyle: string;
   notifyToken: string;
-  onComplete: () => void;
   ownerId: string;
   selectedGuild: string;
   setConfirmRerunOverwrite: Dispatch<SetStateAction<boolean>>;
@@ -81,7 +75,6 @@ export function Step5OwnerConfirm({
   hasExistingSetup,
   inputStyle,
   notifyToken,
-  onComplete,
   ownerId,
   selectedGuild,
   setConfirmRerunOverwrite,
@@ -180,28 +173,16 @@ export function Step5OwnerConfirm({
         </p>
       )}
 
-      <div className={actionRow}>
-        {completionChecklist ? (
-          <button type="button"
-            onClick={() => {
-              clearOnboardingDraft();
-              onComplete();
-            }}
-            className={btnPrimary}
-          >
-            {tr("대시보드로 돌아가기", "Return to dashboard")}
+      {completionChecklist ? null : (
+        <div className={actionRow}>
+          <button type="button" onClick={() => goToStep(4)} className={cn(btnSecondary, "mr-auto")}>
+            {tr("이전", "Back")}
           </button>
-        ) : (
-          <>
-            <button type="button" onClick={() => goToStep(4)} className={cn(btnSecondary, "mr-auto")}>
-              {tr("이전", "Back")}
-            </button>
-            <button type="button" onClick={() => void handleComplete()} disabled={completing || !completionReady} className={btnPrimary}>
-              {completing ? tr("설정하는 중…", "Setting up...") : tr("설정 마치기", "Complete Setup")}
-            </button>
-          </>
-        )}
-      </div>
+          <button type="button" onClick={() => void handleComplete()} disabled={completing || !completionReady} className={btnPrimary}>
+            {completing ? tr("설정하는 중…", "Setting up...") : tr("설정 마치기", "Complete Setup")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode, type RefObject } from "react";
 import { useI18n } from "../../i18n";
-import { Cap, StatusDot, cn } from "../common/KitPrimitives";
+import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
 
 export interface ChecklistItem {
   key: string;
@@ -46,6 +46,25 @@ export function WizardSection({ title, tip, note, children }: { title: string; t
     </section>
   );
 }
+
+export function StatusRow({ tone, name, note, label, state, lines = [], children }: {
+  tone: DotTone; name: ReactNode; note?: string; label: string; state?: string; lines?: string[]; children?: ReactNode;
+}) {
+  return (
+    <li data-state={state} className="flex min-w-0 items-start gap-3 border-b border-[var(--line-soft)] py-3.5">
+      <StatusDot tone={tone} className="mt-[7px]" />
+      <div className="min-w-0 flex-1 leading-5">
+        <span className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{name}</span>
+        {note ? <Cap className="ml-2">{note}</Cap> : null}
+        {lines.map((line) => <Cap key={line} className="mt-0.5 block leading-[18px] whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</Cap>)}
+        {children}
+      </div>
+      <span className="shrink-0 text-[13px] leading-5 text-[var(--fg-dim)]" style={{ color: tone === "neutral" ? undefined : toneText(tone) }}>{label}</span>
+    </li>
+  );
+}
+
+export const STATUS_LIST = "m-0 list-none border-t border-[var(--line-soft)] p-0";
 
 export function Tip({ text }: { text: string }) {
   const id = useId();

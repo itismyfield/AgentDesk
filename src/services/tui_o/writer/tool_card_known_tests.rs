@@ -27,6 +27,9 @@ fn hidden_summaries_group_by_label_and_status() {
                 claude_poll: false,
                 repl_parent: None,
                 minimal: false,
+                repl_eval: None,
+                repl_error: None,
+                repl_calls: Vec::new(),
             },
             status,
         });
@@ -108,6 +111,9 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
                         claude_poll: false,
                         repl_parent: None,
                         minimal: false,
+                        repl_eval: None,
+                        repl_error: None,
+                        repl_calls: Vec::new(),
                     },
                     status: '✓',
                 }
@@ -255,7 +261,6 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
 #[cfg(unix)]
 #[tokio::test]
 async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes() {
-    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
     use std::sync::Mutex;
 
     let level = Arc::new(Mutex::new(Level::Minimal));
@@ -283,6 +288,9 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
         claude_poll: false,
         repl_parent: parent.map(str::to_owned),
         minimal: false,
+        repl_eval: None,
+        repl_error: None,
+        repl_calls: Vec::new(),
     };
     let harness = Harness::new();
     harness.gate.acquired();
@@ -297,14 +305,7 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
     .await;
     let pieces = run.close();
     let card = card_key(&key("inner"));
-    writer
-        .record(
-            CardEntry::Closed {
-                rows: run.closed.pop().unwrap(),
-            }
-            .into(),
-        )
-        .unwrap();
+    writer.record(run.entries.pop().unwrap().into()).unwrap();
     deliver_all(&mut writer, &pieces).await;
     assert_eq!(harness.port.posts(), ["-# ▸ REPL  (Bash 1)  ?"]);
     drop(writer);

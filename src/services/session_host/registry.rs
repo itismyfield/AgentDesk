@@ -62,9 +62,47 @@ struct Registered {
     input_waits_for_still_screen: bool,
     #[cfg(unix)]
     list: Option<fn(&mut Command, Option<&Path>)>,
+    onboarding: Option<(&'static str, EngineInstall)>,
     #[cfg(unix)]
     names_session: fn(&str) -> bool,
 }
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum EngineInstall {
+    Run(&'static str),
+    Open(&'static str),
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct OnboardingEngine {
+    pub engine: &'static str,
+    pub note: &'static str,
+    pub usability: CoreEngineUsability,
+    pub install: EngineInstall,
+}
+
+macro_rules! install_script {
+    ($url:literal, $args:literal) => {
+        EngineInstall::Run(concat!(
+            "script=$(curl -fsSL ",
+            $url,
+            r#") && printf '%s\n' "$script" | sh"#,
+            $args
+        ))
+    };
+}
+
+const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
+    EngineInstall::Open("https://www.superlogical.com/rex/download")
+} else {
+    install_script!(
+        "https://pkgs.superlogical.com/rex/install.sh",
+        " -s -- --user"
+    )
+};
 
 const HOSTS: [Registered; 3] = [
     Registered {
@@ -75,6 +113,7 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: false,
         #[cfg(unix)]
         list: None,
+        onboarding: None,
         #[cfg(unix)]
         names_session: |address| !hc_address(address) && !rex_address(address),
     },
@@ -86,6 +125,10 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: true,
         #[cfg(unix)]
         list: Some(list_hc),
+        onboarding: Some((
+            "Herdr의 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
+            install_script!("https://releases.herdr.dev/core/install.sh", ""),
+        )),
         #[cfg(unix)]
         names_session: hc_address,
     },
@@ -97,6 +140,10 @@ const HOSTS: [Registered; 3] = [
         input_waits_for_still_screen: false,
         #[cfg(unix)]
         list: Some(list_rex),
+        onboarding: Some((
+            "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
+            REX_INSTALL,
+        )),
         #[cfg(unix)]
         names_session: rex_address,
     },
@@ -126,26 +173,42 @@ pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     HOSTS.iter().map(|host| host.kind)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "error", rename_all = "snake_case")]
 pub enum CoreEngineUsability {
     Absent,
     Usable,
     Unanswered(String),
 }
 
-pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreEngineUsability)> {
+#[cfg(unix)]
+fn check_engine(host: &Registered, socket: Option<&Path>) -> Option<CoreEngineUsability> {
+    let list = host.list?;
+    let label = host.kind.label();
+    let root = crate::config::runtime_root().unwrap_or_default();
+    let binary = core_binary(label, &root.join(label));
+    Some(probe_engine(
+        binary,
+        |command| list(command, socket),
+        Duration::from_secs(5),
+    ))
+}
+
+pub fn onboarding_engines(_cores: &[ChannelEndpoint]) -> Vec<OnboardingEngine> {
     #[cfg(unix)]
     return HOSTS
         .iter()
         .filter_map(|host| {
-            let list = host.list?;
+            let (note, install) = host.onboarding?;
             let core = _cores.iter().find(|core| core.host == host.kind);
-            let socket = core.map(|core| core.socket_path.as_path());
-            let root = crate::config::runtime_root().unwrap_or_default();
-            let binary = core_binary(host.kind.label(), &root.join(host.kind.label()));
-            let list = |command: &mut Command| list(command, socket);
-            let status = probe_engine(binary, list, Duration::from_secs(5));
-            Some((host.kind, status))
+            let usability = check_engine(host, core.map(|core| core.socket_path.as_path()))?;
+            Some(OnboardingEngine {
+                engine: host.kind.label(),
+                note,
+                usability,
+                install,
+            })
         })
         .collect();
     #[cfg(not(unix))]
@@ -174,12 +237,7 @@ fn probe_engine(
     list: impl FnOnce(&mut Command),
     timeout: Duration,
 ) -> CoreEngineUsability {
-    use crate::services::process::{
-        GroupStop, capture_group_output, configure_child_process_group,
-    };
-    use crate::utils::redact::redact_known_secrets;
     use CoreEngineUsability::*;
-    use std::process::Stdio;
 
     let Some(binary) = binary else { return Absent };
     let Some(home) = crate::utils::home_path::env_first_home_dir() else {
@@ -188,10 +246,7 @@ fn probe_engine(
     let mut command = Command::new(binary);
     command
         .env_clear()
-        .envs(super::autostart::spawn::server_env(&home))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .envs(super::autostart::spawn::server_env(&home));
     let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
     for key in paths.split_whitespace() {
         if let Some(value) = std::env::var_os(key)
@@ -202,17 +257,32 @@ fn probe_engine(
     }
     command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
     list(&mut command);
+    match run_bounded(command, timeout, "list command timed out") {
+        Ok(()) => Usable,
+        Err(detail) => Unanswered(detail),
+    }
+}
+
+#[cfg(unix)]
+fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Result<(), String> {
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    use crate::utils::redact::redact_known_secrets;
+    use std::process::Stdio;
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
     configure_child_process_group(&mut command);
     let output = command
         .spawn()
-        .and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
-    let output = match output {
-        Ok(output) => output,
-        Err(error) => return Unanswered(redact_known_secrets(&error.to_string())),
-    };
+        .and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false))
+        .map_err(|error| redact_known_secrets(&error.to_string()))?;
     if output.stop == GroupStop::Exited && output.status.success() {
-        return Usable;
+        return Ok(());
     }
     let stream = if output.stderr.bytes.is_empty() && output.stop == GroupStop::Exited {
         &output.stdout
@@ -221,7 +291,7 @@ fn probe_engine(
     };
     let mut detail = if stream.bytes.is_empty() {
         if output.stop == GroupStop::TimedOut {
-            "list command timed out".into()
+            timed_out.into()
         } else {
             output.status.to_string()
         }
@@ -231,7 +301,27 @@ fn probe_engine(
     if stream.dropped() != 0 || output.capture_incomplete {
         detail.push_str("\n[output truncated]");
     }
-    Unanswered(detail)
+    Err(detail)
+}
+
+pub fn install_engine(label: &str) -> Result<(), String> {
+    let host = HostKind::from_label(label).and_then(registered);
+    match host.and_then(|host| host.onboarding) {
+        Some((_, EngineInstall::Run(script))) => run_install(script, Duration::from_secs(600)),
+        _ => Err(format!("{label:?} has no install command here")),
+    }
+}
+
+#[cfg(unix)]
+fn run_install(script: &str, timeout: Duration) -> Result<(), String> {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    run_bounded(command, timeout, "install command timed out")
+}
+
+#[cfg(not(unix))]
+fn run_install(_: &str, _: Duration) -> Result<(), String> {
+    Err("engine install is not supported on this platform".into())
 }
 
 pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
@@ -296,18 +386,21 @@ fn core_binary(name: &str, _socket: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-pub fn onboarding_core() -> Option<(HostKind, PathBuf)> {
-    if !cfg!(unix) {
-        return None;
+pub fn onboarding_core(_kind: HostKind, _cores: &[ChannelEndpoint]) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let host = registered(_kind)?;
+        let socket = _cores
+            .iter()
+            .find(|core| core.host == _kind)
+            .map(|core| core.socket_path.clone())
+            .or_else(host.default_socket?)?;
+        if socket.is_absolute() && check_engine(host, Some(&socket))? == CoreEngineUsability::Usable
+        {
+            return Some(socket);
+        }
     }
-    let mut installed = HOSTS.iter().filter_map(|host| {
-        let socket = (host.default_socket?)().filter(|path| path.is_absolute());
-        let path = socket.as_deref().unwrap_or(Path::new(""));
-        core_binary(host.kind.label(), path)?;
-        Some((host.kind, socket))
-    });
-    let (kind, socket) = installed.next()?;
-    installed.next().is_none().then_some((kind, socket?))
+    None
 }
 
 fn env_path(key: &str) -> Option<PathBuf> {
