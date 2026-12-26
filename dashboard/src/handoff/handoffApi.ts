@@ -85,6 +85,7 @@ export async function requestHandoff(
   }
   if (action === "done" && response.ok) {
     switch (body?.resume_status) {
+      case "unconfirmed": return unconfirmed;
       case "delivered":
         return { title: "완료를 전달했어요", message: "에이전트가 작업을 이어갈 거예요. 이 페이지를 닫아 주세요." };
       case "failed":
