@@ -307,8 +307,6 @@ class ReleasePackagingTests(unittest.TestCase):
             "{{bot.name}}": "p" * 32,
             "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",
-            "{{#if channel.cards}}": "",
-            "{{/if}}": "",
         }
         rendered = guide
         for name, value in values.items():

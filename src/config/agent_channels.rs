@@ -144,8 +144,6 @@ pub struct AgentChannelConfig {
     pub peer_agents: Option<bool>,
     #[serde(skip_serializing_if = "is_true")]
     pub thread_inherit: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub a2ui_enabled: bool,
     #[serde(alias = "dispatchProfile", skip_serializing_if = "Option::is_none")]
     pub dispatch_profile: Option<String>,
     #[serde(alias = "isolateOverride", skip_serializing_if = "Option::is_none")]
@@ -172,7 +170,6 @@ impl Default for AgentChannelConfig {
             isolate_override: None,
             aliases: Vec::new(),
             thread_inherit: true,
-            a2ui_enabled: false,
         }
     }
 }

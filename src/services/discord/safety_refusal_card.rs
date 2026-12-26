@@ -11,7 +11,7 @@ use super::{
     http::{dispatch_channel_card, dispatch_channel_edit},
 };
 
-const PROMPT: &str = "⚠️ 연속 2회 Claude 안전 검토로 응답이 중단되었습니다. 아래에서 선택하거나 `/model`로 모델을 바꿔 이어갈 수 있어요.";
+const PROMPT: &str = "**안전 검토 중단**\n두 번 연속 Claude 안전 검토로 답변이 중단됐어요. 아래에서 선택하거나 `/model`로 모델을 바꿔 이어갈 수 있어요.";
 
 #[derive(Default)]
 struct Refusals {

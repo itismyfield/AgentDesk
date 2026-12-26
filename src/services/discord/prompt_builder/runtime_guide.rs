@@ -26,7 +26,6 @@ pub(super) struct PromptViewModel<'a> {
     channel_id: ChannelId,
     agent_id: Option<&'a str>,
     token: &'a str,
-    pub(super) cards: bool,
     bindings: OnceCell<Bindings>,
 }
 
@@ -36,7 +35,6 @@ impl<'a> PromptViewModel<'a> {
             channel_id,
             agent_id,
             token,
-            cards: cards_enabled(channel_id),
             bindings: OnceCell::new(),
         }
     }
@@ -115,13 +113,6 @@ impl Rendered {
     }
 }
 
-fn cards_enabled(channel_id: ChannelId) -> bool {
-    let logical = crate::services::discord::session_runtime::known_thread_parent(channel_id)
-        .map(ChannelId::new)
-        .unwrap_or(channel_id);
-    crate::services::channel_roles::config_projection::channel_a2ui_enabled(logical, None)
-}
-
 pub(super) fn append(
     system_prompt: &mut String,
     manifest_layers: &mut Vec<PromptManifestLayer>,
@@ -137,8 +128,7 @@ pub(super) fn append(
     let values = view_model
         .bindings()
         .clone()
-        .value("sendfile_key", sendfile_key)
-        .flag("channel.cards", view_model.cards);
+        .value("sendfile_key", sendfile_key);
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
