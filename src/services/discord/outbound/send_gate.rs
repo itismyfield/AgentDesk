@@ -185,12 +185,12 @@ pub async fn resolve_original_bot_http(
             Ok(_) => Err(refused("mailbox guild, channel type or role mismatch")),
             Err(error) => {
                 let error = super::super::http::classify_discord_post_error(error);
-                let reason = format!("mailbox channel lookup failed: {error}");
-                Err(if error.is_transient() {
-                    unavailable(&reason)
+                let status = if error.is_transient() {
+                    "503 Service Unavailable"
                 } else {
-                    refused(&reason)
-                })
+                    "422 Unprocessable Entity"
+                };
+                Err((status, error.to_string()))
             }
         }
     })

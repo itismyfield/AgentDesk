@@ -352,12 +352,7 @@ pub(super) async fn post_with_stored_nonce<C: DiscordOutboundClient>(
     delivery_raw_message_id(result)
         .map_err(|reason| ("503 Service Unavailable", reason))?
         .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| {
-            (
-                "503 Service Unavailable",
-                "Discord accepted the notice without a message receipt".into(),
-            )
-        })
+        .ok_or_else(|| ("503 Service Unavailable", "missing Discord receipt".into()))
 }
 
 async fn deliver_manual_v3_text<C: DiscordOutboundClient>(

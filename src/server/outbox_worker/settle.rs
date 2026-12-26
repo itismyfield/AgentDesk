@@ -60,7 +60,7 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
             },
         )) => ("pending", Some(error), retry_count, Some(backoff_secs)),
     };
-    let update = sqlx::query(
+    let result = sqlx::query(
         "UPDATE message_outbox
             SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
                 dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
@@ -83,20 +83,8 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
     .bind(status)
     .bind(error_text)
     .bind(retry_count)
-    .bind(backoff_secs);
-    let result: anyhow::Result<_> = async {
-        if status != "failed" || row.reason_code.as_deref() != Some("remote_agent.publish") {
-            return Ok(update.execute(pool).await?);
-        }
-        let mut tx = pool.begin().await?;
-        let done = update.execute(&mut *tx).await?;
-        if done.rows_affected() == 1 {
-            adk_runtime::services::remote_agent_mailbox::publication_unknown(&mut tx, row.id)
-                .await?;
-        }
-        tx.commit().await?;
-        Ok(done)
-    }
+    .bind(backoff_secs)
+    .execute(pool)
     .await;
     let held = matches!(&result, Ok(done) if done.rows_affected() > 0);
     if !held {

@@ -8,7 +8,7 @@ use uuid::Uuid;
 mod loopback;
 mod store;
 pub use loopback::{is_home, run, sweep};
-pub use store::{Destination, accept, answer, ask, destination, publication_unknown};
+pub use store::{Destination, accept, answer, ask, destination};
 
 pub const WAKE_TARGET: &str = "remote-agent-mailbox";
 

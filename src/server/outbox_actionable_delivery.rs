@@ -149,12 +149,10 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        return match routing_notice::deliver_owned(registry, pg_pool, row).await {
-            Ok(message) => message.into(),
-            Err(error) => {
-                DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string())
-            }
-        };
+        return routing_notice::deliver_owned(registry, pg_pool, row)
+            .await
+            .unwrap_or_else(|(status, reason)| (status.into(), reason))
+            .into();
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());

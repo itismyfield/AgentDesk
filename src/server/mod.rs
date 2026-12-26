@@ -704,6 +704,9 @@ where
             if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
                 settle::release_session(pg_pool, row, &error_text).await;
                 outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
+                if row.reason_code.as_deref() == Some("remote_agent.publish") {
+                    continue;
+                }
             }
             tracing::warn!(
                 "[outbox] ❌ msg {} → {} failed: {status} ({action:?})",

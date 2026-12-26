@@ -503,8 +503,6 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             .bind(held).fetch_one(&pool).await.unwrap();
         assert_eq!(retained,large);
         assert_eq!(publish(held,&large).send().await.unwrap().status(),StatusCode::NO_CONTENT);
-        for _ in 0..2 { drain(&outbox_pool,&delivery,"notice").await; }
-        let notices:Vec<_>=posts.lock().unwrap()[8..].iter().map(|post|post["content"].as_str().unwrap().to_owned()).collect();
         assert_eq!(race().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
         let retry=uuid::Uuid::new_v4();
         assert_eq!(publish(retry,"recover after refusal").send().await.unwrap().status(),StatusCode::NO_CONTENT);
@@ -519,11 +517,13 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let visible=posts.lock().unwrap().iter().filter(|p|p["content"].as_str().unwrap().contains("recover after refusal")).count();
         sqlx::query("UPDATE remote_agent_delivery_batches SET accepted_at=accepted_at-interval '61 minutes', confirmed_at=confirmed_at-interval '61 minutes'")
             .execute(&pool).await.unwrap();
-        let next=publish(uuid::Uuid::new_v4(),&large).send().await.unwrap().status();
-        let another=publish(uuid::Uuid::new_v4(),&large).send().await.unwrap().status();
-        assert_eq!((notices.len(),recovered,visible,next,another),
-            (1,vec!["recover after refusal".to_owned()],1,StatusCode::NO_CONTENT,StatusCode::NO_CONTENT));
-        assert!(notices[0].contains(&held.to_string()) && !notices[0].contains('😀') && !notices[0].contains('\n'));
+        assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);
+        assert_eq!(race().await.unwrap().status(),StatusCode::TOO_MANY_REQUESTS);
+        sqlx::query("UPDATE message_outbox SET delivery_fence_checked_at=delivery_fence_checked_at-interval '61 minutes' WHERE status='held'")
+            .execute(&pool).await.unwrap();
+        assert_eq!(race().await.unwrap().status(),StatusCode::NO_CONTENT);
+        assert_eq!(recovered,["recover after refusal"]);
+        assert_eq!(visible,1);
         worker.abort();
         let mut next = discord_mock::user_message(id + 12, "second channel");
         next.channel_id = second;
