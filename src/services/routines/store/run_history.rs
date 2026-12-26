@@ -13,8 +13,12 @@ macro_rules! run_columns {
 }
 macro_rules! run_search_columns {
     () => {
-        "rr.id, rr.routine_id, r.agent_id, r.script_ref, r.name, rr.status, rr.action,
+        concat!(
+            "rr.id, rr.routine_id, r.agent_id, r.script_ref, ",
+            display_name!(),
+            ", rr.status, rr.action,
          rr.result_json, rr.error, rr.started_at, rr.finished_at, rr.created_at, rr.updated_at"
+        )
     };
 }
 
@@ -124,8 +128,9 @@ impl RoutineStore {
             run_search_columns!(),
             r#"
             FROM routine_runs rr
-            JOIN routines r ON r.id = rr.routine_id
-            WHERE rr.result_json IS NOT NULL
+            JOIN routines r ON r.id = rr.routine_id"#,
+            display_join!(),
+            r#"WHERE rr.result_json IS NOT NULL
               AND rr.result_json::text ILIKE $1 ESCAPE '\'
               AND ($2::text IS NULL OR r.agent_id = $2)
               AND ($3::text IS NULL OR rr.status = $3)
@@ -151,8 +156,9 @@ pub const RUNS_STARTED_BETWEEN_SQL: &str = concat!(
     r#"
     FROM routines r
     JOIN routine_runs rr
-      ON rr.routine_id = r.id AND rr.started_at >= $1 AND rr.started_at < $2
-    ORDER BY rr.started_at DESC, rr.created_at DESC, rr.id DESC
+      ON rr.routine_id = r.id AND rr.started_at >= $1 AND rr.started_at < $2"#,
+    display_join!(),
+    r#"ORDER BY rr.started_at DESC, rr.created_at DESC, rr.id DESC
     LIMIT $3
 "#
 );

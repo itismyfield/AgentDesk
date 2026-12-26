@@ -48,3 +48,14 @@ it("rejects once with the server error and leaves the toast to the caller", asyn
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(globalToast).not.toHaveBeenCalled();
 });
+
+it("writes only the changed display fields and rejects an incomplete write response without retrying", async () => {
+  const { createRoutine, editRoutine } = await import("./routines");
+  const routine = { id: "a/b", name: "용어 정리", description: "매일 아침 용어를 정리해요.", script_description: null, is_test: false, schedule_timezone: "Asia/Seoul" };
+  fetchMock.mockResolvedValueOnce(response({ routine })).mockResolvedValueOnce(response({ routine: { id: "a/b" } }));
+  await expect(editRoutine(routine.id, { description: routine.description })).resolves.toEqual(routine);
+  expect(sent()).toEqual({ url: "/api/routines/a%2Fb", method: "PATCH", body: JSON.stringify({ description: routine.description }) });
+  await expect(createRoutine({ name: routine.name, description: routine.description, script_ref: "daily.js", schedule: null, execution_mode: "script", agent_id: null, is_test: false })).rejects.toThrow();
+  expect(sent(1).method).toBe("POST");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});

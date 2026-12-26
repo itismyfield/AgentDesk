@@ -8,8 +8,8 @@ import type { TFunction } from "./model";
 import { normalizeDiscordMessageUrl } from "../agent-manager/discord-routing";
 import {
   compactResultText,
-  describeRoutinePurpose,
-  describeRoutineSchedule,
+  routineDisplay,
+  routineSchedule,
   formatDateTime,
   formatRelative,
   formatScheduleAbsolute,
@@ -25,6 +25,7 @@ import {
   summarizeRoutineRunResult,
   type RoutineTone,
 } from "./routineModel";
+import { RoutineSkipReason } from "./RoutineSkipReason";
 import { cx } from "./ui";
 
 const MarkdownContent = lazy(() => import("../common/MarkdownContent"));
@@ -140,22 +141,24 @@ export interface RoutineDetailBodyProps {
 
 export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now, agentName, action }: RoutineDetailBodyProps) {
   const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
-  const lastResult = runInputQueued(routine.last_run) ? runSummaryLabel(routine.last_run, t) : routine.last_result?.trim();
+  const { description } = routineDisplay(routine, t);
+  const lastResult = routine.last_run?.status === "skipped" || runInputQueued(routine.last_run) ? null : routine.last_result?.trim();
+  const mode = routine.effective_execution_mode;
+  const modes: Record<string, string> = { channel: "채널", thread: "스레드", script: "스크립트", headless: "백그라운드 실행" };
+  const reasons: Record<string, string> = { manual: "직접 멈춤", failure: "실행 실패", screen: "화면 대기", decision: "결정 대기", completed: "완료", expired: "만료" };
   const due = parseTime(routine.next_due_at);
   const paused = routine.status !== "enabled";
   const tone = statusTone(routine);
   const note = "m-0 text-[13px] leading-5 text-[var(--fg-muted)] [word-break:keep-all]";
-  const runLabel = (run: Parameters<typeof runSummaryLabel>[0]) => runSummaryLabel(run, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run?.status;
-
   return (
     <div className="flex min-w-0 flex-col gap-4" data-testid="routine-detail">
       <section className="flex min-w-0 flex-col gap-2">
+        {description && <p className="m-0 text-sm leading-6 [overflow-wrap:anywhere]">{description}</p>}
         <p className="m-0 flex flex-wrap items-center gap-x-1.5 text-[13px] leading-5 text-[var(--fg)]">
           <StatusDot tone={DOT_TONE[tone]} />
           <span>{statusLabel(routine, t)}</span>
-          <span className="text-[var(--fg-muted)]">· {describeRoutineSchedule(routine.schedule, language)}</span>
+          <span className="text-[var(--fg-muted)]">· {routineSchedule(routine, language)}</span>
         </p>
-        <p className="m-0 font-mono text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{routine.name}</p>
         {action || threadUrl || sourceUrl ? (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
             {action}
@@ -187,11 +190,15 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
         ) : null}
       </section>
 
-      {lastResult ? (
-        <Section title={t({ ko: "최근 결과", en: "Latest result", ja: "前回結果", zh: "最近结果" })}>
-          <ExpandableResult text={lastResult} t={t} />
-        </Section>
-      ) : null}
+      <Section title={t({ ko: "최근 결과", en: "Latest result", ja: "前回結果", zh: "最近结果" })}>
+        <span className="text-sm">{runSummaryLabel(routine.last_run, t)}</span>
+        {runInputQueued(routine.last_run) && <p className={note}>{t({
+          ko: "담당에게 요청을 보냈어요. 답변 완료 여부는 아직 알 수 없어요.",
+          en: "Sent to the agent. A reply is not yet confirmed.", ja: "送信済みです。回答は未確認です。", zh: "请求已发送，尚未确认回复。"
+        })}</p>}
+        <RoutineSkipReason run={routine.last_run} routine={routine} t={t} />
+        {lastResult && <ExpandableResult text={lastResult} t={t} />}
+      </Section>
 
       <Section title={t({ ko: "다음 실행", en: "Next run", ja: "次回実行", zh: "下次运行" })}>
         {paused ? (
@@ -207,7 +214,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
           </p>
         ) : (
           <p className={note}>
-            {t({ ko: "예정된 실행이 없어요. 수동으로만 실행해요.", en: "No run is scheduled. It only runs manually.", ja: "予定された実行はありません。手動でのみ実行します。", zh: "没有计划运行，仅手动运行。" })}
+            {t({ ko: "다음 시각 미정", en: "No run is scheduled.", ja: "予定された実行はありません。手動でのみ実行します。", zh: "没有计划运行，仅手动运行。" })}
           </p>
         )}
       </Section>
@@ -216,9 +223,9 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
         <dl className="m-0 grid grid-cols-1 gap-x-4 min-[360px]:grid-cols-2">
           <DetailField label={t({ ko: "최근 실행", en: "Last run", ja: "前回実行", zh: "上次运行" })} value={formatDateTime(routine.last_run_at, localeTag)} />
           <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={agentName ?? routine.agent_id} />
-          <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={routine.effective_execution_mode ?? "-"} />
+          <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={language === "ko" && mode ? modes[mode] ?? "확인 중" : mode} />
           {routine.pause_reason ? (
-            <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={routine.pause_reason} />
+            <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={language === "ko" ? reasons[routine.pause_reason] ?? "확인 중" : routine.pause_reason} />
           ) : null}
         </dl>
         <details className="group">
@@ -259,10 +266,11 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     {run.finished_at ? ` → ${formatDateTime(run.finished_at, localeTag)}` : ""}
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-xs leading-5" style={{ color: toneText(DOT_TONE[runStatusTone(run.status)]) }}>
-                    <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} />{runLabel(run)}
+                    <StatusDot tone={DOT_TONE[runStatusTone(run.status)]} />{runSummaryLabel(run, t)}
                   </span>
                 </div>
-                <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />
+                {run.status === "skipped" ? <RoutineSkipReason run={run} routine={routine} t={t} />
+                  : !runInputQueued(run) && <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />}
               </li>
             ))}
           </ul>
@@ -274,6 +282,6 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
 
 export function routineDetailTitle(routine: RoutineRecord | null, t: TFunction): string {
   return routine
-    ? describeRoutinePurpose(routine, t)
+    ? routineDisplay(routine, t).title
     : t({ ko: "루틴 상세", en: "Routine detail", ja: "ルーチン詳細", zh: "例程详情" });
 }
