@@ -80,10 +80,6 @@ pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
 
 pub(super) fn safe_reason(text: &str) -> String {
     let clean = crate::utils::redact::redact_known_secrets(text);
-    let words = clean
-        .split_whitespace()
-        .filter(|word| !word.contains(['/', '\\']));
-    let clean = words.collect::<Vec<_>>().join(" ");
     crate::utils::format::safe_prefix(&clean, 1024).to_owned()
 }
 
