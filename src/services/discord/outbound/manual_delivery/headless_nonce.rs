@@ -39,17 +39,6 @@ pub(super) fn resolve_headless_delivery_nonce(
     ]))
 }
 
-pub(super) fn image_delivery_nonce(
-    source: &str,
-    delivery_id: ManualOutboundDeliveryId<'_>,
-) -> Option<String> {
-    let row_id = durable_headless_outbox_row_id(source, delivery_id)?;
-    Some(outbound_fingerprint(&[
-        "image-message-outbox-delivery",
-        &row_id.to_string(),
-    ]))
-}
-
 #[cfg(test)]
 fn resolve_opt_in_flag(raw: Option<&str>) -> bool {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -126,9 +115,6 @@ mod tests {
             "message_outbox:41:deliver",
         );
         assert!(resolve_headless_delivery_nonce(true, "headless_turn", complete).is_some());
-        let other = delivery_id("message_outbox:system:other", "message_outbox:41:deliver");
-        assert!(image_delivery_nonce("headless_turn", other).is_none());
-        assert!(image_delivery_nonce("system", other).is_none());
         assert_eq!(
             resolve_headless_delivery_nonce(false, "headless_turn", complete),
             None

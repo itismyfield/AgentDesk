@@ -144,13 +144,8 @@ pub async fn enqueue_on_tx(
     message: crate::services::message_outbox::OutboxMessage<'_>,
     origin: &Artifact,
 ) -> Result<i64, crate::services::message_outbox::OutboxEnqueueError> {
-    crate::services::message_outbox::enqueue_outbox_with_origin_on_tx(
-        tx,
-        message,
-        None,
-        Some(origin),
-    )
-    .await
+    crate::services::message_outbox::enqueue_outbox_with_origin_on_tx(tx, message, Some(origin))
+        .await
 }
 
 impl EffectGuard {

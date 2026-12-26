@@ -36,9 +36,6 @@ use resolved::send_resolved_manual_message;
 pub(super) use resolved::{
     ManualNotification, ResolvedManualMessage, send_authorized_manual_message,
 };
-mod image_delivery;
-#[cfg(test)]
-pub(super) mod image_delivery_tests;
 #[cfg(test)]
 mod production_nonce_tests;
 
@@ -170,20 +167,6 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
 }
 
 pub(super) trait ManualOutboundClient: DiscordOutboundClient {
-    async fn post_binary_attachment(
-        &self,
-        target_channel: &str,
-        content: &str,
-        attachment: crate::services::message_outbox::OutboxAttachment<'_>,
-        nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        let _ = (target_channel, content, attachment, nonce);
-        Err(DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            "binary attachment transport is unavailable".to_string(),
-        ))
-    }
-
     async fn post_text_attachment(
         &self,
         target_channel: &str,
@@ -194,17 +177,6 @@ pub(super) trait ManualOutboundClient: DiscordOutboundClient {
 }
 
 impl ManualOutboundClient for SerenityManualOutboundClient {
-    async fn post_binary_attachment(
-        &self,
-        target_channel: &str,
-        content: &str,
-        attachment: crate::services::message_outbox::OutboxAttachment<'_>,
-        nonce: &str,
-    ) -> Result<String, DispatchMessagePostError> {
-        self.post_image(target_channel, content, attachment, nonce)
-            .await
-    }
-
     async fn post_text_attachment(
         &self,
         target_channel: &str,
@@ -236,7 +208,6 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
         summary,
         delivery_id,
         headless_nonce_enabled,
-        attachment,
     } = notification;
     let reservation = match reserve_manual_delivery(dedup, notification).await {
         Continue(reservation) => reservation,
@@ -246,9 +217,7 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
         headless_nonce::headless_delivery_nonce(headless_nonce_enabled, source, delivery_id)
     });
     let content_len = crate::services::discord::formatting::discord_message_units(content);
-    let result = if let Some(attachment) = attachment {
-        image_delivery::deliver(client, notification, attachment).await
-    } else if content_len > DISCORD_HARD_LIMIT_CHARS {
+    let result = if content_len > DISCORD_HARD_LIMIT_CHARS {
         deliver_oversize(
             client,
             reservation.as_ref(),
@@ -282,7 +251,6 @@ async fn reserve_manual_delivery(
         summary,
         delivery_id,
         headless_nonce_enabled,
-        attachment,
     } = notification;
     let Some(id) = delivery_id else {
         return Continue(None);
@@ -291,14 +259,9 @@ async fn reserve_manual_delivery(
         "manual:{}",
         serde_json::json!([bot, channel_id, id.correlation_id, id.semantic_event_id])
     );
-    let image = attachment.map(|a| (a.filename, a.content_type));
     let mut digest = Sha256::new();
-    digest.update(
-        serde_json::json!([content, source, summary, headless_nonce_enabled, image]).to_string(),
-    );
-    if let Some(image) = attachment {
-        digest.update(image.data);
-    }
+    digest
+        .update(serde_json::json!([content, source, summary, headless_nonce_enabled]).to_string());
     let plan = digest.finalize().into();
     let message_id = loop {
         let Some(claim) = dedup.reserve_plan(&key, Some(plan)) else {

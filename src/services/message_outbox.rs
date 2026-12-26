@@ -1,5 +1,4 @@
-use sqlx::{PgPool, Row};
-use std::{fmt, sync::Arc};
+use sqlx::PgPool;
 
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
@@ -39,86 +38,6 @@ pub mod mentions {
             "allowed_mentions": relay_allowed_mentions(),
         })
     }
-}
-
-pub use crate::domain::outbound::outbox::MAX_IMAGE_BYTES;
-
-#[derive(Clone, Copy)]
-pub struct OutboxAttachment<'a> {
-    pub filename: &'a str,
-    pub content_type: &'a str,
-    pub data: &'a [u8],
-}
-
-pub struct StoredOutboxAttachment {
-    pub filename: String,
-    pub content_type: String,
-    pub data: Vec<u8>,
-}
-
-impl StoredOutboxAttachment {
-    pub fn borrowed(&self) -> OutboxAttachment<'_> {
-        OutboxAttachment {
-            filename: &self.filename,
-            content_type: &self.content_type,
-            data: &self.data,
-        }
-    }
-}
-
-impl fmt::Debug for StoredOutboxAttachment {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("StoredOutboxAttachment")
-            .field("filename", &self.filename)
-            .field("content_type", &self.content_type)
-            .field("size_bytes", &self.data.len())
-            .finish()
-    }
-}
-
-impl fmt::Debug for OutboxAttachment<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OutboxAttachment")
-            .field("filename", &self.filename)
-            .field("content_type", &self.content_type)
-            .field("size_bytes", &self.data.len())
-            .finish()
-    }
-}
-
-pub fn decode_claimed_attachment(
-    row: &sqlx::postgres::PgRow,
-) -> Result<Option<Arc<StoredOutboxAttachment>>, &'static str> {
-    let filename: Option<String> = row
-        .try_get("attachment_filename")
-        .map_err(|_| "invalid attachment filename projection")?;
-    let content_type: Option<String> = row
-        .try_get("attachment_content_type")
-        .map_err(|_| "invalid attachment MIME projection")?;
-    let data: Option<Vec<u8>> = row
-        .try_get("attachment_data")
-        .map_err(|_| "invalid attachment bytes projection")?;
-    match (filename, content_type, data) {
-        (None, None, None) => Ok(None),
-        (Some(filename), Some(content_type), Some(data))
-            if (1..=MAX_IMAGE_BYTES).contains(&data.len()) =>
-        {
-            Ok(Some(Arc::new(StoredOutboxAttachment {
-                filename,
-                content_type,
-                data,
-            })))
-        }
-        _ => Err("message_outbox row contains an incomplete or invalid binary attachment"),
-    }
-}
-
-fn attachment_parts(
-    attachment: Option<OutboxAttachment<'_>>,
-) -> (Option<&str>, Option<&str>, Option<&[u8]>) {
-    attachment
-        .map(|a| (Some(a.filename), Some(a.content_type), Some(a.data)))
-        .unwrap_or((None, None, None))
 }
 
 fn encoded_output_origin(
@@ -301,25 +220,15 @@ pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
 ) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_with_origin_on_tx(tx, message, None, None).await
-}
-
-pub async fn enqueue_outbox_pg_with_attachment_on_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<i64, OutboxEnqueueError> {
-    enqueue_outbox_with_origin_on_tx(tx, message, attachment, None).await
+    enqueue_outbox_with_origin_on_tx(tx, message, None).await
 }
 
 pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
 ) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = dedupe_key_for_message(
@@ -328,12 +237,12 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         reason_code,
         session_key.as_deref(),
     );
-    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
+    let notice = session_notice::designation(&mut **tx, message).await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, $12)
+          session_notice, output_origin)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9)
          ON CONFLICT (dedupe_key)
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_expires_at = NULL
@@ -347,9 +256,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     .bind(reason_code)
     .bind(session_key.as_deref())
     .bind(dedupe_key.as_deref())
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
     .bind(notice)
     .bind(encoded_output_origin(origin)?)
     .fetch_one(&mut **tx)
@@ -357,50 +263,27 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     Ok(id)
 }
 
-pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
-    pool: &PgPool,
-    message: OutboxMessage<'_>,
-    dedupe_key: &str,
-    cancel_token: Option<&CancelToken>,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
-    enqueue_outbox_pg_with_exact_origin(
-        pool,
-        message,
-        dedupe_key,
-        cancel_token,
-        attachment,
-        None,
-        None,
-    )
-    .await
-}
-
 pub async fn enqueue_outbox_pg_with_exact_origin(
     pool: &PgPool,
     message: OutboxMessage<'_>,
     dedupe_key: &str,
     cancel_token: Option<&CancelToken>,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     producer_turn_nonce: Option<&str>,
 ) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     if cancel_requested(cancel_token) {
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
     let reason_code = normalized_reason_code(message.reason_code);
-    let notice =
-        session_notice::designation(&mut *pool.acquire().await?, message, attachment.is_some())
-            .await?;
+    let notice = session_notice::designation(&mut *pool.acquire().await?, message).await?;
     let mut tx = pool.begin().await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
+          session_notice, output_origin,
           producer_turn_nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + INTERVAL '30 days', $8, $9, $10, $11, $12, $13)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + INTERVAL '30 days', $8, $9, $10)
          ON CONFLICT (dedupe_key)
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
@@ -414,9 +297,6 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     .bind(reason_code)
     .bind(message.session_key)
     .bind(dedupe_key)
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
     .bind(notice)
     .bind(encoded_output_origin(origin)?)
     .bind(producer_turn_nonce)
@@ -481,7 +361,6 @@ pub async fn enqueue_outbox_pg_with_ttl_origin(
         &mut tx,
         message,
         dedupe_ttl_secs,
-        None,
         origin,
         producer_turn_nonce,
     )
@@ -508,30 +387,17 @@ pub async fn enqueue_outbox_pg_on_tx_with_ttl(
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None, None).await
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub async fn enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    message: OutboxMessage<'_>,
-    dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
-) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, attachment, None, None)
-        .await
+    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None).await
 }
 
 async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     message: OutboxMessage<'_>,
     dedupe_ttl_secs: i64,
-    attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     producer_turn_nonce: Option<&str>,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = (dedupe_ttl_secs > 0)
@@ -545,17 +411,17 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
         })
         .flatten();
     release_expired_outbox_dedupe_key_pg(tx, dedupe_key.as_deref()).await?;
-    let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
+    let notice = session_notice::designation(&mut **tx, message).await?;
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO message_outbox
          (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
+          session_notice, output_origin,
           producer_turn_nonce)
          VALUES ($1, $2, $3, $4, $5, $6, $7,
                  CASE WHEN $8::BIGINT > 0
                       THEN NOW() + ($8::BIGINT * INTERVAL '1 second')
                       ELSE NULL
-                 END, $9, $10, $11, $12, $13, $14)
+                 END, $9, $10, $11)
          ON CONFLICT (dedupe_key)
              WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
          DO NOTHING
@@ -569,9 +435,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     .bind(session_key.as_deref())
     .bind(dedupe_key.as_deref())
     .bind(dedupe_ttl_secs)
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
     .bind(notice)
     .bind(encoded_output_origin(origin)?)
     .bind(producer_turn_nonce)
@@ -805,7 +668,11 @@ mod postgres_source_contract_tests {
             .await,
         );
         assert_source_error(
-            enqueue_outbox_pg_with_attachment_on_tx(&mut tx, forbidden_message(), None).await,
+            enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
+                &mut tx,
+                forbidden_message(),
+            )
+            .await,
         );
         tx.rollback().await.expect("rollback outbox source test tx");
         assert_eq!(row_count(&pool).await, 0);

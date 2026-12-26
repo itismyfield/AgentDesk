@@ -301,33 +301,6 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/server/mod.rs`|dto.git-grep.txt|`drain_fences_superseded_circuit_row_before_delivery_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/server/outbox_worker.rs:133`|i7353-d1314-calls.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
 |`src/server/outbox_worker.rs:135`|dto.git-grep.txt|`output_origin_stampless_current_owner_outbox_pg`|src/server/outbox_worker.rs:132|
-|`src/server/outbox_worker/attachment_pg_tests.rs:28`|dto.git-grep.txt|`message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/outbox_worker/attachment_pg_tests.rs:51`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49|
-|`src/server/outbox_worker/attachment_pg_tests.rs:56`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55|
-|`src/server/outbox_worker/attachment_pg_tests.rs:67`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55|
-|`src/server/outbox_worker/attachment_pg_tests.rs:77`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55|
-|`src/server/outbox_worker/attachment_pg_tests.rs:88`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55|
-|`src/server/outbox_worker/attachment_pg_tests.rs:97`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55|
-|`src/server/outbox_worker/attachment_pg_tests.rs:110`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55, src/server/outbox_worker/attachment_pg_tests.rs:108|
-|`src/server/outbox_worker/attachment_pg_tests.rs:123`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55, src/server/outbox_worker/attachment_pg_tests.rs:108|
-|`src/server/outbox_worker/attachment_pg_tests.rs:128`|i7353-d1314-calls.txt|`image_outbox_paths_preserve_retry_restart_and_dedupe_pg`|src/server/outbox_worker/attachment_pg_tests.rs:49, src/server/outbox_worker/attachment_pg_tests.rs:55, src/server/outbox_worker/attachment_pg_tests.rs:108, src/server/outbox_worker/attachment_pg_tests.rs:127|
-|`src/server/outbox_worker/attachment_pg_tests.rs:245`|i7353-d1314-calls.txt|`partial_outbox_image_never_invokes_text_delivery_pg`|src/server/outbox_worker/attachment_pg_tests.rs:244|
-|`src/server/outbox_worker/attachment_pg_tests.rs:289`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/outbox_worker/attachment_pg_tests.rs:292`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/outbox_worker/attachment_pg_tests.rs:295`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/outbox_worker/attachment_pg_tests.rs:304`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|src/server/outbox_worker/attachment_pg_tests.rs:303|
-|`src/server/outbox_worker/attachment_pg_tests.rs:307`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|src/server/outbox_worker/attachment_pg_tests.rs:303|
-|`src/server/outbox_worker/attachment_pg_tests.rs:311`|i7353-d1314-calls.txt|`legacy_enqueue_wrappers_keep_null_attachment_bytes_pg`|src/server/outbox_worker/attachment_pg_tests.rs:303|
-|`src/server/outbox_worker/attachment_pg_tests.rs:339`|i7353-d1314-calls.txt|`outbox_image_constraints_reject_partial_and_oversized_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/server/outbox_worker/attachment_pg_tests.rs:378`|i7353-d1314-calls.txt|`image_prod_options_and_sent_cleanup_preserve_sentinel_pg`|src/server/outbox_worker/attachment_pg_tests.rs:376|
-|`src/server/outbox_worker/attachment_pg_tests.rs:416`|i7353-d1314-calls.txt|`image_prod_options_and_sent_cleanup_preserve_sentinel_pg`|src/server/outbox_worker/attachment_pg_tests.rs:376|
-|`src/server/outbox_worker/attachment_pg_tests.rs:422`|i7353-d1314-calls.txt|`image_prod_options_and_sent_cleanup_preserve_sentinel_pg`|src/server/outbox_worker/attachment_pg_tests.rs:376, src/server/outbox_worker/attachment_pg_tests.rs:420|
-|`src/server/outbox_worker/attachment_pg_tests.rs:459`|i7353-d1314-calls.txt|`enqueue_kinds`|src/server/outbox_worker/attachment_pg_tests.rs:456|
-|`src/server/outbox_worker/attachment_pg_tests.rs:539`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
-|`src/server/outbox_worker/attachment_pg_tests.rs:542`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
-|`src/server/outbox_worker/attachment_pg_tests.rs:545`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
-|`src/server/outbox_worker/attachment_pg_tests.rs:548`|i7353-d1314-calls.txt|`image_claim_batch_budget_and_old_consumer_barrier_pg`|src/server/outbox_worker/attachment_pg_tests.rs:537|
-| `src/server/outbox_worker/attachment_pg_tests.rs` | i7353-d1314-calls.txt | `image_preflight_400_fails_first_attempt_pg` | 같은 파일의 검증 함수 |
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:11`|dto.git-grep.txt|`output_origin_guard_database_error_retries_after_json_read_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:10|
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:28`|i7353-d1314-calls.txt|`output_origin_guard_database_error_retries_after_json_read_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:10|
 |`src/server/outbox_worker/guard_retry_pg_tests.rs:107`|dto.git-grep.txt|`output_origin_confirmed_denials_remain_held_on_real_drain_pg`|src/server/outbox_worker/guard_retry_pg_tests.rs:106|
@@ -398,10 +371,10 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/maintenance/jobs/db_retention.rs:639`|dto.git-grep.txt|`db_retention_preserves_permanent_outbox_dedupe_sentinels`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs`|i7353-d1314-calls.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/maintenance/jobs/db_retention/record_caps.rs`|dto.git-grep.txt|`db_retention_keeps_ledger_rows_live_readers_still_use`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:923`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:957`|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:977`|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/message_outbox.rs:988`|dto.git-grep.txt|`scheduled_message_for_slot`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`headless_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`typed_outbox_core_preserves_cancel_at_the_observation_site`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`forbidden_message`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|`src/services/message_outbox.rs`|dto.git-grep.txt|`scheduled_message_for_slot`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox.rs`|i7353-d1314-calls.txt|`every_enqueue_variant_rejects_forbidden_source_with_zero_rows_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

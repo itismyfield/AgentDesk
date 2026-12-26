@@ -38,7 +38,6 @@ async fn manual_reservation_replays_first_receipt_before_channel_retry() {
                 summary: None,
                 delivery_id: Some(id),
                 headless_nonce_enabled: false,
-                attachment: None,
             },
         )
     };
@@ -94,7 +93,6 @@ async fn manual_same_delivery_id_different_target_channel_does_not_dedupe() {
                     summary: None,
                     delivery_id: Some(delivery_id),
                     headless_nonce_enabled: false,
-                    attachment: None,
                 },
             )
             .await;
@@ -137,7 +135,6 @@ async fn manual_chunk_retry_requires_receipts_and_resumes_after_last_ack() {
         summary: None,
         delivery_id: Some(id),
         headless_nonce_enabled: false,
-        attachment: None,
     };
     let altered = ManualNotification {
         content: &changed,

@@ -42,12 +42,9 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     claim_owner: &str,
 ) -> Vec<PendingMessageOutboxRow> {
     let rows = match sqlx::query(
-        "WITH capability AS MATERIALIZED (
-            SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
-        ), candidates AS (
-
-            SELECT id, attachment_data IS NOT NULL AS image
-              FROM message_outbox CROSS JOIN capability
+        "WITH candidates AS (
+            SELECT id
+              FROM message_outbox
              WHERE (
                     status = 'pending'
                     AND (
@@ -65,23 +62,15 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
-        ), claimed AS (
-            -- Strict id-order prefix that stops before the second image.
-            SELECT id FROM (
-                SELECT id, COUNT(*) FILTER (WHERE image) OVER (ORDER BY id) AS images
-                  FROM candidates
-            ) ordered
-             WHERE images <= 1
         )
         UPDATE message_outbox mo
            SET status = 'processing',
                claimed_at = NOW(),
                claim_owner = $2,
                error = NULL
-          FROM claimed
-         WHERE mo.id = claimed.id
-        RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at,
-                  mo.attachment_filename, mo.attachment_content_type, mo.attachment_data",
+          FROM candidates
+         WHERE mo.id = candidates.id
+        RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at",
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
     .bind(claim_owner)
@@ -110,7 +99,6 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                 reason_code: row.try_get::<Option<String>, _>("reason_code").ok()?,
                 session_key: row.try_get::<Option<String>, _>("session_key").ok()?,
                 retry_count: row.try_get::<i64, _>("retry_count").unwrap_or(0),
-                attachment: crate::services::message_outbox::decode_claimed_attachment(&row),
                 claim_owner: row.try_get::<String, _>("claim_owner").ok()?,
                 claimed_at: row
                     .try_get::<chrono::DateTime<chrono::Utc>, _>("claimed_at")

@@ -24,7 +24,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | CLI send-to-agent | `src/cli/run.rs`의 `Commands::SendToAgent`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs`의 `post_full` → `src/domain/agent_handoff.rs`의 `one_line` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs`의 `AgentHandoffError`를 공유한다. |
 | 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
-| 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
+| 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs`에서 이미 취득한 예약을 사용한다. |
 | 공통 종료 경로 | `src/server/routes/domains/runtime.rs:84` → `src/server/routes/dispatched_sessions.rs:136` |
 | HTTP JSON, 기존 HTTP 전달 | `src/services/dispatched_sessions.rs:406` → `dispatched_sessions/termination.rs` → `src/services/session_forwarding.rs:309` 또는 `src/services/dispatched_sessions/herdr_kill.rs:18`과 기존 legacy 경로 |
 | CLI 로컬 및 서명 전달 | `src/cli/run.rs:219` → `src/cli/client/transport.rs:137`. 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination.rs`에서 합류한다. |
@@ -43,7 +43,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | SendFail, SendAmbiguous, Release | `delivery.rs:571,660`, `transport.rs:150,214`. HTTP 응답 유실과 생성 실패는 호출자가 구별하지 못할 수 있다. |
 | Retry | `delivery.rs:48,571`. 일시 실패를 받은 호출자의 다음 진입이다. |
 | ManualReserve | `manual_delivery.rs:376,406`, `transport.rs:116`. 계획 지문을 한 행에 고정한다. |
-| ManualPost | `manual_delivery.rs`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
+| ManualPost | `manual_delivery.rs`. 확인한 청크를 건너뛴다. |
 | ManualReceipt | `manual_delivery.rs`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
 | ManualRelease | `transport.rs:150,214`. 진행 수와 계획을 남기고 점유만 해제한다. |
 | ManualRetry | `manual_delivery.rs:408`, `transport.rs:116,235`. 불일치는 409로 끝나며 `manual_delivery/resolved.rs:119`의 성공 기록에 도달하지 않는다. |

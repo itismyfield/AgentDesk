@@ -619,19 +619,8 @@ where
             row.reason_code.as_deref(),
         ) {
             outbox_actionable_delivery::routine_incident::deliver(pg_pool, row, || {
-                use futures::future::{Either, ready};
-                match &row.attachment {
-                    Err(error) => Either::Left(ready(
-                        outbox_actionable_delivery::DeliveryAttempt::BeforePost(
-                            "invalid_attachment".into(),
-                            error.to_string(),
-                        ),
-                    )),
-                    Ok(_) => {
-                        let pending = deliver(row.clone());
-                        Either::Right(async move { pending.await.into() })
-                    }
-                }
+                let pending = deliver(row.clone());
+                async move { pending.await.into() }
             })
             .await;
             continue;
@@ -646,14 +635,9 @@ where
             );
             continue;
         }
-        let (status, err_text) = match &row.attachment {
-            Err(error) => ("invalid_attachment".to_string(), error.to_string()),
-            Ok(_) => {
-                let attempt: outbox_actionable_delivery::DeliveryAttempt =
-                    deliver(row.clone()).await.into();
-                attempt.into_response()
-            }
-        };
+        let attempt: outbox_actionable_delivery::DeliveryAttempt =
+            deliver(row.clone()).await.into();
+        let (status, err_text) = attempt.into_response();
         if status == "200 OK" {
             if settle::settle_outbox_lease_pg(pg_pool, row, None).await {
                 let ts = chrono::Local::now().format("%H:%M:%S");

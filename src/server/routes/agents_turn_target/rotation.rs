@@ -95,7 +95,7 @@ impl Rotation {
             session_key: Some(&origin),
         };
         let dedupe = format!("{}:{}", self.key(), self.round);
-        enqueue_outbox_pg_with_exact_origin(pool, message, &dedupe, None, None, None, None)
+        enqueue_outbox_pg_with_exact_origin(pool, message, &dedupe, None, None, None)
             .await
             .map(drop)
             .map_err(|error| format!("{error:?}"))

@@ -73,10 +73,7 @@ pub(super) async fn deliver_owned(
             "stored notice withheld or unconfirmed".into(),
         )
     };
-    if row.target != format!("channel:{}", owner.channel)
-        || row.bot != owner.bot.to_string()
-        || !matches!(&row.attachment, Ok(None))
-    {
+    if row.target != format!("channel:{}", owner.channel) || row.bot != owner.bot.to_string() {
         return withheld();
     }
     let http = match send_gate::resolve_original_bot_http(

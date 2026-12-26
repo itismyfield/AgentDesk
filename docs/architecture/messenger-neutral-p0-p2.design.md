@@ -298,7 +298,6 @@ splitter는 기존 fence/semantic boundary 순서를 유지한 채 limit/units �
 | `src/services/discord/outbound/delivery_record.rs` | 665 |
 | `src/services/discord/outbound/manual_delivery.rs` | 365, 452 |
 | `src/services/discord/outbound/manual_delivery/discord_units_tests.rs` | 7, 103, 120, 164 |
-| `src/services/discord/outbound/manual_delivery/image_delivery.rs` | 48 |
 | `src/services/discord/outbound/mod.rs` | 46, 47 |
 | `src/services/discord/placeholder_live_events/status_panel.rs` | 720, 749, 755, 759, 761 |
 | `src/services/discord/placeholder_live_events/tests.rs` | 729, 743, 748, 751, 772, 787, 790, 797, 813, 8690 |

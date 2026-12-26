@@ -292,7 +292,6 @@ async fn a_lost_lease_never_posts_and_only_an_aged_posting_row_is_swept_pg() {
         reason_code: Some(INCIDENT.into()),
         session_key: None,
         retry_count: 0,
-        attachment: Ok(None),
         claim_owner: "stale".into(),
         claimed_at: claimed_at - Duration::hours(1),
     };

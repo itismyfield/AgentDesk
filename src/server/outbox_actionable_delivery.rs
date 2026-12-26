@@ -73,7 +73,6 @@ fn delivery_content(content: &str, source: &str, reason_code: Option<&str>) -> S
 pub(super) fn delivery_options(
     row: &PendingMessageOutboxRow,
 ) -> Result<crate::services::discord::health::ManualOutboundOptions, &'static str> {
-    let attachment = row.attachment.clone()?;
     Ok(crate::services::discord::health::ManualOutboundOptions {
         allow_unbound_internal_channel: true,
         trusted_internal_outbox: true,
@@ -88,7 +87,6 @@ pub(super) fn delivery_options(
         } else {
             None
         },
-        image_attachment: attachment,
         ..Default::default()
     })
 }
@@ -281,8 +279,6 @@ pub(super) fn failure_action(
 ) -> super::MessageOutboxFailureAction {
     if status.starts_with("403 ")
         || status.starts_with("422 ")
-        || row.attachment.is_err()
-        || (row.attachment.as_ref().is_ok_and(Option::is_some) && status == "400 Bad Request")
         || RETIRED_SEND_SOURCES.contains(&row.source.as_str())
         || (row.source == crate::services::cluster::intake_router_hook::owner_record::event::SOURCE
             && status == routing_notice::UNRESOLVED)
@@ -325,7 +321,6 @@ mod tests {
             reason_code: None,
             session_key: None,
             retry_count: 0,
-            attachment: Ok(None),
             claim_owner: "fixture".into(),
             claimed_at: chrono::Utc::now(),
         };
@@ -351,7 +346,6 @@ mod tests {
             reason_code: Some("lifecycle.background_task_complete".into()),
             session_key: Some("footer_background:ch:42:event".into()),
             retry_count: 0,
-            attachment: Ok(None),
             claim_owner: "fixture".into(),
             claimed_at: chrono::Utc::now(),
         };

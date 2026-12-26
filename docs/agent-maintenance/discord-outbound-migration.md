@@ -409,9 +409,9 @@ button hits the manual outbound API, which is covered under §3.A
 - `src/services/discord/outbound/manual_delivery/compatibility_tests.rs`:
   `manual_chunk_retry_requires_receipts_and_resumes_after_last_ack` verifies
   that retry resumes at the first unconfirmed chunk.
-- `src/services/discord/outbound/manual_delivery/production_nonce_tests.rs` and
-  `image_delivery_tests.rs` verify terminal 403 versus transient 503 outcomes
-  across chunk, text attachment and binary attachment sends.
+- `src/services/discord/outbound/manual_delivery/production_nonce_tests.rs`
+  verifies terminal 403 versus transient 503 outcomes across chunk and text
+  attachment sends.
 - `src/services/discord/outbound/delivery.rs`:
   `v3_dedup_reservation_suppresses_concurrent_retry_send` covers duplicate
   suppression, a waiting retry after its owner fails, and a later retry after

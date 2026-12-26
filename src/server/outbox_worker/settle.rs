@@ -10,10 +10,6 @@ pub(in crate::server) struct PendingMessageOutboxRow {
     pub(in crate::server) reason_code: Option<String>,
     pub(in crate::server) session_key: Option<String>,
     pub(in crate::server) retry_count: i64,
-    pub(in crate::server) attachment: Result<
-        Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
-        &'static str,
-    >,
     pub(in crate::server) claim_owner: String,
     pub(in crate::server) claimed_at: chrono::DateTime<chrono::Utc>,
 }
@@ -64,9 +60,6 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
         "UPDATE message_outbox
             SET status = $4,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
-                attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
-                attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,
-                attachment_data = CASE WHEN $4 <> 'sent' THEN attachment_data END,
                 error = $5,
                 retry_count = $6,
                 next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),

@@ -688,32 +688,6 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         display["provider_hint"].is_null(),
         "conflicting channel bindings must not choose a provider from the session locator"
     );
-    let mut tx = pool.begin().await.unwrap();
-    let attachment = message_outbox::enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
-        &mut tx,
-        OutboxMessage {
-            target: TARGET,
-            content: ORIGINAL,
-            bot: "notify",
-            source: "lifecycle_notifier",
-            reason_code: Some(REASON),
-            session_key: Some("attachment-boundary"),
-        },
-        0,
-        Some(message_outbox::OutboxAttachment {
-            filename: "fixture.txt",
-            content_type: "text/plain",
-            data: b"user content",
-        }),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    tx.commit().await.unwrap();
-    assert!(
-        designation(&pool, attachment).await.is_none(),
-        "user attachment content must retain its original delivery surface"
-    );
     pool.close().await;
     db.drop().await;
 }
