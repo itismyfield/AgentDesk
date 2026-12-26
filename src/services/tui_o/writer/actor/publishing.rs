@@ -159,9 +159,6 @@ where
                 false
             }
         };
-        if restart_ready && sources_resumed {
-            resumed.send_replace(true);
-        }
         if !sources_resumed && restart_ready && actor.start_notice_migration() {
             let phase = actor.writer.boot.phase("resume");
             let (writer, deriver) = (&mut actor.writer, &mut actor.deriver);
@@ -198,9 +195,13 @@ where
                 actor.persist_notice_evidence();
                 if !actor.writer.is_stopped() {
                     actor.writer.halt_cleared();
-                    resumed.send_replace(true);
                 }
             }
+        }
+        let can_resume = restart_ready && sources_resumed && !actor.writer.is_stopped();
+        let recovering = can_resume && actor.writer.store().ledger().awaiting_origin();
+        if can_resume && !recovering {
+            resumed.send_replace(true);
         }
         if sources_resumed {
             actor.expire_sources(retention_now).await;
@@ -216,6 +217,12 @@ where
             .writer
             .retry_local_with_boot_hold(now, boot_backlog.is_some())
             .await;
+        if recovering
+            && !actor.writer.is_stopped()
+            && !actor.writer.store().ledger().awaiting_origin()
+        {
+            resumed.send_replace(true);
+        }
         if sources_resumed {
             actor.exclude_released_backlog();
         }

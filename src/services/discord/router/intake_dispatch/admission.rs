@@ -115,13 +115,17 @@ pub(super) async fn admit_after_remote_check(
             let queue = &deps.shared.token_hash;
             serde_json::json!([queue, head.queued_generation, head.created_at_wall_time_ms])
         });
-        let stored = routed::admit_source(pool, &input, None, front).await;
+        let stored =
+            routed::admit_source(pool, &input, None, front, intake_route::input_writer).await;
         lookup.finish(match &stored {
             Ok(Some(_)) => "existing",
             Ok(None) => "missing",
             Err(_) => "unreadable",
         });
         match stored {
+            Ok(Some(stored)) if stored.writer_waiting => {
+                return IntakeAdmission::Transient(TransientIntake::WriterStarting, Vec::new());
+            }
             Ok(Some(stored)) if stored.local => {
                 let mut permit = LocalAdmissionPermit::for_submission(submission);
                 permit.delivery = Some(stored.id);
