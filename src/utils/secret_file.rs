@@ -52,14 +52,6 @@ pub(crate) fn read_trimmed_token(path: &Path) -> Option<String> {
     }
 }
 
-pub fn is_valid_bot_name(name: &str) -> bool {
-    if name.is_empty() || name.len() > 32 {
-        return false;
-    }
-    name.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-}
-
 pub fn write_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     write_secret_file_with_policy(path, contents, SecretFilePolicy::Replace)
 }

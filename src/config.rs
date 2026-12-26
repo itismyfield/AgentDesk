@@ -490,7 +490,8 @@ pub(crate) fn allows_host_defaults() -> bool {
 }
 
 pub fn read_secret(name: &str) -> Option<String> {
-    use crate::utils::secret_file::{is_valid_bot_name, read_trimmed_token};
+    use crate::domain::bot_role::is_valid_bot_name;
+    use crate::utils::secret_file::read_trimmed_token;
     if let Some(file) = name.strip_prefix("file:") {
         let root = runtime_root().filter(|_| is_valid_bot_name(file))?;
         return read_trimmed_token(&crate::runtime_layout::credential_dir(&root).join(file));
