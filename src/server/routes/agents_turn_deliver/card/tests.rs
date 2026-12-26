@@ -71,7 +71,15 @@ async fn gateway_a_owner_b_thread_cold_cache_pg() {
 }
 
 #[cfg(unix)]
-async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available: bool) {
+enum HandoffOwner {
+    Active,
+    Unavailable,
+    Session,
+    Reassigned,
+}
+
+#[cfg(unix)]
+async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: HandoffOwner) {
     use crate::config::ClusterNodeConfig;
     use crate::services::discord::health::{
         hold_busy_channel, queue_texts, register_inject_runtime,
@@ -85,12 +93,47 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
     let pool = db.connect_and_migrate().await;
     let input = json!({"source":"handoff", "text":"continue", "provider":provider, "channel_id":channel.to_string(),
         "handoff_parent":parent,"author_discord_user_id":"200","origin_id":format!("handoff:{}", "a".repeat(64))});
-    for (raw, instance) in [(parent, "a"), (channel, "b")] {
-        sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
-            VALUES ($1,$2,$3,1,'active') ON CONFLICT (provider,raw_channel_id,generation) DO UPDATE SET owner_instance_id=EXCLUDED.owner_instance_id")
-            .bind(provider).bind(raw.to_string()).bind(instance).execute(&pool).await.unwrap();
+    let available = !matches!(owner, HandoffOwner::Unavailable);
+    let reassigned = matches!(owner, HandoffOwner::Reassigned);
+    let actual = available && channel == parent;
+    if actual {
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "agent",
+            Some(&channel.to_string()),
+            None,
+        )
+        .await;
     }
-    leftover_session(&pool, provider, channel, "a").await;
+    match owner {
+        HandoffOwner::Active | HandoffOwner::Unavailable => {
+            for (raw, instance) in [(parent, "a"), (channel, "b")] {
+                sqlx::query("INSERT INTO intake_session_owners(provider,raw_channel_id,owner_instance_id,generation,status)
+                    VALUES ($1,$2,$3,1,'active') ON CONFLICT (provider,raw_channel_id,generation) DO UPDATE SET owner_instance_id=EXCLUDED.owner_instance_id")
+                    .bind(provider).bind(raw.to_string()).bind(instance).execute(&pool).await.unwrap();
+            }
+            leftover_session(&pool, provider, channel, "a").await;
+        }
+        HandoffOwner::Session => {
+            sqlx::query("INSERT INTO sessions(session_key,provider,status,channel_id,thread_channel_id,instance_id)
+                VALUES ('remote',$1,'idle',$2,$3,'b')")
+                .bind(provider).bind(parent.to_string()).bind((channel != parent).then(|| channel.to_string()))
+                .execute(&pool).await.unwrap();
+        }
+        HandoffOwner::Reassigned => {
+            crate::db::agents::insert_agent_channels_for_tests(&pool, "old-agent", None, None)
+                .await;
+            sqlx::query(
+                "INSERT INTO sessions(session_key,provider,status,channel_id,instance_id,agent_id)
+                VALUES ('previous',$1,'idle',$2,'a','old-agent'),('current',$1,'idle',$2,'b','agent')",
+            )
+            .bind(provider)
+            .bind(channel.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let _permit = allow_loopback_for_test(address);
@@ -139,7 +182,6 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
     );
     let registry = Arc::new(HealthRegistry::new());
     let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
-    let actual = available && channel == parent;
     let _busy = if actual {
         Some(hold_busy_channel(&shared, channel).await)
     } else {
@@ -154,13 +196,6 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
         cluster_instance_id: Some("b".into()),
     };
     let app = if actual {
-        crate::db::agents::insert_agent_channels_for_tests(
-            &pool,
-            "agent",
-            Some(&channel.to_string()),
-            None,
-        )
-        .await;
         let forged = deliver_turn_input(
             HumanInputCaller::ServerToken,
             State(state.clone()),
@@ -186,8 +221,12 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, available
         .unwrap()
     });
     if available {
+        let mut capabilities = json!({"agentdesk_api":{"base_url":url,"session_forwarding":true}});
+        if reassigned {
+            capabilities["intake_worker"] = json!({"enabled":true,"providers":[provider]});
+        }
         sqlx::query("INSERT INTO worker_nodes(instance_id,status,capabilities,last_heartbeat_at) VALUES('a','online',$1,NOW()),('b','online',$1,NOW())")
-            .bind(json!({"agentdesk_api":{"base_url":url,"session_forwarding":true}})).execute(&pool).await.unwrap();
+            .bind(capabilities).execute(&pool).await.unwrap();
     }
     let (status, Json(body)) = route(&context, &pool, &HeaderMap::new(), "agent", &input)
         .await
@@ -242,17 +281,30 @@ async fn handoff_stays_on_its_owner_despite_a_dead_nodes_session_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn handoff_claude_to_the_channel_owner_once_pg() {
-    handoff_route_case("claude", 1016001, 1016001, true).await;
+    handoff_route_case("claude", 1016001, 1016001, HandoffOwner::Active).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn handoff_unavailable_agy_owner_never_receives_input_pg() {
-    handoff_route_case("antigravity", 1016002, 1016002, false).await;
+    handoff_route_case("antigravity", 1016002, 1016002, HandoffOwner::Unavailable).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn handoff_remote_thread_never_delivers_to_its_parent_pg() {
-    handoff_route_case("codex", 1016004, 1016003, true).await;
+    handoff_route_case("codex", 1016004, 1016003, HandoffOwner::Active).await;
+    handoff_route_case("codex", 1016014, 1016013, HandoffOwner::Session).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_remote_session_without_intake_worker_pg() {
+    handoff_route_case("claude", 1016008, 1016008, HandoffOwner::Session).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_ignores_another_agents_old_session_pg() {
+    handoff_route_case("claude", 1016009, 1016009, HandoffOwner::Reassigned).await;
 }
