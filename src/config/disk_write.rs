@@ -125,6 +125,7 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         memory,
         prompt_manifest_retention,
         tui_o,
+        session_idle,
         session_hosts,
         remote_agents,
         agy_acp,
