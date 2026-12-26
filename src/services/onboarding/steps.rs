@@ -301,7 +301,7 @@ fn check_binding(
     Ok(())
 }
 
-pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
+pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let executing = input.is_some();
     if input.as_ref().is_some_and(|v| !v.is_object()) {
         return Err(invalid("input", "Provide a JSON object"));
@@ -329,11 +329,8 @@ pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
         if apply || start || memory.is_some() || patch.is_some() || database.is_some() {
             return Err(invalid("install", "Submit only one installation request"));
         }
-        if engine::install(id).error.is_some() {
-            return Err(failed(
-                "install",
-                "Check the selected installer and OS permissions",
-            ));
+        if let Some(error) = engine::install(id).error {
+            return Err(failed("install", &error));
         }
     }
     let restoring = patch.is_none() && previous.is_none() && saved.is_some();
@@ -527,8 +524,16 @@ pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
             .channel_id
             .clone()
     };
+    Ok((first_reply(&channel, memory, config.memory).await?, start))
+}
+
+pub(super) async fn first_reply(
+    channel: &str,
+    memory: Option<memory::MemoryBody>,
+    saved: Option<crate::config::MemoryConfig>,
+) -> Result<Value, Reply> {
     let memory_error = || failed("memory", "Verify memory URL, key and tools or choose skip");
-    if let Some(choice) = memory {
+    let skipped = if let Some(choice) = memory {
         let result = memory::choose(choice).await;
         if result.error.is_some() {
             return Err(memory_error());
@@ -536,24 +541,31 @@ pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
         if let Some(message) = result.first_message {
             return Err(waiting("first_message", message));
         }
-    } else if let Some(memory) = config.memory {
+        !result.connected
+    } else if let Some(memory) = saved {
         if memory.backend == "memento" && !memory::status().await.connected {
             return Err(memory_error());
         }
+        memory.backend == "file"
     } else {
         let mut reply = waiting("memory", "Choose connect, agent or skip");
         reply.1["stage"] = json!("saved");
         return Err(reply);
+    };
+    let mut action =
+        format!("Send a message, then verify the bot reply with agentdesk discord read {channel}");
+    if skipped {
+        action.push_str(r#". To connect memory later, run agentdesk onboarding --input - and submit {"memory":{"choice":"connect","url":"<URL>","key":"<KEY>"}} via stdin."#);
     }
-    Ok((channel, start))
+    Ok(json!({"state":"saved","next":"first_reply","action":action}))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
         let secret = format!("private-{}", now_unix_ms());
         for (cause, expected) in [
             (
@@ -567,6 +579,23 @@ mod tests {
             assert_eq!(code, 1);
             assert!(reply["action"].as_str().unwrap().contains(expected));
             assert!(!reply.to_string().contains(&secret));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let curl = root.path().join("curl");
+            let reason = "Failed to connect to bus";
+            let script = format!("#!/bin/sh\necho '{reason} TOKEN={secret}' >&2\nexit 1");
+            fs::write(&curl, script).unwrap();
+            fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+            let _path = root.set_value("PATH", root.path().to_str().unwrap());
+            let (code, reply) = run(Some(json!({"install":"rex"}))).await.unwrap_err();
+            let action = reply["action"].as_str().unwrap();
+            assert!(!action.contains(&secret));
+            assert_eq!(code, 1);
+            assert!(action.contains(reason));
+            assert!(action.contains("curl -fsSL") && action.ends_with("--user"));
         }
     }
 

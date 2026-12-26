@@ -2581,44 +2581,49 @@ mod role_map_retirement_tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn agy_completion_enables_acp_on_the_default_herdr_endpoint() {
+    #[tokio::test(flavor = "current_thread")]
+    async fn agy_completion_enables_acp_on_the_default_herdr_endpoint() {
+        use crate::services::session_host::registry::use_core_binary_for_test;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let mut config = crate::config::Config::default();
         config.session_hosts = serde_json::from_value(json!({"herdr": {
             "default_endpoint": "local",
-            "endpoints": {"local": {
-                "mode": "user_default", "execution_node": "node-a",
-                "socket_path": "/example/herdr.sock", "herdr_home": "/example/herdr",
-                "herdr_session": "agentdesk"
-            }}
-        }}))
-        .unwrap();
+            "endpoints": {"local": {"mode":"user_default","execution_node":"node-a","socket_path":"/example/herdr.sock","herdr_session":"agentdesk"}}
+        }})).unwrap();
         let path = onboarding_config_path(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        crate::config::save_to_path(&path, &config).unwrap();
-        let body: CompleteBody = serde_json::from_value(json!({
-            "token": "onboarding-fixture-token", "guild_id": "73490000", "channels": []
+        let mut body: CompleteBody = serde_json::from_value(json!({
+            "token": "onboarding-fixture-token", "guild_id": "73490000",
+            "channels": [{"channel_id":"73490001","channel_name":"yaml-agent-ag","role_id":"yaml-agent"}]
         }))
         .unwrap();
-        let channels = [ResolvedChannelMapping {
-            channel_id: "73490001".into(),
-            channel_name: "yaml-agent-ag".into(),
-            requested_channel_name: "yaml-agent-ag".into(),
-            role_id: "yaml-agent".into(),
-            kind: None,
-            description: None,
-            system_prompt: None,
-            secretary_answers: None,
-            created: false,
-            resolution: ChannelResolutionKind::ProvidedId,
-        }];
-        super::write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
-        let saved = crate::config::load_from_path(&path).unwrap();
-        assert!(saved.agy_acp.enabled);
-        let hosts = crate::config::session_hosts::BootSessionHosts::from_config(&saved).unwrap();
-        assert_eq!(hosts.channels()[&73490001].key, "local");
+        let channel = &body.channels[0];
+        let id = &channel.channel_id;
+        let channels = [channel
+            .resolved(id, &channel.channel_name, ChannelResolutionKind::ProvidedId)
+            .unwrap()];
+        for name in ["unassigned", "herdr", "hc", "rex"] {
+            config.cluster.instance_id = (name != "unassigned").then(|| "node-a".into());
+            body.engine = matches!(name, "hc" | "rex").then(|| name.into());
+            if body.engine.is_some() {
+                use_core_binary_for_test(root.path().join(name), "/bin/true".into());
+            }
+            crate::config::save_to_path(&path, &config).unwrap();
+            write_agentdesk_config(root.path(), &body, "antigravity", &channels).unwrap();
+            let saved = saved_config().unwrap();
+            assert!(saved.agy_acp.enabled);
+            let expected = (name == "herdr").then_some("local");
+            let bindings = &saved.session_hosts.herdr.channels;
+            assert_eq!(bindings.get(id).map(String::as_str), expected);
+        }
+        let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
+        let reply = steps::first_reply(id, Some(skip), None).await.unwrap();
+        let action = reply["action"].as_str().unwrap();
+        assert!(action.contains("agentdesk onboarding --input -"));
+        assert!(action.contains(r#"{"memory":{"choice":"connect""#));
+        let memory = saved_config().unwrap().memory;
+        assert_eq!(reply, steps::first_reply(id, None, memory).await.unwrap());
     }
 
     #[test]
