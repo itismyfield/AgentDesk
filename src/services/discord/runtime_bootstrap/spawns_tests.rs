@@ -792,6 +792,7 @@ async fn overlapping_provider_gc_retires_each_unused_thread_once_without_refusal
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_pg;
     use crate::services::tui_o::store::thread_children::ChildStore;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use futures::future::BoxFuture;
     use std::collections::BTreeSet;
 
@@ -839,8 +840,8 @@ async fn overlapping_provider_gc_retires_each_unused_thread_once_without_refusal
         });
     }
     drop(done);
-    results.recv().await.unwrap();
-    while results.recv().await.is_some() {}
+    await_within(results.recv(), WAIT_CAP).await.unwrap();
+    while await_within(results.recv(), WAIT_CAP).await.is_some() {}
     assert_eq!(
         *children.retired.lock().unwrap(),
         BTreeSet::from([101, 102])
