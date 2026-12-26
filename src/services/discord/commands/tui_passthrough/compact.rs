@@ -115,10 +115,7 @@ pub(super) async fn notice(
     };
     let logical = approved.logical.clone();
     match approved.send(shared, channel).await {
-        Outcome::Sent => format!(
-            "{name} 압축 시작 명령을 live {0} session `{logical}`에 전달했습니다.",
-            provider.display_name()
-        ),
+        Outcome::Sent => "압축을 시작했어요.".into(),
         Outcome::TimedOut => super::prompt_ready_timeout_notice(provider),
         Outcome::Cancelled => {
             format!("{name} 전달이 취소됐습니다. 다른 stop/restart/reset이 먼저 들어온 상태입니다.")
