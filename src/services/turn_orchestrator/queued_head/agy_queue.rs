@@ -1,7 +1,3 @@
-use super::super::pending_queue_persistence::{
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
-};
-use super::super::{clear_fence, injected_inputs::InjectionMsg, remint_fence};
 use super::*;
 use crate::services::tui_o::store::agy_delivery::QueueEvidence;
 
@@ -28,10 +24,7 @@ impl ChannelMailboxHandle {
         persistence: QueuePersistenceContext,
     ) -> Result<QueueEvidence, String> {
         self.request(|reply| {
-            ChannelMailboxMsg::Injection(InjectionMsg::Head(HeadMsg::AgyQueue(Check {
-                persistence,
-                reply,
-            })))
+            ChannelMailboxMsg::Injection(HeadMsg::AgyQueue(Check { persistence, reply }))
         })
         .await
         .map_err(|_| "agy queue mailbox unreachable".to_string())?
@@ -52,52 +45,21 @@ fn judge_head(
     {
         return Err("agy queue is outside its actor namespace".into());
     }
-    if let Some(owner) = &state.queued_head.v2 {
-        return Ok(if owner.snapshot.items.is_empty() {
-            QueueEvidence::CheckedEmpty
-        } else {
-            QueueEvidence::DurableHandoff
-        });
-    }
-    let (queued, _) = load_channel_pending_queue_checked(provider, token, channel)?;
-    let marker = load_channel_pending_dispatch_marker_checked(provider, token, channel)?;
-    let heads = [state.intervention_queue.first(), queued.first()];
-    match (state.pending_user_dispatch, marker, heads) {
-        (None, None, [None, None]) => Ok(QueueEvidence::CheckedEmpty),
-        (None, None, [Some(live), Some(saved)])
-            if !holds_front(state)
-                && state
-                    .remint_fence
-                    .trusts_queue(&remint_fence::namespace(persistence))
-                && !clear_fence::refuses(state, saved)
-                && QueueIdentity::of(live) == QueueIdentity::of(saved)
-                && same_queue_payload(
-                    canonical_item(live, channel),
-                    canonical_item(saved, channel),
-                ) =>
-        {
-            Ok(QueueEvidence::DurableHandoff)
+    let (path, namespace) = super::v2::actor::v2_queue(persistence, channel)?;
+    super::super::pending_queue_persistence::refuse_dispatch_marker(&path)?;
+    let Some(owner) = state.queued_head.v2.as_ref() else {
+        if state.cancel_token.is_none() && super::compat::read(&path)?.is_none() {
+            return Ok(QueueEvidence::CheckedEmpty);
         }
-        (Some(reserved), Some((marker, _)), heads) => {
-            let sources = match state.pending_user_dispatch_source_ids.as_slice() {
-                [] => std::slice::from_ref(&reserved),
-                sources => sources,
-            };
-            if reserved == marker.message_id
-                && sources == marker.source_message_ids.as_slice()
-                && heads.into_iter().flatten().all(|head| {
-                    head.message_id != reserved && !head.source_message_ids.contains(&reserved)
-                })
-                && state
-                    .remint_fence
-                    .trusts_marker(&remint_fence::namespace(persistence))
-                && !clear_fence::refuses(state, &marker)
-            {
-                Ok(QueueEvidence::DurableHandoff)
-            } else {
-                Err("agy queue dispatch marker does not confirm the reserved head".into())
-            }
-        }
-        _ => Err("agy queue still awaits a durable head verdict".into()),
+        return Err("agy queue owner is not installed".into());
+    };
+    let evidence = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if !owner.confirms_snapshot(&path, &namespace, &evidence) {
+        return Err("agy queue still awaits a durable head verdict".into());
     }
+    Ok(if owner.snapshot.items.is_empty() {
+        QueueEvidence::CheckedEmpty
+    } else {
+        QueueEvidence::DurableHandoff
+    })
 }

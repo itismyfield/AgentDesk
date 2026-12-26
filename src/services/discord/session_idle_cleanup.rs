@@ -635,16 +635,12 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
 #[cfg(unix)]
 async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::provider::ProviderKind::Antigravity;
-    use crate::services::turn_orchestrator::{
-        load_channel_pending_dispatch_marker_checked, read_channel_queue,
-    };
+    use crate::services::turn_orchestrator::read_channel_queue;
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
             state.cancel_token.is_none()
                 && state.active_turn_nonce.is_none()
                 && state.active_user_message_id.is_none()
-                && state.pending_user_dispatch.is_none()
-                && state.intervention_queue.is_empty()
                 && state
                     .v2_queue
                     .is_none_or(|(depth, held)| depth == 0 && !held)
@@ -662,10 +658,6 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
             .is_none_or(|session| {
                 session.last_active.elapsed() >= std::time::Duration::from_secs(6 * 60 * 60)
             })
-        && matches!(
-            load_channel_pending_dispatch_marker_checked(&Antigravity, &shared.token_hash, channel),
-            Ok(None)
-        )
         && read_channel_queue(&Antigravity, &shared.token_hash, channel)
             .is_ok_and(|queue| queue.is_none_or(|queue| !queue.holds_input()))
 }

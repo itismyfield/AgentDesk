@@ -1,14 +1,12 @@
 # agy input under the V2 input owner (#9307)
 
-Model: `AgyOwnerInput.tla`, written against `2096517a24` (V1 mailbox queue plus live steering) and this branch (live steering, then one V2 owner).
+Model: `AgyOwnerInput.tla`, one V2 input owner plus live ACP steering. Retired V1 array/marker transitions are absent.
 
 An agy turn is an ACP child kept in the delivery journal. An arrival is first offered to the running turn, as before. One that joins does not enter the V2 queue then. If a retry or a restart brings it to V2 later, it is settled there without a second turn. One the turn does not take is stored in V2, waits for the turn to end and runs in order. The owner's front is settled as delivered only after the journal holds the message or the message is recorded as joined.
 
 | Config | Mode | Broken rules |
 |---|---|---|
-| `AgyOwnerInputAfter.cfg` | empty V1, three arrivals that may join, two crashes | none |
-| `AgyOwnerInputLegacyAfter.cfg` | two inputs left in V1 across the restart | none |
-| `AgyOwnerInputMutAdoptEarly.cfg` | V2 adopted while V1 still holds input | `AcceptedInOrder`, `LegacyDrainsBeforeOwner` |
+| `AgyOwnerInputAfter.cfg` | three arrivals that may join, two crashes | none |
 | `AgyOwnerInputMutSettleFirst.cfg` | front removed before the prompt is recorded | `NothingLost` |
 | `AgyOwnerInputMutIgnoreJournal.cfg` | front sent again without reading the journal | `AcceptedOnce` |
 | `AgyOwnerInputMutChargeWait.cfg` | waiting for the previous turn spends the setup budget | `OnlyFailuresSpendBudget` |
@@ -20,16 +18,15 @@ An agy turn is an ACP child kept in the delivery journal. An arrival is first of
 
 | Action | Code |
 |---|---|
-| `Arrive` | `queue_io/input_owner/ingress.rs` `adopt_on` picks V1 or V2, `admit_raw` and `start.rs` `admit_synthetic` store it |
-| `DrainV1` | the V1 kickoff, unchanged; `queued_head/v2/actor.rs` `v2_ensure_drained` refuses to adopt until it is empty |
-| `ArriveJoin` | `intake_gate/busy_inject.rs` `offered`, `headless_turn/replay_start.rs` `steer`, `turn_deliver/prepared.rs` `offer_recorded_human_steering`, each before V2 admission |
-| `JoinedReenters` | a resend, catch-up or restored V2 file admits a joined message again; `intake_turn/agy_recorded.rs` `Candidate::prepare` reads `steering::owns_message` and ends it as already settled |
-| `Send` | `intake_turn/agy_recorded.rs` `Handoff::run`, prompt accepted by the relay; `input_owner/drive.rs` `grant` and `owner_input/acp_input.rs` `wait_for_turn` hold the front while a turn runs |
-| `Settle` | `queued_head/v2/control.rs` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate |
-| `PrepareFails` | `intake_turn/replay_start.rs` `settle_owner_setup`, `queued_head/v2/retry_wait.rs` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |
+| `Arrive` | `queue_io/input_owner/ingress.rs:471` `adopt_on` requires the V2 owner, `ingress.rs:551` `admit_raw` and `start.rs:51` `admit_synthetic` store it |
+| `ArriveJoin` | `intake_gate/busy_inject.rs:182` `offered`, `headless_turn/replay_start.rs:48` `steer`, `turn_deliver/prepared.rs:154` `offer_recorded_human_steering`, each before V2 admission |
+| `JoinedReenters` | a resend, catch-up or restored V2 file admits a joined message again; `intake_turn/agy_recorded.rs:237` `Candidate::prepare` reads `steering::owns_message` and ends it as already settled |
+| `Send` | `intake_turn/agy_recorded.rs:500` `Handoff::run`, prompt accepted by the relay; `input_owner/drive.rs:691` `grant` and `owner_input/acp_input.rs:39` `wait_for_turn` hold the front while a turn runs |
+| `Settle` | `queued_head/v2/control.rs:307` `hand_off_claimed`: the ticket and message id stay as delivered, so the same input asked again is a duplicate |
+| `PrepareFails` | `intake_turn/replay_start.rs:162` `settle_owner_setup`, `queued_head/v2/retry_wait.rs:126` `enter_retry_wait_claimed`; a wake before the retry is due may try again without a charge; the sixth charged failure goes to `retain_host_retry_front` |
 | waiting for the previous turn | `OwnedEnd::NextTurn`, held without a retry record |
 | `EndTurn` | mailbox finish, then the owner wake |
-| `Crash` | V2 file on disk is adopted at boot by `runtime_bootstrap/queued_recovery.rs`, V1 text by the V1 boot restore |
+| `Crash` | V2 file on disk is adopted at boot by `runtime_bootstrap/queued_recovery.rs`; unsupported or damaged files remain unreadable and preserved |
 
 ## Entry points
 
@@ -46,12 +43,14 @@ An agy turn is an ACP child kept in the delivery journal. An arrival is first of
 | Routine | `headless_turn/admission.rs` `owner_start` | waits for the running turn |
 | Restart greeting, effort continuation | `commands/effort_restart/intent.rs` | not offered for agy, unchanged |
 | Cancel, `/stop` | `queued_head/v2/control.rs` `cancel`, `cancel_claimed_locally` | removes the exact input |
-| `/clear` | `queued_head/v2/clear.rs` `clear_channel` | V2 and any leftover V1 text in one actor turn |
-| Boot | `runtime_bootstrap/queued_recovery.rs` `owner_channels` | every V2 file, whatever the provider |
+| `/clear` | `queued_head/v2/clear.rs:21` `clear_channel` | only V2 and exact custody; unsupported files preserve their bytes |
+| Boot | `runtime_bootstrap/queued_recovery.rs:17` `owner_channels` | every V2 file, whatever the provider |
 
-## Moving a channel
+## Scope and refusal
 
-A channel moves when its V2 file already exists, or when V1 has no waiting item, no dispatch marker, no queue on disk and no running turn. Until then every arrival goes behind the V1 text. A V2 file is never read as V1, so a moved channel cannot go back.
+#9307 retires the V1 reservation/dequeue model and the legacy hosted-queue dequeue configurations. The continuing V2 safety checks are the conservation and exact-ticket invariants in `InputOwnershipReset.tla`, `AgyOwnerInput.tla` and the remaining `NativeInputPreparation.tla` configurations. The V2 queue never removes a source merely because its first grant or write result is unknown; only the exact owner receipt settles it.
+
+V2 adoption checks the exact provider/token namespace and channel file. A missing file may be admitted by the supported owner; an existing unsupported array or retired dispatch marker is an error and is not overwritten. Windows boot keeps ownerless V2 files read-only; it does not expand automatic adoption.
 
 ## Ownership branches of #8328
 

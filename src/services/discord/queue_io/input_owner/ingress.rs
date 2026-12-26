@@ -5,7 +5,10 @@ use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle, EnqueueRefusalReason, PendingQueueItem,
+    queued_head::v2_types::InputLocation,
+};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -63,15 +66,7 @@ tokio::task_local! { static NOTICE_CLAIMED: bool; }
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME, DEFAULT_ADOPTION};
-
-fn adopts() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(enabled) = ingress_hook_tests::adoption_override() {
-        return enabled;
-    }
-    true
-}
+pub use ingress_hook_tests::BEFORE_RESUME;
 
 pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) -> F::Output {
     NOTICE_CLAIMED.scope(claimed, future).await
@@ -99,6 +94,8 @@ pub enum Intake {
     Accepted,
     Pending(OwnerPending),
     Rejected(String),
+    Unpublished(String),
+    Refused(EnqueueRefusalReason),
 }
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -108,7 +105,8 @@ impl Intake {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
             Self::Pending(pending) => Err(Box::new(pending)),
-            Self::Rejected(reason) => Err(reason.into()),
+            Self::Rejected(reason) | Self::Unpublished(reason) => Err(reason.into()),
+            Self::Refused(reason) => Err(reason.as_str().into()),
         }
     }
 
@@ -116,7 +114,8 @@ impl Intake {
         match self {
             Self::Accepted => Ok(IntakeExecution::Executed),
             Self::Pending(_) => Ok(IntakeExecution::Deferred),
-            Self::Rejected(reason) => Err(reason.into()),
+            Self::Rejected(reason) | Self::Unpublished(reason) => Err(reason.into()),
+            Self::Refused(reason) => Err(reason.as_str().into()),
         }
     }
 }
@@ -358,8 +357,9 @@ impl Original {
         &self,
         handle: &ChannelMailboxHandle,
         history: bool,
+        observed: Option<crate::services::turn_orchestrator::ClaimObservation>,
         custody: Option<EnqueueCustody>,
-    ) -> (Intake, Option<u64>, bool) {
+    ) -> (Intake, Option<u64>, bool, Option<InputLocation>) {
         use super::admission::AdmissionState;
         use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
         let ticket = self.ticket.as_str().to_string();
@@ -374,7 +374,7 @@ impl Original {
         let item = self.item.clone();
         let result = commit_in_custody(custody, async move {
             actor
-                .v2_resume_ticket_at_head(item, ticket, same_input, history)
+                .v2_resume_ticket_at_head(item, ticket, same_input, history, observed)
                 .await
         })
         .await;
@@ -383,28 +383,51 @@ impl Original {
                 Intake::Pending(OwnerPending(self.ticket.clone())),
                 None,
                 false,
+                None,
             );
         };
         match result {
-            Ok((admission, item, idle_head)) => (
+            Ok((admission, item, idle_head, location)) => (
                 Intake::Accepted,
                 (admission == Admitted::Queued).then_some(item.queued_generation),
                 idle_head,
+                location,
             ),
             Err(error) if error.is_pending() => (
                 Intake::Pending(OwnerPending(self.ticket.clone())),
                 None,
                 false,
+                None,
             ),
             Err(error) => {
-                let committed = super::admission::status(handle, &self.ticket)
-                    .await
-                    .is_ok_and(|state| state == AdmissionState::Committed);
-                if committed {
-                    (Intake::Accepted, None, false)
-                } else {
-                    (Intake::Rejected(error.into()), None, false)
-                }
+                use crate::services::turn_orchestrator::queued_head::v2::source_admission::AdmitError;
+                let intake = match super::admission::status(handle, &self.ticket).await {
+                    Ok(AdmissionState::Committed) => {
+                        return (
+                            Intake::Accepted,
+                            None,
+                            false,
+                            Some(InputLocation::Unobserved),
+                        );
+                    }
+                    Ok(AdmissionState::Absent) => match error {
+                        AdmitError::Unpublished(reason) => Intake::Unpublished(reason),
+                        AdmitError::Full => {
+                            Intake::Refused(EnqueueRefusalReason::RecoveryQueueFull)
+                        }
+                        AdmitError::DiscardedByClear => {
+                            Intake::Refused(EnqueueRefusalReason::SupersededByClear)
+                        }
+                        AdmitError::ClaimedSinceObservation => {
+                            Intake::Refused(EnqueueRefusalReason::ClaimedSinceObservation)
+                        }
+                        error => Intake::Rejected(error.into()),
+                    },
+                    Ok(AdmissionState::Pending) | Err(_) => {
+                        Intake::Pending(OwnerPending(self.ticket.clone()))
+                    }
+                };
+                (intake, None, false, None)
             }
         }
     }
@@ -436,7 +459,7 @@ pub fn execution(provider: &ProviderKind, channel: u64) -> super::origin::Execut
 
 pub fn takes_start(provider: &ProviderKind, channel: u64) -> bool {
     use super::origin::InputOrigin;
-    cfg!(unix) && adopts() && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
+    cfg!(unix) && execution(provider, channel).owner_takes(InputOrigin::HttpStart)
 }
 
 pub async fn adopt(
@@ -463,13 +486,9 @@ async fn adopt_on(
     if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
-    if cfg!(unix) && adopts() {
+    if cfg!(unix) {
         let persistence = shared.queue_persistence_context(provider);
-        if execution == Acp {
-            handle.v2_ensure_drained(&persistence, channel).await?;
-        } else {
-            handle.v2_ensure_channel(&persistence, channel).await?;
-        }
+        handle.v2_ensure_channel(&persistence, channel).await?;
     }
     installed(handle).await
 }
@@ -492,7 +511,10 @@ pub enum IntakeSource {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord::queue_io) enum Arrival {
     Live,
-    Recovered { restarting: bool },
+    Recovered {
+        restarting: bool,
+        observed: crate::services::turn_orchestrator::ClaimObservation,
+    },
     Queued,
 }
 
@@ -530,6 +552,7 @@ pub async fn intake(
         &mut None,
     )
     .await
+    .map(|(intake, _)| intake)
 }
 
 async fn admit_raw(
@@ -539,7 +562,7 @@ async fn admit_raw(
     raw: &Intervention,
     arrival: Arrival,
     custody: &mut Option<EnqueueCustody>,
-) -> Option<Intake> {
+) -> Option<(Intake, Option<InputLocation>)> {
     let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
         .mailboxes
@@ -548,12 +571,20 @@ async fn admit_raw(
                 return Ok(None);
             }
             let original = original(provider, channel, None, raw)?;
-            let history = arrival == Arrival::Recovered { restarting: true };
-            let admitted = original.admit_first(&handle, history, custody.take()).await;
+            let (history, observed) = match arrival {
+                Arrival::Recovered {
+                    restarting,
+                    observed,
+                } => (restarting, Some(observed)),
+                _ => (false, None),
+            };
+            let admitted = original
+                .admit_first(&handle, history, observed, custody.take())
+                .await;
             Ok(Some((admitted, handle)))
         })
         .await;
-    let ((intake, queued, idle_head), mailbox) = match admission {
+    let ((intake, queued, idle_head, location), mailbox) = match admission {
         Ok(Some(row)) => row,
         Ok(None) => {
             commit.finish("not_owned");
@@ -561,7 +592,7 @@ async fn admit_raw(
         }
         Err(error) => {
             commit.finish("owner_unavailable");
-            return Some(Intake::Rejected(error));
+            return Some((Intake::Rejected(error), None));
         }
     };
     commit.finish(match &intake {
@@ -570,6 +601,8 @@ async fn admit_raw(
         Intake::Accepted => "already_committed",
         Intake::Pending(_) => "pending",
         Intake::Rejected(_) => "rejected",
+        Intake::Unpublished(_) => "unpublished",
+        Intake::Refused(_) => "refused",
     });
     if arrival == Arrival::Live
         && !raw.author_is_bot
@@ -585,7 +618,7 @@ async fn admit_raw(
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
         let (shown, next) = match arrival {
             Arrival::Live => (!restart_held(shared, channel), idle_head),
-            Arrival::Recovered { restarting } => {
+            Arrival::Recovered { restarting, .. } => {
                 let stopping = shared
                     .restart
                     .restart_pending
@@ -602,7 +635,7 @@ async fn admit_raw(
             (shared.router_ports.owner_wake)(shared, channel);
         }
     }
-    Some(intake)
+    Some((intake, location))
 }
 
 fn discord_ticket(
@@ -700,17 +733,31 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
     arrival: Arrival,
     custody: &mut Option<EnqueueCustody>,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, arrival, custody).await?;
-    let owner_pending = matches!(intake, Intake::Pending(_));
-    let (enqueued, persistence_error) = match intake {
-        Intake::Accepted => (true, None),
-        Intake::Pending(pending) => (false, Some(pending.to_string())),
-        Intake::Rejected(reason) => (false, Some(reason)),
+    let (intake, location) =
+        admit_raw(shared, provider, channel, intervention, arrival, custody).await?;
+    let owner_pending = matches!(intake, Intake::Pending(_) | Intake::Rejected(_));
+    let (enqueued, refusal_reason, persistence_error) = match intake {
+        Intake::Accepted => match location {
+            None => (true, None, None),
+            Some(InputLocation::Queued) => (
+                false,
+                Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
+                None,
+            ),
+            Some(_) => (
+                false,
+                Some(EnqueueRefusalReason::ClaimedSinceObservation),
+                None,
+            ),
+        },
+        Intake::Pending(pending) => (false, None, Some(pending.to_string())),
+        Intake::Rejected(reason) | Intake::Unpublished(reason) => (false, None, Some(reason)),
+        Intake::Refused(reason) => (false, Some(reason), None),
     };
     Some(MailboxEnqueueOutcome {
         enqueued,
         merged: false,
-        refusal_reason: None,
+        refusal_reason,
         persistence_error,
         owner_pending,
     })

@@ -117,7 +117,10 @@ fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
             restored.tick(31_000).unwrap();
             drop(restored);
             let context = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-owner", None);
-            let catalog = queued_head::read_catalog(&context.provider, &context.token_hash);
+            let catalog = crate::services::turn_orchestrator::read_catalog(
+                &context.provider,
+                &context.token_hash,
+            );
             assert!(
                 catalog.snapshots.contains_key(&ChannelId::new(channel)),
                 "metadata-only catalog keeps retained channels"

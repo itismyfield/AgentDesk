@@ -13,6 +13,14 @@ pub(crate) mod effort_restart;
 pub mod previous_v2;
 pub(crate) mod retry_wait;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputLocation {
+    Unobserved,
+    Queued,
+    Held,
+    Left,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
     HeadInjection,

@@ -56,22 +56,13 @@ fn v2_clear_purge_drain_and_restore_preserve_originals_and_marker() {
             std::fs::write(&marker, b"independent marker evidence").unwrap();
             let registry = ChannelMailboxRegistry::default();
             let handle = registry.handle(channel);
-            let restored = handle.hydrate_pending_queue_from_disk(context()).await;
-            assert!(restored.persistence_error.is_some());
-            assert!(handle.snapshot().await.intervention_queue.is_empty());
-            assert!(
-                handle
-                    .take_next_soft(context())
-                    .await
-                    .intervention
-                    .is_none()
-            );
-            let drained = handle.restart_drain(context()).await;
-            assert_eq!(drained.queued_count, 0);
-            assert!(drained.persistence_error.is_none());
+            assert!(handle.v2_ensure_channel(&context(), channel).await.is_err());
+            assert!(handle.snapshot().await.v2_queue.is_none());
             let purge = handle.try_purge_queue(context(), false).await.unwrap();
             assert!(purge.queued_head_refused);
-            assert_eq!(super::super::pending_queue_persistence::remove_channel_pending_queue_files_all_tokens(&ProviderKind::Claude, channel), 0);
+            let refused = handle.clear(context()).await;
+            assert!(refused.persistence.count_unknown);
+            assert!(refused.discarded_message_ids.is_empty());
             assert_eq!(
                 std::fs::read(&marker).unwrap(),
                 b"independent marker evidence"
@@ -137,16 +128,16 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
         let channel = ChannelId::new(7_962_000 + index as u64);
         let (path, bytes) = seed(channel.get(), &snapshot);
         let read = compat::inspect(std::str::from_utf8(&bytes).unwrap()).unwrap();
-        let busy = read.v2_holds_input();
+        let busy = read.holds_input();
         eprintln!(
             "RETAINED_OWNERSHIP case={} rust_busy={busy}",
             case["name"].as_str().unwrap()
         );
         expected.push((channel, busy, case, path, bytes));
     }
-    let adopted = persistence::v2_channels(&ctx.provider, &ctx.token_hash);
-    let legacy = persistence::load_pending_queues_checked(&ctx.provider, &ctx.token_hash);
-    assert!(legacy.queues.is_empty());
+    let adopted = super::super::v2_channels(&ctx.provider, &ctx.token_hash);
+    let catalog = super::super::read_catalog(&ctx.provider, &ctx.token_hash);
+    assert!(catalog.quarantined.is_empty());
     for (channel, busy, case, path, bytes) in expected {
         let expected_busy = case["busy"].as_bool().unwrap();
         assert_eq!(busy, expected_busy, "ownership {}", case["name"]);
@@ -157,15 +148,9 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
             case["name"]
         );
         assert_eq!(
-            legacy.quarantined.iter().any(|(c, _)| *c == channel),
+            catalog.snapshots.get(&channel).unwrap().holds_input(),
             expected_busy,
-            "legacy quarantine {}",
-            case["name"]
-        );
-        assert_eq!(
-            legacy.v2_idle.contains(&channel),
-            !expected_busy,
-            "idle report {}",
+            "catalog {}",
             case["name"]
         );
         assert_eq!(std::fs::read(path).unwrap(), bytes);
@@ -233,15 +218,14 @@ fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
         ("attempt result unknown", attempted, true),
     ] {
         let (path, bytes) = seed(channel.get(), &snapshot);
-        let boot = persistence::load_pending_queues_checked(&ctx.provider, &ctx.token_hash);
+        let boot = super::super::read_catalog(&ctx.provider, &ctx.token_hash);
         assert_eq!(
-            boot.quarantined.iter().any(|(c, _)| *c == channel),
+            boot.snapshots.get(&channel).unwrap().holds_input(),
             busy,
             "{case}"
         );
-        assert_eq!(boot.v2_idle.contains(&channel), !busy, "{case}");
         assert_eq!(
-            persistence::v2_channels(&ctx.provider, &ctx.token_hash).contains(&channel),
+            super::super::v2_channels(&ctx.provider, &ctx.token_hash).contains(&channel),
             busy,
             "{case}"
         );
@@ -284,18 +268,12 @@ fn v2_writer_golden_remains_inspectable_as_read_only_and_new_fields_default() {
         expected,
         "V2 writer output must match the fixed compatibility golden"
     );
-    assert!(matches!(
-        compat::inspect(&bytes).unwrap(),
-        compat::SnapshotRead::ReadOnlyV2(_)
-    ));
+    assert_eq!(compat::inspect(&bytes).unwrap().version, 2);
     let mut older = expected;
     older.as_object_mut().unwrap().remove("namespace");
     older.as_object_mut().unwrap().remove("admission_sequence");
     assert!(
-        matches!(
-            compat::inspect(&older.to_string()).unwrap(),
-            compat::SnapshotRead::ReadOnlyV2(_)
-        ),
+        compat::inspect(&older.to_string()).unwrap().version == 2,
         "new V2 fields require serde defaults"
     );
 }
@@ -313,7 +291,7 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
     std::fs::write(&path, serde_json::to_vec_pretty(&seeded).unwrap()).unwrap();
     run(async {
         let handle = ChannelMailboxRegistry::default().handle(channel);
-        handle.v2_ensure_drained(&agy, channel).await.unwrap();
+        handle.v2_ensure_channel(&agy, channel).await.unwrap();
         let input = serde_json::from_value(item(channel.get(), 301)).unwrap();
         let queued = handle.v2_admit_ticket(input, "agy-301".into()).await;
         assert_eq!(queued.unwrap(), v2::source_admission::Admitted::Queued);
@@ -329,7 +307,7 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
         let held = super::super::v2_held_sources(&agy.provider, &agy.token_hash, channel);
         assert!(held.owed.contains(&100) && held.owed.contains(&301));
 
-        let (queues, owners) = persistence::boot_queue_channels(&agy.provider, &agy.token_hash);
+        let (queues, owners) = super::super::boot_queue_channels(&agy.provider, &agy.token_hash);
         if cfg!(unix) {
             assert!(queues.is_empty());
             assert_eq!(owners, [channel]);
@@ -338,11 +316,17 @@ fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
             assert!(owners.is_empty());
         }
         let restarted = ChannelMailboxRegistry::default().handle(channel);
-        restarted.v2_ensure_drained(&agy, channel).await.unwrap();
+        restarted.v2_ensure_channel(&agy, channel).await.unwrap();
         let taken = restarted.v2_request(|slot| Ok(slot.as_ref().unwrap().front()));
         let taken = taken.await.unwrap().map(|(_, input)| input.message_id);
         assert_eq!(taken, Some(301));
-        assert!(restarted.take_next_soft(agy).await.intervention.is_none());
+        let original = serde_json::from_value(item(channel.get(), 301)).unwrap();
+        let retried = restarted
+            .v2_admit_ticket(original, "agy-301".into())
+            .await
+            .unwrap();
+        assert_eq!(retried, v2::source_admission::Admitted::Duplicate);
+        assert_eq!(restarted.snapshot().await.queue_depth(), 1);
     });
 }
 
@@ -402,7 +386,7 @@ fn ownerless_v2_queue_clear_discards_retained_then_accepts_new_input() {
             Ok(crate::services::tui_o::store::agy_delivery::QueueEvidence::DurableHandoff)
         ));
         let restarted = ChannelMailboxRegistry::default().handle(channel);
-        restarted.v2_ensure_drained(&agy, channel).await.unwrap();
+        restarted.v2_ensure_channel(&agy, channel).await.unwrap();
         let front = restarted.v2_request(|slot| Ok(slot.as_ref().unwrap().front()));
         let front = front.await.unwrap().map(|(_, input)| input.message_id);
         assert_eq!(front, Some(301));

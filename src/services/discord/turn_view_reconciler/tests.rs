@@ -251,7 +251,7 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
 #[tokio::test]
 async fn native_return_requires_queue_custody_and_replaces_joined_even_after_restart() {
     use crate::services::turn_orchestrator::queued_head::{
-        root_test_support::human, v2::actor::InputLocation,
+        root_test_support::human, v2_types::InputLocation,
     };
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();

@@ -17,7 +17,15 @@ pub enum Fault {
 }
 
 impl Owner {
+    pub(super) fn confirms_unpublished(&self) -> bool {
+        self.pending.is_none()
+            && super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)
+                .is_ok()
+            && read(&self.path).is_ok_and(|actual| actual == self.bytes)
+    }
+
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
+        super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)?;
         next.prune_retry_wait();
         next.forget_departed_unkeyed_attempts();
         next.prune_hold_notices();
@@ -101,6 +109,7 @@ impl Owner {
     }
 
     pub fn recover(&mut self) -> Result<(), String> {
+        super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)?;
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };

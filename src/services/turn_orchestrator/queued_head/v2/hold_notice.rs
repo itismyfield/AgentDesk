@@ -33,6 +33,7 @@ pub struct HoldNoticeRequest {
 pub enum HoldNoticeAnswer {
     Sent(Option<u64>),
     Completed,
+    ConfirmedMissing,
 }
 
 impl HoldNoticeRequest {
@@ -268,12 +269,25 @@ impl Owner {
         let notice = &mut next.hold_notices[at];
         if notice.started_at_ms != Some(request.started_at_ms)
             || notice.pending != Some(request.stage)
+            || notice.message_id != request.edit
         {
             return Ok(false);
         }
         match answer {
             HoldNoticeAnswer::Completed => notice.stage = HOLD_NOTICE_MS.len() as u8,
             HoldNoticeAnswer::Sent(posted) => notice.message_id = posted.or(notice.message_id),
+            HoldNoticeAnswer::ConfirmedMissing => {
+                if request.edit.is_none() {
+                    return Ok(false);
+                }
+                if notice.delivered || request.stage == DELIVERED_STAGE {
+                    next.hold_notices.remove(at);
+                } else {
+                    notice.message_id = None;
+                }
+                self.commit(next)?;
+                return Ok(true);
+            }
         }
         if std::mem::take(&mut notice.episode_ended) {
             notice.started_at_ms = None;
