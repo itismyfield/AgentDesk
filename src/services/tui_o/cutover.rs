@@ -96,7 +96,7 @@ fn child_held(channel: u64) -> bool {
 
 /// Whether `channel` is a child whose store is retired or mid-transition: held until an input at
 /// its placement or claim boundary supersedes the retirement.
-fn child_dormant(channel: u64) -> bool {
+pub fn child_dormant(channel: u64) -> bool {
     test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child_dormant(channel)))
 }
 

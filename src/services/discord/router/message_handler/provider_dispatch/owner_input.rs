@@ -156,6 +156,16 @@ pub(in crate::services::discord) fn owner_drive(
         let handoff = async move {
             let original = front.clone();
             #[cfg(unix)]
+            if let Some(pool) = pool.as_ref()
+                && crate::services::discord::external_adopt::binding::waiting(
+                    pool, channel, &provider,
+                )
+                .await
+            {
+                hold_start(&mailbox, ChannelId::new(channel), &front).await;
+                return Err(Failure::veto(NoKey::new(Cause::WriterBoot, "binding_wait")));
+            }
+            #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
                 crate::services::discord::queue_io::input_owner::restart_gate::inflight(
                     provider.as_str(),

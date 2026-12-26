@@ -1381,8 +1381,9 @@ impl ChildLaunchPlan {
                     .ok_or("child writer is neither ready nor eligible for first launch")?,
             )
         };
-        let resumes =
-            permit.is_none() && unsent.is_none() && matches!(prior, HostedRecord::Known(_));
+        let resumes = crate::services::session_host::terminal_choice::registration(channel)
+            .is_some()
+            || permit.is_none() && unsent.is_none() && matches!(prior, HostedRecord::Known(_));
         Ok(Self {
             writer_policy,
             ready,
