@@ -17,10 +17,6 @@ pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
 pub const START_SLACK: Duration = Duration::from_secs(1);
 const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT=";
-#[cfg(target_os = "macos")]
-pub(super) const LSOF: &str = "/usr/sbin/lsof";
-#[cfg(not(target_os = "macos"))]
-pub(super) const LSOF: &str = "/usr/bin/lsof";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidenceGap {
@@ -334,7 +330,7 @@ fn open_files(pid: u32) -> Option<Vec<PathBuf>> {
 fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
     use crate::services::process;
     use std::process::{Command, Stdio};
-    let mut command = Command::new(LSOF);
+    let mut command = Command::new("/usr/sbin/lsof");
     command
         .args(["-nP", "-a", "-p", &pid.to_string(), "-Fn"])
         .args(extra)
