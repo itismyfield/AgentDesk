@@ -8,8 +8,6 @@ async fn check_slash_sweep(phase2: bool) {
     let channel = ChannelId::new(8_154_001 + u64::from(phase2));
     #[cfg(unix)]
     let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel);
-    #[cfg(not(unix))]
-    open_recovery_queue(&shared, &provider, channel).await;
     {
         let mut settings = shared.settings.write().await;
         settings.owner_user_id = Some(OWNER_ID);

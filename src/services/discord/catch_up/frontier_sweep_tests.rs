@@ -206,8 +206,6 @@ impl CatchUpDiscordApi for StrictApi {
         observed: ClaimObservation,
     ) -> BoxFuture<'a, MailboxEnqueueOutcome> {
         Box::pin(async move {
-            #[cfg(not(unix))]
-            open_recovery_queue(shared, provider, channel_id).await;
             let message_id = intervention.message_id;
             let enqueue = |intervention| {
                 let observed = Some(observed);

@@ -1505,9 +1505,6 @@ mod catch_up_recovery_tests {
         let channel_id = ChannelId::new(990000000000000101);
         #[cfg(unix)]
         let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
-        #[cfg(not(unix))]
-        super::classification_order_tests::open_recovery_queue(&shared, &provider, channel_id)
-            .await;
         let author_id = 990000000000000102;
         let first_id = recent_message_id(1);
         let deferred_id = recent_message_id(2);
@@ -1684,9 +1681,6 @@ mod catch_up_recovery_tests {
             let channel_id = ChannelId::new(990000000000000101);
             #[cfg(unix)]
             let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
-            #[cfg(not(unix))]
-            super::classification_order_tests::open_recovery_queue(&shared, &provider, channel_id)
-                .await;
             let author_id = 990000000000000102;
             let scan_wall_time = chrono::Utc::now();
             let scan_instant = Instant::now();

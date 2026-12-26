@@ -34,8 +34,6 @@ async fn sweep_skips_replied_commands_and_recovers_everything_else() {
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_301);
-    #[cfg(not(unix))]
-    open_recovery_queue(&shared, &provider, channel_id).await;
     let id = |sequence: u64, age: u64| message_id_with_age(sequence, Duration::from_secs(age));
     let (clear, cleared) = (id(1, 90), id(2, 88));
     let (stop, stopped) = (id(3, 80), id(4, 79));
@@ -115,8 +113,6 @@ async fn sweep_defers_a_command_when_own_identity_is_unknown() {
     authorize(&shared).await;
     let provider = ProviderKind::Codex;
     let channel_id = ChannelId::new(4_655_302);
-    #[cfg(not(unix))]
-    open_recovery_queue(&shared, &provider, channel_id).await;
     let id = |sequence: u64, age: u64| message_id_with_age(sequence, Duration::from_secs(age));
     let (plain, clear, cleared, later) = (id(1, 90), id(2, 80), id(3, 79), id(4, 70));
     write_checkpoint(root.path(), &provider, channel_id, plain.get() - 1);
