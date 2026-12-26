@@ -30,7 +30,7 @@
 ## 받는 사람 (#10260)
 
 - 요청의 `recipient`(Discord 사용자 ID)는 `decision_requests.recipient_user_id`에 저장한다. 비우면 소유자다. 소유자이거나 글을 올리는 봇 설정의 `allowed_user_ids`에 있어야 하며, 아니면 저장 전에 403 `recipient_not_allowed`다.
-- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다.
+- 멘션과 버튼·답글 권한은 `src/services/discord/decisions/publication.rs`의 `Audience`가 정한다. 답할 때도 현재 설정으로 다시 확인하므로 목록에서 빠진 사람의 답은 받지 않고 멘션은 소유자로 돌아간다. 소유자는 모든 글에 답할 수 있다. `quiet_categories`에 속한 채널·스레드의 첫 게시에는 멘션 알림을 보내지 않지만 본문과 답할 권한은 그대로다.
 - 캠페인 대기는 소유자 승인만 읽으므로 `campaign_wait`와 `recipient`를 함께 쓴 요청은 `campaign_wait_invalid`다.
 - 세션 입력의 머리는 `[사용자 결정 ref=<ref> · <이름> (ID: <id>)]`, `[사용자 의견 ref=<ref> · <이름> (ID: <id>)]`다.
 
@@ -57,7 +57,7 @@
 
 ### 2. 설정·category→forum·멱등 생성 (조각 1)
 
-- 설정 타입은 `src/config/decisions.rs`의 `discord.decisions`다. 조각 1은 `forums_by_category`(category ID→forum ID 덮어쓰기)만 둔다. ask가 쓰는 `forum_name`(기본 `decision`), tag 필수 포럼용 `required_tag_ids_by_category`, 스캔 주기 `reply_scan_interval_secs`(기본 15초)는 그 값을 읽는 조각에서 더한다. CLI는 `--name`으로 이름을 받는다. 운영자와 멘션 원천은 기존 `discord.owner_id` 하나다. 실제 운영 ID는 설계·코드·시험에 넣지 않는다.
+- 설정 타입은 `src/config/decisions.rs`의 `discord.decisions`다. 조각 1은 `forums_by_category`(category ID→forum ID 덮어쓰기)만 뒀다. `quiet_categories`는 첫 게시 멘션 알림을 생략할 category ID 문자열 목록이며 기본값은 빈 목록이다. ask가 쓰는 `forum_name`(기본 `decision`), tag 필수 포럼용 `required_tag_ids_by_category`, 스캔 주기 `reply_scan_interval_secs`(기본 15초)는 그 값을 읽는 조각에서 더한다. CLI는 `--name`으로 이름을 받는다. 운영자와 멘션 원천은 기존 `discord.owner_id` 하나다. 실제 운영 ID는 설계·코드·시험에 넣지 않는다.
 - 요청 target의 실제 channel에서 category를 구한다. thread는 thread→parent→category다. category가 없거나 부모 조회가 실패하면 `target_category_unavailable`로 돌려주며 임의 공용 forum으로 보내지 않는다. 세션 부재는 요청 거부 사유가 아니다. 세션 교체만으로 다른 category에 다시 게시하지 않는다.
 - 해석 순서: 설정 덮어쓰기를 먼저 검증한다(guild·category·Forum 종류). 그다음 PG `decision_forums` cache, 그다음 REST 목록이다. cache는 PK(guild_id, category_id), UNIQUE(forum_id)이고 행에 포럼 이름을 기록한다. 같은 category의 다른 이름 요청은 `forum_name_mismatch`다.
 - cache 적중은 그 forum을 다시 조회해 같은 guild·category·Forum 종류일 때만 쓴다. 지워졌거나(404) 다른 category로 옮겨졌으면 cache를 버리고 다시 해석한다. 조회 권한 오류는 cache로 가리지 않고 오류로 돌려준다.
