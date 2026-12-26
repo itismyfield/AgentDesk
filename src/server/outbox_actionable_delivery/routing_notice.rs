@@ -93,18 +93,10 @@ pub(super) async fn deliver_owned(
             );
         }
     };
-    match sqlx::query(
-        "UPDATE message_outbox SET status='held',error='notice post unconfirmed'
-        WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3",
-    )
-    .bind(row.id)
-    .bind(&row.claim_owner)
-    .bind(row.claimed_at)
-    .execute(pool)
-    .await
+    match crate::db::message_outbox::hold(pool, row.lease(), "notice post unconfirmed", true).await
     {
-        Ok(result) if result.rows_affected() == 1 => (),
-        Ok(_) => return withheld(),
+        Ok(true) => (),
+        Ok(false) => return withheld(),
         Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
     }
     let content =

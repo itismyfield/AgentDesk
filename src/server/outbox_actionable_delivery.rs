@@ -211,9 +211,10 @@ pub(super) async fn deliver(
         DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
     let (status, error) = attempt.response();
     if row.source == "headless_turn" && status == "409 Conflict" {
-        if let Err(error) = sqlx::query("UPDATE message_outbox SET status='held',error=$2,claim_owner=NULL,claimed_at=NULL WHERE id=$1 AND status='processing' AND claim_owner=$3 AND claimed_at=$4")
-            .bind(row.id).bind(format!("output origin withheld: {error}")).bind(&row.claim_owner).bind(row.claimed_at)
-            .execute(pg_pool).await {
+        let withheld = format!("output origin withheld: {error}");
+        if let Err(error) =
+            crate::db::message_outbox::hold(pg_pool, row.lease(), &withheld, false).await
+        {
             return DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string());
         }
     }

@@ -1,5 +1,7 @@
 use sqlx::PgPool;
 
+use crate::db::message_outbox::{self, routine_incident::Lease};
+
 #[derive(Clone, Debug)]
 pub(in crate::server) struct PendingMessageOutboxRow {
     pub(in crate::server) id: i64,
@@ -16,6 +18,16 @@ pub(in crate::server) struct PendingMessageOutboxRow {
     >,
     pub(in crate::server) claim_owner: String,
     pub(in crate::server) claimed_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl PendingMessageOutboxRow {
+    pub(in crate::server) fn lease(&self) -> Lease<'_> {
+        Lease {
+            id: self.id,
+            claim_owner: &self.claim_owner,
+            claimed_at: self.claimed_at,
+        }
+    }
 }
 
 const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
@@ -60,32 +72,16 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
             },
         )) => ("pending", Some(error), retry_count, Some(backoff_secs)),
     };
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = $4,
-                sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
-                attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
-                attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,
-                attachment_data = CASE WHEN $4 <> 'sent' THEN attachment_data END,
-                error = $5,
-                retry_count = $6,
-                next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $1
-            AND claim_owner = $2
-            AND claimed_at = $3",
+    let result = message_outbox::settle(
+        pool,
+        row.lease(),
+        status,
+        error_text,
+        retry_count,
+        backoff_secs,
     )
-    .bind(row.id)
-    .bind(&row.claim_owner)
-    .bind(row.claimed_at)
-    .bind(status)
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(backoff_secs)
-    .execute(pool)
     .await;
-    let held = matches!(&result, Ok(done) if done.rows_affected() > 0);
+    let held = matches!(result, Ok(true));
     if !held {
         tracing::warn!(
             outbox_id = row.id,

@@ -1,13 +1,14 @@
 use sqlx::{PgPool, Row};
 use std::{fmt, sync::Arc};
 
+use crate::db::message_outbox::{self, NewRow};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::{CancelToken, cancel_requested};
 
 mod diagnostics;
 pub use diagnostics::OutboxEnqueueError;
 pub mod forward_exhausted;
-pub mod routine_incident;
+pub use crate::db::message_outbox::routine_incident;
 mod session_notice;
 pub mod source_registry;
 
@@ -18,6 +19,7 @@ pub use crate::domain::outbound::outbox::identity::{
 };
 
 pub(crate) const LIFECYCLE_NOTIFY_DEDUPE_TTL_SECS: i64 = 5 * 60;
+const EXACT_DEDUPE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 pub const LIFECYCLE_NOTIFIER_SOURCE: &str = "lifecycle_notifier";
 
 pub use crate::domain::outbound::outbox::OutboxMessage;
@@ -248,27 +250,6 @@ async fn find_duplicate_outbox_message_pg(
     .await
 }
 
-async fn release_expired_outbox_dedupe_key_pg(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    dedupe_key: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    let Some(dedupe_key) = dedupe_key else {
-        return Ok(());
-    };
-    sqlx::query(
-        "UPDATE message_outbox
-            SET dedupe_key = NULL,
-                dedupe_expires_at = NULL
-          WHERE dedupe_key = $1
-            AND status NOT IN ('failed', 'cancelled')
-            AND dedupe_expires_at <= NOW()",
-    )
-    .bind(dedupe_key)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 pub async fn enqueue_outbox_pg_returning_id(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -319,7 +300,6 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
 ) -> Result<i64, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = dedupe_key_for_message(
@@ -329,32 +309,20 @@ pub(crate) async fn enqueue_outbox_with_origin_on_tx(
         session_key.as_deref(),
     );
     let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
-    let id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8, $9, $10, $11, $12)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO UPDATE SET dedupe_expires_at = NULL
-           WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-          RETURNING id",
-    )
-    .bind(message.target)
-    .bind(message.content)
-    .bind(message.bot)
-    .bind(message.source)
-    .bind(reason_code)
-    .bind(session_key.as_deref())
-    .bind(dedupe_key.as_deref())
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
-    .bind(notice)
-    .bind(encoded_output_origin(origin)?)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(id)
+    let row = NewRow {
+        message: OutboxMessage {
+            reason_code,
+            session_key: session_key.as_deref(),
+            ..message
+        },
+        dedupe_key: dedupe_key.as_deref(),
+        dedupe_ttl_secs: 0,
+        attachment: attachment_parts(attachment),
+        session_notice: notice,
+        output_origin: encoded_output_origin(origin)?,
+        producer_turn_nonce: None,
+    };
+    Ok(message_outbox::insert_or_reuse(tx, row).await?)
 }
 
 pub async fn enqueue_outbox_pg_with_exact_dedupe_and_attachment(
@@ -386,42 +354,26 @@ pub async fn enqueue_outbox_pg_with_exact_origin(
     producer_turn_nonce: Option<&str>,
 ) -> Result<OutboxEnqueueOutcome, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     if cancel_requested(cancel_token) {
         return Ok(OutboxEnqueueOutcome::Cancelled);
     }
-    let reason_code = normalized_reason_code(message.reason_code);
     let notice =
         session_notice::designation(&mut *pool.acquire().await?, message, attachment.is_some())
             .await?;
+    let row = NewRow {
+        message: OutboxMessage {
+            reason_code: normalized_reason_code(message.reason_code),
+            ..message
+        },
+        dedupe_key: Some(dedupe_key),
+        dedupe_ttl_secs: EXACT_DEDUPE_TTL_SECS,
+        attachment: attachment_parts(attachment),
+        session_notice: notice,
+        output_origin: encoded_output_origin(origin)?,
+        producer_turn_nonce,
+    };
     let mut tx = pool.begin().await?;
-    let id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
-          producer_turn_nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + INTERVAL '30 days', $8, $9, $10, $11, $12, $13)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO UPDATE SET dedupe_key = EXCLUDED.dedupe_key
-          WHERE (message_outbox.output_origin->'origin') IS NOT DISTINCT FROM (excluded.output_origin->'origin')
-          RETURNING id",
-    )
-    .bind(message.target)
-    .bind(message.content)
-    .bind(message.bot)
-    .bind(message.source)
-    .bind(reason_code)
-    .bind(message.session_key)
-    .bind(dedupe_key)
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
-    .bind(notice)
-    .bind(encoded_output_origin(origin)?)
-    .bind(producer_turn_nonce)
-    .fetch_one(&mut *tx)
-    .await?;
+    let id = message_outbox::insert_or_reuse(&mut tx, row).await?;
     tx.commit().await?;
     Ok(OutboxEnqueueOutcome::Enqueued { id })
 }
@@ -531,7 +483,6 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     producer_turn_nonce: Option<&str>,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
     validate_outbox_source(message.source)?;
-    let (filename, content_type, data) = attachment_parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);
     let dedupe_key = (dedupe_ttl_secs > 0)
@@ -544,40 +495,21 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
             )
         })
         .flatten();
-    release_expired_outbox_dedupe_key_pg(tx, dedupe_key.as_deref()).await?;
     let notice = session_notice::designation(&mut **tx, message, attachment.is_some()).await?;
-    let id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO message_outbox
-         (target, content, bot, source, reason_code, session_key, dedupe_key, dedupe_expires_at,
-          attachment_filename, attachment_content_type, attachment_data, session_notice, output_origin,
-          producer_turn_nonce)
-         VALUES ($1, $2, $3, $4, $5, $6, $7,
-                 CASE WHEN $8::BIGINT > 0
-                      THEN NOW() + ($8::BIGINT * INTERVAL '1 second')
-                      ELSE NULL
-                 END, $9, $10, $11, $12, $13, $14)
-         ON CONFLICT (dedupe_key)
-             WHERE dedupe_key IS NOT NULL AND status NOT IN ('failed', 'cancelled')
-         DO NOTHING
-         RETURNING id",
-    )
-    .bind(message.target)
-    .bind(message.content)
-    .bind(message.bot)
-    .bind(message.source)
-    .bind(reason_code)
-    .bind(session_key.as_deref())
-    .bind(dedupe_key.as_deref())
-    .bind(dedupe_ttl_secs)
-    .bind(filename)
-    .bind(content_type)
-    .bind(data)
-    .bind(notice)
-    .bind(encoded_output_origin(origin)?)
-    .bind(producer_turn_nonce)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(id)
+    let row = NewRow {
+        message: OutboxMessage {
+            reason_code,
+            session_key: session_key.as_deref(),
+            ..message
+        },
+        dedupe_key: dedupe_key.as_deref(),
+        dedupe_ttl_secs,
+        attachment: attachment_parts(attachment),
+        session_notice: notice,
+        output_origin: encoded_output_origin(origin)?,
+        producer_turn_nonce,
+    };
+    Ok(message_outbox::insert_unless_duplicate(tx, row).await?)
 }
 
 pub async fn enqueue_outbox_pg_with_ttl(
@@ -593,31 +525,7 @@ pub async fn enqueue_outbox_pg_with_ttl(
 }
 
 pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {
-    let held = sqlx::query(
-        "DELETE FROM message_outbox
-          WHERE status = 'held'
-            AND dedupe_expires_at IS NOT NULL
-            AND dedupe_expires_at <= NOW()",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    let failed = "DELETE FROM message_outbox m
-          WHERE m.status IN ('failed', 'cancelled')
-            AND m.created_at < NOW() - INTERVAL '7 days'
-            AND NOT EXISTS (SELECT 1 FROM intake_session_owners o
-                             WHERE o.routing_notice_outbox_id = m.id)";
-    let failed = sqlx::query(failed).execute(pool).await?.rows_affected();
-    let sent = sqlx::query(
-        "DELETE FROM message_outbox
-          WHERE status = 'sent'
-            AND created_at < NOW() - INTERVAL '30 days'
-            AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
-    )
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok((held, failed, sent))
+    message_outbox::delete_expired(pool).await
 }
 
 pub async fn enqueue_outbox_pg(
