@@ -644,19 +644,12 @@ mod registry_membership_tests {
         .await
         .unwrap();
 
-        let table = job_table(Default::default());
-        let (_, audit) = jobs_in(&table, WorkerLocal)
-            .find(|(_, job)| job.name == "discord.audit_recovery")
+        let mut audit = job_table(Default::default())
+            .into_iter()
+            .find(|job| job.scope == WorkerLocal && job.name == "discord.audit_recovery")
             .unwrap();
-        run_scheduler_loop(
-            &pool,
-            std::slice::from_ref(audit),
-            WorkerLocal,
-            "node-a",
-            &pool,
-            Some(2),
-        )
-        .await;
+        audit.every = Duration::ZERO;
+        run_scheduler_loop(&pool, &[audit], WorkerLocal, "node-a", &pool, Some(2)).await;
         let writes: Vec<String> = sqlx::query_scalar("SELECT operation FROM observed_writes")
             .fetch_all(&pool)
             .await

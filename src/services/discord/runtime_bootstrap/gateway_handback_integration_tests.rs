@@ -1205,25 +1205,25 @@ async fn restart_proof_child() {
         )
         .await;
     });
-    if yielding {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let diagnostics = &codex.restart.gateway_lease_diagnostics;
-            while diagnostics.projection().loop_state != "yield-wait" {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("codex enters the yield wait for the waiting preferred node");
-    } else {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !fixture.publish_waiter_for("codex").await {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the preferred waiter is published before its first attempt");
-    }
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+    crate::test_support::wait::poll_within(
+        async || {
+            let view = codex.restart.gateway_lease_diagnostics.projection();
+            let waiting = if yielding {
+                view.loop_state == "yield-wait" && view.last_result == Some(LeaseResult::Waiting)
+            } else {
+                view.last_result == Some(LeaseResult::Held)
+                    && fixture.publish_waiter_for("codex").await
+            };
+            (waiting && view.snapshot_at.is_some())
+                .then_some(())
+                .ok_or_else(|| "first lease check pending".into())
+        },
+        Duration::from_secs(5),
+        "codex must be waiting for the gateway before restart",
+    )
+    .await
+    .unwrap();
     let root = crate::config::runtime_root().expect("fixture runtime root");
     std::fs::write(
         root.join("restart_pending"),
@@ -1231,10 +1231,7 @@ async fn restart_proof_child() {
     )
     .unwrap();
     let deadline = Duration::from_secs(if yielding { 20 } else { 30 });
-    let issued = Instant::now();
-    while issued.elapsed() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    tokio::time::sleep(deadline).await;
     panic!(
         "no final provider published restart_persisted.{RESTART_PROOF_NONCE} within {}s",
         deadline.as_secs()
