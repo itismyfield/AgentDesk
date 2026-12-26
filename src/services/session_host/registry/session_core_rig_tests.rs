@@ -276,6 +276,17 @@ impl World {
         }
     }
 
+    pub fn rex_sessions(&self) -> Vec<Value> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| !session.destroyed)
+            .map(|(index, session)| {
+                json!({"session_id": format!("session:{index}"), "label": session.name})
+            })
+            .collect()
+    }
+
     fn rex(&mut self, args: &[&str], input: &Value) -> Result<Value, (i32, &'static str)> {
         const GONE: (i32, &str) = (3, "not_found");
         let gone_session = (3, "session_not_found");
@@ -324,14 +335,7 @@ impl World {
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
             }
-            "session.list" => {
-                let sessions = self.sessions.iter().enumerate();
-                let sessions = sessions.filter(|(_, it)| !it.destroyed);
-                let sessions = sessions.map(|(index, it)| {
-                    json!({"session_id": format!("session:{index}"), "label": it.name})
-                });
-                Ok(json!({"sessions": sessions.collect::<Vec<_>>()}))
-            }
+            "session.list" => Ok(json!({"sessions": self.rex_sessions()})),
             "session.view" => {
                 let index = session(field("session_id"))?;
                 let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
