@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { projectTimeline, type Project } from "../../api/projects";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
@@ -46,9 +45,9 @@ export function ProjectTimeline(props: Props) {
   const requested = params.get("range");
   const range: Period = requested === "6h" || requested === "3d" || requested === "7d" ? requested : "24h";
   const span = periods[range];
-  const [initial] = useState(Date.now);
+  const now = Date.now();
   const end = Date.parse(params.get("end") ?? "");
-  const past = end > 0 && end < initial ? end : null;
+  const past = end > 0 && end < now ? end : null;
   const query = useQuery({
     queryKey: [...timelineKey, scope, range, past],
     queryFn: async ({ signal }) => {
@@ -59,7 +58,7 @@ export function ProjectTimeline(props: Props) {
     retry: false,
     refetchInterval: past ? false : 60_000,
   });
-  const to = query.data?.to ?? past ?? initial;
+  const to = query.data?.to ?? past ?? now;
   const window = { from: to - span, to };
   const items = query.data?.items ?? [];
   const item = focus ? items.find((it) => it.id === focus) : undefined;

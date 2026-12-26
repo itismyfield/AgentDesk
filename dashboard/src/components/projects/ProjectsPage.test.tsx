@@ -279,22 +279,23 @@ it("keeps the details folded and opens each with one press as headings and lists
   expect(panel.textContent).not.toMatch(/기계용 표시|<!--|adk-/);
 });
 
+const mountTimeline = async (search: string) => {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected /></MemoryRouter></QueryClientProvider>,
+  ));
+  await settle();
+};
+const timelineSearch = () => container.querySelector("output")!.textContent!;
+const click = async (el: HTMLElement) => {
+  await act(async () => el.click());
+  await settle();
+};
+
 it("opens the same period from workspace to retry and back, including a copied item link", async () => {
-  const mount = async (search: string) => {
-    await act(async () => root.render(
-      <QueryClientProvider client={client}><MemoryRouter key={search} initialEntries={["/projects" + search]}><Shell connected /></MemoryRouter></QueryClientProvider>,
-    ));
-    await settle();
-  };
-  const location = () => container.querySelector("output")!.textContent!;
-  const click = async (el: HTMLElement) => {
-    await act(async () => el.click());
-    await settle();
-  };
   const up = () => click([...container.querySelectorAll<HTMLElement>("nav a")].at(-1)!);
   const end = "2026-12-25T18:00:00Z";
   vi.setSystemTime(new Date("2026-12-26T05:00:00Z"));
-  await mount(`?view=timeline&ws=agentdesk&range=6h&end=${end}`);
+  await mountTimeline(`?view=timeline&ws=agentdesk&range=6h&end=${end}`);
   expect(button("새 대시보드").textContent).toContain("움직인 시간 1시간");
   expect(container.querySelector('ul[aria-label="범례"]')?.textContent).toContain("2개");
   await click(button("새 대시보드"));
@@ -304,14 +305,38 @@ it("opens the same period from workspace to retry and back, including a copied i
   await click(button("이름 고치기"));
   expect(container.querySelector("ol")?.textContent).toContain("구현 기다림");
   await click(button("일감 열기"));
-  const copied = location();
+  const copied = timelineSearch();
   expect(new URLSearchParams(copied).get("focus")).toBe("fix");
-  await mount(copied);
+  await mountTimeline(copied);
   expect(button("구현 2번째").textContent).toContain("앞서 대기 2시간");
   expect(container.querySelector("dl")?.textContent).toContain("작업40분");
   await up();
   expect(button("이름 고치기")).toBeTruthy();
   await up();
-  expect(Object.fromEntries(new URLSearchParams(location()))).toEqual({ view: "timeline", ws: "agentdesk", range: "6h", end });
+  expect(Object.fromEntries(new URLSearchParams(timelineSearch()))).toEqual({ view: "timeline", ws: "agentdesk", range: "6h", end });
   expect(calls.some(({ path }) => path.startsWith("/api/project-timeline?project=p1&") && new URLSearchParams(path.split("?")[1]).get("from") === "2026-12-25T12:00:00.000Z")).toBe(true);
+});
+
+it.each([6, 24])("opens the previous %ih window after a longer live session and restores it from the URL", async (hours) => {
+  const span = hours * 3_600_000;
+  const opened = Date.parse("2026-12-26T05:00:00Z");
+  vi.setSystemTime(opened);
+  await mountTimeline(`?view=timeline&ws=agentdesk&range=${hours}h`);
+  vi.setSystemTime(opened + span + 3_600_000);
+  await settle(61_000);
+
+  const request = () => {
+    const last = calls.filter(({ path }) => path.startsWith("/api/project-timeline?")).at(-1)!;
+    return new URLSearchParams(last.path.split("?")[1]);
+  };
+  const end = request().get("from")!;
+  expect(Date.parse(end)).toBeGreaterThan(opened);
+  await click(button("이전 기간"));
+  const copied = timelineSearch();
+  expect(new URLSearchParams(copied).get("end")).toBe(end);
+  const expected = { from: new Date(Date.parse(end) - span).toISOString(), to: end };
+  expect(Object.fromEntries(request())).toMatchObject(expected);
+  calls = [];
+  await mountTimeline(copied);
+  expect(Object.fromEntries(request())).toMatchObject(expected);
 });
