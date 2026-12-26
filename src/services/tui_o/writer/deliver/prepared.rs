@@ -289,7 +289,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                 }) {
                     return step;
                 }
-                return self.stop(WriterAlarm::Unresolved { serial, reason });
+                return self.stop(WriterAlarm::Unresolved {
+                    serial,
+                    reason,
+                    stalls_output: true,
+                });
             }
             PostOutcome::Refused(status) => {
                 let reason = if self.store.ledger().piece(serial).is_some_and(|piece| {
