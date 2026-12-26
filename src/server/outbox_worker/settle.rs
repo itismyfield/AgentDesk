@@ -50,16 +50,7 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
     let (status, error_text, retry_count, backoff_secs) = match failure {
         None => ("sent", None, 0, None),
         Some((error, MessageOutboxFailureAction::Fail { retry_count })) => {
-            let remote = row
-                .reason_code
-                .as_deref()
-                .is_some_and(|r| r.starts_with("remote_agent."));
-            (
-                if remote { "held" } else { "failed" },
-                Some(error),
-                retry_count,
-                None,
-            )
+            ("failed", Some(error), retry_count, None)
         }
         Some((
             error,
@@ -71,8 +62,8 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
     };
     let result = sqlx::query(
         "UPDATE message_outbox
-            SET status = $4,
-                dedupe_expires_at = CASE WHEN $4 <> 'held' THEN dedupe_expires_at END,
+            SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+                dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
                 attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,

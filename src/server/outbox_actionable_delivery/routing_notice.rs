@@ -102,12 +102,25 @@ pub(super) async fn deliver_owned(
             && row.bot == owner.bot.to_string()
             && matches!(&row.attachment, Ok(None))
     );
+    if owner.publication {
+        use crate::config::remote_agents::{binding, publication};
+        let p = publication().context("publication disabled")?;
+        let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
+        ensure!(
+            (owner.channel, owner.guild, owner.bot)
+                == (p.channel_id, p.guild_id, p.reply_bot_user_id)
+                && registry.reply_bot_identity(name).await == Ok(Some(owner.bot))
+        );
+    }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
-        let http =
-            send_gate::resolve_original_bot_http(registry, (owner.channel, owner.guild, owner.bot))
-                .await
-                .map_err(anyhow::Error::msg)?;
+        let http = send_gate::resolve_original_bot_http(
+            registry,
+            (owner.channel, owner.guild, owner.bot),
+            owner.publication,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
         let nonce = format!("{}{index}", owner.nonce);
         let content = crate::domain::outbound::alert_origin::mailbox_content(part, &nonce);
         let started = owner.started.take();
@@ -116,7 +129,7 @@ pub(super) async fn deliver_owned(
         }
         let message = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            send_gate::mailbox_receipt(http, owner.channel, &content, &nonce, started),
+            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
         )
         .await?
         .context("missing receipt")?;

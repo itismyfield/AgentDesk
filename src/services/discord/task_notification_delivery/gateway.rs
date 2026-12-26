@@ -183,7 +183,8 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         reconcile_post(
             &bot.http,
             channel_id,
-            Some(nonce),
+            nonce,
+            None,
             expected_content_hash,
             post_started_at,
         )
@@ -194,7 +195,8 @@ impl TaskCardTransport for DiscordTaskCardTransport {
 pub(crate) async fn reconcile_post(
     http: &serenity::Http,
     channel_id: u64,
-    nonce: Option<&str>,
+    nonce: &str,
+    mailbox_bot: Option<u64>,
     expected_content_hash: &str,
     post_started_at: chrono::DateTime<chrono::Utc>,
 ) -> CardPostReconcile {
@@ -242,12 +244,14 @@ pub(crate) async fn reconcile_post(
                     "task-card history crossed the persisted channel".into(),
                 );
             }
-            if message.author_id != bot_user_id {
+            if message.author_id != bot_user_id || mailbox_bot.is_some_and(|id| id != bot_user_id) {
                 continue;
             }
-            if nonce.map_or(message.content_hash == expected_content_hash, |n| {
-                message.nonce.as_deref() == Some(n)
-            }) {
+            if message.nonce.as_deref() == Some(nonce)
+                || (mailbox_bot == Some(bot_user_id)
+                    && message.nonce.is_none()
+                    && message.content_hash == expected_content_hash)
+            {
                 return if message.content_hash == expected_content_hash
                     && message.referenced_message_id.is_none()
                 {

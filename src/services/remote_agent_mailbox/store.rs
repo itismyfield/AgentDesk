@@ -220,9 +220,21 @@ async fn enqueue(
     let (Some(channel), Some(bot)) = (&row.origin_channel_id, &row.reply_bot_identity) else {
         return Ok(None);
     };
+    let key = format!("remote-request:{}:{}", row.request_id, digest(text));
+    queue(tx, (channel, bot), &key, reason, text)
+        .await
+        .map(Some)
+}
+
+async fn queue(
+    tx: &mut Transaction<'_, Postgres>,
+    (channel, bot): (&str, &str),
+    session: &str,
+    reason: &str,
+    text: &str,
+) -> Result<i64, Error> {
     let target = format!("channel:{channel}");
-    let session = format!("remote-request:{}:{}", row.request_id, digest(text));
-    let id = enqueue_outbox_pg_on_tx_with_ttl(
+    enqueue_outbox_pg_on_tx_with_ttl(
         tx,
         OutboxMessage {
             target: &target,
@@ -230,13 +242,12 @@ async fn enqueue(
             bot,
             source: "system",
             reason_code: Some(reason),
-            session_key: Some(&session),
+            session_key: Some(session),
         },
         RETENTION_SECONDS,
     )
     .await?
-    .ok_or(Error::Storage)?;
-    Ok(Some(id))
+    .ok_or(Error::Storage)
 }
 
 enum Terminal<'a> {
@@ -272,7 +283,7 @@ async fn settle(
     let outbox_id = enqueue(tx, row, reason, content).await?;
     sqlx::query(
         "UPDATE remote_agent_requests SET state=$2,terminal_digest=$3,
-           settled_at=clock_timestamp(),outbox_id=$4,reply_text=CASE WHEN $2='final' THEN $5 END,
+           settled_at=clock_timestamp(),outbox_id=$4,reply_text=CASE WHEN caller_agent_id IS NOT NULL AND $2='final' THEN $5 END,
            wake_accepted=wake_accepted OR $2='final'
          WHERE request_id=$1",
     )
@@ -312,14 +323,64 @@ pub(super) async fn finish_wake(
     Ok(())
 }
 
-pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> Result<(), Error> {
-    let text = &reply.text;
-    if text.trim().is_empty() || text.encode_utf16().count() > 1600 {
+fn body_digest(text: &str) -> Result<String, Error> {
+    if text.trim().is_empty()
+        || text.contains('\0')
+        || text.encode_utf16().count() > 8000
+        || crate::utils::redact::contains_registered_secret(text)
+    {
         return Err(Error::InvalidInput);
     }
+    Ok(digest(text))
+}
+
+pub(super) async fn publish(
+    pool: &PgPool,
+    target: &remote_agents::Publication,
+    id: Uuid,
+    text: &str,
+) -> Result<(), Error> {
+    let hash = body_digest(text)?;
+    let count = crate::domain::message_split::mailbox_parts(text).len() as i32;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(11379,1)")
+        .execute(&mut *tx)
+        .await?;
+    let (existing, reserved): (Option<String>, i64) = sqlx::query_as(
+        "SELECT (SELECT digest FROM remote_agent_delivery_batches WHERE publication_id=$1),
+          COALESCE(sum(part_count),0) FROM remote_agent_delivery_batches WHERE publication_id IS NOT NULL
+          AND (cardinality(confirmed)<part_count OR greatest(confirmed_at,accepted_at)>statement_timestamp()-interval '1 hour')",
+    ).bind(id).fetch_one(&mut *tx).await?;
+    if let Some(existing) = existing {
+        return (existing == hash).then_some(()).ok_or(Error::Conflict);
+    }
+    if reserved + i64::from(count) > 12 {
+        return Err(Error::Busy);
+    }
+    let channel = target.channel_id.to_string();
+    let bot = target.reply_bot_user_id.to_string();
+    let key = format!("publication:{id}");
+    let outbox = queue(
+        &mut tx,
+        (&channel, &bot),
+        &key,
+        "remote_agent.publish",
+        text,
+    )
+    .await?;
+    sqlx::query("INSERT INTO remote_agent_delivery_batches
+        (outbox_id,publication_id,channel,guild,bot,digest,part_count) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(outbox).bind(id).bind(channel).bind(target.guild_id.to_string()).bind(bot).bind(hash).bind(count)
+        .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub(super) async fn receive(pool: &PgPool, mailbox: &Mailbox, reply: Reply) -> Result<(), Error> {
+    let text = &reply.text;
+    let hash = body_digest(text)?;
     let mut tx = pool.begin().await?;
     let row = lock(&mut tx, mailbox, reply.request_id).await?;
-    let hash = digest(text);
     if reply.kind == Kind::Progress && row.progress_digests.contains(&hash) {
         return Ok(());
     }
@@ -641,14 +702,15 @@ mod tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(
-            callback(id, "final", &"😀".repeat(801))
+            callback(id, "final", &"😀".repeat(4001))
                 .send()
                 .await
                 .unwrap()
                 .status(),
             StatusCode::BAD_REQUEST
         );
-        for text in ["step a", "step a", "step b"] {
+        let long = "😀".repeat(4000);
+        for text in ["step a", "step a", long.as_str()] {
             assert_eq!(
                 callback(id, "progress", text)
                     .send()
@@ -680,7 +742,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             replies.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
-            ["step a", "step b", "answer"]
+            ["step a", long.as_str(), "answer"]
         );
         let mut nonces = HashSet::new();
         for (outbox, text) in &replies {

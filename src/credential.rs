@@ -5,7 +5,7 @@ fn agentdesk_root() -> Option<PathBuf> {
     crate::config::runtime_root()
 }
 
-fn read_trimmed_token(path: &Path) -> Option<String> {
+pub(crate) fn read_trimmed_token(path: &Path) -> Option<String> {
     if !crate::utils::secret_file::audit_or_harden_secret_file(path, "discord-bot-token") {
         return None;
     }

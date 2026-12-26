@@ -98,7 +98,7 @@ pub async fn post_stored_notice(
 
 pub async fn mailbox_receipt(
     http: std::sync::Arc<serenity::Http>,
-    channel: u64,
+    (channel, bot): (u64, u64),
     content: &str,
     nonce: &str,
     started: Option<chrono::DateTime<chrono::Utc>>,
@@ -111,7 +111,16 @@ pub async fn mailbox_receipt(
             .await
             .ok();
     };
-    match reconcile_post(&http, channel, None, &content_hash(content), start).await {
+    match reconcile_post(
+        &http,
+        channel,
+        nonce,
+        Some(bot),
+        &content_hash(content),
+        start,
+    )
+    .await
+    {
         CardPostReconcile::Found(id) => Some(id.to_string()),
         _ => None,
     }
@@ -120,6 +129,7 @@ pub async fn mailbox_receipt(
 pub async fn resolve_original_bot_http(
     registry: &impl RuntimeHealth,
     (channel, guild, bot): (u64, u64, u64),
+    dedicated: bool,
 ) -> Result<std::sync::Arc<serenity::Http>, &'static str> {
     if channel == 0 || guild == 0 || bot == 0 {
         return Err("422 Unprocessable Entity");
@@ -129,6 +139,9 @@ pub async fn resolve_original_bot_http(
         use futures::{FutureExt, future::select_ok};
 
         let provider = async {
+            if dedicated {
+                return Err("403 Forbidden");
+            }
             for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
                 let Some(http) = shared.serenity_http_or_token_fallback() else {
                     continue;
@@ -158,7 +171,13 @@ pub async fn resolve_original_bot_http(
             Ok(serenity::Channel::Guild(verified))
                 if verified.id == channel
                     && verified.guild_id.get() == guild
-                    && verified.kind == serenity::ChannelType::Text =>
+                    && verified.kind == serenity::ChannelType::Text
+                    && (!dedicated
+                        || super::super::settings::direct_role_binding(
+                            channel,
+                            Some(&verified.name),
+                        )
+                        .is_none()) =>
             {
                 Ok(http)
             }
