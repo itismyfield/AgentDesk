@@ -70,9 +70,6 @@ mod intent {
 
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct Intent {
-        #[cfg(any(test, feature = "test-support"))]
-        pub key: Option<PieceKey>,
-        #[cfg(not(any(test, feature = "test-support")))]
         pub(crate) key: Option<PieceKey>,
         pub(crate) payload_sha256: String,
         /// The activation the original was sent under.
@@ -80,10 +77,7 @@ mod intent {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use intent::Intent;
-#[cfg(any(test, feature = "test-support"))]
-pub use intent::Intent;
 
 /// The replayed sidecar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -7,7 +7,7 @@ use crate::domain::memory::{
     ANCHOR_CONTEXT_END, ANCHOR_CONTEXT_POLICY, ANCHOR_CONTEXT_START, AnchorRecord,
     MemoryBackendKind,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 fn anchor_record(value: &Value, content: &str) -> AnchorRecord {
     let field = |name| value.get(name).and_then(Value::as_str).map(str::to_owned);

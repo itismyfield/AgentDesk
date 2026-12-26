@@ -3,7 +3,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[cfg(unix)]
 pub struct HostedResumeResult {

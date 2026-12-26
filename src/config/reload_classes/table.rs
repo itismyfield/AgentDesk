@@ -143,6 +143,8 @@ pub const FIELDS: &[FieldReload] = &[
     row("tui_o.alert_channel_id", Restart, "`src/services/tui_o/alarm.rs` AlarmRouter::for_process (runtime_bootstrap/o_writer_host.rs:parts at gateway boot)"),
     row("agy_acp.enabled", Restart, "`src/services/agy_acp/mod.rs` install (boot latch; bootstrap::install_boot_snapshots)"),
     row("agy_acp.thinking_translate_endpoint", Live, "`src/services/tui_o/writer/agy_delivery/translate.rs` configured_endpoint (current())"),
+    row("session_idle.close_minutes", Live, "`src/config.rs` session_idle (each sweep and termination check)"),
+    row("session_idle.new_session_hours", Live, "`src/services/tui_input/human_frame/history/v2/transcript_evidence.rs` auto_clear_expired_at (each resume decision)"),
     row("session_hosts", Restart, "`src/config/session_hosts.rs` install_selected (BOOT OnceLock; bootstrap::install_boot_snapshots)"),
     row("integrations.google_calendar", Restart, "`src/server/routes/personal_site.rs` Site (owner, calendar and OAuth credential file captured at boot)"),
     row("integrations.reminders", Restart, "`src/services/reminders/worker.rs` (owner, worker, bridge and command marker policy captured at boot)"),

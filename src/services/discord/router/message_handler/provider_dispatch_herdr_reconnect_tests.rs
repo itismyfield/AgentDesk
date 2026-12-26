@@ -1047,9 +1047,9 @@ mod outside_claude {
     use super::*;
     use crate::config::TestRuntimeRootGuard;
     use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
-    use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::discord::adk_session::build_namespaced_session_key;
     use crate::services::discord::external_adopt::{AdoptRequest, Refusal, adopt, unbind_offline};
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;

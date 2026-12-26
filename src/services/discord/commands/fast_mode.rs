@@ -1,5 +1,5 @@
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::text_reply;
-use crate::services::provider::ProviderKind;
 
 use super::super::{Context, Error, check_auth};
 use super::config::provider_settings::{ProviderSettingsExt, settings_store_channel};

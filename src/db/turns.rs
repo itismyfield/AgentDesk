@@ -393,7 +393,7 @@ pub async fn measure_turn_receipt(
          )
          UPDATE turns SET duration_ms = COALESCE(
                 (SELECT duration_ms FROM archived), duration_ms,
-                GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::BIGINT)
+                FLOOR(GREATEST(0, EXTRACT(EPOCH FROM finished_at - started_at) * 1000))::BIGINT)
           WHERE turn_id = $1 AND terminal_outcome = $2
          RETURNING COALESCE((SELECT finished_at FROM archived), finished_at) AS finished_at,
                    duration_ms,

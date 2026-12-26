@@ -404,7 +404,7 @@ async fn unmarked_legacy_pending_and_stale_processing_keep_notify_and_original_p
         ("processing", "legacy-stale"),
     ] {
         let mut tx = pool.begin().await.unwrap();
-        let id = message_outbox::enqueue_outbox_pg_on_tx(
+        let id = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(
             &mut tx,
             OutboxMessage {
                 target: TARGET,
@@ -414,8 +414,10 @@ async fn unmarked_legacy_pending_and_stale_processing_keep_notify_and_original_p
                 reason_code: Some(REASON),
                 session_key: Some(session),
             },
+            0,
         )
         .await
+        .unwrap()
         .unwrap();
         sqlx::query(
             "UPDATE message_outbox SET session_notice=NULL,status=$2,
@@ -687,7 +689,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         "conflicting channel bindings must not choose a provider from the session locator"
     );
     let mut tx = pool.begin().await.unwrap();
-    let attachment = message_outbox::enqueue_outbox_pg_on_tx_with_attachment(
+    let attachment = message_outbox::enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
         &mut tx,
         OutboxMessage {
             target: TARGET,
@@ -697,6 +699,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
             reason_code: Some(REASON),
             session_key: Some("attachment-boundary"),
         },
+        0,
         Some(message_outbox::OutboxAttachment {
             filename: "fixture.txt",
             content_type: "text/plain",
@@ -704,6 +707,7 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
         }),
     )
     .await
+    .unwrap()
     .unwrap();
     tx.commit().await.unwrap();
     assert!(
@@ -716,8 +720,22 @@ async fn user_content_ops_and_unlisted_sources_remain_sql_null_display_pg() {
 
 #[tokio::test]
 async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg() {
+    use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
+    use adk_discord::services::discord::task_notification_delivery::TaskCardEvent;
+    use adk_discord::services::discord::turn_admission::is_allowed_turn_sender;
+
     let _isolation = Isolation::new();
-    let (db, pool) = database("explicit autoqueue display factory boundary").await;
+    let (db, pool) = database("production completion and explicit notice boundary").await;
+    let discord = Discord::new().await;
+    let registry = discord.registry().await;
+    let _provider_rest = crate::services::discord::session_notice_delivery::register_test_provider(
+        &registry,
+        "claude",
+        CHANNEL,
+        discord.provider.clone(),
+        pool.as_ref().clone(),
+    )
+    .await;
     let mut tx = pool.begin().await.unwrap();
     let message = OutboxMessage {
         target: TARGET,
@@ -727,27 +745,35 @@ async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg(
         reason_code: None,
         session_key: Some(SESSION),
     };
-    let ordinary = message_outbox::enqueue_outbox_pg_on_tx(&mut tx, message)
+    let eligible = OutboxMessage {
+        source: "lifecycle_notifier",
+        reason_code: Some(REASON),
+        content: "✅ 상태 안내\nsecond line",
+        ..message
+    };
+    let ordinary = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message, 0)
         .await
+        .unwrap()
         .unwrap();
-    let automatic = message_outbox::enqueue_session_notice_pg_on_tx(&mut tx, message)
+    let designated = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(&mut tx, eligible, 0)
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     assert!(
         designation(&pool, ordinary).await.is_none(),
-        "arbitrary system content must not inherit the autoqueue display contract"
+        "arbitrary system content must not inherit the completion display contract"
     );
-    let display = designation(&pool, automatic)
+    let display = designation(&pool, designated)
         .await
-        .expect("the explicit autoqueue factory must freeze its provider display");
+        .expect("the eligible lifecycle notice freezes its provider display");
     assert_eq!(display["version"], 1);
     assert_eq!(display["provider_hint"], "claude");
     let content = display["content"].as_str().unwrap();
     assert_inline(content);
     assert!(
         content.starts_with("-# ✅ "),
-        "autoqueue completion uses the existing success status icon: {content:?}"
+        "explicit status keeps its success icon: {content:?}"
     );
     assert!(content.contains("(+1줄)"));
     let rows: Vec<(String, String)> =
@@ -759,9 +785,81 @@ async fn explicit_autoqueue_notice_does_not_convert_arbitrary_system_content_pg(
         rows,
         vec![
             ("notify".into(), message.content.into()),
-            ("notify".into(), message.content.into())
+            ("notify".into(), eligible.content.into())
         ]
     );
+    let event = TaskCardEvent::from_task_prompt_with_source_event_id(
+        CHANNEL,
+        "claude",
+        SESSION,
+        r#"<task-notification><task-id>fixture</task-id><status>completed</status><summary>Background command "fixture task" completed (exit code 0)</summary></task-notification>"#,
+        Some("fixture-event"),
+    );
+    let completion = event
+        .enqueue_footer_only_marker(Some(pool.as_ref()))
+        .await
+        .unwrap();
+    assert_eq!(
+        event
+            .enqueue_footer_only_marker(Some(pool.as_ref()))
+            .await
+            .unwrap(),
+        completion
+    );
+    let (bot, raw, reason): (String, String, String) =
+        sqlx::query_as("SELECT bot,content,reason_code FROM message_outbox WHERE id=$1")
+            .bind(completion)
+            .fetch_one(pool.as_ref())
+            .await
+            .unwrap();
+    assert_eq!(bot, "claude");
+    assert_eq!(reason, "lifecycle.background_task_complete");
+    assert_eq!(raw, event.footer_only_marker_content());
+    assert!(designation(&pool, completion).await.is_none());
+    let (visible, marked) = strip_operational_alert_origin(&raw);
+    assert!(marked);
+    assert_inline(&visible);
+    assert_eq!(visible, "-# ✅ 끝남 · fixture task");
+    assert!(!is_allowed_turn_sender(&[42], None, 42, true, &raw));
+
+    assert_eq!(
+        drain_message_outbox_once(&pool, &registry, "completion-worker").await,
+        3
+    );
+    let posts = discord.posts();
+    assert_eq!(posts.len(), 3);
+    for (token, body) in [
+        (NOTIFY, message.content),
+        (PROVIDER, content),
+        (PROVIDER, raw.as_str()),
+    ] {
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|(auth, post)| auth == &format!("Bot {token}") && post["content"] == body)
+                .count(),
+            1
+        );
+    }
+    let reopened = db.connect_and_migrate().await;
+    assert_eq!(
+        event
+            .enqueue_footer_only_marker(Some(&reopened))
+            .await
+            .unwrap(),
+        completion
+    );
+    assert_eq!(
+        drain_message_outbox_once(
+            &Arc::new(reopened.clone()),
+            &registry,
+            "completion-restarted-worker"
+        )
+        .await,
+        0
+    );
+    assert_eq!(discord.posts().len(), 3);
+    reopened.close().await;
     pool.close().await;
     db.drop().await;
 }
@@ -821,8 +919,9 @@ async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
         FALLBACK
     );
     let mut tx = pool.begin().await.unwrap();
-    let first = message_outbox::enqueue_outbox_pg_on_tx(&mut tx, enqueue)
+    let first = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(&mut tx, enqueue, 0)
         .await
+        .unwrap()
         .unwrap();
     let deadline = Instant::now() + FALLBACK;
     assert!(
@@ -858,14 +957,16 @@ async fn outbox_commit_fans_out_and_reconnect_sweeps_without_polling_pg() {
         .execute(&mut *tx)
         .await
         .unwrap();
-    let missed = message_outbox::enqueue_outbox_pg_on_tx(
+    let missed = message_outbox::enqueue_outbox_pg_on_tx_with_ttl(
         &mut tx,
         OutboxMessage {
             content: "unannounced durable output",
             ..enqueue
         },
+        0,
     )
     .await
+    .unwrap()
     .unwrap();
     sqlx::query("ALTER TABLE message_outbox ENABLE TRIGGER adk_outbox_wakeup")
         .execute(&mut *tx)

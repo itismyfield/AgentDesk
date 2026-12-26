@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use sqlx::{PgPool, Row as SqlxRow};
+use sqlx::{PgConnection, PgPool, Postgres, Row as SqlxRow, Transaction};
 
 use crate::db::normalized_opt;
 use crate::domain::provider::ProviderKind;
@@ -204,6 +204,179 @@ impl AgentChannelBindings {
             discord_channel_cdx: row.try_get("discord_channel_cdx")?,
         })
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AgentChannelColumns {
+    pub id: Option<String>,
+    pub alt: Option<String>,
+    pub cc: Option<String>,
+    pub cdx: Option<String>,
+}
+
+pub struct AgentDefinition<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub name_ko: Option<&'a str>,
+    pub provider: &'a str,
+    pub avatar_emoji: Option<&'a str>,
+    pub channels: AgentChannelColumns,
+    pub provider_channels: serde_json::Value,
+    pub preferred_intake_node_labels: Option<serde_json::Value>,
+}
+
+pub async fn begin_definition_edit_pg(
+    pool: &PgPool,
+) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent_definition'))")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+pub async fn insert_agent_row_pg(
+    connection: &mut PgConnection,
+    id: &str,
+    name: &str,
+) -> Result<bool, sqlx::Error> {
+    let inserted =
+        sqlx::query("INSERT INTO agents (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING")
+            .bind(id)
+            .bind(name)
+            .execute(connection)
+            .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+pub(crate) async fn store_agent_definition_pg(
+    connection: &mut PgConnection,
+    agent: &AgentDefinition<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO agents (
+            id, name, name_ko, provider, avatar_emoji,
+            discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
+            preferred_intake_node_labels, provider_channels
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '[]'::JSONB), $11)
+         ON CONFLICT (id) DO UPDATE
+         SET name = EXCLUDED.name,
+             name_ko = EXCLUDED.name_ko,
+             provider = EXCLUDED.provider,
+             avatar_emoji = EXCLUDED.avatar_emoji,
+             discord_channel_id = EXCLUDED.discord_channel_id,
+             discord_channel_alt = EXCLUDED.discord_channel_alt,
+             discord_channel_cc = EXCLUDED.discord_channel_cc,
+             discord_channel_cdx = EXCLUDED.discord_channel_cdx,
+             provider_channels = EXCLUDED.provider_channels,
+             preferred_intake_node_labels =
+                 COALESCE($10, agents.preferred_intake_node_labels)",
+    )
+    .bind(agent.id)
+    .bind(agent.name)
+    .bind(agent.name_ko)
+    .bind(agent.provider)
+    .bind(agent.avatar_emoji)
+    .bind(&agent.channels.id)
+    .bind(&agent.channels.alt)
+    .bind(&agent.channels.cc)
+    .bind(&agent.channels.cdx)
+    .bind(&agent.preferred_intake_node_labels)
+    .bind(&agent.provider_channels)
+    .execute(connection)
+    .await
+    .map(drop)
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AgentPatch {
+    pub sprite_number: Option<i64>,
+    pub status: Option<String>,
+    pub description: Option<String>,
+    pub system_prompt: Option<String>,
+}
+
+pub async fn patch_agent_pg(
+    connection: &mut PgConnection,
+    id: &str,
+    patch: &AgentPatch,
+) -> Result<bool, sqlx::Error> {
+    let updated = sqlx::query(
+        "UPDATE agents SET
+             sprite_number = COALESCE($2::BIGINT, sprite_number),
+             status = COALESCE($3, status),
+             description = COALESCE($4, description),
+             system_prompt = COALESCE($5, system_prompt),
+             updated_at = NOW()
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(patch.sprite_number)
+    .bind(&patch.status)
+    .bind(&patch.description)
+    .bind(&patch.system_prompt)
+    .execute(connection)
+    .await?;
+    Ok(updated.rows_affected() > 0)
+}
+
+pub struct OnboardedAgent<'a> {
+    pub id: &'a str,
+    pub provider: &'a str,
+    pub channel_id: &'a str,
+    pub description: Option<&'a str>,
+    pub system_prompt: Option<&'a str>,
+    pub new_status: &'a str,
+}
+
+pub async fn store_onboarded_agent_pg(
+    connection: &mut PgConnection,
+    agent: &OnboardedAgent<'_>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_id, description, system_prompt, status)
+         VALUES ($1, $1, $2, $3, $4, $5, $6)
+         ON CONFLICT (id) DO UPDATE SET
+           provider = EXCLUDED.provider,
+           discord_channel_id = EXCLUDED.discord_channel_id,
+           description = COALESCE(EXCLUDED.description, agents.description),
+           system_prompt = COALESCE(EXCLUDED.system_prompt, agents.system_prompt),
+           updated_at = NOW()",
+    )
+    .bind(agent.id)
+    .bind(agent.provider)
+    .bind(agent.channel_id)
+    .bind(agent.description)
+    .bind(agent.system_prompt)
+    .bind(agent.new_status)
+    .execute(connection)
+    .await
+    .map(drop)
+}
+
+pub(crate) async fn set_execution_node_pg(
+    pool: &PgPool,
+    id: &str,
+    node_id: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("UPDATE agents SET default_execution_node_id=$2, updated_at=NOW() WHERE id=$1")
+        .bind(id)
+        .bind(node_id)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() > 0)
+}
+
+pub async fn delete_agent_row_pg(
+    connection: &mut PgConnection,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query("DELETE FROM agents WHERE id = $1")
+        .bind(id)
+        .execute(connection)
+        .await
+        .map(|result| result.rows_affected() > 0)
 }
 
 #[cfg(test)]

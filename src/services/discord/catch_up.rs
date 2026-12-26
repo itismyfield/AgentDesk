@@ -7,8 +7,8 @@ use std::time::Instant;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::{RegisteredChannelBinding, channels_owned_by_other_providers};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::SourceMessageQueuedGeneration;
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Row, Transaction};
 
 use crate::config::{AgentChannelConfig, AgentDef};
+use crate::db::agents::{self, AgentChannelColumns, AgentDefinition};
 use crate::domain::provider::ProviderKind;
 
 pub async fn sync_agents_from_config_pg(
@@ -75,15 +76,14 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
         "UPDATE kanban_cards SET assigned_agent_id = NULL WHERE assigned_agent_id = $1",
         "UPDATE kanban_cards SET owner_agent_id = NULL WHERE owner_agent_id = $1",
         "UPDATE kanban_cards SET requester_agent_id = NULL WHERE requester_agent_id = $1",
-        "UPDATE sessions SET agent_id = NULL WHERE agent_id = $1",
-        "DELETE FROM agents WHERE id = $1",
     ] {
         sqlx::query(sql).bind(agent_id).execute(&mut *conn).await?;
     }
-    Ok(())
+    crate::db::dispatched_sessions::termination::forget_agent_pg(conn, agent_id).await?;
+    agents::delete_agent_row_pg(conn, agent_id).await.map(drop)
 }
 
-async fn upsert_agent_from_config_pg(
+pub async fn upsert_agent_from_config_pg(
     conn: &mut PgConnection,
     agent: &AgentDef,
 ) -> Result<(), String> {
@@ -102,8 +102,6 @@ async fn upsert_agent_from_config_pg(
             .get(&agent.provider)
             .and_then(AgentChannelConfig::target),
     };
-    let discord_channel_id = provider_primary.or_else(|| discord_channel_cc.clone());
-    let discord_channel_alt = discord_channel_cdx.clone();
     let provider_channels: serde_json::Map<String, serde_json::Value> = agent
         .channels
         .iter()
@@ -113,47 +111,27 @@ async fn upsert_agent_from_config_pg(
         })
         .collect();
 
-    let preferred_intake_node_labels = agent
-        .preferred_intake_node_labels
-        .as_ref()
-        .map(|labels| serde_json::json!(labels));
-
-    sqlx::query(
-        "INSERT INTO agents (
-            id, name, name_ko, provider, avatar_emoji,
-            discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx,
-            preferred_intake_node_labels, provider_channels
-         )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, '[]'::JSONB), $11)
-         ON CONFLICT (id) DO UPDATE
-         SET name = EXCLUDED.name,
-             name_ko = EXCLUDED.name_ko,
-             provider = EXCLUDED.provider,
-             avatar_emoji = EXCLUDED.avatar_emoji,
-             discord_channel_id = EXCLUDED.discord_channel_id,
-             discord_channel_alt = EXCLUDED.discord_channel_alt,
-             discord_channel_cc = EXCLUDED.discord_channel_cc,
-             discord_channel_cdx = EXCLUDED.discord_channel_cdx,
-             provider_channels = EXCLUDED.provider_channels,
-             preferred_intake_node_labels =
-                 COALESCE($10, agents.preferred_intake_node_labels)",
-    )
-    .bind(&agent.id)
-    .bind(&agent.name)
-    .bind(&agent.name_ko)
-    .bind(&agent.provider)
-    .bind(&agent.avatar_emoji)
-    .bind(discord_channel_id)
-    .bind(discord_channel_alt)
-    .bind(discord_channel_cc)
-    .bind(discord_channel_cdx)
-    .bind(preferred_intake_node_labels)
-    .bind(serde_json::Value::Object(provider_channels))
-    .execute(conn)
-    .await
-    .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))?;
-
-    Ok(())
+    let definition = AgentDefinition {
+        id: &agent.id,
+        name: &agent.name,
+        name_ko: agent.name_ko.as_deref(),
+        provider: &agent.provider,
+        avatar_emoji: agent.avatar_emoji.as_deref(),
+        channels: AgentChannelColumns {
+            id: provider_primary.or_else(|| discord_channel_cc.clone()),
+            alt: discord_channel_cdx.clone(),
+            cc: discord_channel_cc,
+            cdx: discord_channel_cdx,
+        },
+        provider_channels: serde_json::Value::Object(provider_channels),
+        preferred_intake_node_labels: agent
+            .preferred_intake_node_labels
+            .as_ref()
+            .map(|labels| serde_json::json!(labels)),
+    };
+    agents::store_agent_definition_pg(conn, &definition)
+        .await
+        .map_err(|error| format!("upsert postgres agent {}: {error}", agent.id))
 }
 
 #[cfg(test)]

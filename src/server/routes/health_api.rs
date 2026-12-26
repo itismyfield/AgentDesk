@@ -10,10 +10,10 @@ use serde::Deserialize;
 use std::net::SocketAddr;
 
 use crate::db::session_status::is_active_status;
+use crate::domain::provider::ProviderKind;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::{health, outbound};
 use crate::services::message_outbox::source_registry::SendCallerClass;
-use crate::services::provider::ProviderKind;
 use crate::services::{disk_monitor, health_diagnostics};
 
 use super::AppState;

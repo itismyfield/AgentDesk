@@ -1,7 +1,7 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::SharedData;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(crate) use super::host_defer_gate::host_decision_of;
 use crate::services::session_host::host_decision::HostDecision;

@@ -8,7 +8,7 @@ use std::pin::Pin;
 use serde_json::Value;
 
 use crate::domain::memory::ResolvedMemorySettings;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use memento::load_session_anchor_prompt;
