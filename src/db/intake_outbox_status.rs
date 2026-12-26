@@ -18,8 +18,8 @@ enum_labels!(
     pub const fn as_str(self) -> &'static str
 );
 
-#[cfg(test)]
 impl IntakeOutboxStatus {
+    #[cfg(test)]
     pub(crate) const ALL: [Self; 9] = [
         Self::Pending,
         Self::Claimed,
