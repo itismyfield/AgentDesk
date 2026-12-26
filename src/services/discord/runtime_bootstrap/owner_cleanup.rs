@@ -36,7 +36,7 @@ fn spawn_with_tick(shared: &Arc<SharedData>, provider: &ProviderKind, tick: Dura
                 let periodic = tokio::select! {
                     biased;
                     () = &mut maintenance => return,
-                    () = wake.changed(), if cadence.idle.is_some() => false,
+                    () = wake.changed() => false,
                     () = time::sleep_until(cadence.deadline()), if cadence.idle.is_some() => false,
                     () = time::sleep(tick) => true,
                 };
