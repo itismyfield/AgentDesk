@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Acquire, PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::error::{ProjectError, Result};
 use super::events::{self, record};
 use super::items::{self, Item, ItemInput};
 use super::runs::{self, Open};
-use super::{Workspaces, conflict, find, invalid, lock, pipelines};
+use super::{Project, Workspaces, conflict, find, invalid, lock, pipelines};
 use crate::config::JudgeEval;
 use crate::domain::pipeline::{Candidate, Executor, ItemStatus, Kind, Outcome, Run, Stage};
 
@@ -92,47 +92,116 @@ pub async fn create(
         "triage" => &["retry_stage", "wait", "return_to", "ask_human"],
         _ => &["pass", "fail"],
     };
-    let (batch, of) = (Uuid::new_v4(), input.samples.len());
-    for (index, sample) in input.samples.into_iter().enumerate() {
-        let at = |error: ProjectError| error.with_context("sample", index);
+    for (index, sample) in input.samples.iter().enumerate() {
         let known = answers.contains(&&*sample.expected);
         let proven = sample.expected != "pass" || sample.proof.holds(sample.item.issue_number);
         if !known || !proven || sample.stuck.is_some() != (role == "triage") {
             let rule = "통과 표본은 다시 열리거나 이어진 이슈가 없고, 닫은 지 7일이 지났거나 이슈 없이 사람이 판정한 것이어야 합니다.";
-            return Err(at(invalid("sample_invalid", rule)));
+            return Err(invalid("sample_invalid", rule).with_context("sample", index));
         }
+    }
+    let batch = enqueue(&mut tx, workspaces, &project, input, actor, &gate, None).await?;
+    tx.commit().await?;
+    Ok(batch)
+}
+
+pub async fn replay(
+    db: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    base: &pipelines::Revision,
+    edit: &Value,
+) -> Result<Option<Uuid>> {
+    let sql = format!("{}, history AS (
+        SELECT r.executor-'type' AS candidate, encode(r.input_digest,'hex') AS digest, jsonb_build_object(
+            'item',i.pinned_spec || jsonb_build_object('title',i.title,'repo',i.repo,'issue_number',i.issue_number),
+            'expected',CASE WHEN r.bad THEN 'fail' ELSE 'pass' END,
+            'reports',(SELECT jsonb_object_agg(m.stage_id,m.verdict->'report')
+                FROM jsonb_array_elements(r.input->'refs') f JOIN stage_runs m ON m.id=(f->>'run_id')::uuid)
+        ) AS sample FROM passed r JOIN project_items i ON i.uid=r.item_uid
+        WHERE r.stage_id=$2 AND r.executor->>'type'='agent' ORDER BY r.settled_at DESC LIMIT 9)
+        SELECT jsonb_build_object('stage',$2::text,'candidate',candidate,'samples',jsonb_agg(sample ORDER BY digest)), array_agg(digest ORDER BY digest)
+        FROM history GROUP BY candidate HAVING count(*)=(SELECT count(*) FROM history) AND count(*)<=8",
+        pipelines::PASSED);
+    let row: Option<(Value, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&base.definition)
+        .bind(edit["stage"].as_str())
+        .bind(base.id)
+        .bind(&project.id)
+        .fetch_optional(&mut *db)
+        .await?;
+    let Some((row, digests)) = row else {
+        return Ok(None);
+    };
+    let Ok(input) = serde_json::from_value::<EvalInput>(row) else {
+        return Ok(None);
+    };
+    let lane = input.candidate.lane.as_ref();
+    let tools = &workspaces[&project.workspace_id].tools;
+    if lane.is_some_and(|id| tools.get(id).is_none_or(|t| t.paid.is_some())) {
+        return Ok(None);
+    }
+    let mut tx = db.begin().await?;
+    let trial = Some((&edit["value"], digests.as_slice()));
+    let batch = enqueue(&mut tx, workspaces, project, input, "server", "", trial).await;
+    let Ok(batch) = batch else {
+        tx.rollback().await?;
+        return Ok(None);
+    };
+    tx.commit().await?;
+    Ok(Some(batch))
+}
+
+async fn enqueue(
+    tx: &mut PgConnection,
+    workspaces: &Workspaces,
+    project: &Project,
+    input: EvalInput,
+    actor: &str,
+    gate: &str,
+    trial: Option<(&Value, &[String])>,
+) -> Result<Uuid> {
+    let (batch, of) = (Uuid::new_v4(), input.samples.len());
+    for (index, sample) in input.samples.into_iter().enumerate() {
+        let at = |error: ProjectError| error.with_context("sample", index);
         let item = ItemInput {
             id: format!("eval-{}-{index}", &batch.simple().to_string()[..8]),
             closes_issue: false,
             level: input.candidate.level.clone(),
             ..sample.item
         };
-        let item = items::add(&mut tx, &project, item, actor, false)
+        let item = items::add(tx, project, item, actor, false)
             .await
             .map_err(at)?;
-        let mut open = runs::open(&mut tx, item.uid, true, workspaces).await?;
+        let mut open = runs::open(tx, item.uid, true, workspaces).await?;
         let stuck = sample.stuck.as_deref();
         let key = open.case.rehearse(&input.stage, &sample.reports, stuck);
         let key = key.map_err(|refused| at(refused.into()))?;
+        let replayed = open.case.runs.last().map(|run| &run.input_digest);
+        if let Some((_, digests)) = trial
+            && replayed != digests.get(index)
+        {
+            return Err(invalid("sample_changed", "지난 판정의 입력과 다릅니다."));
+        }
         open.item = Item {
             status: ItemStatus::Running,
-            pipeline_revision_id: Some(revision.id),
+            pipeline_revision_id: Some(open.case.revision_id),
             pinned_spec: Some(item.spec),
             eval: Some(json!({
                 "batch": batch, "of": of, "stage": input.stage, "key": key,
-                "candidate": input.candidate, "judge": gate, "expected": sample.expected,
+                "candidate": input.candidate, "judge": gate, "brief": trial.map(|(text, _)| text), "expected": sample.expected,
             })),
             ..open.item
         };
-        open.save(&mut tx, actor).await?;
+        open.save(tx, actor).await?;
     }
     let asked = json!({"batch": batch, "stage": input.stage, "samples": of});
-    record(&mut tx, project.at(), "eval_asked", actor, asked).await?;
-    tx.commit().await?;
+    record(tx, project.at(), "eval_asked", actor, asked).await?;
     Ok(batch)
 }
 
-fn answer(open: &Open) -> Option<Option<&str>> {
+fn answer<'a>(open: &'a Open, eval: &Value) -> Option<Option<&'a str>> {
+    let trial = eval["brief"].is_string();
     let mut errors = 0;
     let asked = |run: &&Run| run.agent().is_some() || run.kind == Kind::Triage;
     for run in open.case.runs.iter().filter(asked) {
@@ -142,18 +211,22 @@ fn answer(open: &Open) -> Option<Option<&str>> {
             Some(Outcome::Failed) => return Some(Some("fail")),
             Some(Outcome::NeedsDecision) => return Some(None),
             Some(Outcome::Granted) => return Some(run.verdict.as_ref()?.choice.as_deref()),
+            Some(_) if trial => return Some(None),
             Some(Outcome::Errored) => errors += 1,
             _ => {}
         }
     }
-    (errors >= TRIES).then_some(None)
+    let status = open.item.status_reason.as_ref();
+    let waiting = status.and_then(|s| s["waiting"][0]["reason"].as_str());
+    let blocked = !matches!(waiting, None | Some("lane_full" | "agent_runs_full"));
+    (errors >= TRIES || trial && blocked && !open.case.runs.iter().any(Run::open)).then_some(None)
 }
 
 pub fn unasked(open: &Open) -> Option<(&str, &str)> {
     let eval = open.item.eval.as_ref()?;
     let busy = open.case.runs.iter().any(Run::open);
     let place = eval["stage"].as_str().zip(eval["key"].as_str());
-    place.filter(|_| !busy && answer(open).is_none())
+    place.filter(|_| !busy && answer(open, eval).is_none())
 }
 
 fn unnamed(open: &Open) -> bool {
@@ -175,11 +248,12 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
         let (eval, first) = samples[0];
         let answers = samples
             .iter()
-            .map(|(eval, open)| Some((eval["expected"].as_str()?, answer(open)?)));
+            .map(|(eval, open)| Some((eval["expected"].as_str()?, answer(open, eval)?)));
         let answers: Option<Vec<_>> = answers.collect();
         let whole = eval["of"].as_u64() == Some(samples.len() as u64);
-        let named = !samples.iter().any(|(_, open)| unnamed(open));
-        let Some(answers) = answers.filter(|_| whole && named) else {
+        let trial = eval["brief"].is_string();
+        let ready = trial || whole && !samples.iter().any(|(_, open)| unnamed(open));
+        let Some(answers) = answers.filter(|_| ready) else {
             continue;
         };
         let runs = samples.iter().flat_map(|(_, open)| &open.case.runs);
@@ -194,22 +268,26 @@ pub async fn conclude(pool: &PgPool, opened: &[Open]) -> Result<()> {
             counted.count()
         };
         let agreed = answers.iter().filter(|(told, said)| *said == Some(told));
-        let result = json!({
+        let mut result = json!({
             "judge": eval["judge"], "stage": eval["stage"], "candidate": eval["candidate"],
             "model": model, "samples": answers.len(),
             "agreement": agreed.count() as f64 / answers.len() as f64,
             "bad": count(&|told, _| !told),
             "false_pass": count(&|told, said| !told && said == Some(true)),
             "false_fail": count(&|told, said| told && said == Some(false)),
-            "unanswered": count(&|_, said| said.is_none()),
+            "unanswered": count(&|_, said| said.is_none()) + usize::from(!whole),
         });
         let mut tx = pool.begin().await?;
         let ended = sqlx::query(
-            "UPDATE project_items SET status = 'done' WHERE eval->>'batch' = $1 AND status <> 'done'",
+            "UPDATE project_items SET status = 'done' WHERE eval->>'batch' = $1 AND status NOT IN ('done','cancelled')",
         );
         let ended = ended.bind(eval["batch"].as_str()).execute(&mut *tx).await?;
         if ended.rows_affected() > 0 {
-            record(&mut tx, first.project.at(), EVALUATED, "server", result).await?;
+            let kind = if trial { "rule_evaluated" } else { EVALUATED };
+            if trial {
+                result["batch"] = eval["batch"].clone();
+            }
+            record(&mut tx, first.project.at(), kind, "server", result).await?;
         }
         tx.commit().await?;
     }

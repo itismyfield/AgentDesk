@@ -17,7 +17,12 @@ const GATE: &str = "/stages/1/pass/0/value";
 
 async fn setup(numeric: bool, approval: bool) -> World {
     let world = World::open().await;
-    world.shaped("code",headless(),|body|{
+    let writer = if !numeric && approval {
+        world::thread()
+    } else {
+        headless()
+    };
+    world.shaped("code",writer,|body|{
         let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
         stages.truncate(2);
         stages[0]["run"] = json!({"tool":"land"});
@@ -475,25 +480,72 @@ async fn failed_brief() -> (World, Turn) {
 
 #[tokio::test]
 async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
-    let (world, turn) = failed_brief().await;
+    let mut world = setup(false, true).await;
+    for (id, choice) in [("bad", "no"), ("good", "yes")] {
+        world.add("code", id, id).await;
+        attempt(&world, id, id, marks(true)).await;
+        vote(&world, id, choice).await;
+    }
+    let turn = world.rules.try_recv().unwrap();
     let path = "/stages/1/run/brief";
     let after = "설계에서 빠진 조건을 하나씩 확인한다";
-    let reason = "설계 누락을 두 번 놓쳤습니다";
+    let reason = "설계 누락을 놓쳤습니다";
+    let loss = "모두 반려한다";
+    let incomplete = "판정할 수 없으면 질문한다";
     reply(
         &world,
         &turn,
-        json!([{"path":path,"value":after,"reason":reason}]),
+        json!([{"path":path,"value":loss,"reason":"과잉 반려"},
+               {"path":path,"value":incomplete,"reason":"판정 보류"},
+               {"path":path,"value":after,"reason":reason}]),
     )
     .await;
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
+    let mut docs = Vec::new();
+    for _ in 0..6 {
+        tick(&world).await;
+        tick(&world).await;
+        let trial = world.turn().await;
+        let work = world.work(&trial).await;
+        let brief = &work["stage"]["brief"];
+        let doc = work["inputs"]["make"]["doc"]["value"].as_str().unwrap();
+        if brief == incomplete {
+            let ask = json!({"status":"needs_decision","question":"진행할까요?",
+                "options":[{"key":"a","label":"진행","detail":"진행합니다"},
+                           {"key":"b","label":"중단","detail":"중단합니다"}]});
+            world.report(&trial, ask).await;
+        } else {
+            if brief == after {
+                docs.push(doc.to_owned());
+            } else {
+                assert_eq!(brief, loss);
+            }
+            let mut report = marks(brief == after && doc == "good");
+            report["status"] = json!("ok");
+            world.report(&trial, report).await;
+        }
+    }
+    docs.sort();
+    assert_eq!(docs, ["bad", "good"]);
+    tick(&world).await;
     silent(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
     assert_eq!(saved["revision"], 2);
     assert_eq!(saved["definition"].pointer(path), Some(&json!(after)));
     let history = world.site.get(&format!("{PIPE}/revisions")).await;
     let why = history["revisions"][0]["reason"].as_str().unwrap();
+    let declined = history["revisions"][1]["reason"].as_str().unwrap();
+    assert!(
+        declined.contains("정상 통과 손실 1건 · 과잉 반려"),
+        "{declined}"
+    );
+    assert!(declined.contains("비교하지 못함 · 판정 보류"), "{declined}");
     let before =
         world.site.get(&format!("{PIPE}/revisions/1")).await["pipeline"]["definition"].take();
-    assert_eq!(why, format!("설명 수정 · {reason}"));
+    assert_eq!(
+        why,
+        format!("잘못된 통과 1건 차단, 정상 통과 손실 0건 · {reason}")
+    );
     let restored = world
         .site
         .send(
@@ -678,6 +730,7 @@ async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
     let (mut world, work) = running(true).await;
     let turn = world.rules.try_recv().unwrap();
     let value = "빠진 조건을 확인한다";
+    let before = world.site.get(PIPE).await["pipeline"].take();
     let edit = json!({"proposals":[{"path":BRIEF,"value":value,"reason":"누락"}]});
     let (status, response) = send(&world, &turn, edit).await;
     world.leave(&turn).await;
@@ -685,14 +738,14 @@ async fn self_rule_brief_submitted_while_work_runs_is_saved_after_it_ends_pg() {
     assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
     world.write(&work).await;
     tick(&world).await;
-    let saved = world.site.get(PIPE).await["pipeline"].take();
-    assert_eq!(
-        saved["definition"].pointer(BRIEF),
-        Some(&json!(value)),
-        "{status} {response}"
+    assert_eq!(status, 200, "{response}");
+    assert_eq!(world.site.get(PIPE).await["pipeline"], before);
+    let history = world.site.get(&format!("{PIPE}/revisions")).await;
+    let why = history["revisions"][0]["reason"].as_str().unwrap();
+    assert!(
+        why.contains("비교하지 못함") && why.contains("누락"),
+        "{why}"
     );
-    assert_eq!(status, 200);
-    assert_eq!(saved["revision"], 2);
     silent(&world).await;
     world.site.close().await;
 }
@@ -742,14 +795,13 @@ async fn self_rule_startup_applies_and_closes_an_unanswered_brief_once_pg() {
     let id = pending_question(&world, BRIEF, json!(value)).await;
     publish(pool, id).await;
     tick(&world).await;
-    assert!(load(pool, id).await.unwrap().unwrap().conclusion.is_none());
     assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 1);
     world.write(&work).await;
     tick(&world).await;
     tick(&world).await;
     let saved = world.site.get(PIPE).await["pipeline"].take();
-    assert_eq!(saved["revision"], 2);
-    assert_eq!(saved["definition"].pointer(BRIEF), Some(&json!(value)));
+    assert_eq!(saved["revision"], 1);
+    assert_ne!(saved["definition"].pointer(BRIEF), Some(&json!(value)));
     let closed = load(pool, id).await.unwrap().unwrap();
     let why = closed.conclusion.unwrap();
     assert!(why.contains("설명"));
