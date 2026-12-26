@@ -218,7 +218,9 @@ mod movement_tests {
             surface_policy::VerifiedSurface,
         },
         tui_o::{
-            channel_policy::BootChannels, cutover::test_override::force_boot, ownership::execution,
+            channel_policy::BootChannels,
+            cutover::{boot_snapshot, record_discord_channel_read, test_override::force_boot},
+            ownership::execution,
         },
         turn_orchestrator::native_settlement::boot::ActivationRoot,
     };
@@ -388,24 +390,44 @@ mod movement_tests {
             };
             refused(&agy, &pick).await;
         }
-        assert!(
-            discord::mailbox_try_start_turn(
-                &shared,
-                channel.into(),
-                Arc::new(discord::CancelToken::new()),
-                pick.owner,
-                88.into()
-            )
-            .await
-        );
-        refused(&shared, &pick).await;
-        shared
-            .mailbox(channel.into())
-            .finish_turn(shared.queue_persistence_context(&provider))
-            .await;
+        let unknown = parent + 300;
+        assert!(record_discord_channel_read(unknown, Err("unavailable".into())).is_err());
+        for channel in [channel, unknown] {
+            assert!(
+                discord::mailbox_try_start_turn(
+                    &shared,
+                    channel.into(),
+                    Arc::new(discord::CancelToken::new()),
+                    pick.owner,
+                    88.into()
+                )
+                .await
+            );
+            refused(&shared, &pick).await;
+            shared
+                .mailbox(channel.into())
+                .finish_turn(shared.queue_persistence_context(&provider))
+                .await;
+        }
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
+        let stale = crate::services::tui_o::store::Initialized {
+            channel: parent + 100,
+            policy_parent: Some(parent + 200),
+            initial_binding_seq: None,
+            sources: Vec::new(),
+            initial_anchor: 0,
+            build_digest: "fixture".into(),
+            at: chrono::Utc::now(),
+        };
+        {
+            let _conflict = boot(&config);
+            register_thread(parent, stale.channel);
+            boot_snapshot().unwrap().record_child_fixture(&stale);
+            refused(&shared, &pick).await;
+        }
+        boot_snapshot().unwrap().record_child_fixture(&stale);
         let gate = shared.dispatch.admission_gate(channel);
         {
             let mut cleared = false;
@@ -551,6 +573,16 @@ mod movement_tests {
         );
         assert!(!cleared);
         assert!(outbox::mark_done(pool, delivery, "worker").await.unwrap());
+        {
+            let _unresolved = force_boot(BootChannels::validate(&config).unwrap());
+            assert!(record_discord_channel_read(child, Err("unavailable".into())).is_err());
+            assert!(
+                movement::apply(runtime, &pick, Some("mac-b"), &mut cleared)
+                    .await
+                    .is_err()
+            );
+            assert!(!cleared);
+        }
         let result = movement::apply(runtime, &pick, Some("mac-b"), &mut cleared)
             .await
             .unwrap();

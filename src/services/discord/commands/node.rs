@@ -78,6 +78,10 @@ pub(in crate::services::discord) async fn channel_node_override(
 #[cfg(unix)]
 pub(crate) mod movement;
 
+#[derive(Debug, thiserror::Error)]
+#[error("answer in progress in channel {0}")]
+struct Answering(u64);
+
 fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
         WriteOutcome::Applied(_) | WriteOutcome::Reused(_) => "저장했습니다",
@@ -412,12 +416,15 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let content = match result {
         Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
-            tracing::warn!(%error,"node selection refused");
+            tracing::warn!(channel = %pending.target_channel_id, %error, "node selection refused");
             if cleared {
-                "대화는 비웠지만 옮기지 못했어요".to_owned()
+                "대화는 비웠지만 옮기지 못했어요. 노드 상태를 확인해 주세요."
+            } else if error.is::<Answering>() {
+                "지금 답이 끝난 뒤에 다시 골라 주세요."
             } else {
-                "지금 답이 끝난 뒤에 다시 골라 주세요.".to_owned()
+                "옮기지 못했어요. 기다려도 해결되지 않으니 채널과 노드를 확인해 주세요."
             }
+            .to_owned()
         }
     };
     component
