@@ -34,9 +34,9 @@ use crate::db::decisions::inbox::SNAPSHOT;
 use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
     self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
-    evals, events, invalid, missing, pipelines,
+    evals, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::{Catalog, Owner, Tool};
+use crate::domain::pipeline::{Catalog, Owner};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -277,12 +277,6 @@ pub struct ProjectStopResponse {
     cancel: Vec<uuid::Uuid>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectEventsResponse {
-    events: Vec<events::Event>,
-}
-
 pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response> {
     let counts = board::workspace_counts(&scope.pool).await;
     let mut counts = counts.map_err(database_unavailable)?;
@@ -310,22 +304,6 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
         });
     }
     revalidated(&headers, ProjectWorkspacesResponse { workspaces: listed })
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct WorkspaceToolsResponse<'a> {
-    tools: &'a BTreeMap<String, Tool>,
-    resources: &'a BTreeMap<String, u32>,
-}
-
-pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::response::Response> {
-    use axum::response::IntoResponse;
-    Ok(Json(WorkspaceToolsResponse {
-        tools: &scope.workspace(&id)?.tools,
-        resources: &scope.config.projects.resources,
-    })
-    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -591,19 +569,4 @@ pub async fn own(
     owned.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectResponse { project }))
-}
-
-#[derive(Deserialize)]
-pub struct After {
-    #[serde(default)]
-    after: i64,
-}
-
-pub async fn shadow(
-    scope: Scope,
-    Path(id): Path<String>,
-    Query(query): Query<After>,
-) -> AppResult<Json<ProjectEventsResponse>> {
-    let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
-    json_result(listed.map(|events| ProjectEventsResponse { events }))
 }

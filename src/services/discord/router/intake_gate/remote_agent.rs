@@ -63,7 +63,7 @@ pub(super) async fn consumes(
         return Ok(true);
     }
     let serenity::Channel::Guild(verified) =
-        adk_runtime::services::discord_http::admitted(channel.to_channel(&ctx.http))
+        session_runtime::timed_channel_read(&ctx.http, channel, "remote_mailbox_channel")
             .await
             .map_err(|_| "remote mailbox channel verification unavailable")?
     else {
@@ -78,7 +78,7 @@ pub(super) async fn consumes(
     }
     let pool = pool.ok_or("remote mailbox storage unavailable")?;
     let mailbox = remote_agents::mailbox().ok_or("remote mailbox unavailable")?;
-    remote_agent_mailbox::accept(
+    if let Err(error) = remote_agent_mailbox::accept(
         pool,
         NewRequest {
             discord_message_id: message.id.get(),
@@ -91,6 +91,19 @@ pub(super) async fn consumes(
             timeout_secs: 600,
         },
     )
-    .await?;
+    .await
+    {
+        let notice = "접수를 확인하지 못했어요. 잠시 뒤 다시 보내 주세요.";
+        if http::send_channel_message_reply(&ctx.http, message, notice)
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                message_id = message.id.get(),
+                "remote mailbox acceptance notice failed"
+            );
+        }
+        return Err(error.into());
+    }
     Ok(true)
 }
