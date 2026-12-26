@@ -148,6 +148,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         .unwrap();
     let working = root.path().display().to_string();
     let turn = crate::services::codex::herdr_turn::CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner,
         channel_id: 8_128_002,

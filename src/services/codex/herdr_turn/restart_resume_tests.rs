@@ -58,6 +58,7 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
         "019e660d-4859-7522-9cee-8ba7c4e7c745",
     );
     let turn = CodexHerdrTurn {
+        session_id: Some("019e660d-4859-7522-9cee-8ba7c4e7c745"),
         pool: &pool,
         owner,
         channel_id: 8128001,
@@ -88,7 +89,7 @@ async fn ordinary_codex_herdr_launch_stays_fresh_with_existing_native_selector()
     .unwrap();
     assert!(
         !launch.resume,
-        "only explicit restart intent can request resume"
+        "a selector alone does not prove that the execution ended"
     );
     assert!(launch.expected_native_session_id.is_none());
 }
@@ -339,6 +340,7 @@ mod greeting {
 
     fn turn_with_row<'a>(pool: &'a sqlx::PgPool, row: &'a HostedRecord) -> CodexHerdrTurn<'a> {
         CodexHerdrTurn {
+            session_id: None,
             pool,
             owner: owner(),
             channel_id: CHANNEL,
@@ -392,7 +394,7 @@ mod greeting {
         let ordinary = launch(&row, false);
         assert!(
             !ordinary.resume && ordinary.resume_start.is_none(),
-            "the same selector and predecessor never resume an ordinary input"
+            "a retired predecessor alone cannot select the next session"
         );
         assert!(ordinary.expected_native_session_id.is_none());
         let greeting = launch(&row, true);
@@ -415,14 +417,20 @@ mod greeting {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn codex_restart_fresh_injects_verified_previous() -> anyhow::Result<()> {
-        restart_with_previous(None).await?;
-        restart_with_previous(Some(CHANNEL - 1)).await
+        for parent in [None, Some(CHANNEL - 1)] {
+            restart_with_previous(parent, false).await?;
+            restart_with_previous(parent, true).await?;
+        }
+        Ok(())
     }
 
-    async fn restart_with_previous(parent: Option<u64>) -> anyhow::Result<()> {
+    async fn restart_with_previous(parent: Option<u64>, after_clear: bool) -> anyhow::Result<()> {
         use crate::db::prompt_manifests::fetch_prompt_manifest;
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, RecentContextBoundaryKind, record_recent_context_boundary,
+        };
         use crate::services::discord::prompt_builder::{
             DispatchProfile, PromptProfiles, build_system_prompt_with_manifest,
             load_channel_recent_context,
@@ -452,6 +460,14 @@ mod greeting {
             WHEN (NEW.layer_name = 'channel_recent_context') EXECUTE FUNCTION report_layer()").execute(&pool).await?;
         let mut signals = sqlx::postgres::PgListener::connect_with(&pool).await?;
         signals.listen("manifest_8452").await?;
+        let clear = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: None,
+        };
+        let channel_key = CHANNEL.to_string();
+        if after_clear {
+            record_recent_context_boundary(Some(&pool), &channel_key, &clear).await?;
+        }
         let binding = BindingRoot::enter(root.path());
         let source = ended_source_with(true, false, parent, |_| None);
         let home = root.path().join("codex");
@@ -459,23 +475,40 @@ mod greeting {
         let overlay = crate::services::provider_auth_profile::ProviderAuthOverlay::default_for(
             ProviderKind::Codex,
         );
-        for case in [
-            "empty",
-            "vacant",
-            "resume",
-            "behind",
-            "ordinary",
-            "owner",
-            "nonce",
-            "snapshot",
-            "unplanned",
-            "missing",
-            "pruned",
-            "replaced",
-        ] {
+        let cases: &[&str] = if after_clear {
+            &["vacant", "idle", "cleared"]
+        } else {
+            &[
+                "empty",
+                "vacant",
+                "resume",
+                "mismatch",
+                "expired",
+                "idle",
+                "behind",
+                "ordinary",
+                "owner",
+                "nonce",
+                "snapshot",
+                "unplanned",
+                "missing",
+                "pruned",
+                "replaced",
+            ]
+        };
+        for &case in cases {
             if case == "vacant" {
                 sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message) VALUES ('history', $1, 'previous question 8452', 'previous answer 8452')")
                     .bind(CHANNEL.to_string()).execute(&pool).await?;
+            }
+            if case == "cleared" {
+                record_recent_context_boundary(Some(&pool), &channel_key, &clear).await?;
+            }
+            if matches!(case, "expired" | "idle") {
+                let now = std::time::SystemTime::now();
+                let age = if case == "expired" { 49 } else { 47 };
+                std::fs::File::open(&source.path)?
+                    .set_modified(now - std::time::Duration::from_secs(age * 3600))?;
             }
             if case == "behind" {
                 writeln!(
@@ -506,11 +539,15 @@ mod greeting {
             {
                 record.execution_nonce = "12341234123412341234123412341234".into();
             }
+            let session_id = match case {
+                "unplanned" | "vacant" | "empty" => None,
+                "mismatch" => Some("019e660d-4859-7522-9cee-8ba7c4e7c745"),
+                _ => Some(source.session_id.as_str()),
+            };
             let recent = load_channel_recent_context(
                 Some(&pool),
                 channel,
-                (!matches!(case, "unplanned" | "vacant" | "empty"))
-                    .then_some(source.session_id.as_str()),
+                session_id,
                 false,
                 false,
                 case == "snapshot",
@@ -544,6 +581,7 @@ mod greeting {
                 Some(recent),
             );
             let turn = CodexHerdrTurn {
+                session_id,
                 working_dir: root.path().to_str().unwrap(),
                 system_prompt: Some(&system),
                 cancel: Some(token.clone()),
@@ -551,47 +589,58 @@ mod greeting {
                 ..turn_with_row(&pool, &row)
             };
             let scope = session_prompt::Scope::enter(&token);
-            let nonce = restart_intent::scope(
-                (case != "ordinary").then(|| "restart-operation".into()),
-                || {
-                    let _endpoint_lock =
-                        crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                    let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
-                        "http://127.0.0.1:9".into(),
-                    );
-                    let effort = match case {
-                        "behind" | "missing" => Ok(super::effort_resume::owed(
-                            &source.session_id,
-                            ENDED_NONCE,
-                            false,
-                        )),
-                        "pruned" => Err("mailbox unavailable".into()),
-                        _ => Ok(None),
-                    };
-                    let launch = launch_of_for_test(
-                        &turn,
-                        Some(&home),
-                        &super::Owed(effort),
-                        crate::services::discord::HERDR_OWNER_PORT,
-                    )
-                    .unwrap();
-                    assert_eq!(launch.resume, case == "resume", "{case}");
-                    let mut prepared = PreparedIncarnation::prepare_at(
-                        "codex",
-                        &turn.owner.logical_key,
-                        Some(CHANNEL),
-                        launch.expected_native_session_id.as_deref(),
-                        launch.resume,
-                        launch.provider_root,
-                    )
-                    .unwrap();
-                    prepared.context.resume_start = launch.resume_start;
-                    pane_command_for_test(&turn, &prepared, (&binary, &overlay, &home)).unwrap();
-                    prepared.context.execution_nonce
-                },
+            let restart = !matches!(
+                case,
+                "idle" | "mismatch" | "expired" | "cleared" | "ordinary"
             );
+            let launch_turn = || {
+                let _endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
+                    "http://127.0.0.1:9".into(),
+                );
+                let effort = match case {
+                    "behind" | "missing" => Ok(super::effort_resume::owed(
+                        &source.session_id,
+                        ENDED_NONCE,
+                        false,
+                    )),
+                    "pruned" => Err("mailbox unavailable".into()),
+                    _ => Ok(None),
+                };
+                let launch = launch_of_for_test(
+                    &turn,
+                    Some(&home),
+                    &super::Owed(effort),
+                    crate::services::discord::HERDR_OWNER_PORT,
+                )
+                .unwrap();
+                let resumed = matches!(case, "resume" | "idle");
+                assert_eq!(launch.resume, resumed, "{case}");
+                if resumed {
+                    assert_eq!(launch.expected_native_session_id.as_deref(), session_id);
+                    assert_eq!(
+                        launch.resume_start.as_ref().unwrap().offset,
+                        std::fs::metadata(&source.path).unwrap().len()
+                    );
+                }
+                let mut prepared = PreparedIncarnation::prepare_at(
+                    "codex",
+                    &turn.owner.logical_key,
+                    Some(CHANNEL),
+                    launch.expected_native_session_id.as_deref(),
+                    launch.resume,
+                    launch.provider_root,
+                )
+                .unwrap();
+                prepared.context.resume_start = launch.resume_start;
+                pane_command_for_test(&turn, &prepared, (&binary, &overlay, &home)).unwrap();
+                prepared.context.execution_nonce
+            };
+            let nonce = tokio::task::block_in_place(|| {
+                restart_intent::scope(restart.then(|| "restart-operation".into()), launch_turn)
+            });
             let script = std::fs::read_to_string(
                 crate::services::session_host::session_temp_path(&turn.owner.logical_key, "sh"),
             )?;
@@ -601,8 +650,18 @@ mod greeting {
                 .unwrap();
             let fallback = matches!(
                 case,
-                "behind" | "ordinary" | "unplanned" | "missing" | "pruned"
+                "mismatch"
+                    | "expired"
+                    | "cleared"
+                    | "behind"
+                    | "ordinary"
+                    | "unplanned"
+                    | "missing"
+                    | "pruned"
             );
+            if case == "idle" {
+                assert!(argv.contains("resume") && argv.contains(&source.session_id));
+            }
             let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
             assert_eq!(

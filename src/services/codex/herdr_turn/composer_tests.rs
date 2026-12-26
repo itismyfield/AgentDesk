@@ -399,6 +399,7 @@ async fn attached_rollout_completes_without_reinterpreting_startup_screen() {
     let token = Arc::new(CancelToken::new());
     token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner: idle.row.owner.clone(),
         channel_id: idle.row.owner.channel_id.parse().unwrap(),
@@ -653,6 +654,7 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
     let token = Arc::new(CancelToken::new());
     token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner,
         channel_id: channel,

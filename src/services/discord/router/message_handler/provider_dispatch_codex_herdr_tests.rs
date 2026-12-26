@@ -507,6 +507,7 @@ impl Fixture {
                 let _admission = open_admission();
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let turn = CodexHerdrTurn {
+                    session_id: None,
                     pool,
                     owner,
                     channel_id: CHANNEL,
