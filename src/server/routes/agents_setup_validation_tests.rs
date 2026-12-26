@@ -592,6 +592,42 @@ async fn a_deleted_agent_stays_deleted_after_a_restart_and_its_id_can_be_used_ag
     agents.close().await;
 }
 
+fn onboarding_commands(root: &Path) -> [TestEnvVarGuard; 2] {
+    let cli = root.join(if cfg!(windows) {
+        "claude.cmd"
+    } else {
+        "claude"
+    });
+    let socket = root.join("hc.sock");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = r#"#!/bin/sh
+case "$*" in
+    --version) echo 1.6.4 ;;
+    "auth status"|ls) exit 0 ;;
+    *) exit 2 ;;
+esac
+"#;
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::services::session_host::registry::use_core_binary_for_test(
+            root.join("hc"),
+            cli.clone(),
+        );
+    }
+    #[cfg(windows)]
+    std::fs::write(
+        &cli,
+        "@echo off\r\nif \"%1\"==\"--version\" echo 1.6.4\r\nexit /b 0\r\n",
+    )
+    .unwrap();
+    [
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli),
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("HC_SOCKET", &socket),
+    ]
+}
+
 async fn add_agent(route: &str, state: AppState, id: String, channel: String) -> StatusCode {
     match route {
         "setup" => {
@@ -630,13 +666,6 @@ async fn add_agent(route: &str, state: AppState, id: String, channel: String) ->
 #[tokio::test]
 async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
     let agents = Definitions::open("agent delete overlap").await;
-    let cli = agents.root.path().join(if cfg!(windows) {
-        "claude.cmd"
-    } else {
-        "claude"
-    });
-    let provider =
-        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &cli);
     let source = json!({"id": "source", "name": "Source"});
     agents.create(source).await.unwrap();
     for prompt in ["template.md", "config/agents/source/IDENTITY.md"] {
@@ -650,6 +679,7 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
     let mut channel = 400;
     let mut undone = Vec::new();
     for route in ["setup", "duplicate", "onboarding"] {
+        let _commands = (route == "onboarding").then(|| onboarding_commands(agents.root.path()));
         for turns in 0.. {
             let [old, new] = ["old", "new"].map(|age| format!("{route}-{turns}-{age}"));
             let create = json!({"id": old, "name": old});
@@ -700,7 +730,6 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
     }
     assert_eq!(undone, Vec::<String>::new());
     await_within(single.close(), WAIT_CAP).await;
-    drop(provider);
     agents.close().await;
 }
 
