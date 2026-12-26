@@ -111,6 +111,7 @@ pub(crate) struct IntakeSubmission {
 
 #[derive(Debug)]
 pub(crate) struct LocalAdmissionPermit {
+    admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     channel_id: serenity::ChannelId,
     request_owner: serenity::UserId,
     prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
@@ -119,6 +120,7 @@ pub(crate) struct LocalAdmissionPermit {
 impl LocalAdmissionPermit {
     fn for_submission(submission: &IntakeSubmission) -> Self {
         Self {
+            admission: None,
             channel_id: submission.request.channel_id,
             request_owner: submission.request.request_owner,
             prepared_uploads: Vec::new(),

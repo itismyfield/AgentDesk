@@ -69,7 +69,7 @@ pub async fn request(
     let Some(home_revision) = held else {
         return Ok(false);
     };
-    let native:Option<Value>=sqlx::query_scalar("SELECT COALESCE((SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1),routing_adoption->'binding') FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4")
+    let native:Option<Value>=sqlx::query_scalar("SELECT routing_adoption->'binding' FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4")
         .bind(id.provider()).bind(id.raw_channel_id()).bind(old.0).bind(old.1).fetch_one(&mut *tx).await?;
     let work = Work {
         control_seconds: timeout,
