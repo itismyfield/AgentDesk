@@ -572,3 +572,82 @@ fn agy_child_requires_matching_parent_for_unbound_observation() {
     assert_eq!(resolve(Some(parent)), Some(parent));
     assert_eq!(resolve(Some(parent + 1)), None);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn i9307_codex_thread_is_idle_after_node_detach_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        http_force::detach_retired, test_support,
+    };
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::herdr_launch::runtime_marker;
+
+    let (parent, child) = (69_193_070, 69_193_071);
+    let provider = ProviderKind::Codex;
+    let (rig, mut config, init, _) = pristine_thread_for(parent, child, &provider).await;
+    let boot = thread_boot(&config);
+    boot.record_child_fixture(&init);
+    let _boot = force_boot(boot);
+    let _confirmation = TestConfirmation::new(child);
+    config.session_hosts = rig.config.session_hosts.clone();
+    crate::config_live_reload::install(config);
+    let channel = ChannelId::new(child);
+    remember_thread_parent_for_tests(channel, ChannelId::new(parent));
+    let name = provider.build_tmux_session_name("returning-thread");
+    let hash = &rig.shared.token_hash;
+    let key = adk_session::build_namespaced_session_key(hash, &provider, &name);
+    let owner = HostedOwner {
+        provider: provider.as_str().into(),
+        discord_token_hash: hash.clone(),
+        logical_key: name.clone(),
+        runtime_root: rig.root.path().display().to_string(),
+        ..test_support::owner(&child.to_string())
+    };
+    let nonce = tmux_common::spawn_markers::write_spawn_nonce(&name).unwrap();
+    let mut execution = test_support::record(&owner, &nonce, HostedState::Retired);
+    execution.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+    std::fs::write(marker_path(&name, "host_kind"), "herdr").unwrap();
+    std::fs::write(
+        marker_path(&name, tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT),
+        "codex_tui",
+    )
+    .unwrap();
+    let row = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, channel_id, thread_channel_id,
+         discord_token_hash, identity_kind, hosted_execution)
+         VALUES ($1, 'codex', 'idle', $2, $2, $3, 'discord_channel', $4) RETURNING id",
+    )
+    .bind(&key)
+    .bind(child.to_string())
+    .bind(hash)
+    .bind(test_support::wire(&execution))
+    .fetch_one(rig.pool())
+    .await
+    .unwrap();
+    runtime_marker::release(&execution, runtime_marker::Release::Detaching)
+        .await
+        .unwrap();
+    let mut tx = rig.pool().begin().await.unwrap();
+    assert!(
+        detach_retired(&mut tx, row, &key, &execution)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+
+    let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+    assert_eq!(
+        (answer, stamp.notice.hold_leaf),
+        (observed(Activity::Idle, "no_session"), None),
+        "{:?}",
+        local_trace(&name)
+    );
+    std::fs::write(marker_path(&name, "host_kind"), "herdr").unwrap();
+    let (held, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+    assert_eq!(held.activity, Activity::Unknown);
+    assert_eq!(stamp.notice.hold_leaf, Some("hosted_active_or_unknown"));
+    runtime_marker::release(&execution, runtime_marker::Release::Detached)
+        .await
+        .unwrap();
+    let (restored, _) = read(&rig.shared, &provider, channel, rig.watch()).await;
+    assert_eq!(restored, answer);
+}

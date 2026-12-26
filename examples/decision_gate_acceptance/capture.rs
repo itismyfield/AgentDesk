@@ -39,7 +39,6 @@ pub(super) async fn capture(out: &Path, relay: &transport::Relay, fake: bool) ->
         return Err("capture_provider_failure");
     }
     let raw = record.raw_body.ok_or("capture_missing_raw_body")?;
-    // Check decoded JSON too, while retaining the original bytes in the capture.
     super::check_safe(&data.to_string())?;
     let mut fixture = json!({"provenance": {
         "classification": if fake {"loopback_fake_only"} else {"raw_rest_capture_pending_coordinator_comparison"},
