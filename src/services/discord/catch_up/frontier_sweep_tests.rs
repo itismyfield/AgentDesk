@@ -307,7 +307,7 @@ impl Fixture {
 
     async fn sweep(&self, api: &StrictApi) {
         #[cfg(unix)]
-        let _ready = super::ready_many_for_recovery_tests(
+        let _ready = crate::services::discord::catch_up::ready_many_for_recovery_tests(
             &api.channels
                 .keys()
                 .map(|channel| channel.get())
@@ -318,7 +318,7 @@ impl Fixture {
 
     async fn retry_sweep(&self, api: &StrictApi, channel_id: ChannelId) {
         #[cfg(unix)]
-        let _ready = super::ready_for_recovery_tests(channel_id);
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let pending = HashSet::from([channel_id]);
         let deps = CatchUpDeps::new(api, &self.shared, &self.provider);
         run_catch_up_sweep(deps.with_pending_retry_channels(&pending)).await;
@@ -336,7 +336,13 @@ async fn queue(
     message_id: MessageId,
 ) {
     let intervention = queued_intervention(message_id, 0);
-    super::seed_queue_for_tests(shared, provider, channel_id, intervention).await;
+    crate::services::discord::catch_up::seed_queue_for_tests(
+        shared,
+        provider,
+        channel_id,
+        intervention,
+    )
+    .await;
 }
 
 fn id(sequence: u64, age_secs: u64) -> MessageId {

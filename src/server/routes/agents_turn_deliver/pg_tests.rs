@@ -824,22 +824,21 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
         poise::serenity_prelude::ChannelId::new(channel),
     )
     .unwrap();
-    let queue = handle
-        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
-        .await
-        .unwrap();
-    assert_eq!(queue.len(), 2);
-    let origins: Vec<_> = queue
-        .iter()
-        .map(|item| {
-            item.source_message_queued_generations[0]
-                .origin_id
-                .as_deref()
-        })
-        .collect();
+    let origins = async || {
+        let queue = handle
+            .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
+            .await
+            .unwrap();
+        let sources = queue
+            .iter()
+            .map(|item| serde_json::to_value(&item.source_message_queued_generations[0]).unwrap());
+        sources
+            .map(|source| source["origin_id"].clone())
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        origins,
-        [Some("equal-origin-first"), Some("equal-origin-second")]
+        origins().await,
+        [json!("equal-origin-first"), json!("equal-origin-second")]
     );
     let without_origin = json!({"text":"한 번 더 확인해 줘", "author_discord_user_id":"200"});
     let (status, body) = deliver(&app, "equal-origin-agent", &without_origin.to_string()).await;
@@ -847,15 +846,13 @@ async fn different_origin_ids_accept_equal_text_inside_the_dedup_window_pg() {
     assert_eq!(body["delivery"], "queued", "{body}");
     assert_ne!(body["turn_id"], turns[0]);
     assert_ne!(body["turn_id"], turns[1]);
-    let queue = handle
-        .v2_request(|slot| Ok(slot.as_ref().ok_or("owner absent")?.snapshot.items.clone()))
-        .await
-        .unwrap();
-    assert_eq!(queue.len(), 3);
-    assert!(
-        queue[2].source_message_queued_generations[0]
-            .origin_id
-            .is_none()
+    assert_eq!(
+        origins().await,
+        [
+            json!("equal-origin-first"),
+            json!("equal-origin-second"),
+            json!(null)
+        ]
     );
     drop(app);
     pool.close().await;

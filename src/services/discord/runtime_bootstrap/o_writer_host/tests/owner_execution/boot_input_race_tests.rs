@@ -1,7 +1,9 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
-use crate::services::turn_orchestrator::Intervention;
+use crate::services::turn_orchestrator::{
+    Intervention, PendingQueueItem, pending_queue_item_to_intervention,
+};
 use crate::test_support::wait::poll_within;
 
 const CAP: Duration = Duration::from_secs(5);
@@ -12,13 +14,18 @@ fn channel(f: &Fixture) -> serenity::ChannelId {
 fn one_original(f: &Fixture) -> Intervention {
     let disk = f.disk();
     assert_eq!(disk.len(), 1);
-    assert_eq!(disk[0].message_id.get(), f.message);
+    assert_eq!(disk[0].message_id, f.message);
     assert_eq!(disk[0].text, "one boot original");
-    assert_eq!(
-        disk[0].source_message_ids,
-        [serenity::MessageId::new(f.message)]
-    );
-    disk.into_iter().next().unwrap()
+    assert_eq!(disk[0].source_message_ids, [f.message]);
+    intervention(disk.into_iter().next().unwrap())
+}
+
+fn intervention(item: PendingQueueItem) -> Intervention {
+    pending_queue_item_to_intervention(
+        item,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    )
 }
 
 fn source_generations(item: &Intervention) -> Vec<serde_json::Value> {
@@ -203,11 +210,7 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                     })
                     .await
                     .unwrap();
-                let actual = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
-                    actual,
-                    std::time::SystemTime::now(),
-                    std::time::Instant::now(),
-                );
+                let actual = intervention(actual);
                 assert_eq!(actual.message_id, original.message_id);
                 assert_eq!(actual.text, original.text);
                 assert_eq!(actual.source_message_ids, original.source_message_ids);

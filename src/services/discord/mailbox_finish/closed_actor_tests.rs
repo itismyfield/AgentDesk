@@ -153,8 +153,8 @@ async fn whole_queue_writes_keep_a_disk_only_queue() {
         .v2_admit_ticket(original(channel, QUEUED), "queued".into())
         .await
         .unwrap();
-    let drained = mailbox.restart_drain(persistence).await;
-    assert!(drained.persistence_error.is_none());
+    let drained = discord::mailbox_restart_drain_all(&shared, &provider).await;
+    assert!(drained.persistence_errors.is_empty());
     assert_eq!(drained.queued_count, 2);
     let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(

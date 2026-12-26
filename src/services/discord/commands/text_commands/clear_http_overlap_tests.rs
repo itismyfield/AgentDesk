@@ -408,7 +408,7 @@ mod channel_clear_api {
         let context =
             crate::services::discord::queue_persistence_context(&shared, &provider, channel);
         let waiting = super::input(61, "waiting behind the turn");
-        admit_v2_fixture(&shared.mailbox(channel), channel, waiting, &context)
+        super::admit_v2_fixture(&shared.mailbox(channel), channel, waiting, &context)
             .await
             .unwrap();
         let (rest_log, _rest) = test_rest::recording_mock(7_000, CHANNEL).await;

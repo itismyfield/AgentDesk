@@ -9,7 +9,13 @@ pub(super) async fn absorb_and_claim(
 ) -> String {
     let mut intervention = queued_intervention(primary, 0);
     intervention.source_message_ids = absorbed.iter().copied().chain([primary]).collect();
-    super::super::seed_queue_for_tests(shared, provider, channel_id, intervention).await;
+    crate::services::discord::catch_up::seed_queue_for_tests(
+        shared,
+        provider,
+        channel_id,
+        intervention,
+    )
+    .await;
     let handle = shared.mailbox(channel_id);
     let front = handle
         .v2_request(|slot| {

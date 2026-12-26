@@ -43,7 +43,13 @@ async fn phase2_after(
             MessageId::new(8_300_000_000_000_000_000 + channel_id.get() % 1000 * 100 + index as u64)
         };
         let intervention = queued_intervention(id, index);
-        super::seed_queue_for_tests(shared, provider, channel_id, intervention).await;
+        crate::services::discord::catch_up::seed_queue_for_tests(
+            shared,
+            provider,
+            channel_id,
+            intervention,
+        )
+        .await;
     }
     let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(vec![
         discord_message(
@@ -87,7 +93,7 @@ async fn phase1_skips_a_message_the_ring_records_and_passes_it() {
     {
         let channel_id = ChannelId::new(5_845_301 + n as u64);
         #[cfg(unix)]
-        let _ready = super::ready_for_recovery_tests(channel_id);
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let message = message_id_with_age(11 + n as u64, Duration::from_secs(60));
         write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
         on_disk(&provider, channel_id, message, outcome);
@@ -131,7 +137,7 @@ async fn phase2_passes_an_injected_message_unless_the_queue_also_holds_it() {
     {
         let channel_id = ChannelId::new(5_845_321 + n as u64);
         #[cfg(unix)]
-        let _ready = super::ready_for_recovery_tests(channel_id);
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let injected = message_id_with_age(21 + n as u64, Duration::from_secs(120));
         on_disk(&provider, channel_id, injected, outcome);
         let (retry, bot) =
@@ -185,7 +191,13 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     let bots = SweepBotIds::resolve(&context).await;
     let entry = |i| queued_intervention(MessageId::new(anchor + 100 + i as u64), i);
     for i in 0..MAX_INTERVENTIONS_PER_CHANNEL - 1 {
-        super::seed_queue_for_tests(&shared, &provider, channel, entry(i)).await;
+        crate::services::discord::catch_up::seed_queue_for_tests(
+            &shared,
+            &provider,
+            channel,
+            entry(i),
+        )
+        .await;
     }
     let mut scan = try_channel_scan(&shared, channel, None).unwrap();
     let mut progress = recovery::Scan {
@@ -207,7 +219,8 @@ async fn phase1_preserves_queued_inputs_when_live_intake_fills_last_slot() {
     ));
     assert!(futures::poll!(recovery_pass.as_mut()).is_pending());
     let live = entry(MAX_INTERVENTIONS_PER_CHANNEL - 1);
-    super::seed_queue_for_tests(&shared, &provider, channel, live).await;
+    crate::services::discord::catch_up::seed_queue_for_tests(&shared, &provider, channel, live)
+        .await;
     let before = queued_sources(&shared, channel).await;
     assert_eq!(before.len(), MAX_INTERVENTIONS_PER_CHANNEL);
     recovery_pass.await;
@@ -263,7 +276,10 @@ async fn both_phases_refresh_custody_without_replaying_an_answered_command() {
             MessageId::new(origin + 100 + i as u64)
         };
         let entry = queued_intervention(id, i);
-        super::seed_queue_for_tests(&shared, &provider, channel, entry).await;
+        crate::services::discord::catch_up::seed_queue_for_tests(
+            &shared, &provider, channel, entry,
+        )
+        .await;
     }
     let candidate = CatchUpChannelCandidate {
         channel_id: channel,
@@ -514,7 +530,7 @@ async fn tenure_wait_does_not_age_out_a_message_recoverable_when_it_began_pg() {
         super::super::tenure_gate::begin(&shared, Some("tenure-preferred"));
         let channel_id = ChannelId::new(8_518_031 + n as u64);
         #[cfg(unix)]
-        let _ready = super::ready_for_recovery_tests(channel_id);
+        let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
         let message = message_id_with_age(1, Duration::from_secs(age));
         write_checkpoint(root.path(), &provider, channel_id, message.get() - 1);
         let text = "sent while the preferred node was down";
