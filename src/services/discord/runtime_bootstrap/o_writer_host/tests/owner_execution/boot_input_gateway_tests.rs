@@ -53,7 +53,9 @@ async fn prepare_gateway(f: &Fixture) {
     );
     assert!(f.shared.restart.reconcile_done.load(Ordering::SeqCst));
     assert!(!f.shared.restart.restart_pending.load(Ordering::SeqCst));
-    assert!(!crate::services::discord::mailbox_has_active_turn(&f.shared, channel).await);
+    assert!(
+        !crate::services::discord::mailbox_probe::mailbox_has_active_turn(&f.shared, channel).await
+    );
     assert!(f.disk().is_empty());
     assert!(matches!(
         for_input_placement("claude", f.channel).await,

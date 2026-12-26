@@ -62,8 +62,6 @@ use classification::{
 use clock::SystemClock;
 use deps::{CatchUpDeps, RegisterCandidates};
 use handled_command::{TextCommandEvidence, defer_unrecognized_command};
-#[cfg(test)]
-use phase2::catch_up_enqueue_accepted;
 use phase2::{
     Phase2EnqueueCommit, Phase2PreGate, classify_phase2_enqueue_commit,
     log_catch_up_enqueue_not_accepted, log_catch_up_phase2_age_out, phase2_pre_gate,

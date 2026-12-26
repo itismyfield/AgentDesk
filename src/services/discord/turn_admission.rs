@@ -229,10 +229,3 @@ mod allowed_turn_sender_tests {
         ));
     }
 }
-
-pub async fn resolve_command_bot_user_id(shared: &SharedData) -> Option<u64> {
-    let registry = shared.health_registry()?;
-    registry
-        .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Command)
-        .await
-}

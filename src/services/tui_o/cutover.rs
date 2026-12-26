@@ -297,12 +297,6 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-pub fn turn_selected(channel: u64) -> bool {
-    test_override::with_channels(|snapshot| {
-        snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
-    })
-}
-
 /// The channel whose boot policy governs `channel`: a resolved thread child's parent, or itself.
 pub fn writer_policy_channel(channel: u64) -> u64 {
     test_override::with_channels(|snapshot| {

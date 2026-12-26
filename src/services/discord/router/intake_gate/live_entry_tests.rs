@@ -486,7 +486,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             )
             .await;
             assert!(
-                crate::services::discord::mailbox_has_pending_soft_queue(
+                crate::services::discord::mailbox_ops::mailbox_has_pending_soft_queue(
                     &shared,
                     &ProviderKind::Claude,
                     channel

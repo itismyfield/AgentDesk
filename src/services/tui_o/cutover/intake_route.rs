@@ -462,13 +462,6 @@ impl Observed {
     }
 }
 
-pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
-    let seen = Observed::now(provider, channel);
-    seen.writer == WriterState::Starting
-        && super::owned_kind(channel).is_some()
-        && seen.wait() == Some(TransientIntake::WriterStarting)
-}
-
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {
     let writer = writer_seen(channel);
     let seen = Observed::now(provider, channel);

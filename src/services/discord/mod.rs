@@ -25,7 +25,6 @@ use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
 pub(crate) use adk_discord::services::discord::formatting;
-use adk_discord::services::discord::gateway;
 pub use adk_discord::services::discord::gateway_tenure;
 use adk_discord::services::discord::global_stop;
 pub(crate) mod health;
@@ -46,7 +45,6 @@ pub(crate) use adk_runtime::services::discord::org_schema;
 pub(crate) mod org_writer;
 pub(crate) use adk_discord::services::discord::outbound;
 mod picker_components;
-use adk_discord::services::discord::placeholder_controller;
 pub(crate) use adk_discord::services::discord::prompt_builder;
 use adk_discord::services::discord::queue_dispatch;
 pub(crate) use adk_discord::services::discord::queue_io;
@@ -161,9 +159,8 @@ pub(in crate::services::discord) use mailbox_finish::{
     mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, unavailable_finish_turn_result,
 };
 pub(in crate::services::discord) use mailbox_probe::{
-    channel_runs_turn, mailbox_has_active_turn, mailbox_has_blocking_active_turn,
-    mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn, settled_turn_channels,
-    settled_turn_channels_by, settlement_holds_turn_or_unreadable,
+    channel_runs_turn, mailbox_has_blocking_active_turn_or_unreachable, observed_channel_turn,
+    settled_turn_channels, settled_turn_channels_by, settlement_holds_turn_or_unreadable,
 };
 pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_owner::ingress::takes_start as owner_takes_start;
@@ -230,7 +227,7 @@ pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
 pub(in crate::services::discord) use turn_admission::{
-    is_allowed_turn_sender, resolve_command_bot_user_id, strip_monitor_auto_turn_origin,
+    is_allowed_turn_sender, strip_monitor_auto_turn_origin,
 };
 
 use adk_discord::services::discord::bot_runtime;
@@ -285,11 +282,11 @@ pub(super) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_
 pub(crate) use runtime_bootstrap::test_fixture::make_shared_data_for_tests_with_storage;
 pub(crate) use shared_data::SharedData;
 
+#[cfg(test)]
 use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
 use mailbox_ops::mailbox_enqueue_intervention;
-use mailbox_ops::mailbox_has_pending_soft_queue;
 use mailbox_ops::mailbox_queue_snapshots;
 use mailbox_ops::mailbox_restart_drain_all;
 use mailbox_ops::mailbox_snapshot;
@@ -300,10 +297,8 @@ use mailbox_ops::mailbox_try_start_turn_kinded;
 use adk_discord::services::discord::mailbox_stop;
 use mailbox_stop::mailbox_cancel_active_turn;
 
-use adk_discord::services::discord::queue_exit;
-use queue_exit::apply_queue_exit_feedback;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
+pub(in crate::services::discord) use adk_discord::services::discord::queue_exit::queue_exit_feedback_emoji;
 
 use queue_dispatch::kickoff::kickoff_idle_queues;
 

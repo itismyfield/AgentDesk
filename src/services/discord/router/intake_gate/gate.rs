@@ -150,12 +150,6 @@ pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
     true
 }
 
-pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
-    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
-        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
-    })
-}
-
 #[derive(Debug)]
 pub(in crate::services::discord) enum TurnMessageRejection {
     SystemKind,

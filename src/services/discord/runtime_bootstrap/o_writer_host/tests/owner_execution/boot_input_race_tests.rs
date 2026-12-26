@@ -84,7 +84,7 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             }
             assert!(f.disk().is_empty());
             f.release.add_permits(1);
-            done.post_enqueue_snapshots(0, 1, CAP).await;
+            done.requests_processed(1, CAP).await;
             assert!(host::process_readiness().accepts(f.channel));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             release.add_permits(1);
@@ -298,7 +298,7 @@ async fn writer_boot_ready_normal_local_admits_once_before_effect_pg() {
             Box::pin(async move {
                 let done = KickoffCompletion::install(channel(f));
                 f.release.add_permits(1);
-                done.post_enqueue_snapshots(0, 1, CAP).await;
+                done.requests_processed(1, CAP).await;
                 assert_eq!(for_input_placement("claude", f.channel).await, IntakeRoute::Gateway);
                 let _generation = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
                 f.live(ProviderKind::Claude).await.unwrap();

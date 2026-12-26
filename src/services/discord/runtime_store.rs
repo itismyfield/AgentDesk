@@ -122,10 +122,6 @@ pub fn discord_status_panel_orphans_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_status_panel_orphans"))
 }
 
-pub fn discord_busy_followup_retries_root() -> Option<PathBuf> {
-    runtime_root().map(|root| root.join("discord_busy_followup_retries"))
-}
-
 pub fn legacy_discord_handoff_root() -> Option<PathBuf> {
     runtime_root().map(|root| root.join("discord_handoff"))
 }

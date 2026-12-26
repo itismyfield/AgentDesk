@@ -96,25 +96,6 @@ pub async fn loaded_waiting_inputs(
     list_waiting_inputs(&mailbox).await
 }
 
-pub(super) fn original(removed: &[Intervention], id: MessageId) -> Option<Intervention> {
-    let input =
-        (removed.iter()).find(|i| i.message_id == id || i.source_message_ids.contains(&id))?;
-    let text = (input.source_text_segments().into_iter())
-        .find(|segment| segment.message_id == id)
-        .map_or_else(|| input.text.clone(), |segment| segment.text);
-    Some(Intervention {
-        message_id: id,
-        source_message_ids: vec![id],
-        source_message_queued_generations: (input.source_message_queued_generations.iter())
-            .filter(|generation| generation.message_id == id)
-            .cloned()
-            .collect(),
-        source_text_segments: Vec::new(),
-        text,
-        ..input.clone()
-    })
-}
-
 pub async fn record_cancelled(
     shared: &SharedData,
     channel_id: ChannelId,

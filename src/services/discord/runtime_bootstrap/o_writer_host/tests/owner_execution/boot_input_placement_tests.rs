@@ -47,7 +47,7 @@ async fn placement_case(late: bool) {
             let channel = serenity::ChannelId::new(f.channel);
             let done = wakes::KickoffCompletion::install(channel);
             f.release.add_permits(1);
-            done.post_enqueue_snapshots(0, 1, CAP).await;
+            done.requests_processed(1, CAP).await;
             assert!(host::channel_accepts(f.channel));
 
             let generation = crate::services::discord::runtime_store::generation_path().unwrap();
