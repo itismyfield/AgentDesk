@@ -194,6 +194,7 @@ impl Room {
         self.provider(&by.provider, by.lane.is_some(), makes)?;
         let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         let judged = stage.gate(role, by);
+        let judged = judged.filter(|_| !open.case.definition.judges_commit(stage, role));
         match asked {
             Some(asked) if *asked != json!(by) => return Err("not_asked"),
             None if judged.is_some_and(|key| !self.trusted.contains(&key)) => {
