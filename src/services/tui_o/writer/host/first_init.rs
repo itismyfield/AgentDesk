@@ -81,6 +81,7 @@ pub(super) async fn start<I: HostIo>(
 ) -> Option<Started<I::Bindings>> {
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
+    let registered = crate::services::session_host::thread_host::registration(channel).is_some();
     let owner_fresh = io.execution_permit(channel).is_some_and(|permit| {
         permit.is_ok_and(|permit| {
             matches!(
@@ -103,6 +104,14 @@ pub(super) async fn start<I: HostIo>(
                 channel,
                 &format!("external adoption: {detail}"),
             );
+            return None;
+        }
+    } else if registered {
+        if candidate.peek() == Adoption::Pending && !candidate.defer(channel) {
+            return None;
+        }
+        let init = prelaunch(&**io, (channel, provider), &fresh, &*log, candidate, gate);
+        if !unless_stopped(stopping, init).await? {
             return None;
         }
     } else if owner_fresh {
@@ -321,6 +330,17 @@ fn activate_external<I: HostIo>(
             })
             .collect())
     };
+    takeover(&**io, (channel, provider), store, candidate, gate, bound)
+}
+
+fn takeover<I: HostIo>(
+    io: &I,
+    (channel, provider): (u64, ShadowProvider),
+    store: &OStore,
+    candidate: &Candidate,
+    gate: &OwnershipGate,
+    bound: impl FnOnce() -> Result<Vec<InitSource>, String>,
+) -> Result<(), String> {
     let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     admitted(channel, gate, None, || {
         activation::activate_takeover(
@@ -393,7 +413,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
-        if io.late_adopt_enabled() {
+        if io.late_adopt_enabled()
+            || crate::services::session_host::thread_host::registration(channel).is_some()
+        {
             until_owned(gate).await;
             let at = (channel, provider);
             let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
@@ -418,6 +440,28 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    #[cfg(unix)]
+    if let Some(intent) = crate::services::session_host::thread_host::registration(channel) {
+        use crate::services::session_host::adopted;
+        if !io
+            .producer_observation(channel, provider)
+            .await
+            .is_some_and(|r| r.presence == ProducerPresence::Absent)
+        {
+            return Err("waiting for external session".into());
+        }
+        let path = intent.original.ok_or("missing registration")?.path;
+        let bound = || {
+            let pin = adopted::pin_transcript(&intent.native_session, &path)
+                .map_err(|e| e.to_string())?;
+            Ok(vec![InitSource {
+                source_id: source_id(&pin),
+                delivery_start: pin.delivery_start,
+                prefix_hash: pin.prefix_hash,
+            }])
+        };
+        return takeover(io, (channel, provider), store, candidate, gate, bound).map(|()| true);
+    }
     let fresh_thread = !prelaunch
         && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
         && candidate.child_surface().is_some();

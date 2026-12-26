@@ -277,6 +277,56 @@ pub async fn retire_external(
         Ok(HostedCasOutcome::Stale) => return Ok(false),
         Err(error) => return Err(format!("{error:?}")),
     }
+    notify_release(tx, thread, notice, nonce).await
+}
+
+pub async fn release_thread(
+    pool: &PgPool,
+    thread: OwnerIdentity,
+    notice: &str,
+) -> Result<bool, String> {
+    use crate::services::discord::runtime_store::channel_prefs::MOVE;
+    let id = thread.raw_channel_id();
+    let change = async {
+        let mut tx = pool.begin().await?;
+        channel_custody_lock::lock(&mut tx, &thread).await?;
+        external::lock_thread_claim(&mut tx, id).await?;
+        let released=sqlx::query("UPDATE external_threads SET bind_state='released' WHERE thread_id=$1 AND release_requested AND bind_state IN ('registered','managed')")
+            .bind(id).execute(&mut *tx).await?;
+        if released.rows_affected() != 1 {
+            return Ok::<_, sqlx::Error>(None);
+        }
+        sqlx::query("UPDATE sessions SET hosted_execution=NULL, claude_session_id=NULL, raw_provider_session_id=NULL, status='disconnected'
+            WHERE channel_id=$1 AND provider=$2").bind(id).bind(thread.provider()).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE intake_session_owners SET status='released',updated_at=NOW()
+            WHERE raw_channel_id=$1 AND provider=$2 AND status='active'",
+        )
+        .bind(id)
+        .bind(thread.provider())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM kv_meta WHERE key=$1")
+            .bind(format!("{MOVE}{id}"))
+            .execute(&mut *tx)
+            .await?;
+        external::cancel_open(&mut tx, &thread).await?;
+        Ok(Some(tx))
+    };
+    let Some(tx) = change.await.map_err(|e| e.to_string())? else {
+        return Ok(false);
+    };
+    let key = format!("bind-{id}");
+    notify_release(tx, thread, notice, &key).await
+}
+
+async fn notify_release(
+    mut tx: Transaction<'_, Postgres>,
+    thread: OwnerIdentity,
+    notice: &str,
+    nonce: &str,
+) -> Result<bool, String> {
+    let failed = |error: sqlx::Error| error.to_string();
     settle_held_on_tx(&mut tx, &thread).await.map_err(failed)?;
     crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(
         &mut tx,

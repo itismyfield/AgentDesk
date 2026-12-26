@@ -37,7 +37,7 @@ pub(super) async fn change(
 }
 
 const TERMINAL: &str = "channel_pref:terminal:";
-const MOVE: &str = "channel_pref:terminal_move:";
+pub(crate) const MOVE: &str = "channel_pref:terminal_move:";
 
 async fn by_channel(pool: &PgPool, prefix: &str) -> Result<HashMap<u64, String>, String> {
     let rows: Vec<(String, String)> =
@@ -84,8 +84,8 @@ pub async fn terminal_moves(pool: &PgPool) -> Result<Vec<(u64, TerminalMove)>, S
     saved.map(read).collect()
 }
 
-pub async fn begin_terminal_move(
-    pool: &PgPool,
+pub async fn begin_terminal_move<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     channel: u64,
     moved: &TerminalMove,
 ) -> Result<(), String> {
@@ -103,6 +103,8 @@ pub async fn end_terminal_move(
         let mut tx = pool.begin().await?;
         if let Some(host) = saved {
             put(&mut *tx, format!("{TERMINAL}{channel}"), host).await?;
+            sqlx::query("UPDATE external_threads SET bind_state='managed' WHERE thread_id=$1 AND bind_state='registered'")
+                .bind(channel.to_string()).execute(&mut *tx).await?;
         }
         sqlx::query("DELETE FROM kv_meta WHERE key = $1")
             .bind(format!("{MOVE}{channel}"))

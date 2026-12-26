@@ -137,10 +137,19 @@ pub async fn thread_is_external_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     thread_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id = $1)")
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id = $1 AND (bind_state IS DISTINCT FROM 'managed' OR release_requested))")
         .bind(thread_id)
         .fetch_one(executor)
         .await
+}
+
+pub async fn detached(pool: &PgPool, thread: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id=$1 AND release_requested)",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await
 }
 
 pub async fn load_external_by_thread_pg<'e>(
@@ -255,6 +264,29 @@ pub async fn adopt_external_pg(
     if let Err(refusal) = usable.await {
         return Ok(Err(refusal));
     }
+    let id = insert_thread(
+        &mut tx,
+        owner,
+        (row.session_key, row.agent_id, row.cwd),
+        &session,
+        Some((payload, &source, adoption.owner_generation)),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Ok(id))
+}
+
+async fn insert_thread(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: &HostedOwner,
+    (session_key, agent_id, cwd): (&str, Option<&str>, &str),
+    session: &str,
+    pane: Option<(Value, &str, i64)>,
+) -> sqlx::Result<i64> {
+    let thread = &owner.channel_id;
+    let identity = OwnerIdentity::new(&owner.provider, thread);
+    let (payload, source, generation) =
+        pane.map_or((None, None, 1), |(p, s, g)| (Some(p), Some(s), g));
     sqlx::query(
         "INSERT INTO intake_session_owners
              (provider, raw_channel_id, owner_instance_id, generation, status, adopted_from_session)
@@ -262,11 +294,11 @@ pub async fn adopt_external_pg(
     )
     .bind(identity.provider())
     .bind(identity.raw_channel_id())
-    .bind(&location.execution_node)
-    .bind(adoption.owner_generation)
-    .execute(&mut *tx)
+    .bind(&owner.owner_node)
+    .bind(generation)
+    .execute(&mut **tx)
     .await?;
-    let id = sqlx::query_scalar(
+    sqlx::query_scalar(
         "INSERT INTO sessions
              (session_key, instance_id, agent_id, provider, status, cwd, thread_channel_id,
               channel_id, identity_kind, discord_token_hash, claude_session_id,
@@ -275,20 +307,50 @@ pub async fn adopt_external_pg(
          VALUES ($1, $2, $3, $4, 'idle', $5, $6, $6, 'discord_channel', $7, $8, $8, NOW(), NOW(), $9, $10)
          RETURNING id",
     )
-    .bind(row.session_key)
-    .bind(&location.execution_node)
-    .bind(row.agent_id)
+    .bind(session_key)
+    .bind(&owner.owner_node)
+    .bind(agent_id)
     .bind(&owner.provider)
-    .bind(row.cwd)
+    .bind(cwd)
     .bind(thread)
     .bind(&owner.discord_token_hash)
-    .bind(&session)
+    .bind(session)
     .bind(payload)
-    .bind(&source)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(Ok(id))
+    .bind(source)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+pub async fn register(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: &HostedOwner,
+    key: &str,
+    cwd: &str,
+    native: &str,
+    usable: impl Future<Output = Result<(), AdoptRefusal>> + Send,
+) -> sqlx::Result<Result<(), AdoptRefusal>> {
+    let thread = &owner.channel_id;
+    let identity = OwnerIdentity::new(&owner.provider, thread);
+    let native = normalized_provider_session(native);
+    channel_custody_lock::lock(tx, &identity).await?;
+    lock_thread_claim(tx, thread).await?;
+    lock_provider_session(tx, &native).await?;
+    if let Some(refusal) = thread_refusal(tx, thread).await? {
+        return Ok(Err(refusal));
+    }
+    let provider = ProviderKind::from_str(&owner.provider);
+    if provider_session_bound_elsewhere_pg(&mut **tx, None, provider.as_ref(), &native).await? {
+        return Ok(Err(AdoptRefusal::SessionBound));
+    }
+    if let Err(refusal) = usable.await {
+        return Ok(Err(refusal));
+    }
+    insert_thread(tx, owner, (key, None, cwd), &native, None).await?;
+    sqlx::query("INSERT INTO external_threads(thread_id,bind_state) VALUES ($1,'registered')")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Ok(()))
 }
 
 pub async fn retire_external_on_tx(
@@ -358,6 +420,14 @@ pub async fn retire_external_on_tx(
     if released.rows_affected() != 1 {
         return Ok(HostedCasOutcome::Stale);
     }
+    cancel_open(tx, &identity).await.map_err(database)?;
+    Ok(HostedCasOutcome::Written)
+}
+
+pub(crate) async fn cancel_open(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &OwnerIdentity,
+) -> sqlx::Result<()> {
     let cancel = format!(
         "UPDATE intake_outbox
          SET status = 'failed_post_accept',
@@ -367,7 +437,6 @@ pub async fn retire_external_on_tx(
     sqlx::query(sqlx::AssertSqlSafe(cancel))
         .bind(identity.raw_channel_id())
         .execute(&mut **tx)
-        .await
-        .map_err(database)?;
-    Ok(HostedCasOutcome::Written)
+        .await?;
+    Ok(())
 }

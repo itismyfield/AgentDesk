@@ -68,6 +68,17 @@ pub(super) fn resume_of(
         ));
     }
     if let Some(intent) = moved.map_or_else(effort, |moved| Ok(Some(moved)))? {
+        if let Some(at) = intent.original {
+            let source = crate::services::tui_o::shadow::binding_reader::source_id_for(
+                &intent.native_session,
+                &at.path,
+            )
+            .map_err(|e| e.to_string())?;
+            let store =
+                OStore::existing(Path::new(&turn.owner.runtime_root)).ok_or("no O store")?;
+            let start = ResumeStart::capture(intent.operation, turn.channel_id, &source, &store)?;
+            return Ok(StartIntent::Resume(intent.native_session, start));
+        }
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
             let (session, start) =
@@ -210,6 +221,7 @@ pub fn moved_conversation(
         }
     };
     Ok(Some(EffortResume {
+        original: None,
         operation,
         native_session,
         retired_nonce: nonce.clone(),
