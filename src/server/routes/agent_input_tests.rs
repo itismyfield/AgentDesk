@@ -609,7 +609,7 @@ pub(super) fn run_decision_http_contract() {
 }
 
 #[cfg(unix)]
-mod desktop_handoff {
+pub(super) mod desktop_handoff {
     use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -668,13 +668,23 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let mut state = state(root);
         let mut config = (*state.config).clone();
         config.server.auth_token = Some("desktop-handoff-fixture".into());
-        config.server.host = "0.0.0.0".into();
-        config.server.allow_insecure_nonloopback_bind = true;
-        config.cluster.api_base_url = Some(link_base.into());
         config.discord.owner_id = Some(200);
         state.config = Arc::new(config);
         state.pg_pool = pool;
         state.health_registry = registry;
+        with_driver(root, state, link_base, capture)
+    }
+
+    fn with_driver(
+        root: &std::path::Path,
+        mut state: AppState,
+        link_base: &str,
+        capture: Fake,
+    ) -> Router {
+        let config = Arc::make_mut(&mut state.config);
+        config.server.host = "0.0.0.0".into();
+        config.server.allow_insecure_nonloopback_bind = true;
+        config.cluster.api_base_url = Some(link_base.into());
         let driver = root.join("fake-cua");
         std::fs::write(&driver, FAKE_DRIVER).unwrap();
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -1260,6 +1270,18 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         fx.dispose().await;
     }
 
+    pub(in crate::server::routes) async fn complete_remote(
+        state: AppState,
+        channel: u64,
+        expected: &str,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let app = with_driver(root.path(), state, SERVING, Fake::default());
+        let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
+            "pid":41,"window_id":93,"resume_prompt":"continue"});
+        complete(&app, create, &[], expected).await;
+    }
+
     async fn create_link(app: &Router) -> axum::response::Response {
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
@@ -1313,21 +1335,31 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             Fake::default(),
         );
         let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
-        let created = send(
-            &app,
-            "POST",
-            "/api/handoffs",
-            LOCAL,
-            &[("authorization", BEARER)],
-            create,
-        )
-        .await;
+        complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+        let messages = queue_texts(&runtime, channel).await;
+        assert_eq!(
+            messages.as_slice(),
+            [
+                "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue exact channel"
+            ]
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE channel_id=$1 AND origin_id LIKE 'handoff:%' AND source='external' AND admission='admitted'").bind(destination).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, 1);
+        drop(busy);
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn complete(app: &Router, create: Value, headers: &[(&str, &str)], expected: &str) {
+        let created = send(app, "POST", "/api/handoffs", LOCAL, headers, create).await;
         assert_eq!(created.status(), StatusCode::CREATED);
         let body = json_body(created).await;
         let id = body["url"].as_str().unwrap().rsplit('/').next().unwrap();
         let path = format!("/api/handoff/{id}");
         let screen = send(
-            &app,
+            app,
             "GET",
             &format!("{path}/screen"),
             TAILNET,
@@ -1344,7 +1376,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             .unwrap();
         let done = format!("{path}/done");
         let viewer = [("cookie", cookie)];
-        let submit = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+        let submit = || send(app, "POST", &done, TAILNET, &viewer, json!({}));
         let (left, right) = tokio::join!(submit(), submit());
         let (accepted, refused) = if left.status() == StatusCode::OK {
             (left, right)
@@ -1352,21 +1384,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (right, left)
         };
         assert_eq!(refused.status(), StatusCode::GONE);
-        assert_eq!(json_body(accepted).await["resume_status"], "delivered");
-        let messages = queue_texts(&runtime, channel).await;
-        assert_eq!(
-            messages.as_slice(),
-            [
-                "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue exact channel"
-            ]
-        );
-        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE channel_id=$1 AND origin_id LIKE 'handoff:%' AND source='external' AND admission='admitted'").bind(destination).fetch_one(&pool).await.unwrap();
-        assert_eq!(rows, 1);
-        drop(busy);
-        drop(app);
-        drop(runtime);
-        pool.close().await;
-        db.drop().await;
+        assert_eq!(json_body(accepted).await["resume_status"], expected);
     }
 
     async fn issue(app: &Router) -> String {
