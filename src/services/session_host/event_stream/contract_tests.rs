@@ -19,7 +19,7 @@ use super::{
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
-const CHANNEL: u64 = 1_479_000_000_000_059_200;
+const CHANNEL: &str = "design";
 const KOREAN: &str = "개발-방";
 const SOON: Duration = Duration::from_secs(5);
 
@@ -37,13 +37,12 @@ fn argv() -> Vec<String> {
 }
 
 fn with_spec<R>(key: &str, run: impl FnOnce(&CreateSpec<'_>) -> R) -> R {
-    let name = build_hosted_session_name(CHANNEL);
     let labels = [
         ("adk_provider", "claude".to_owned()),
         ("adk_logical", KOREAN.to_owned()),
     ];
     run(&CreateSpec {
-        host_name: &name,
+        host_name: CHANNEL,
         cwd: Path::new("/work/개발-방"),
         argv: &argv(),
         env: &[("AGENTDESK_NOTE".into(), "값".into())],
@@ -93,9 +92,6 @@ fn red_host_kind_osc_and_hosted_session_name() {
 
 #[test]
 fn contract_create_naming_and_korean_channel() {
-    let name = build_hosted_session_name(CHANNEL);
-    assert_eq!(name, "adk-1479000000000059200");
-    assert!(name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     each(|core| {
         let (host, created) = open(core);
         assert!(host.capabilities().create);
@@ -109,7 +105,7 @@ fn contract_create_naming_and_korean_channel() {
         };
         assert_eq!(
             (session.name.as_str(), session.key.as_str()),
-            (&*name, "op-1")
+            (CHANNEL, "op-1")
         );
         assert_eq!(session.argv, serde_json::json!(argv()));
         assert_eq!(session.env["AGENTDESK_NOTE"], "값");
@@ -123,14 +119,7 @@ fn contract_create_naming_and_korean_channel() {
 fn same_name_launches_recover_independently_after_a_rename_and_lost_reply() {
     each(|core| {
         let host = core.host();
-        let start = |key| {
-            with_spec(key, |spec| {
-                host.create(&CreateSpec {
-                    host_name: "design",
-                    ..*spec
-                })
-            })
-        };
+        let start = |key| with_spec(key, |spec| host.create(spec));
         let recover = |key| host.find_by_idempotency_key(key);
         let first = start("first").unwrap();
         let second = start("second").unwrap();

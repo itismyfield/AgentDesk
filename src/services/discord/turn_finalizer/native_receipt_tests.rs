@@ -3813,8 +3813,8 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         .zip((940_000_000_075_830..).step_by(10))
     {
         let mut target = target(&root, &format!("pane-{host}"), &format!("run-{host}"));
-        super::terminal::bound_herdr_session(&shared, channel, &target).await;
         target["host"] = json!(host);
+        super::terminal::bound_herdr_session(&shared, channel, &target).await;
         let (f, primary, owner) = effect_fixture(
             &shared,
             &root.join(format!("runtime/{host}.json")),
@@ -3825,7 +3825,8 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         .await;
         let (_turn, _actor) = b2b_active(&f, &shared).await;
         let mut source = f.ticket.source.clone().unwrap();
-        let mut file = primary_rows(&f, false);
+        let mut file = File::create(&source.transcript).unwrap();
+        writeln!(file, "{}", user("own", FRAME)).unwrap();
         source.offset = file.metadata().unwrap().len();
         let frame = crate::services::tui_input::human_frame::plain_inject(
             "discord",
@@ -3856,8 +3857,10 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         let mut cmd = command(&pasted);
         cmd["attachment"]["source_uuid"] = json!("injected");
         let queued = append(&mut file, cmd);
-        writeln!(file, "{}\n{CLOSE}", answer("own-answer", "answered")).unwrap();
+        writeln!(file, "{}", answer("own-answer", "answered")).unwrap();
         let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{host}")), true);
+        native_poll(&mut capture, &shared).await;
+        writeln!(file, "{CLOSE}").unwrap();
         native_poll(&mut capture, &shared).await;
         retired(&owner, &primary, ResultKind::Executed).await;
         retired(&owner, &attempt, ResultKind::Executed).await;

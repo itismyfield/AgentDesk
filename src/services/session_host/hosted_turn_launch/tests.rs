@@ -1280,6 +1280,7 @@ async fn a_codex_first_prompt_whose_hook_was_refused_is_not_a_started_turn() {
 async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_until_a_clear() {
     for (kind, channel) in CORES.into_iter().zip(7_583_221..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         let conversation = rig.conversation();
@@ -1307,6 +1308,7 @@ async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_unti
         cleared.await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         assert_ne!(rig.conversation(), conversation, "{kind:?}: a clear");
+        assert_eq!(rig.core(kind).world().sessions.last().unwrap().name, title);
         assert_eq!(
             taken(&rig.core(kind).world()),
             [(false, 1), (false, 1), (false, 1), (true, 1)],
@@ -1338,6 +1340,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         let case = format!("{kind:?} {provider:?}");
         let other = CORES[usize::from(kind == CORES[0])];
         let rig = Rig::start(kind, provider, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
@@ -1352,6 +1355,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         );
         assert_eq!(rig.conversation(), conversation, "{case}");
         assert_eq!(switching(channel), None, "{case}");
+        assert_eq!(rig.core(other).world().sessions[0].name, title);
         let saved = [(channel, other.as_str().to_owned())];
         assert_eq!(terminals(&rig.pool).await.unwrap(), saved.into(), "{case}");
         assert_eq!(rig.turn(), Ok(()), "{case}");
