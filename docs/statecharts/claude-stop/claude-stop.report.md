@@ -145,7 +145,7 @@ wrapper에 control line을 쓰지 않는다. 같은 실행의 전경과 보호 �
 | `Stop`, `Next` (:67–72) | 이전 화면 정책의 최종 판정을 보존한 모형. 당시 화면 분류기는 `turn_stop/claude_stop_pane.rs:23`에 있었고 #8081에서 삭제했다. 현재 전달의 권한은 아래 foreground 경계에 있다. |
 | `ForegroundInit` (:98), `BeginStop` (:116) | 현재 소스를 읽는 `activity/source.rs:30`, `activity/mod.rs:514`; tmux 초기 `turn_stop/claude_stop_foreground.rs`, Herdr `turn_stop/codex_stop_delivery.rs:701`. |
 | `LoseForeground` (:123) | `activity/hooks.rs:77`, `activity/transcript.rs:45`, `activity/tools.rs:112,153`의 종료·임대·열린 호출 판정. |
-| `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs:51`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
+| `ShowProtectedInput`, `HideProtectedInput` (:129–134) | `turn_stop/claude_stop_foreground.rs`, `turn_stop/claude_stop_pane.rs:3`의 capture 실패, 초안 및 모달 veto. |
 | `ReplaceExecution` (:139) | `activity/mod.rs:280,301`의 소스·턴 대조, `turn_stop/claude_stop_delivery.rs:12,41`의 토큰/세대와 composer 경계. |
 | `DecideEscape`, `StopDecided`, `ForegroundNext` (:144–154) | `turn_stop/claude_stop_foreground.rs`의 `ForegroundEvidence::still_active` 재검증과 `send_escape` 키 전달, Herdr `turn_stop/codex_stop_delivery.rs`의 `deliver` pin 검증·전송. 완료 뒤 후속 정리는 모델 밖이다. |
 
