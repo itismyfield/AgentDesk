@@ -55,13 +55,9 @@ use crate::services::provider::herdr_before_start::{
     self as before_start, InputRun as HerdrInputRun, claude_observed_input as observed_input,
 };
 use crate::services::provider::{
-    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, herdr_provider_terminal_only,
-    poll_output_file_until_result,
+    CancelToken, ProviderKind, ReadOutputResult, cancel_requested, poll_output_file_until_result,
 };
-use crate::services::session_backend::{
-    StreamLineState, process_claude_transcript_line,
-    read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
-};
+use crate::services::session_backend::{StreamLineState, process_claude_transcript_line};
 use crate::services::session_host::{
     EvidenceGap, HerdrTarget, SocketHerdrLaunchHost, herdr_endpoints,
 };
@@ -1031,7 +1027,7 @@ mod live_reader;
 mod never_attached;
 mod pending;
 pub mod retry_probe;
-use live_reader::read_to_provider_terminal;
+use live_reader::{NO_SETTLEMENT_STATE, read_to_provider_terminal};
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::{

@@ -184,23 +184,3 @@ mod claude_tui_session_resolution_tests {
         assert!(uuid::Uuid::parse_str(&resolution.session_id).is_ok());
     }
 }
-
-#[cfg(unix)]
-fn host_poll_probe(
-    runtime_kind: Option<crate::services::agent_protocol::RuntimeHandoffKind>,
-    transcript: &str,
-) -> crate::services::provider::SessionProbe {
-    let transcript = std::path::PathBuf::from(transcript);
-    crate::services::provider::SessionProbe::new(
-        || true,
-        move || {
-            crate::services::tui_turn_state::jsonl_ready_for_input(
-                &ProviderKind::Claude,
-                runtime_kind,
-                &transcript,
-                None,
-            )
-            .is_some_and(crate::services::tui_turn_state::TuiReadyState::is_ready)
-        },
-    )
-}

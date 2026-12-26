@@ -13,11 +13,8 @@ pub struct StreamLineState {
     pub accum_output_tokens: u64,
     pub saw_per_message_usage: bool,
     pub final_result: Option<String>,
-    pub stdout_error: Option<String>,
     pub tool_use_names: HashMap<String, String>,
     pub task_starts: HashMap<String, TaskStartInfo>,
-    pub forwarded_message_count: u64,
-    pub forwarded_assistant_text_bytes: u64,
     pub turn_ended: bool,
     pub interrupted: bool,
     pub(crate) claude_prompts: OpenPrompts,
@@ -141,15 +138,9 @@ pub fn process_claude_transcript_line(
                         _ => None,
                     });
             let Some(message) = message else { continue };
-            let bytes = match &message {
-                StreamMessage::Text { content } => content.len() as u64,
-                _ => 0,
-            };
             if sender.send(message).is_err() {
                 return false;
             }
-            state.forwarded_message_count += 1;
-            state.forwarded_assistant_text_bytes += bytes;
         }
         return true;
     }
@@ -168,23 +159,11 @@ pub fn process_claude_transcript_line(
                 state.last_session_id = session_id.clone();
             }
         }
-        StreamMessage::Error { message, .. } => {
-            state.stdout_error = Some(message.clone());
-            return true;
-        }
+        StreamMessage::Error { .. } => return true,
         _ => {}
     }
 
-    let harvested = match &message {
-        StreamMessage::Done { .. } | StreamMessage::StatusUpdate { .. } => 0,
-        _ => 1,
-    };
-    if sender.send(message).is_err() {
-        return false;
-    }
-    state.forwarded_message_count += harvested;
-
-    true
+    sender.send(message).is_ok()
 }
 
 fn json_str<'a>(json: &'a Value, key: &str) -> Option<&'a str> {
@@ -443,8 +422,6 @@ mod tests {
             &mut state,
         ));
 
-        assert_eq!(state.forwarded_message_count, 1);
-        assert_eq!(state.forwarded_assistant_text_bytes, 5);
         let messages: Vec<_> = receiver.try_iter().collect();
         assert!(messages.iter().any(
             |message| matches!(message, StreamMessage::Text { content } if content == "hello")
@@ -468,14 +445,6 @@ mod tests {
         ] {
             assert!(process_claude_transcript_line(line, &sender, &mut state));
         }
-        assert_eq!(
-            state.forwarded_message_count, 0,
-            "housekeeping-only window must count zero harvested messages"
-        );
-        assert_eq!(
-            state.forwarded_assistant_text_bytes, 0,
-            "housekeeping-only window must harvest zero assistant text bytes"
-        );
         let forwarded: Vec<_> = receiver.try_iter().collect();
         assert!(
             forwarded
@@ -531,7 +500,6 @@ mod tests {
             messages.as_slice(),
             [StreamMessage::TaskNotification { summary, .. }] if summary == "CI green"
         ));
-        assert_eq!(state.forwarded_message_count, 1);
         assert!(state.final_result.is_none());
     }
 }

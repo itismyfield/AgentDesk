@@ -93,7 +93,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | --- | --- | --- |
 | `src/cli/dcserver.rs:305`, `:272`, `:291`, `:454` | pgrep 후보·ps eww·root substring으로 중복 종료 | 전역 duplicate cleanup을 비활성화하고 supervisor/lease 경로만 사용 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
-| `src/services/session_backend.rs:445` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
+| `src/services/session_backend.rs` owned_cli_groups | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
 | `src/services/discord/turn_stop/process_table.rs`(삭제됨) | /stop의 보조 PID 탐색 삭제 | 보존 정책에서 토큰 취소·시험 자식 생존을 확인 |
 | `src/services/process.rs:609` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 

@@ -1,8 +1,4 @@
-use super::{
-    CancelToken, ReadOutputResult, ReadyForInputIdleState, ReadyForInputIdleTracker,
-    cancel_requested,
-};
-use crate::services::session_backend::ReadOutputFailure;
+use super::{CancelToken, ReadOutputResult, cancel_requested};
 
 pub fn herdr_provider_terminal_only(token: Option<&CancelToken>) -> Option<String> {
     use super::cancel_token_claude_interrupt::herdr_stop_settlement_available;
@@ -13,119 +9,19 @@ pub fn herdr_provider_terminal_only(token: Option<&CancelToken>) -> Option<Strin
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn poll_output_file_until_result<
-    State,
-    IsAlive,
-    IsReady,
-    EmitOffset,
-    ProcessLine,
-    HasFinal,
-    EmitSyntheticDone,
-    EmitDeferredError,
-    OpenedFile,
->(
+pub fn poll_output_file_until_result<State>(
     output_path: &str,
     start_offset: u64,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     state: &mut State,
-    is_alive: IsAlive,
-    is_ready_for_input: IsReady,
-    emit_output_offset: EmitOffset,
-    process_line: ProcessLine,
-    has_final: HasFinal,
-    emit_synthetic_done: EmitSyntheticDone,
-    emit_deferred_error: EmitDeferredError,
-    opened_file: OpenedFile,
-) -> Result<ReadOutputResult, ReadOutputFailure>
-where
-    IsAlive: FnMut() -> bool,
-    IsReady: FnMut() -> bool,
-    EmitOffset: FnMut(u64),
-    ProcessLine: FnMut(&str, &mut State) -> bool,
-    HasFinal: Fn(&State) -> bool,
-    EmitSyntheticDone: FnMut(&State) -> bool,
-    EmitDeferredError: FnMut(&State),
-    OpenedFile: FnOnce(&std::fs::File),
-{
-    poll_output_file_with_check(
-        output_path,
-        start_offset,
-        cancel_token,
-        state,
-        OutputCallbacks {
-            is_alive,
-            is_ready_for_input,
-            emit_output_offset,
-            process_line,
-            has_final,
-            emit_synthetic_done,
-            emit_deferred_error,
-            opened_file,
-        },
-        |path, offset| {
-            #[cfg(any(test, feature = "test-support"))]
-            super::read_fault::check(path, offset)?;
-            default_read_check(path, offset)
-        },
-    )
-}
-
-pub(super) fn default_read_check(_: &str, _: u64) -> std::io::Result<()> {
-    Ok(())
-}
-
-pub(super) struct OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened> {
-    pub(super) is_alive: Alive,
-    pub(super) is_ready_for_input: Ready,
-    pub(super) emit_output_offset: Offset,
-    pub(super) process_line: Line,
-    pub(super) has_final: Final,
-    pub(super) emit_synthetic_done: Done,
-    pub(super) emit_deferred_error: Error,
-    pub(super) opened_file: Opened,
-}
-
-pub(super) fn poll_output_file_with_check<
-    State,
-    Alive,
-    Ready,
-    Offset,
-    Line,
-    Final,
-    Done,
-    Error,
-    Opened,
->(
-    output_path: &str,
-    start_offset: u64,
-    cancel_token: Option<std::sync::Arc<CancelToken>>,
-    state: &mut State,
-    callbacks: OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened>,
-    mut before_read: impl FnMut(&str, u64) -> std::io::Result<()>,
-) -> Result<ReadOutputResult, ReadOutputFailure>
-where
-    Alive: FnMut() -> bool,
-    Ready: FnMut() -> bool,
-    Offset: FnMut(u64),
-    Line: FnMut(&str, &mut State) -> bool,
-    Final: Fn(&State) -> bool,
-    Done: FnMut(&State) -> bool,
-    Error: FnMut(&State),
-    Opened: FnOnce(&std::fs::File),
-{
+    mut is_alive: impl FnMut() -> bool,
+    mut emit_output_offset: impl FnMut(u64),
+    mut process_line: impl FnMut(&str, &mut State) -> bool,
+    has_final: impl Fn(&State) -> bool,
+    opened_file: impl FnOnce(&std::fs::File),
+) -> Result<ReadOutputResult, String> {
     use std::io::{Read, Seek, SeekFrom};
     use std::time::{Duration, Instant};
-
-    let OutputCallbacks {
-        mut is_alive,
-        mut is_ready_for_input,
-        mut emit_output_offset,
-        mut process_line,
-        has_final,
-        mut emit_synthetic_done,
-        mut emit_deferred_error,
-        opened_file,
-    } = callbacks;
 
     let wait_start = Instant::now();
     let mut wait_interval = Duration::from_millis(10);
@@ -140,11 +36,7 @@ where
             });
         }
         if wait_start.elapsed() > Duration::from_secs(30) {
-            return Err(ReadOutputFailure::new(
-                "Timeout waiting for output file",
-                start_offset,
-                false,
-            ));
+            return Err("Timeout waiting for output file".into());
         }
         if cancel_requested(cancel_token.as_deref()) {
             return Ok(ReadOutputResult::Cancelled {
@@ -162,28 +54,17 @@ where
         emit_output_offset(start_offset);
     }
 
-    let mut file = std::fs::File::open(output_path).map_err(|e| {
-        ReadOutputFailure::new(
-            format!("Failed to open output file: {e}"),
-            start_offset,
-            false,
-        )
-    })?;
+    let mut file = std::fs::File::open(output_path)
+        .map_err(|error| format!("Failed to open output file: {error}"))?;
     opened_file(&file);
-    file.seek(SeekFrom::Start(start_offset)).map_err(|e| {
-        ReadOutputFailure::new(
-            format!("Failed to seek output file: {e}"),
-            start_offset,
-            false,
-        )
-    })?;
+    file.seek(SeekFrom::Start(start_offset))
+        .map_err(|error| format!("Failed to seek output file: {error}"))?;
 
     let mut current_offset = start_offset;
     let mut committed_offset = start_offset;
     let mut partial_line = Vec::new();
     let mut buf = [0u8; 8192];
     let mut no_data_count: u32 = 0;
-    let mut ready_for_input_tracker = ReadyForInputIdleTracker::default();
 
     loop {
         if cancel_requested(cancel_token.as_deref()) {
@@ -192,62 +73,25 @@ where
             });
         }
 
-        let read_result =
-            before_read(output_path, current_offset).and_then(|()| file.read(&mut buf));
-        match read_result {
+        match file.read(&mut buf) {
             Ok(0) => {
                 if crate::services::tmux_common::rotation_target_was_swapped(
                     &file,
                     std::path::Path::new(output_path),
                 )
-                .map_err(|error| {
-                    ReadOutputFailure::new(
-                        format!("Failed to verify output file identity: {error}"),
-                        committed_offset,
-                        true,
-                    )
-                })? {
-                    return Err(ReadOutputFailure::new(
-                        "Output file rotated before a terminal result",
-                        committed_offset,
-                        true,
-                    ));
+                .map_err(|error| format!("Failed to verify output file identity: {error}"))?
+                {
+                    return Err("Output file rotated before a terminal result".into());
                 }
                 no_data_count += 1;
-                if no_data_count % 25 == 0 {
-                    let alive = is_alive();
-                    let file_len = file
+                if no_data_count % 25 == 0 && !is_alive() {
+                    let grew = file
                         .metadata()
-                        .map(|meta| meta.len())
-                        .unwrap_or(current_offset);
-                    if !alive {
-                        if file_len > current_offset {
-                            continue;
-                        }
-                        break;
+                        .is_ok_and(|meta| meta.len() > current_offset);
+                    if grew {
+                        continue;
                     }
-
-                    let has_new_bytes = file_len > current_offset;
-                    let output_ever_grew = current_offset > start_offset;
-                    if !has_new_bytes
-                        && ready_for_input_tracker.observe_idle_state(
-                            output_ever_grew,
-                            is_ready_for_input(),
-                            true,
-                            Instant::now(),
-                        ) == ReadyForInputIdleState::PostWorkIdleTimeout
-                    {
-                        if !emit_synthetic_done(state) {
-                            return Ok(ReadOutputResult::Cancelled {
-                                offset: committed_offset,
-                            });
-                        }
-                        return Ok(ReadOutputResult::Completed {
-                            offset: committed_offset,
-                        });
-                    } else if has_new_bytes {
-                        ready_for_input_tracker.record_output();
-                    }
+                    break;
                 }
 
                 let read_interval = if no_data_count < 5 {
@@ -261,7 +105,6 @@ where
             }
             Ok(n) => {
                 no_data_count = 0;
-                ready_for_input_tracker.record_output();
                 current_offset += n as u64;
                 partial_line.extend_from_slice(&buf[..n]);
                 if let Some(pos) = partial_line.iter().rposition(|byte| *byte == b'\n') {
@@ -294,7 +137,6 @@ where
         }
     }
 
-    emit_deferred_error(state);
     Ok(ReadOutputResult::SessionDied {
         offset: committed_offset,
     })

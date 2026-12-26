@@ -334,21 +334,12 @@ mod tests {
                 crate::services::tui_turn_state::observe_claude_jsonl_turn_state(file.path())
                     .is_busy()
             );
-            assert!(
-                !crate::services::tui_turn_state::jsonl_strict_terminator_idle(
-                    &crate::services::provider::ProviderKind::Claude,
-                    file.path()
-                )
-            );
         }
     }
 
     #[test]
     fn local_command_preserves_open_turn_before_during_and_after_tool() {
-        use crate::services::provider::ProviderKind;
-        use crate::services::tui_turn_state::{
-            jsonl_strict_terminator_idle, observe_claude_jsonl_turn_state,
-        };
+        use crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
         let command = include_str!("../../../../tests/fixtures/claude_letter_local_command.jsonl");
         let tool = include_str!("../../../../tests/fixtures/claude_letter_active_tool.jsonl");
         let user = tool.lines().next().unwrap();
@@ -381,10 +372,6 @@ mod tests {
                 assert_eq!(status(false), Foreground::Submitted);
             }
             assert!(observe_claude_jsonl_turn_state(file.path()).is_busy());
-            assert!(!jsonl_strict_terminator_idle(
-                &ProviderKind::Claude,
-                file.path()
-            ));
         }
     }
 }

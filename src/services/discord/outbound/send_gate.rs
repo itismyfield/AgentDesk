@@ -594,7 +594,7 @@ agents:
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord::outbound) mod wire_support {
     use super::*;
     use axum::{

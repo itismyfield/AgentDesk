@@ -1,125 +1,55 @@
 use super::*;
 use crate::services::agent_protocol::claude_record::LocalCommand;
 
-const TURN_STATE_MAX_TAIL_BYTES: u64 = 1024 * 1024;
-
-pub fn jsonl_strict_terminator_idle(provider: &ProviderKind, path: &Path) -> bool {
-    let Ok(window) = read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &window) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => return true,
-        StrictTerminatorScan::Busy => return false,
-        StrictTerminatorScan::Inconclusive | StrictTerminatorScan::ClassifierNeedsPrompt => {
-            if window.window_covers_file {
-                return false;
-            }
-        }
-    }
-
-    let Ok(wide) = read_recent_jsonl_window(path, TURN_STATE_MAX_TAIL_BYTES) else {
-        return false;
-    };
-    match scan_strict_terminator(provider, &wide) {
-        StrictTerminatorScan::Idle | StrictTerminatorScan::ClassifierStopped => true,
-        StrictTerminatorScan::Busy
-        | StrictTerminatorScan::Inconclusive
-        | StrictTerminatorScan::ClassifierNeedsPrompt => false,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StrictTerminatorScan {
-    Idle,
-    ClassifierStopped,
-    ClassifierNeedsPrompt,
-    Busy,
-    Inconclusive,
-}
-
-fn scan_strict_terminator(
-    provider: &ProviderKind,
-    window: &JsonlTailWindow,
-) -> StrictTerminatorScan {
+pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
     let lines = &window.lines;
     let mut local_output = None;
     let mut skipped_local = false;
-    let mut allow_torn_trailing_skip = true;
     for (rev_index, line) in lines.iter().rev().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let json = match serde_json::from_str::<Value>(trimmed) {
-            Ok(json) => json,
-            Err(_) => {
-                if allow_torn_trailing_skip
-                    && rev_index == 0
-                    && is_torn_trailing_fragment(trimmed)
-                    && partial_is_skippable_housekeeping(provider, trimmed)
-                {
-                    allow_torn_trailing_skip = false;
-                    continue;
-                }
-                return StrictTerminatorScan::Busy;
+        let Ok(json) = serde_json::from_str::<Value>(trimmed) else {
+            if rev_index == 0
+                && is_torn_trailing_fragment(trimmed)
+                && top_level_string_field_fragment(trimmed, "type")
+                    .is_some_and(|kind| is_interactive_mode_housekeeping_type(&kind))
+            {
+                continue;
             }
+            return Some(false);
         };
-        allow_torn_trailing_skip = false;
-        let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
-        if let Some(row) = claude {
-            let earlier = &lines[..lines.len() - rev_index - 1];
-            if !row.sidechain {
-                if let Some(output) = local_output.take() {
-                    let mut command = LocalCommand::default();
-                    command.observe(&json, false);
-                    if command.observe(&output, false) {
-                        skipped_local = true;
-                        continue;
-                    }
-                }
-                if LocalCommand::output(&json) {
-                    local_output = Some(json);
+        let row = ClaudeRecord::new(&json);
+        if !row.sidechain {
+            if let Some(output) = local_output.take() {
+                let mut command = LocalCommand::default();
+                command.observe(&json, false);
+                if command.observe(&output, false) {
+                    skipped_local = true;
                     continue;
                 }
             }
-            match claude_classifier_ends_turn(row, earlier) {
-                Some(true) => return StrictTerminatorScan::ClassifierStopped,
-                None => return StrictTerminatorScan::ClassifierNeedsPrompt,
-                Some(false) => {}
+            if LocalCommand::output(&json) {
+                local_output = Some(json);
+                continue;
             }
         }
-        let classified = match provider {
-            ProviderKind::Claude => claude.and_then(ClaudeRecord::turn_state),
-            ProviderKind::Codex => codex_envelope_turn_state(&json),
-            _ => None,
-        };
-        match classified {
-            Some(TuiTurnState::Idle) if skipped_local => {
-                return StrictTerminatorScan::ClassifierStopped;
-            }
-            Some(TuiTurnState::Idle) => return StrictTerminatorScan::Idle,
-            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => {
-                return StrictTerminatorScan::Busy;
-            }
-            Some(TuiTurnState::Unknown) | None => continue,
+        match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
+            Some(true) => return Some(true),
+            None => return window.window_covers_file.then_some(false),
+            Some(false) => {}
+        }
+        match row.turn_state() {
+            Some(TuiTurnState::Idle) => return Some(skipped_local),
+            Some(TuiTurnState::Streaming | TuiTurnState::UserSubmitted) => return Some(false),
+            Some(TuiTurnState::Unknown) | None => {}
         }
     }
     if skipped_local || local_output.is_some() {
-        return if window.window_covers_file {
-            StrictTerminatorScan::ClassifierStopped
-        } else {
-            StrictTerminatorScan::ClassifierNeedsPrompt
-        };
+        return window.window_covers_file.then_some(true);
     }
-    StrictTerminatorScan::Inconclusive
-}
-
-pub(super) fn claude_classifier_stopped(window: &JsonlTailWindow) -> Option<bool> {
-    match scan_strict_terminator(&ProviderKind::Claude, window) {
-        StrictTerminatorScan::ClassifierStopped => Some(true),
-        StrictTerminatorScan::ClassifierNeedsPrompt if !window.window_covers_file => None,
-        _ => Some(false),
-    }
+    Some(false)
 }
 
 fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
@@ -155,19 +85,6 @@ pub fn envelope_is_turn_end_terminator(provider: &ProviderKind, json: &Value) ->
 pub(super) fn is_torn_trailing_fragment(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
     bytes.first() == Some(&b'{') && bytes.last() != Some(&b'}')
-}
-
-fn partial_is_skippable_housekeeping(provider: &ProviderKind, trimmed: &str) -> bool {
-    if !trimmed.trim_start().starts_with('{') {
-        return false;
-    }
-    let Some(type_value) = top_level_string_field_fragment(trimmed, "type") else {
-        return false;
-    };
-    match provider {
-        ProviderKind::Claude => is_interactive_mode_housekeeping_type(&type_value),
-        _ => false,
-    }
 }
 
 pub(super) fn is_interactive_mode_housekeeping_type(type_str: &str) -> bool {

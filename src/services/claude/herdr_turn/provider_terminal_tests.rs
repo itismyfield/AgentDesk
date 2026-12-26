@@ -66,6 +66,18 @@ fn read(
     (rx.try_iter().collect(), terminal)
 }
 
+#[test]
+fn a_turn_without_settlement_state_is_refused_before_its_answer_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("answered.jsonl");
+    std::fs::write(&path, format!("{PROMPT}\n{ASSISTANT}\n{RESULT}\n")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let token = Arc::new(CancelToken::new());
+    let read = read_to_provider_terminal(path.to_str().unwrap(), 0, &tx, &token, |_| None);
+    assert_eq!(read, Err(NO_SETTLEMENT_STATE.into()));
+    assert!(rx.try_iter().next().is_none());
+}
+
 fn record_end(lines: &[&str]) -> u64 {
     lines.iter().map(|line| line.len() as u64 + 1).sum()
 }

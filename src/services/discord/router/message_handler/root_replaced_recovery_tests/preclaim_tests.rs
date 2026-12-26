@@ -226,7 +226,7 @@ fn claimed_turn(
                 effort: None,
                 fast_mode: None,
                 hook_endpoint: Some("http://127.0.0.1:1".into()),
-                cancel: None,
+                cancel: Some(Arc::new(CancelToken::new())),
             },
             &ports,
             sender,

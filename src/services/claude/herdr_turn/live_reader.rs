@@ -1,5 +1,8 @@
 use super::*;
 
+pub(super) const NO_SETTLEMENT_STATE: &str =
+    "herdr turn: the turn has no settlement state, so its answer is not read";
+
 pub(super) fn read_to_provider_terminal(
     transcript: &str,
     start: u64,
@@ -7,6 +10,7 @@ pub(super) fn read_to_provider_terminal(
     token: &Arc<CancelToken>,
     ended: impl Fn((u64, SourceFileIdentity)) -> Option<String>,
 ) -> Result<Option<ClaudeTurnTerminal>, String> {
+    let state = token.herdr_interrupt_state().ok_or(NO_SETTLEMENT_STATE)?;
     let Some(start) = start_offset::wait(transcript, start, token, &ended)? else {
         return Ok(None);
     };
@@ -14,7 +18,6 @@ pub(super) fn read_to_provider_terminal(
     let opened = std::cell::Cell::new(SourceFileIdentity::Unavailable);
     let tail = std::cell::RefCell::new(None);
     let pending = std::cell::Cell::new(None::<u64>);
-    let state = token.herdr_interrupt_state();
     let unanswered = std::cell::Cell::new(false);
     let (offsets, relay) = (sender.clone(), sender.clone());
     let (local, local_rx) = std::sync::mpsc::channel();
@@ -36,16 +39,14 @@ pub(super) fn read_to_provider_terminal(
             let at = (pending.get().unwrap_or(start), opened.get());
             let mut tail = tail.borrow_mut();
             *tail = ended(at).map(|found| (at.0, found));
-            let stopped = || {
-                use crate::services::claude::herdr_unanswered_stop::settles;
-                state
-                    .as_deref()
-                    .is_some_and(|state| settles(state, transcript, start, at.0))
-            };
-            unanswered.set(tail.is_none() && stopped());
+            unanswered.set(
+                tail.is_none()
+                    && crate::services::claude::herdr_unanswered_stop::settles(
+                        &state, transcript, start, at.0,
+                    ),
+            );
             tail.is_none() && !unanswered.get()
         },
-        || false,
         |raw_end| {
             if let Some(processed) = pending.replace(Some(raw_end)) {
                 let _ = offsets.send(StreamMessage::OutputOffset { offset: processed });
@@ -53,11 +54,8 @@ pub(super) fn read_to_provider_terminal(
         },
         &mut process,
         |lines| lines.terminal().is_some(),
-        |_| false,
-        |_| {},
         |file| opened.set(SourceFileIdentity::from_open_file(file)),
-    )
-    .map_err(|failure| failure.error)?;
+    )?;
     if let ReadOutputResult::SessionDied { offset } = read
         && let Some((from, tail)) = tail.take()
         && offset == from
@@ -81,10 +79,7 @@ pub(super) fn read_to_provider_terminal(
         (ReadOutputResult::Completed { .. }, Some(kind)) => kind,
         (ReadOutputResult::SessionDied { .. }, None)
             if unanswered.get()
-                && state.as_deref().is_some_and(|state| {
-                    let range = *state.unanswered_stop.get_or_init(|| (start, end));
-                    range == (start, end)
-                }) =>
+                && *state.unanswered_stop.get_or_init(|| (start, end)) == (start, end) =>
         {
             NativeTerminalKind::Aborted
         }

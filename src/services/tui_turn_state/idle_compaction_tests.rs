@@ -271,39 +271,23 @@ fn manual_compact_cannot_restore_a_terminal_across_an_api_request() {
 
 #[test]
 fn cleanup_readers_require_a_consumed_idle_turn_behind_manual_compact() {
-    let file = tempfile::NamedTempFile::new().unwrap();
     let manual = manual_compaction();
     for (prior, expected) in [
         (
             json!({"type":"system","subtype":"turn_duration"}),
-            TuiReadyState::Ready,
+            TuiTurnState::Idle,
         ),
         (
             json!({"type":"assistant","message":{"stop_reason":"tool_use"}}),
-            TuiReadyState::Busy,
+            TuiTurnState::Streaming,
         ),
     ] {
-        for marker in [false, true] {
-            let mut rows = vec![prior.clone()];
-            rows.extend_from_slice(if marker { &manual } else { &manual[..6] });
-            let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
-            std::fs::write(file.path(), &text).unwrap();
-            let read = |offset| {
-                jsonl_ready_for_input(
-                    &ProviderKind::Claude,
-                    Some(RuntimeHandoffKind::ClaudeTui),
-                    file.path(),
-                    offset,
-                )
-            };
-            assert_eq!(read(Some(0)), Some(TuiReadyState::Busy));
-            let consumed = if marker {
-                TuiReadyState::Unknown
-            } else {
-                expected
-            };
-            assert_eq!(read(Some(text.len() as u64)), Some(consumed));
-            assert_eq!(read(None), Some(consumed));
+        for (rows, expected) in [
+            (&manual[..6], expected),
+            (&manual[..], TuiTurnState::Unknown),
+        ] {
+            let rows = std::iter::once(&prior).chain(rows).cloned().collect();
+            assert_eq!(observe(rows), expected);
         }
     }
 }

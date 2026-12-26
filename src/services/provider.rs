@@ -17,14 +17,11 @@ pub mod session_prompt;
 pub mod session_source;
 pub use output_reader::herdr_provider_terminal_only;
 pub use output_reader::poll_output_file_until_result;
-#[cfg(any(test, feature = "test-support"))]
-pub mod read_fault;
 pub use registry::{
     ProviderCatalogEntry, ProviderExecutionAdapter, ProviderReadinessAdapter,
     ProviderRegistryEntry, StreamJsonDialectId, intern_provider_id, provider_registry,
     public_provider_catalog, supported_provider_ids,
 };
-pub use session_probe::SessionProbe;
 
 pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
@@ -387,76 +384,9 @@ pub enum ReadOutputResult {
     Cancelled { offset: u64 },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FollowupResult {
-    Delivered,
-    RecreateSession { error: String },
-}
-
 #[cfg(test)]
 #[path = "provider/provider_conformance_invariant_tests.rs"]
 mod provider_conformance_invariant_tests;
-
-const READY_FOR_INPUT_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const READY_FOR_INPUT_IDLE_MIN_PROBES: u32 = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReadyForInputIdleState {
-    None,
-    FreshIdle,
-    PostWorkIdleTimeout,
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct ReadyForInputIdleTracker {
-    first_ready_at: Option<std::time::Instant>,
-    consecutive_ready_probes: u32,
-}
-
-impl ReadyForInputIdleTracker {
-    pub fn record_output(&mut self) {
-        self.reset();
-    }
-
-    pub fn observe_idle_state(
-        &mut self,
-        output_ever_grew: bool,
-        ready_for_input: bool,
-        post_work_observed: bool,
-        now: std::time::Instant,
-    ) -> ReadyForInputIdleState {
-        if !output_ever_grew || !ready_for_input {
-            self.reset();
-            return ReadyForInputIdleState::None;
-        }
-
-        if self.first_ready_at.is_none() {
-            self.first_ready_at = Some(now);
-        }
-        self.consecutive_ready_probes += 1;
-
-        let timed_out = now.duration_since(
-            self.first_ready_at
-                .expect("first_ready_at set above before elapsed check"),
-        ) >= READY_FOR_INPUT_IDLE_TIMEOUT
-            && self.consecutive_ready_probes >= READY_FOR_INPUT_IDLE_MIN_PROBES;
-
-        if !timed_out {
-            return ReadyForInputIdleState::None;
-        }
-
-        if post_work_observed {
-            ReadyForInputIdleState::PostWorkIdleTimeout
-        } else {
-            ReadyForInputIdleState::FreshIdle
-        }
-    }
-
-    fn reset(&mut self) {
-        self.first_ready_at = None;
-        self.consecutive_ready_probes = 0;
-    }
-}
 
 fn codex_model_context_window(model: &str) -> Option<u64> {
     let cache_path = dirs::home_dir()?.join(".codex/models_cache.json");

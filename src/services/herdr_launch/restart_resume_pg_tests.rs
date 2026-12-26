@@ -1153,7 +1153,7 @@ async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts, rig:
             owner: turn.owner.clone(),
             endpoint: ep.clone(),
             hook_endpoint: turn.hook_endpoint.clone(),
-            cancel: None,
+            cancel: Some(Arc::new(CancelToken::new())),
             ..turn
         };
         let (tx, _rx) = std::sync::mpsc::channel();

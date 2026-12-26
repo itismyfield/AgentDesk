@@ -38,7 +38,7 @@ main에서 재사용할 보장:
 |---|---|---|
 | Claude 내부 큐 Waiting/Dequeued/Attached/Running, remove 이유별 구분 | `src/services/tui_o/writer/input_facts/queued.rs:9`, `:60`; `src/services/tui_o/writer/input_facts/native.rs:13`, `:33` (B1에서 기존 classifier만 이동) | 현재 aggregate owed를 입력 ticket별 실행/철회 증거로 내보내기 |
 | native Open/Idle와 record 순서·범위 | `src/services/tui_o/writer/input_facts.rs:39`, `:355`, `:552` | 해당 입력이 속한 run의 종료와 결합 |
-| assistant end_turn 단독은 strict idle이 아님 | `src/services/tui_turn_state/completion_scan.rs:196` | `stop_hook_summary`·`turn_duration` 중복을 같은 close로 처리; end_turn부터 닫지 않기 |
+| assistant end_turn 단독은 strict idle이 아님 | `src/services/tui_turn_state/completion_scan.rs` envelope_is_turn_end_terminator | `stop_hook_summary`·`turn_duration` 중복을 같은 close로 처리; end_turn부터 닫지 않기 |
 | 원본/attempt·source inode·실행 nonce 검증 | `src/services/tui_input/human_frame/history/v2.rs:12`, `:23` | episode nonce와 input settlement의 영속 연결 |
 | 같은 episode/actor만 lease 해제 | `src/services/discord/turn_finalizer/episode.rs`의 옛 `claim_normal_episode`, `claim_episode` | native ticket 전용 admission 및 완료 결과 기록 |
 | 늦은 stream write는 행 부활 불가 | `src/services/discord/inflight/save_store/identity_gate/guarded_read.rs:7` (RowAbsent 반환), `stream_loop_patch.rs:34` | 실제 TB tick·handoff·postloop 경합 시험으로 재확인 |

@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::claude::host_poll_probe;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
@@ -649,42 +648,19 @@ pub(super) fn observe<T: Seat>(
                 attached.child.as_deref(),
             ));
     }
-    let (mut terminal, mut unconfirmed) = (None, false);
-    let kind = Some(RuntimeHandoffKind::ClaudeTui);
-    let probe = host_poll_probe(kind, &transcript);
-    let cancel = turn.cancel.clone();
-    if let Some(token) = cancel.as_ref()
-        && herdr_provider_terminal_only(Some(token)).is_some()
-    {
-        let gone = || attached.target.gone();
-        let ended = |at: (u64, SourceFileIdentity)| {
-            terminal_replay::ended_tail(&transcript, at, started_at, gone)
-                .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
-        };
-        let read = read_to_provider_terminal(&transcript, start, &sender, token, ended);
-        terminal = read?.map(|terminal| (terminal, token.clone()));
-        unconfirmed = terminal.is_none();
-    } else {
-        read_output_file_until_result_with_harvest(
-            &transcript,
-            start,
-            sender.clone(),
-            cancel,
-            probe,
-        )
-        .map_err(|failure| failure.error)?;
-    }
-    let woken = turn
-        .cancel
-        .as_deref()
-        .is_some_and(CancelToken::is_completion_cleanup);
-    if unconfirmed && woken {
+    let token = turn.cancel.as_ref().ok_or(NO_SETTLEMENT_STATE)?;
+    let gone = || attached.target.gone();
+    let ended = |at: (u64, SourceFileIdentity)| {
+        terminal_replay::ended_tail(&transcript, at, started_at, gone)
+            .or_else(|| (token.is_completion_cleanup() && length() == at.0).then(String::new))
+    };
+    let terminal = read_to_provider_terminal(&transcript, start, &sender, token, ended)?;
+    if terminal.is_none() && token.is_completion_cleanup() {
         return Ok(());
     }
-    let terminal_end = terminal.as_ref().map(|(read, ..)| read.end);
-    let handoff_end = || terminal_end.unwrap_or_else(length);
+    let handoff_end = terminal.as_ref().map_or_else(length, |read| read.end);
     let live = publishes(logical, &attached.nonce, |authority| {
-        let handoff = binding(handoff_end());
+        let handoff = binding(handoff_end);
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
@@ -694,42 +670,39 @@ pub(super) fn observe<T: Seat>(
             attached.child.as_deref(),
         ));
     }
-    if let Some((read, token)) = terminal.take() {
-        if live
-            && read.kind.is_completed()
-            && read.session_id.as_deref() == Some(attached.session_id.as_str())
-            && let Some(model_seen) = model_seen
-            && let Some(selector) = turn.model
-            && let Some(answer) = first_model_answer(
-                path,
-                &attached.session_id,
-                (
-                    read.start,
-                    read.end,
-                    SourceFileIdentity::Unix {
-                        dev: read.file.0,
-                        ino: read.file.1,
-                    },
-                ),
-            )
-        {
-            publishes(logical, &attached.nonce, |_| {
-                if dedupe::herdr_execution_is(logical, &attached.nonce) {
-                    model_seen(selector, &answer);
-                }
-            });
-        }
-
-        let _ = sender.send(read.frame(&transcript, logical, &token));
-    }
-    if unconfirmed {
+    let Some(read) = terminal else {
         return Ok(());
+    };
+    if live
+        && read.kind.is_completed()
+        && read.session_id.as_deref() == Some(attached.session_id.as_str())
+        && let Some(model_seen) = model_seen
+        && let Some(selector) = turn.model
+        && let Some(answer) = first_model_answer(
+            path,
+            &attached.session_id,
+            (
+                read.start,
+                read.end,
+                SourceFileIdentity::Unix {
+                    dev: read.file.0,
+                    ino: read.file.1,
+                },
+            ),
+        )
+    {
+        publishes(logical, &attached.nonce, |_| {
+            if dedupe::herdr_execution_is(logical, &attached.nonce) {
+                model_seen(selector, &answer);
+            }
+        });
     }
+    let _ = sender.send(read.frame(&transcript, logical, token));
     let _ = sender.send(StreamMessage::RuntimeReady {
         handoff: RuntimeHandoff::ClaudeTui {
             transcript_path: transcript,
             tmux_session_name: logical.to_owned(),
-            last_offset: handoff_end(),
+            last_offset: handoff_end,
             turn_read: None,
         },
     });
