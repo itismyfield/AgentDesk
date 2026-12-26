@@ -729,7 +729,7 @@ fn discard_native_cleared(
 #[cfg(unix)]
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 #[cfg(unix)]
-use adk_discord::services::discord::native_owners::IdleClear;
+use adk_discord::services::discord::shared_state::IdleClear;
 #[cfg(unix)]
 async fn clear_idle(
     IdleClear(http, shared): IdleClear<'_>,

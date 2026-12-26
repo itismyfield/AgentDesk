@@ -32,6 +32,21 @@ pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub struct IdleClear<'a>(
+    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a Arc<SharedData>,
+);
+
+#[cfg(unix)]
+impl IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> super::native_owners::IdleResult {
+        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
+    }
+}
+
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     #[cfg(unix)]

@@ -6,7 +6,7 @@ use crate::services::session_forwarding::{
 };
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use adk_discord::services::discord::native_owners::IdleClear;
+use adk_discord::services::discord::shared_state::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
 pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {

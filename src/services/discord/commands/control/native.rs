@@ -45,7 +45,13 @@ pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::Nat
     use adk_discord::services::discord::shared_state::NativeClearPorts;
     use settlement::{commit_verified_clear_host, route_clear};
     NativeClearPorts {
-        idle: |runtime, ids, actor| Box::pin(super::clear_idle(runtime, ids, actor)),
+        idle: |http, shared, ids, actor| {
+            Box::pin(super::clear_idle(
+                super::IdleClear(http, shared),
+                ids,
+                actor,
+            ))
+        },
         resume: |shared, channel| {
             Box::pin(async move {
                 let _ = route_clear(shared, &shared.provider, channel, true, None, APPLY).await;

@@ -175,9 +175,8 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     homes::write(&pool, &id, 0, Uuid::new_v4(), Some("desk-A"))
         .await
         .unwrap();
-    assert_eq!(inherited_settings_parent(thread).unwrap().0, parent);
     assert_eq!(
-        channel_node_override(&pool, &provider, parent)
+        channel_node_override(&pool, &provider, thread)
             .await
             .unwrap()
             .as_deref(),
@@ -191,7 +190,12 @@ async fn a_thread_shows_the_node_it_inherits_from_its_parent_pg() {
     }]))
     .unwrap();
     crate::config_live_reload::install(config);
-    assert!(inherited_settings_parent(thread).is_none());
+    assert_eq!(
+        channel_node_override(&pool, &provider, thread)
+            .await
+            .unwrap(),
+        None
+    );
     pool.close().await;
     db.drop().await;
 }

@@ -65,7 +65,10 @@ pub(in crate::services::discord) async fn channel_node_override(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> Result<Option<String>, sqlx::Error> {
-    let policy = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
+    let policy = inherited_settings_parent(channel_id).map_or_else(
+        || crate::services::tui_o::cutover::writer_policy_channel(channel_id.get()),
+        |(parent, _)| parent.get(),
+    );
     let identity = OwnerIdentity::new(provider.as_str(), &policy.to_string());
     homes::read(pool, &identity)
         .await
@@ -88,41 +91,22 @@ pub(in crate::services::discord) fn is_node_picker_custom_id(custom_id: &str) ->
     custom_id == NODE_PICKER_CUSTOM_ID
 }
 
-fn node_labels(node: &serde_json::Value) -> Vec<String> {
-    node.get("labels")
-        .and_then(|value| value.as_array())
-        .map(|labels| {
-            labels
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn node_choice_from_json(node: &serde_json::Value) -> Option<NodeChoice> {
-    let instance_id = node
-        .get("instance_id")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?
-        .to_string();
-    if instance_id.len() > 100 {
+    let instance_id = node["instance_id"].as_str()?.trim();
+    if instance_id.is_empty() || instance_id.len() > 100 {
         return None;
     }
     Some(NodeChoice {
-        instance_id,
-        hostname: node
-            .get("hostname")
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
-        status: node
-            .get("status")
-            .and_then(|value| value.as_str())
-            .unwrap_or("unknown")
-            .to_string(),
+        instance_id: instance_id.to_owned(),
+        hostname: node["hostname"].as_str().map(str::to_owned),
+        status: node["status"].as_str().unwrap_or("unknown").to_owned(),
         session_api_routable: node["session_api_routable"].as_bool() == Some(true),
-        labels: node_labels(node),
+        labels: node["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label.as_str().map(str::to_owned))
+            .collect(),
     })
 }
 
@@ -415,7 +399,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        adk_discord::services::discord::native_owners::IdleClear(&ctx.http, &data.shared),
+        adk_discord::services::discord::shared_state::IdleClear(&ctx.http, &data.shared),
         &pending,
         selected_instance.as_deref(),
         &mut cleared,

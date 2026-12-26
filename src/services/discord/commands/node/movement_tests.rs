@@ -4,7 +4,7 @@ use crate::config::{
     session_hosts::{CoreConfig, force_config_for_test},
 };
 use crate::db::dispatched_sessions::hosted_execution::test_support::TOKEN;
-use crate::domain::host_observation::HostKind;
+use crate::domain::host_observation::HostKind::{self, HerdrCore, Rex};
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     discord,
@@ -18,7 +18,8 @@ use crate::services::{
     },
     turn_orchestrator::native_settlement::boot::ActivationRoot,
 };
-use adk_discord::services::discord::native_owners::IdleClear;
+use ProviderKind::{Claude, Codex};
+use adk_discord::services::discord::shared_state::IdleClear;
 use serde_json::json;
 
 const B: &str = "desk-b";
@@ -64,7 +65,7 @@ async fn exercise(
     config.cluster.gateway_preferred_instance_id = Some(NODE.into());
     config.tui_o = serde_json::from_value(json!({"writer":{"channels":[parent]}})).unwrap();
     let hosts = &mut config.session_hosts;
-    let cores = if kind == HostKind::Rex {
+    let cores = if kind == Rex {
         &mut hosts.rex
     } else {
         &mut hosts.herdr_core
@@ -120,7 +121,7 @@ async fn exercise(
         updated_at: Instant::now(),
     };
     let mut cleared = false;
-    if provider == ProviderKind::Codex {
+    if provider == Codex {
         let mut agy = discord::make_shared_data_for_tests_with_storage(Some(rig.pool.clone()));
         Arc::get_mut(&mut agy).unwrap().provider = ProviderKind::Antigravity;
         let pick = NodePickerPending {
@@ -256,27 +257,13 @@ async fn exercise(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn claude_opens_a_new_session_on_each_node_and_back_pg() {
-    exercise(
-        HostKind::HerdrCore,
-        ProviderKind::Claude,
-        7930701,
-        None,
-        false,
-    )
-    .await;
+    exercise(HerdrCore, Claude, 7930701, None, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn codex_input_waits_for_selection_and_failed_return_keeps_custody_pg() {
-    exercise(HostKind::Rex, ProviderKind::Codex, 7930702, None, true).await;
+    exercise(Rex, Codex, 7930702, None, true).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn busy_child_blocks_parent_then_reopens_at_inherited_home_pg() {
-    exercise(
-        HostKind::HerdrCore,
-        ProviderKind::Claude,
-        7930703,
-        Some(7930704),
-        false,
-    )
-    .await;
+    exercise(HerdrCore, Claude, 7930703, Some(7930704), false).await;
 }
