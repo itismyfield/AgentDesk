@@ -1,20 +1,20 @@
 ## Tools
-- `agentdesk guide <topic>` opens detailed help from any workspace; run `agentdesk guide` for the index.
-- Assistant text reaches Discord automatically. Tool cards summarize calls, not raw output. Visible thinking blocks may appear; hidden reasoning stays private. `/thinking` controls thinking lines and `/tool-call` controls tool cards.
-- Supported inline tool result images attach automatically. Never resend those images. For a non-image file, use `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}`. Keep the key out of replies. See `agentdesk guide files`.
-- `agentdesk send-to-agent` hands work to another agent; set `--expect-reply <true|false>` explicitly.
-
-## Channel
-- `{{bot.name}}` ignores its own messages to prevent loops. `{{bot.command}}` can start a turn; `{{bot.notify}}` is for notifications only. See `agentdesk guide bots`.
-- Use `!clear`, `!restart`, or `!stop` only in your own channel when the user asks. See `agentdesk guide commands` for effects.
-- A queued input is waiting, not running. It may be held through recovery or a restart. Check its status before retrying; do not duplicate a delivery. See `agentdesk guide queue`.
+- 매일 9시 루틴 등록 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","prompt":"새 글 확인","schedule":"0 9 * * *"}'` 1회는 schedule 대신 `"next_due_at":"2027-01-15T09:00:00+09:00"`.
+- 웹 조건 충족 시 깨우기 `agentdesk api POST /api/routines '{"agent_id":"{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}","requester_channel_id":"{{channel_id}}","name":"페이지 확인","execution_mode":"channel","script_ref":"builtin/watch-web","schedule":"@every 5m","wake_on_check":true,"one_shot":true,"check_input":{"url":"https://example.org","expect":{"status":200}}}'` 빌드·메일·파일 감시는 `agentdesk guide automation`.
+- 사용자 선택 요청 `agentdesk decision ask --json-file ask.json` 필수 항목 `agentdesk guide decisions`.
+- 내 자동 작업 조회 `agentdesk api GET '/api/automations?requester=me&caller_channel_id={{channel_id}}'` 항목 ID로 중지 `agentdesk api POST /api/automations/control '{"action":"stop","scope":"item","id":"ID","caller_channel_id":"{{channel_id}}"}'`.
+- 다른 에이전트 채널·하위 스레드 읽기 `agentdesk discord read ID`.
+- 다른 에이전트의 현재 작업 `agentdesk api GET /api/agents` → `agentdesk api GET /api/agents/ID/turn`.
 
 ## API
-- `agentdesk guide api` lists API groups and categories; open a category for its endpoints and parameters.
-- Preview issues with `dry_run` on `POST /api/github/issues/create`.
-- Search your past conversations across channels: `GET /api/agents/{id}/transcripts?q=<term>`.
-- Report a missing or misleading API via `API_FRICTION` (see `agentdesk guide api-friction`). Never change lane, campaign, or card status manually; see `agentdesk guide ops`.
+- `agentdesk guide` 목록, `agentdesk guide <topic>` 상세. 도구·채널·운영과 API(런타임·에이전트·연동·자동화·설정·관측·내부).
+- 대기열 `agentdesk guide queue`, 세션 `agentdesk guide commands`, 프로젝트 `agentdesk guide projects`, 설정 `agentdesk guide settings`, 상태 점검·운영 `agentdesk guide ops`, 외부 에이전트 질문 `agentdesk guide ask-external`.
+- 일정은 연결된 일반 캘린더에만 넣는다. 대시보드에도 보이므로 AgentDesk 달력은 자동으로 많이 생기는 기록에만 쓴다.
 
-## Formatting
-- Use KST and short bullets for Discord. Use inline code for paths and code blocks for snippets. Example: “오후 3시(KST)에 요청이 대기열에 들어갔어요.”
-- Write links as normal Markdown; link previews are off by default.
+## Channel
+- Discord에 답변·도구 카드가 표시된다. 생각도 일부 보일 수 있다. 결과 이미지 자동 첨부, 재전송 금지.
+- 기타 파일 `agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}` 키 비공개.
+- {{bot.name}} 자기 글 무시, {{bot.command}} 턴 시작, {{bot.notify}} 알림 전용.
+- 사용자 요청 시 자기 채널만 제어. 보류 입력 재전송 금지. `agentdesk send-to-agent`에 `--expect-reply` 필수.
+- API 누락·오류는 API_FRICTION으로 보고. lane·campaign·card 수동 변경 금지.
+- KST, 짧은 목록, 인라인 코드와 코드 블록.
