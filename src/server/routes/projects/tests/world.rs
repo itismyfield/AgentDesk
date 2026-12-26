@@ -143,13 +143,6 @@ impl RoutineBotHttpPort for Bots {
                 channel: request.channel_id,
                 prompt: request.prompt,
             };
-            if let Some(refusal) = self.busy.lock().unwrap().take() {
-                if let Some(deleted) = refusal.deleted {
-                    deleted.store(turn.channel, Ordering::SeqCst);
-                }
-                let _ = refusal.rejected.send(turn);
-                anyhow::bail!("the thread is busy");
-            }
             if turn.origin.starts_with("project-rule:") {
                 self.reviews.send(turn)?;
             } else if turn.origin.starts_with("project-limit:")
@@ -157,6 +150,13 @@ impl RoutineBotHttpPort for Bots {
             {
                 answer_limit(&self.pool, &turn, "escalate", "lab-agent").await?;
             } else {
+                if let Some(refusal) = self.busy.lock().unwrap().take() {
+                    if let Some(deleted) = refusal.deleted {
+                        deleted.store(turn.channel, Ordering::SeqCst);
+                    }
+                    let _ = refusal.rejected.send(turn);
+                    anyhow::bail!("the thread is busy");
+                }
                 self.started.send(turn)?;
             }
             let mut stalled = self.stalled.subscribe();
