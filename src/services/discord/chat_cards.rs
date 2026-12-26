@@ -21,6 +21,7 @@ use crate::services::{
     channel_roles::config_projection::{
         binding_provider, channel_a2ui_enabled, find_channel_binding,
     },
+    imsg_reply::{AdmissionInput, admission},
     provider::ProviderKind,
     session_forwarding::encode_path_segment,
 };
@@ -313,78 +314,99 @@ async fn commit<'a>(
 
 #[derive(sqlx::FromRow)]
 struct Card {
-    agent_id: String,
     channel_id: i64,
     card_message_id: i64,
     revision: i64,
     snapshot: Value,
     closed: bool,
-    pending: Option<Value>,
     delivery_state: String,
     pressed: i32,
     refused: Option<String>,
 }
 
-async fn resume(pool: &PgPool, http: &Http, token: &str, clicked: bool) -> Result<bool, Error> {
-    let card = sqlx::query_as::<_, Card>("SELECT agent_id,channel_id,card_message_id,revision,snapshot,
-        status='closed' AS closed,CASE WHEN delivery_state='pending' THEN pending_payload END AS pending,
-        delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
-        pending_payload->>'refused' AS refused
-        FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()")
-        .bind(token).fetch_optional(pool).await?;
-    let Some(mut card) = card else {
-        return Ok(true);
-    };
-    let edit = async |card: &Card| {
-        if let Err(error) = project(pool, http, token, card).await {
+async fn resume(pool: &PgPool, http: &Http, token: &str) -> Result<bool, Error> {
+    let edit = async || {
+        if let Err(error) = project(pool, http, token).await {
             tracing::warn!(%error,"card edit deferred");
         }
     };
-    if let Some(body) = card.pending.take() {
-        let agent = encode_path_segment(&card.agent_id);
-        let path = format!("/api/agents/{agent}/turn/deliver");
-        let post = super::internal_api::post_card_input(&path, &body);
-        let sending = futures::future::OptionFuture::from(clicked.then(|| edit(&card)));
-        let (response, _) = tokio::join!(post, sending);
-        let response = response?;
-        let rejected = matches!(response.status().as_u16(), 400 | 403 | 404 | 422);
-        let result: Value = response.json().await?;
-        let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
-            Some("started" | "queued" | "injected") => ("confirmed", None),
-            Some("unconfirmed" | "admission_unknown") => ("unknown", None),
-            Some("author_not_allowed") => ("idle", Some("보내지 못함: 입력 권한이 없습니다")),
-            _ if rejected => ("idle", Some("보내지 못함: 입력을 받지 않는 채널입니다")),
-            _ => return Err("card delivery pending".into()),
+    let pending = sqlx::query_as::<_, (String, i64, Value)>(
+        "SELECT agent_id,revision,pending_payload FROM discord_chat_cards
+         WHERE card_token=$1 AND delivery_state='pending' AND expires_at>now()",
+    )
+    .bind(token)
+    .fetch_optional(pool)
+    .await?;
+    let Some((agent, revision, body)) = pending else {
+        edit().await;
+        return Ok(true);
+    };
+    let path = format!("/api/agents/{}/turn/deliver", encode_path_segment(&agent));
+    let post = super::internal_api::post_card_input(&path, &body);
+    let (response, ()) = tokio::join!(post, edit());
+    let response = response?;
+    let rejected = |status: Code| matches!(status.as_u16(), 400 | 403 | 404 | 422);
+    let mut response = (
+        response.status(),
+        axum::Json(response.json::<Value>().await?),
+    );
+    if rejected(response.0) {
+        let field = |key: &str| body[key].as_str().ok_or("invalid card input");
+        let input = AdmissionInput {
+            origin_id: field("origin_id")?,
+            agent_id: &agent,
+            provider: field("provider")?,
+            channel_id: field("channel_id")?.parse()?,
+            author_id: field("author_discord_user_id")?.parse()?,
+            source: field("source")?,
+            text: field("text")?,
         };
-        card.closed = state == "confirmed" && body["oneShot"] == true;
-        let settled = sqlx::query_scalar(
-            "UPDATE discord_chat_cards SET delivery_state=CASE WHEN $3='idle' AND EXISTS(
-                SELECT 1 FROM imsg_reply_obligations WHERE origin_id=pending_origin
-                AND admission!='refused') THEN 'unknown' ELSE $3 END,
-            status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
-            pending_payload=COALESCE($5,pending_payload)
-            WHERE card_token=$1 AND revision=$2 AND delivery_state='pending' RETURNING delivery_state",
-        )
-        .bind(token)
-        .bind(card.revision)
-        .bind(state)
-        .bind(card.closed)
-        .bind(refused.map(|reason| json!({"refused":reason})))
-        .fetch_optional(pool)
-        .await?;
-        let Some(state) = settled else {
-            return Ok(true);
-        };
-        (card.delivery_state, card.refused) = (state, refused.map(str::to_owned));
+        response = admission::refuse_card(pool, &input, response).await;
     }
-    edit(&card).await;
-    if card.delivery_state == "unknown" {
+    let (status, axum::Json(result)) = response;
+    let (state, refused) = match result["delivery"].as_str().or(result["error"].as_str()) {
+        Some("started" | "queued" | "injected") => ("confirmed", None),
+        Some("unconfirmed" | "admission_unknown") => ("unknown", None),
+        error if rejected(status) => (
+            "idle",
+            Some(match error {
+                Some("author_not_allowed") => "보내지 못함: 입력 권한이 없습니다",
+                _ => "보내지 못함: 입력을 받지 않는 채널입니다",
+            }),
+        ),
+        _ => return Err("card delivery pending".into()),
+    };
+    sqlx::query(
+        "UPDATE discord_chat_cards SET delivery_state=$3,displayed_revision=revision-1,
+         status=CASE WHEN $4 THEN 'closed' ELSE 'active' END,
+         pending_payload=COALESCE($5,pending_payload)
+         WHERE card_token=$1 AND revision=$2 AND delivery_state='pending'",
+    )
+    .bind(token)
+    .bind(revision)
+    .bind(state)
+    .bind(state == "confirmed" && body["oneShot"] == true)
+    .bind(refused.map(|reason| json!({"refused":reason})))
+    .execute(pool)
+    .await?;
+    edit().await;
+    if state == "unknown" {
         return Err("card delivery unconfirmed".into());
     }
-    Ok(card.refused.is_none())
+    Ok(refused.is_none())
 }
 
-async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result<(), Error> {
+async fn project(pool: &PgPool, http: &Http, token: &str) -> Result<(), Error> {
+    let mut tx = pool.begin().await?;
+    let card = sqlx::query_as::<_, Card>("SELECT channel_id,card_message_id,revision,snapshot,
+        status='closed' AS closed,delivery_state,COALESCE(split_part(pending_origin,':',4),'0')::int AS pressed,
+        pending_payload->>'refused' AS refused
+        FROM discord_chat_cards WHERE card_token=$1 AND displayed_revision<revision AND expires_at>now()
+        FOR UPDATE")
+        .bind(token).fetch_optional(&mut *tx).await?;
+    let Some(card) = card else {
+        return Ok(());
+    };
     let surface = Surface::publication(&card.snapshot)?;
     let done = card.delivery_state != "pending";
     let phase = match (card.delivery_state.as_str(), &card.refused) {
@@ -404,9 +426,12 @@ async fn project(pool: &PgPool, http: &Http, token: &str, card: &Card) -> Result
         }
         Err(e) => return Err(e.into()),
     };
-    let shown = card.revision - i64::from(!done);
-    let update = sqlx::query(sql).bind(token).bind(shown);
-    update.execute(pool).await?;
+    sqlx::query(sql)
+        .bind(token)
+        .bind(card.revision)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -428,7 +453,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealt
             let rows = sqlx::query_as::<_, (String, i64)>(
                 "SELECT card_token,COALESCE(parent_channel_id,channel_id)
                 FROM discord_chat_cards WHERE provider=$1 AND expires_at>now()
-                AND displayed_revision<revision",
+                AND (delivery_state='pending' OR displayed_revision<revision)",
             )
             .bind(s.provider.as_str())
             .fetch_all(pool)
@@ -443,7 +468,7 @@ pub(super) fn recover(shared: &Arc<SharedData>, registry: &Arc<impl RuntimeHealt
                     && r.shared_for_provider_on_channel(&s.provider, id)
                         .await
                         .is_some_and(|bot| Arc::ptr_eq(&s, &bot))
-                    && let Err(error) = resume(pool, &ctx.http, &token, false).await
+                    && let Err(error) = resume(pool, &ctx.http, &token).await
                 {
                     tracing::warn!(%error,"card recovery deferred");
                 }
@@ -605,7 +630,7 @@ async fn submit(http: &Http, m: &ModalInteraction, data: &Data) -> Result<bool, 
     else {
         return Ok(false);
     };
-    resume(pool, http, token, true).await
+    resume(pool, http, token).await
 }
 
 pub(super) async fn modal_submit(
@@ -642,7 +667,7 @@ async fn select(http: &Http, i: &ComponentInteraction, data: &Data) -> Result<bo
     let Some(token) = accept(pool, i, data.provider.as_str(), enabled).await? else {
         return Ok(false);
     };
-    resume(pool, http, token, true).await
+    resume(pool, http, token).await
 }
 
 pub(super) async fn component(

@@ -1,7 +1,7 @@
 # Chat card interaction
 
-Base commit `8b5cc0d035`. [State chart](chat-cards.chart.mmd)
+Review base `204845b12f`. [State chart](chat-cards.chart.mmd)
 
-TLC 1.7.4 generated 13,728 states, explored 592 distinct states to depth 11 and left none pending. All six safety rules passed. Exit code 0.
+The model follows two revision claims. Each click samples authorization, freshness and channel permission. A request that passed authorization may attempt to reserve its origin even after a concurrent rejection, restart or new click. Reservation and refusal compete for the same ledger entry. A lost response leaves the result there for recovery. The receiver can reject an admitted request before delivery or record an uncertain outcome that freezes the revision.
 
-The model follows one card through two revision claims. Each click samples authorization, freshness and channel permission. Crash preserves the database tuple. Recovery resumes work that has yet to dispatch or display. Transient refusals and lost receipts retry the same origin through the admission ledger. A definite rejection revives the card only when the ledger holds no admission for that origin; otherwise it counts as unknown. An uncertain admission freezes the revision, and the card is edited to say so. A forbidden or missing message ends edit recovery. This safety model makes no availability guarantee for external services.
+The default configuration permits one delivery across the whole card. The reusable configuration permits one delivery per origin, including cards posted before the default changed. Both configurations check eight invariants and expect no violations. The model allows a pending edit before or after restart. Settlement makes the final edit due even if the sending indicator was already displayed. Expired cards stop recovery. The model makes no availability guarantee for external services.

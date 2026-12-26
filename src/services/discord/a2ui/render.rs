@@ -25,16 +25,23 @@ static IMAGE_URL: LazyLock<Regex> = LazyLock::new(|| {
 pub struct DiscordMessage {
     flags: u64,
     allowed_mentions: Value,
-    pub(super) components: [Value; 1],
+    pub(super) components: Vec<Value>,
 }
 
 impl DiscordMessage {
-    pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
+    fn new(components: Vec<Value>, allowed_mentions: Value) -> Self {
         Self {
             flags: (1 << 15) | crate::services::discord::http::NO_LINK_PREVIEWS.bits(),
             allowed_mentions,
-            components: [json!({"type": 17, "components": components})],
+            components,
         }
+    }
+
+    pub fn container(components: Vec<Value>, allowed_mentions: Value) -> Self {
+        Self::new(
+            vec![json!({"type": 17, "components": components})],
+            allowed_mentions,
+        )
     }
 
     pub fn accent(mut self, color: u32) -> Self {
@@ -108,8 +115,9 @@ pub(super) fn message<'a>(
     };
     let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
-    let mut names = [const { Vec::new() }; 3];
-    let owned = |label: &Value| label.as_str().unwrap_or_default().to_owned();
+    let mut paths = Vec::new();
+    let mut choices = Vec::new();
+    let mut button = String::new();
     let mut mount =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
@@ -132,7 +140,9 @@ pub(super) fn message<'a>(
                 }
                 return Ok(json!({"type":2,"style":5,"url":url,"label":label}));
             }
-            let (mut payload, control) = control(surface, node, take, strict)?;
+            let pressed = matches!(phase, Phase::Pressed(_, index) if index == controls.len());
+            let (mut payload, control) =
+                control(surface, node, take, strict, pressed.then_some(&mut paths))?;
             let id = custom_id(node, controls.len());
             if id.is_empty() || discord_message_units(&id) > 100 || controls.contains_key(&id) {
                 return Err(SurfaceError("invalid or duplicate custom ID"));
@@ -141,13 +151,25 @@ pub(super) fn message<'a>(
             if matches!(phase, Phase::Disabled | Phase::Pressed(..)) {
                 payload["disabled"] = json!(true);
             }
-            let pressed = matches!(phase, Phase::Pressed(_, index) if index == controls.len());
-            if let Some(options) = payload["options"].as_array() {
-                let chosen = options.iter().filter(|option| option["default"] == true);
-                names[usize::from(!pressed)].extend(chosen.map(|option| owned(&option["label"])));
-            } else if pressed && let Phase::Pressed(word, _) = phase {
-                names[2].push(owned(&payload["label"]));
-                payload["label"] = json!(word);
+            if let Phase::Pressed(word, _) = phase {
+                if let Control::ChoicePicker { path } = &control {
+                    if pressed {
+                        paths.push(text(&node["value"]["@path"])?);
+                    }
+                    let options = components(&payload["options"])?;
+                    for (i, value) in components(surface.resolve(&node["value"])?)?
+                        .iter()
+                        .enumerate()
+                    {
+                        if let Some(option) = options.iter().find(|o| o["value"] == *value) {
+                            choices
+                                .push((format!("{path}/{i}"), text(&option["label"])?.to_owned()));
+                        }
+                    }
+                } else if pressed {
+                    button = text(&payload["label"])?.to_owned();
+                    payload["label"] = json!(word);
+                }
             }
             controls.insert(id, control);
             Ok(payload)
@@ -308,29 +330,87 @@ pub(super) fn message<'a>(
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
     }
-    let sent = names.iter().find(|labels| !labels.is_empty());
-    let sent = sent.map_or(String::new(), |labels| labels.join(", "));
     let line = match phase {
-        Phase::Pressed(word, _) => format!("{word} · {}", sent.replace('\n', " ")),
+        Phase::Pressed(word, _) => {
+            let labels = choices
+                .into_iter()
+                .filter_map(|(choice, name)| {
+                    paths
+                        .iter()
+                        .any(|path| {
+                            *path == "/"
+                                || choice == *path
+                                || choice
+                                    .strip_prefix(*path)
+                                    .is_some_and(|tail| tail.starts_with('/'))
+                        })
+                        .then_some(name)
+                })
+                .collect::<Vec<_>>();
+            let sent = if labels.is_empty() {
+                button
+            } else {
+                labels.join(", ")
+            };
+            format!("{word} · {}", sent.replace(['\r', '\n'], " "))
+        }
         Phase::Refused(reason) => reason.to_owned(),
         _ => String::new(),
     };
-    let line = &line[..unit_end(&line, TEXT_LIMIT.saturating_sub(characters))];
-    if !line.is_empty() && count < COMPONENT_LIMIT {
-        parts.push(json!({"type":10,"content":line}));
-    }
-    let mut message = DiscordMessage::container(parts, json!({"parse":[]}));
+    let mentions = json!({"parse":[]});
+    let flatten = !line.is_empty() && append_receipt(&mut parts, count, line);
+    let mut message = if flatten {
+        DiscordMessage::new(parts, mentions)
+    } else {
+        DiscordMessage::container(parts, mentions)
+    };
     if let Some(color) = accent {
         if !color.as_u64().is_some_and(|v| v <= 0xffffff) {
             return Err(SurfaceError("invalid accent color"));
         }
-        message.components[0]["accent_color"] = color.clone();
+        if !flatten {
+            message.components[0]["accent_color"] = color.clone();
+        }
     }
     Ok(RenderedSurface {
         message,
         controls,
         charts,
     })
+}
+
+fn append_receipt(parts: &mut Vec<Value>, count: usize, mut line: String) -> bool {
+    let mut displays: Vec<_> = parts
+        .iter_mut()
+        .filter_map(|part| match part["type"].as_u64() {
+            Some(10) => part.get_mut("content"),
+            Some(9) => part.pointer_mut("/components/0/content"),
+            _ => None,
+        })
+        .collect();
+    let merge = count == COMPONENT_LIMIT && !displays.is_empty();
+    let budget = TEXT_LIMIT - displays.len() - usize::from(merge);
+    line.truncate(unit_end(&line, budget));
+    let mut remaining = budget - discord_message_units(&line);
+    for display in &mut displays {
+        let content = display.as_str().unwrap_or_default();
+        let units = discord_message_units(content);
+        if units > remaining + 1 {
+            let prefix = &content[..unit_end(content, remaining)];
+            remaining -= discord_message_units(prefix);
+            **display = json!(format!("{prefix}…"));
+        } else {
+            remaining = remaining + 1 - units;
+        }
+    }
+    if merge {
+        let first = displays[0].as_str().unwrap_or_default();
+        *displays[0] = json!(format!("{line}\n{first}"));
+        false
+    } else {
+        parts.push(json!({"type":10,"content":line}));
+        count == COMPONENT_LIMIT
+    }
 }
 
 type Take<'r, 'a> = &'r mut (dyn FnMut(&str) -> Result<&'a Value, SurfaceError> + 'r);
@@ -366,6 +446,7 @@ fn control<'a>(
     node: &Value,
     take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>,
     strict: bool,
+    mut paths: Option<&mut Vec<&'a str>>,
 ) -> Result<(Value, Control), SurfaceError> {
     check_flags(node)?;
     Ok(match node["component"].as_str() {
@@ -381,6 +462,11 @@ fn control<'a>(
             let mut ready = true;
             for selection in node["selections"].as_array().into_iter().flatten() {
                 let chosen = components(surface.resolve(&selection["value"])?)?;
+                if let Some(paths) = &mut paths
+                    && let Some(path) = selection["value"]["@path"].as_str()
+                {
+                    paths.push(path);
+                }
                 ready &= !chosen.is_empty() || selection["required"] != true;
                 let value = if selection["multiple"] == true {
                     json!(chosen)
@@ -437,7 +523,7 @@ fn control<'a>(
             (
                 json!({"type": 2, "style": style, "label": label}),
                 Control::Button {
-                    action: action(surface, node)?,
+                    action: action(surface, node, paths)?,
                 },
             )
         }
@@ -600,7 +686,11 @@ fn modal_rows(
     Ok((rows, numbers))
 }
 
-fn action(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
+fn action<'a>(
+    surface: &Surface,
+    node: &'a Value,
+    mut paths: Option<&mut Vec<&'a str>>,
+) -> Result<Value, SurfaceError> {
     let event = &fields(&node["action"], &["event"], &[])?["event"];
     let event = fields(event, &["name"], &["context", "userMessage"])?;
     let mut context = Map::new();
@@ -612,6 +702,11 @@ fn action(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
             if value.is_null() {
                 return Err(SurfaceError("literal action context value cannot be null"));
             }
+            if let Some(paths) = &mut paths
+                && let Some(path) = value["@path"].as_str()
+            {
+                paths.push(path);
+            }
             context.insert(key.clone(), surface.resolve(value)?.clone());
         }
     } else if surface.publication
@@ -620,6 +715,9 @@ fn action(surface: &Surface, node: &Value) -> Result<Value, SurfaceError> {
             .iter()
             .any(|node| matches!(node["component"].as_str(), Some("ChoicePicker" | "Select")))
     {
+        if let Some(paths) = paths {
+            paths.push("/");
+        }
         context = surface.model.as_object().cloned().unwrap_or_default();
     }
     let mut action = json!({"surfaceId": surface.id, "sourceComponentId": node["id"], "name": text(&event["name"])?, "context": context});

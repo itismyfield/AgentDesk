@@ -93,12 +93,24 @@ pub async fn reserve_admission_for_source(
     identity: &AdmissionIdentity<'_>,
     source: &str,
 ) -> Result<bool, sqlx::Error> {
-    let inserted: Option<String> = sqlx::query_scalar(
+    decide_admission(pool, identity, source, None).await
+}
+
+pub async fn decide_admission(
+    pool: &PgPool,
+    identity: &AdmissionIdentity<'_>,
+    source: &str,
+    refusal: Option<&Value>,
+) -> Result<bool, sqlx::Error> {
+    let inserted = sqlx::query(
         "INSERT INTO imsg_reply_obligations (
-             origin_id, source, agent_id, channel_id,
-             person_id, request_hash, opened_at, expires_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW() + INTERVAL '24 hours')
-         ON CONFLICT (origin_id) DO NOTHING RETURNING origin_id",
+             origin_id, source, agent_id, channel_id, person_id, request_hash, expires_at,
+             admission_result, admission, resolution, closed_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, NOW() + INTERVAL '24 hours', $7::jsonb,
+             CASE WHEN $7 IS NULL THEN 'admitting' ELSE 'refused' END,
+             CASE WHEN $7 IS NULL THEN 'open' ELSE 'closed' END,
+             CASE WHEN $7 IS NOT NULL THEN NOW() END)
+         ON CONFLICT (origin_id) DO NOTHING",
     )
     .bind(identity.origin_id)
     .bind(source)
@@ -106,9 +118,10 @@ pub async fn reserve_admission_for_source(
     .bind(identity.channel_id)
     .bind(identity.person_id)
     .bind(identity.request_hash)
-    .fetch_optional(pool)
+    .bind(refusal)
+    .execute(pool)
     .await?;
-    Ok(inserted.is_some())
+    Ok(inserted.rows_affected() == 1)
 }
 
 pub async fn settle_admission(

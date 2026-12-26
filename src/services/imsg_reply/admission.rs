@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::db::imsg_reply::{
-    AdmissionIdentity, AdmissionSettlement, DeliveryAuditEntry, Obligation, read_obligation,
-    reserve_admission, reserve_admission_for_source, settle_admission, settle_audited_admission,
+    AdmissionIdentity, AdmissionSettlement, DeliveryAuditEntry, Obligation, decide_admission,
+    read_obligation, reserve_admission_for_source, settle_admission, settle_audited_admission,
     stage_audited_admission,
 };
 use crate::domain::human_input::{HumanInputDelivery, HumanInputError};
@@ -153,31 +153,75 @@ pub async fn replay_with_hash(
     source: &str,
     hash: &str,
 ) -> Option<AdmissionResponse> {
+    resolve(pool, input, source, hash, Claim::Lookup).await
+}
+
+pub async fn refuse_card(
+    pool: &PgPool,
+    input: &AdmissionInput<'_>,
+    response: AdmissionResponse,
+) -> AdmissionResponse {
+    let stored = json!({"status": response.0.as_u16(), "body": response.1.0});
+    resolve(
+        pool,
+        input,
+        "external",
+        &request_hash(input),
+        Claim::Refuse(&stored),
+    )
+    .await
+    .unwrap_or(response)
+}
+
+enum Claim<'a> {
+    Lookup,
+    Deliver,
+    Refuse(&'a Value),
+}
+
+async fn resolve(
+    pool: &PgPool,
+    input: &AdmissionInput<'_>,
+    source: &str,
+    hash: &str,
+    claim: Claim<'_>,
+) -> Option<AdmissionResponse> {
     let Ok(person_id) = i64::try_from(input.author_id) else {
         return Some(failure(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid_author_id",
         ));
     };
-    let row = match read_obligation(pool, input.origin_id).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return None,
-        Err(_) => {
-            return Some(failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "admission_unavailable",
-            ));
-        }
-    };
-    let channel_id = input.channel_id.to_string();
     let identity = AdmissionIdentity {
         origin_id: input.origin_id,
         agent_id: input.agent_id,
-        channel_id: &channel_id,
+        channel_id: &input.channel_id.to_string(),
         person_id,
         request_hash: hash,
     };
-    Some(replay(pool, &row, &identity, source, &legacy_request_hash(input)).await)
+    let unavailable = || {
+        Some(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "admission_unavailable",
+        ))
+    };
+    let inserted = match claim {
+        Claim::Lookup => Ok(false),
+        Claim::Deliver => reserve_admission_for_source(pool, &identity, source).await,
+        Claim::Refuse(result) => decide_admission(pool, &identity, source, Some(result)).await,
+    };
+    match inserted {
+        Ok(true) => return None,
+        Ok(false) => {}
+        Err(_) => return unavailable(),
+    }
+    match read_obligation(pool, input.origin_id).await {
+        Ok(Some(row)) => {
+            Some(replay(pool, &row, &identity, source, &legacy_request_hash(input)).await)
+        }
+        Ok(None) if matches!(claim, Claim::Lookup) => None,
+        _ => unavailable(),
+    }
 }
 
 pub type AuditedDelivery = (
@@ -221,35 +265,9 @@ where
     if let Err(error) = authorize().await {
         return serialize(Err(error));
     }
-    let Ok(person_id) = i64::try_from(input.author_id) else {
-        return failure(StatusCode::UNPROCESSABLE_ENTITY, "invalid_author_id");
-    };
-    let channel_id = input.channel_id.to_string();
-    let identity = AdmissionIdentity {
-        origin_id: input.origin_id,
-        agent_id: input.agent_id,
-        channel_id: &channel_id,
-        person_id,
-        request_hash,
-    };
-    let reserved = if source == "imessage" {
-        reserve_admission(pool, &identity).await
-    } else {
-        reserve_admission_for_source(pool, &identity, source).await
-    };
-    match reserved {
-        Ok(true) => {}
-        Ok(false) => {
-            return match read_obligation(pool, input.origin_id).await {
-                Ok(Some(row)) => {
-                    replay(pool, &row, &identity, source, &legacy_request_hash(input)).await
-                }
-                _ => failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
-            };
-        }
-        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "admission_unavailable"),
+    if let Some(response) = resolve(pool, input, source, request_hash, Claim::Deliver).await {
+        return response;
     }
-
     let (result, audit) = deliver().await;
     let (admission, kind, confirmed, turn_id) = match &result {
         Ok(HumanInputDelivery::Started { turn_id }) => (

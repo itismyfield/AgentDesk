@@ -228,19 +228,13 @@ impl Fixture {
         .is_some()
     }
     async fn recover(&self) -> Result<(), Error> {
-        super::super::internal_api::with_scoped_for_tests(
-            self.port,
-            Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token, false),
-        )
-        .await
-        .map(drop)
+        self.deliver().await.map(drop)
     }
     async fn deliver(&self) -> Result<bool, Error> {
         super::super::internal_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
-            resume(&self.pool, &self.http, &self.token, true),
+            resume(&self.pool, &self.http, &self.token),
         )
         .await
     }
