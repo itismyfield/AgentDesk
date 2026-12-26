@@ -349,13 +349,15 @@ Linux PR and main jobs share the `cargo-target-debug0-v1` rust-cache archive
 with fake E2E. It contains Cargo sources and third-party build outputs.
 Only the independent Ubuntu main warmer saves it, even when main reuses a
 PR sweep or selects a WSL builder. On a key miss it builds Linux lib tests
-and runs `scripts/ci/windows_cross_check.py` for `x86_64-pc-windows-gnu`.
-Both must succeed before saving. Keep the cache-step Cargo profile and job
+and the `agentdesk` binary, then runs `scripts/ci/windows_cross_check.py` for
+`x86_64-pc-windows-gnu`. All must succeed before saving. Keep the cache-step Cargo profile and job
 settings aligned because rust-cache hashes the CARGO and RUST environment.
 
 All Linux compiles in these workflows use local sccache or build uncached
 if setup fails. A stale archive, a complete miss or a different lint profile
-can require recompilation without issuing per-crate GHA reads. Native Windows
+can require recompilation without issuing per-crate GHA reads. After an exact
+archive hit, script checks and fake E2E read per-crate GHA entries; only the
+CI Main `scripts` job writes them. Native Windows
 and nightly retain their separate backends.
 
 ### Capacity and elapsed time for #10158
