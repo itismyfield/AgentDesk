@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
@@ -12,6 +12,9 @@ use super::clear_persist_failure_tests::{boundary_rows, queue_len, seed_backlog,
 use crate::services::discord::host_defer_gate::tests::{map_channel, postgres};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{SharedData, make_shared_data_for_tests_with_storage};
+use crate::services::provider::cancel_token_cleanup::executor::{
+    TmuxCleanupIntent, take_requested_intents_for_test,
+};
 use crate::services::provider::{CancelToken, ProviderKind};
 
 const OLD_SESSION: &str = "provider-session-before-clear";
@@ -66,7 +69,6 @@ async fn require_atomic_close(pool: &sqlx::PgPool) {
 
 struct Managed {
     tmux: String,
-    alive: Arc<AtomicBool>,
     key: String,
 }
 
@@ -97,12 +99,6 @@ impl Managed {
         (channel, name): (ChannelId, &str),
     ) -> Self {
         let tmux = provider.build_tmux_session_name(name);
-        let alive = Arc::new(AtomicBool::new(true));
-        let handle = crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_995_200 + (channel.get() % 100) as u32,
-            alive: alive.clone(),
-        };
-        crate::services::session_backend::insert_process_session(tmux.clone(), handle);
         map_channel(shared, channel, name).await;
         let mut data = shared.core.lock().await;
         data.sessions.get_mut(&channel).unwrap().session_id = Some(OLD_SESSION.into());
@@ -111,17 +107,7 @@ impl Managed {
         let key = key(shared, channel, provider, None)
             .await
             .expect("session key");
-        Self { tmux, alive, key }
-    }
-
-    fn untouched(&self) -> bool {
-        self.alive.load(Ordering::SeqCst)
-    }
-}
-
-impl Drop for Managed {
-    fn drop(&mut self) {
-        crate::services::session_backend::remove_process_session(&self.tmux);
+        Self { tmux, key }
     }
 }
 
@@ -231,7 +217,7 @@ async fn reset_preserves_session_link_without_confirmed_execution_end_pg() {
         let recorded = occupancy(&pool, &managed.key).await;
         let selectors = stored_selectors(&pool, &managed.key).await;
         assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
-        assert!(managed.untouched(), "{case}");
+        assert!(take_requested_intents_for_test().is_empty(), "{case}");
         assert_eq!(
             session_state(&shared, channel).await.0.as_deref(),
             Some(OLD_SESSION),
@@ -280,7 +266,10 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
 
     clear(&shared, &provider, channel).await;
     assert!(token.cancelled.load(Ordering::SeqCst));
-    assert!(managed.untouched());
+    assert_eq!(
+        take_requested_intents_for_test(),
+        [TmuxCleanupIntent::PreserveSession]
+    );
     assert_eq!(occupancy(&pool, &managed.key).await.0, "disconnected");
     assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
     let tokens: i64 = sqlx::query_scalar("SELECT tokens FROM sessions WHERE session_key = $1")
@@ -397,13 +386,22 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
     use crate::db::session_transcripts::{
         PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
     };
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let herdr = HerdrRig::start();
+    let _hosts = crate::config::session_hosts::force_at_for_test(
+        Some("test-node"),
+        &[(parent, "test-node")],
+        herdr.socket(),
+        None,
+    );
+    let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
+    let _registry =
+        herdr.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session);
     for n in [1, 2, 3] {
         let thread = ChannelId::new(parent + n);
         let _thread = force_relation_for_test(thread.get(), Relation::Child { parent });
@@ -465,10 +463,11 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
         } else {
             assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
         }
-        assert!(
-            managed.untouched(),
-            "{n}: no guessed process end or tmux kill"
-        );
+        assert!(take_requested_intents_for_test().is_empty(), "{n}");
+        let sent = herdr.requests();
+        let closes =
+            |sent: &serde_json::Value| sent["method"].as_str().unwrap().ends_with(".close");
+        assert!(!sent.iter().any(closes), "{n}: no guessed end: {sent:?}");
         let fenced: bool = sqlx::query_scalar(
             "SELECT provider_resume_fence IS NOT NULL FROM sessions WHERE session_key = $1",
         )

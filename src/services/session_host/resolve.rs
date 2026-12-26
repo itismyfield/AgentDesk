@@ -39,7 +39,6 @@ pub struct SessionTargetEvidence {
     /// Turn-bound kind the caller read itself, such as a cancel token's.
     pub durable_runtime_kind: Option<RuntimeHandoffKind>,
     pub runtime_kind_marker: Option<RuntimeHandoffKind>,
-    pub process_registry_hit: bool,
 }
 
 impl SessionTargetEvidence {
@@ -52,7 +51,6 @@ impl SessionTargetEvidence {
             host_marker: unread(),
             durable_runtime_kind: None,
             runtime_kind_marker: None,
-            process_registry_hit: false,
         }
     }
 }

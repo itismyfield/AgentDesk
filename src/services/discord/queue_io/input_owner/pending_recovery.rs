@@ -17,6 +17,7 @@ use crate::services::discord::herdr_terminate::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::operation_policy::terminate_enabled;
+use crate::services::session_host::registry::prove;
 use crate::services::turn_orchestrator::RetryWaitCause;
 
 pub async fn recover(shared: &Arc<SharedData>, channel: ChannelId, claim: &FrontClaim) {
@@ -103,13 +104,16 @@ async fn qualified(
     let HostedLookup::Found(row) = load_hosted_execution_pg(pool, lookup).await else {
         return None;
     };
-    let HostedRecord::Known(record) = row.record else {
+    let HostedRecord::Known(record) = &row.record else {
         return None;
     };
     let pending = record.state == HostedState::Pending
         && record.location.is_some()
         && record.expected.is_none() == matches!(cause, RetryWaitCause::PendingUnproven { .. });
     if record.execution_nonce != nonce || !pending {
+        return None;
+    }
+    if record.expected.is_some() && !prove(&row).await.is_ok_and(|proof| proof.ended) {
         return None;
     }
     let context =

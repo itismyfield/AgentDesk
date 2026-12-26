@@ -78,7 +78,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     {
         use crate::services::tmux_common as tc;
         let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(CANARY_TMUX).unwrap();
