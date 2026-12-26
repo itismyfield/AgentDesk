@@ -72,10 +72,10 @@ pub(in crate::server) async fn checkpoint(
 ) -> Result<(), (&'static str, String)> {
     sqlx::query(
         "UPDATE remote_agent_delivery_batches SET
-           started_at=CASE WHEN $5::text IS NULL THEN clock_timestamp() END,
+           started_at=CASE WHEN $5 IS NULL THEN clock_timestamp() END,
            confirmed=CASE WHEN $5 IS NULL THEN confirmed ELSE array_append(confirmed,$5) END,
            confirmed_at=CASE WHEN $5 IS NULL THEN confirmed_at ELSE clock_timestamp() END
-         WHERE outbox_id=$1 AND cardinality(confirmed)=$4 AND (started_at IS NULL)=($5 IS NULL)
+         WHERE outbox_id=$1 AND cardinality(confirmed)=$4 AND (started_at IS NULL)=($5::text IS NULL)
            AND EXISTS (SELECT 1 FROM message_outbox WHERE id=$1 AND status='processing'
              AND claim_owner=$2 AND claimed_at=$3 FOR UPDATE)
          RETURNING outbox_id",
