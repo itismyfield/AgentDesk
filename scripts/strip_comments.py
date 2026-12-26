@@ -29,20 +29,20 @@ LICENSE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 TS_EXPRESSION_WORDS = set("await case default delete do else in instanceof new return throw typeof void yield".split())
-TS_BLOCK_STARTS = {";", "=>", ">", "do", "else", "void"}
 TS_REGEX = re.compile(r"(?P<value>/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*)")
 TSX_OPEN = r"<[\w$.:-]*"
 TSX_TAG = re.compile(r"(?P<push>(?!<(?:const\s|([\w$]+)\s*(?:[,=]|extends\b|>\s*\((?![\s\S]*</\2\s*>))))"
                      r"(?=<[\w$>])" + TSX_OPEN + ")")
 TS_COMMENT = r"(?P<comment>//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z))|"
+TS_STRING = r""""(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'"""
 TS_CODE = re.compile(
-    TS_COMMENT + r"""(?P<value>"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\]|(?:\.\s*)?[\w$]+)|"""
-    r"(?P<skip>\s+|\+\+|--|!(?!=))|(?P<push>[{(`])|(?P<pop>[})])|(?P<operator>=>|[\s\S])")
+    TS_COMMENT + r"(?P<value>" + TS_STRING + r"|(?:\.\s*)?[\w$]+)|"
+    r"(?P<skip>\s+|\+\+|--|!(?!=))|(?P<push>[{(`\[])|(?P<pop>[})\]])|(?P<operator>=>|[\s\S])")
 TS_NESTED = {
     "`": re.compile(r"(?P<push>\$\{)|(?P<pop>`)|(?P<skip>(?:\\[\s\S]|\$(?!\{)|[^\\`$])+)"),
     "<": re.compile(TS_COMMENT + r"""(?P<push>[{<])|(?P<pop>/\s*>)|(?P<body>>)|(?P<skip>"[^"]*"|'[^']*'|[\s\S])"""),
     ">": re.compile(r"(?P<body></)|(?P<push>\{|" + TSX_OPEN + r")|(?P<skip>[^<{]+)"),
-    "T": re.compile(TS_COMMENT + r"""(?P<push>[<`])|(?P<pop>>)|(?P<skip>=>|"[^"]*"|'[^']*'|[\s\S])"""),
+    "T": re.compile(TS_COMMENT + r"(?P<push>[<`])|(?P<pop>>)|(?P<skip>=>|" + TS_STRING + r"|[\s\S])"),
 }
 
 
@@ -93,10 +93,11 @@ def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
         elif kind == "push":
             if value[0] == "<":
                 mode = "T" if modes[-1] in {"<", "T"} else "<"
-            elif word + value in {"for(", "if(", "while(", "with("}:
-                mode = ")"
-            elif value == "{" and modes[-1] not in TS_NESTED and (
-                not expression or word in TS_BLOCK_STARTS or word + modes[-1] == ":;"
+            elif value == "(" and word in {"for", "if", "while", "with", "switch", "catch"}:
+                mode = "for" if word == "for" else "control"
+            elif value == "{" and (
+                word in {";", ")", "):type", "=>", "do", "else", "try", "catch", "finally"}
+                or word == ":" and modes[-1] == ";"
             ):
                 mode = ";"
             else:
@@ -104,12 +105,23 @@ def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
             modes.append(mode)
             expression, word = mode not in TS_NESTED, mode
         elif kind == "pop":
-            expression, word = modes.pop() in {";", ")"}, ";"
+            expression = modes.pop() in {";", "control", "for"}
+            word = ";" if expression else value
         elif kind == "body":
             modes[-1] = "T" if modes[-1] == ">" else ">"
         elif kind != "skip":
-            loop_of = value == "of" and modes[-1] == ")" and not expression
-            expression, word = kind == "operator" or value in TS_EXPRESSION_WORDS or loop_of, value
+            expression = kind == "operator" or value in TS_EXPRESSION_WORDS
+            if modes[-1] == "for":
+                if value in {";", "=", "in"}:
+                    modes[-1] = "control"
+                elif value == "of" and word not in {"for", "const", "let", "var"}:
+                    modes[-1], expression = "control", True
+            if word == ")" and value == ":":
+                word = "):"
+            elif word == "):" and kind == "value":
+                word = "):type"
+            elif (word, value) != ("for", "await"):
+                word = value
         offset = token.end()
     if len(modes) != 1:
         raise ValueError("unbalanced TypeScript nesting")
