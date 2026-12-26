@@ -247,6 +247,11 @@ fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
         assert!(entry["headers"]["Authorization"] == format!("Bearer {fixture}"));
         assert_eq!(entry["serverUrl"], server.url);
         assert!(entry.get("command").is_none() && entry.get("args").is_none());
+        let mut unreadable = runtime.clone();
+        let server = unreadable.mcp_servers.get_mut("anchormind").unwrap();
+        server.auth.as_mut().unwrap().token_env_var = Some("file:MISSING_FIXTURE".into());
+        assert!(sync(&unreadable).unwrap_err().contains("anchormind"));
+        assert_eq!(&read(&config_path(home))["mcpServers"]["anchormind"], entry);
         runtime.mcp_servers.clear();
         #[cfg(unix)]
         {

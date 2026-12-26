@@ -5,7 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { OnboardingEngine, OnboardingEnginesResponse } from "../../api/generated/dashboardResponses";
+import OnboardingWizard from "../OnboardingWizard";
 import { EngineSection, useEngineSetup } from "./EngineSetup";
+import { ONBOARDING_WIZARD_STYLES, OnboardingWizardLayout } from "./OnboardingWizardLayout";
 import { SetupFollowUp } from "./SetupFollowUp";
 
 let root: Root;
@@ -140,4 +142,31 @@ it("gives the first message in restart-then-paste order with its channel", async
   expect(steps[1]).toContain("#help-cc");
   expect(container.textContent).toContain("설치해 줘");
   expect(button("복사")).toBeDefined();
+});
+
+it("offers the skipped memory store as soon as an existing setup is reopened", async () => {
+  replies = {
+    "GET /api/onboarding/status": { completed: true, agent_count: 1, agents: [], guild_id: null, owner_id: null, bot_providers: { provider: null, provider2: null }, bot_tokens: { provider: null, command: null, notify: null, provider2: null }, draft_available: false, setup_mode: "rerun", resume_state: "none", completion_state: null, partial_apply: false, retry_recommended: false, rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] } },
+    "GET /api/onboarding/draft": { draft: null },
+    "GET /api/onboarding/memory": { connected: false, error: null, first_message: null },
+    "GET /api/doctor/startup/latest": { artifact: null },
+  };
+  await show(<OnboardingWizard isKo onComplete={() => {}} />);
+  await act(settle);
+  expect(container.textContent).toContain("기억 저장소 (AnchorMind)");
+  replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: "설치해 줘" };
+  await click("에이전트에게 보낼 설치 요청 준비");
+  expect(container.textContent).toContain("설치해 줘");
+  expect(container.textContent).not.toContain("#undefined");
+});
+
+it("says that setup finished without a terminal engine", async () => {
+  replies = { "GET /api/onboarding/memory": { connected: true, error: null, first_message: null }, "GET /api/doctor/startup/latest": { artifact: null } };
+  const finish = (engine: string | null) => show(
+    <OnboardingWizardLayout step={5} totalSteps={5} styles={ONBOARDING_WIZARD_STYLES} tr={ko} isKo stepStatusItems={[]} applySummary={[]} channelAssignments={[]} providerBots={[]} guilds={[]} step5Checklist={[]} ownerId="" completionChecklist={[]} engineSetup={{ engine }} />,
+  );
+  await finish(null);
+  expect(container.textContent).toContain("터미널 엔진이 정해지지 않아");
+  await finish("hc");
+  expect(container.textContent).not.toContain("터미널 엔진이 정해지지 않아");
 });

@@ -2293,6 +2293,14 @@ mod role_map_retirement_tests {
         };
         let [first, second, third] = [918734100011, 918734100012, 918734100013];
         assert!(web(first, Some("rex")).is_err());
+        let agy_first: CompleteBody = serde_json::from_value(json!({
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [],
+            "engine": "hc"
+        }))
+        .unwrap();
+        write_agentdesk_config(root.path(), &agy_first, "antigravity", &[]).unwrap();
+        let saved = crate::config::load_from_path(&onboarding_config_path(root.path())).unwrap();
+        assert_eq!(session_hosts::onboarding_default(&saved), Some("hc"));
         registry::use_core_binary_for_test(rex.clone(), binary.clone());
         registry::use_core_binary_for_test(root.path().join("rex"), binary);
         assert_eq!(

@@ -100,6 +100,13 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
                 .unwrap_err()
                 .contains("memento")
         );
+        let abandoned = home.join(".codex/config.toml.lock");
+        std::fs::create_dir(&abandoned).unwrap();
+        let long_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        std::fs::File::open(&abandoned)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
         sync_codex_mcp_servers(&config).unwrap();
 
         let bearer = format!("Bearer {key}");
@@ -125,6 +132,15 @@ fn provider_files_get_the_key_privately_without_running_a_cli() {
         for path in [&claude, &codex] {
             let mode = std::fs::metadata(path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{}", path.display());
+        }
+
+        std::fs::remove_file(&token).unwrap();
+        for sync in [sync_claude_mcp_servers, sync_codex_mcp_servers] {
+            let error = sync(&config).unwrap_err();
+            assert!(error.contains("anchormind"), "{error}");
+        }
+        for path in [&claude, &codex] {
+            assert!(std::fs::read_to_string(path).unwrap().contains(&bearer));
         }
 
         config.mcp_servers.remove("memento");

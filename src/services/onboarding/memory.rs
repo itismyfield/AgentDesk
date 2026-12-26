@@ -140,14 +140,16 @@ mod tests {
             .map(|name| json!({"name":name}))
             .collect::<Vec<_>>();
         let answer = move |headers: HeaderMap, Json(body): Json<Value>| async move {
-            let sent = headers["authorization"].to_str().unwrap().to_owned();
+            let sent = (headers.get("authorization"))
+                .map_or("", |value| value.to_str().unwrap())
+                .to_owned();
             if sent == "Bearer fixture-rpc" {
                 return Json(
                     json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-1,"message":sent}}),
                 )
                 .into_response();
             }
-            if sent != format!("Bearer {key}") {
+            if sent.trim_start_matches("Bearer ") != key {
                 return (StatusCode::UNAUTHORIZED, format!("rejected {sent}")).into_response();
             }
             let result = match body["method"].as_str() {
@@ -194,14 +196,14 @@ mod tests {
                     || std::fs::read_dir(&credentials).unwrap().next().is_none())
         );
 
-        let mut named = Config::default();
-        let server = McpServerConfig {
-            url: "http://127.0.0.1:1/mcp".into(),
-            auth: None,
-        };
-        named.mcp_servers.insert("memento".into(), server);
-        crate::config::save_to_path(&path, &named).unwrap();
-        assert!(!status().await.connected);
+        let open = server(String::new(), &["remember", "recall"]).await;
+        for (url, answers) in [(open, true), ("http://127.0.0.1:1/mcp".into(), false)] {
+            let mut named = Config::default();
+            let server = McpServerConfig { url, auth: None };
+            named.mcp_servers.insert("memento".into(), server);
+            crate::config::save_to_path(&path, &named).unwrap();
+            assert_eq!(status().await.connected, answers);
+        }
 
         let _external = root.set_value("ANCHORMIND_ACCESS_KEY", &bad);
         let joined = choose(body(MemoryChoice::Connect, &url, &good)).await;
@@ -259,12 +261,18 @@ mod tests {
         let config = load_onboarding_config(&path).unwrap();
 
         let name = &config.memory.as_ref().unwrap().mcp.access_key_env;
+        let working = std::fs::read(&path).unwrap();
         std::fs::write(&path, "[broken").unwrap();
         let url = server("replacement".into(), &tools).await;
         let reply = choose(body(MemoryChoice::Connect, &url, "replacement")).await;
         assert!(!reply.connected && reply.error.is_some());
         assert!(crate::config::read_secret(name).as_deref() == Some(key));
         assert!(!config.shared_knowledge_injection_enabled());
+
+        std::fs::write(&path, working).unwrap();
+        let reply = choose(body(MemoryChoice::Connect, &url, "replacement")).await;
+        assert!(reply.connected && status().await.connected);
+        assert!(crate::config::read_secret(name).is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
