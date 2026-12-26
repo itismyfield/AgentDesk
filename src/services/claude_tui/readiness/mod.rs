@@ -591,10 +591,6 @@ pub struct Reservation {
     clear: Option<clear::Evidence>,
 }
 impl Reservation {
-    #[cfg(unix)]
-    pub(crate) fn revision(&self) -> u64 {
-        self.revision
-    }
     pub(crate) fn current(&self) -> bool {
         if Source::current(&self.source.session, Some(&self.source.path)).as_ref()
             != Some(&self.source)

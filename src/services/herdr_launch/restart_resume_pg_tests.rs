@@ -7,7 +7,6 @@ use crate::services::herdr_launch::test_support::{
 };
 use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
 

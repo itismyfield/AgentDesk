@@ -401,18 +401,6 @@ pub(crate) type Start<'a> = dyn Fn(
 #[cfg(unix)]
 pub(crate) type Launcher<'a> = &'a dyn Fn() -> Result<Box<Start<'a>>, String>;
 
-#[cfg(unix)]
-pub(crate) async fn launch_from_predecessor(
-    pool: &PgPool,
-    launch: HerdrLaunch,
-    prepare: Prepare<'_>,
-    host: Arc<dyn HerdrLaunchHost>,
-    preparation: Option<ResumePreparation>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    let authority = (CHANNEL_OWNER, None);
-    launch_as(pool, launch, authority, prepare, host, preparation).await
-}
-
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 pub(crate) struct ResumePreparation {
@@ -1315,7 +1303,6 @@ pub struct ChildLaunchPlan {
     parent: u64,
     permit: Option<ChildLaunchPermit>,
     prior: HostedRecord,
-    resumes: bool,
 }
 
 impl ChildLaunchPermit {
@@ -1386,9 +1373,6 @@ impl ChildLaunchPlan {
                     .ok_or("child writer is neither ready nor eligible for first launch")?,
             )
         };
-        let resumes = crate::services::session_host::terminal_choice::registration(channel)
-            .is_some()
-            || permit.is_none() && unsent.is_none() && matches!(prior, HostedRecord::Known(_));
         Ok(Self {
             writer_policy,
             ready,
@@ -1397,16 +1381,11 @@ impl ChildLaunchPlan {
             parent,
             permit,
             prior,
-            resumes,
         })
     }
 
     pub(crate) fn admits(&self, record: &HostedRecord) -> bool {
         &self.prior == record
-    }
-
-    pub(crate) fn resumes(&self) -> bool {
-        self.resumes
     }
 
     pub(crate) fn check(

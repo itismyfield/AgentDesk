@@ -389,24 +389,6 @@ async fn resolve(
     Resolution::Held("the channel's panes kept changing".into())
 }
 
-pub(crate) fn resolve_for_turn(
-    runtime: &tokio::runtime::Handle,
-    lease: Result<UnplacedLease, String>,
-    target: Unplaced<'_>,
-) -> Result<Resolution, String> {
-    let held = |why: &str| {
-        format!(
-            "hosted turn: pending execution {} has no recorded pane and is held: {why}",
-            target.nonce
-        )
-    };
-    let lease = lease.map_err(|why| held(&why))?;
-    match runtime.block_on(resolve_unplaced(&lease, &target)) {
-        Resolution::Held(why) => Err(held(&why)),
-        resolved => Ok(resolved),
-    }
-}
-
 pub fn quiet() -> Duration {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(quiet) = QUIET.with(std::cell::Cell::get) {

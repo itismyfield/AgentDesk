@@ -230,14 +230,6 @@ pub fn launch_hook() -> Option<LaunchHook> {
 }
 
 #[cfg(unix)]
-pub(crate) fn launch_refuses_live() -> Result<(), String> {
-    match LAUNCH.with(|hook| hook.borrow().is_some()) {
-        true => Err("owner launch: a live session takes no first prompt".into()),
-        false => Ok(()),
-    }
-}
-
-#[cfg(unix)]
 pub fn install_launch(hook: LaunchHook) -> LaunchGuard {
     LAUNCH.with(|slot| *slot.borrow_mut() = Some(hook));
     LaunchGuard

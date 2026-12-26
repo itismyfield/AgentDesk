@@ -2,6 +2,8 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::session_host::herdr_for_test::contract::{HerdrOutcome, Witnessed};
 use crate::services::session_host::herdr_for_test::model::HerdrResult;
+use crate::services::session_host::herdr_for_test::policy::Unverified;
+use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, StartIdentity};
 
 const RESTORED_SHELL: u32 = 40;
 const RESTORED_PROVIDER: u32 = 50;
