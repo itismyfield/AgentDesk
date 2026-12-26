@@ -70,7 +70,7 @@ fn append(path: &Path, rows: &[String]) {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn scheduled_row_that_lands_after_the_hook_is_waited_for() {
     let fire = Fire::submitted("late");
     let (path, queue_rows, fire_rows) = (
