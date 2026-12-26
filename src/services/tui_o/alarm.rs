@@ -725,6 +725,48 @@ mod tests {
         assert!(matches!(sent(&recorder).as_slice(), [(FAILING, _)]));
     }
 
+    #[derive(Default)]
+    struct Sending(Mutex<Vec<NotificationAttempt>>);
+
+    impl AlarmNotifier for Sending {
+        fn notify(&self, _: u64, _: AlarmNotification, attempt: NotificationAttempt) {
+            locked(&self.0).push(attempt);
+        }
+    }
+
+    #[test]
+    fn a_recovered_halt_leaves_the_next_isolation_its_own_notice() {
+        let sending = Arc::new(Sending::default());
+        let notifier = sending.clone() as Arc<dyn AlarmNotifier>;
+        let alarms = AlarmRouter::new(None, Some(notifier), Arc::default());
+        let unfinished = || locked(&sending.0).len();
+        let missing = || WriterAlarm::HaltedMissingSource {
+            source: source(),
+            detail: "missing".into(),
+        };
+        let isolated = || WriterAlarm::Halted {
+            detail: "writer recovery exhausted".into(),
+        };
+        alarms.raise(FAILING, missing());
+        alarms.halt_cleared(FAILING);
+        alarms.raise(
+            FAILING,
+            WriterAlarm::Halted {
+                detail: "spool append".into(),
+            },
+        );
+        assert_eq!(unfinished(), 1);
+        alarms.halt_cleared(FAILING);
+        alarms.raise(FAILING, missing());
+        assert_eq!(unfinished(), 1, "a missing source may still heal itself");
+        alarms.raise(FAILING, isolated());
+        assert_eq!(unfinished(), 2, "the isolation needs its own notice");
+        let earlier = locked(&sending.0).remove(0);
+        drop(earlier);
+        alarms.raise(FAILING, isolated());
+        assert_eq!(unfinished(), 1, "one incident is announced once");
+    }
+
     #[test]
     fn agy_post_alarm_is_incident_scoped_with_or_without_an_operator_channel() {
         let (router, recorder, health) = router(Some(ALERT));

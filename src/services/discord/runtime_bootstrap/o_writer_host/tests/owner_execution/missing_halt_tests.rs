@@ -1539,6 +1539,26 @@ async fn scenario(role: &str, wake: Wake) {
             .unwrap();
         writeln!(transcript, "{{}}").unwrap();
         until(|| log.count("waiting to replay after a transient store halt") == 1).await;
+        let halt_notices = async |expected: i64| {
+            let sent = async {
+                while sqlx::query_scalar::<_, i64>(
+                    "SELECT COUNT(*) FROM message_outbox WHERE source='tui_o_alarm'
+                     AND reason_code='tui_o.writer_alarm.halted' AND target=$1",
+                )
+                .bind(format!("channel:{channel}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                    != expected
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(20), sent)
+                .await
+                .unwrap_or_else(|_| panic!("{expected} halt notices"));
+        };
+        halt_notices(1).await;
         drop(full);
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(31)).await;
@@ -1549,6 +1569,7 @@ async fn scenario(role: &str, wake: Wake) {
         std::fs::rename(&saved, &source.path).unwrap();
         tokio::time::sleep(Duration::from_millis(2200)).await;
         assert!(!host::channel_accepts(channel));
+        halt_notices(2).await;
         assert_eq!(log.count("stage=\"hosted\" status=\"start\""), 3);
         assert!(
             crate::services::tui_o::alarm::health_reasons()
