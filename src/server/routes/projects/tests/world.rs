@@ -23,7 +23,7 @@ use super::*;
 use crate::cli::args::Commands;
 use crate::cli::project::send;
 use crate::config::TestEnvVarGuard;
-use crate::config::test_env_lock::acquire_shared_test_env_lock;
+use crate::config::test_env_lock::{SharedTestEnvLockGuard, acquire_shared_test_env_lock};
 use crate::config_live_reload::{TestLiveGuard, install, test_live_guard};
 use crate::db::decisions::discussion::{Admission, Source, admit};
 use crate::db::decisions::requests::{
@@ -65,6 +65,7 @@ struct Typed {
 }
 
 pub(super) struct Turn {
+    pub session: Option<crate::db::projects::runs::ThreadSession>,
     pub origin: String,
     pub metadata: Value,
     pub provider: String,
@@ -152,7 +153,14 @@ impl RoutineBotHttpPort for Bots {
                 "the thread is busy"
             );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
+            let session = crate::db::projects::runs::thread_session(
+                &self.pool,
+                (request.channel_id, request.parent_channel_id),
+                ("lab-agent", &request.provider),
+            )
+            .await?;
             let turn = Turn {
+                session,
                 metadata: request.metadata(),
                 origin: request.origin_id,
                 provider: request.provider,
@@ -569,7 +577,11 @@ impl World {
     }
 
     pub async fn with(edit: impl FnOnce(&mut Value)) -> Self {
-        let live = test_live_guard(acquire_shared_test_env_lock());
+        Self::with_lock(acquire_shared_test_env_lock(), edit).await
+    }
+
+    pub async fn with_lock(lock: SharedTestEnvLockGuard, edit: impl FnOnce(&mut Value)) -> Self {
+        let live = test_live_guard(lock);
         let tools = tempfile::tempdir().unwrap();
         let root = "AGENTDESK_ROOT_DIR";
         let root = TestEnvVarGuard::set_path_after_shared_test_env_lock(root, tools.path());
@@ -694,6 +706,21 @@ impl World {
         };
         runtime.spawn(with_scoped_for_tests(port, None, loops));
         Server(Some(runtime))
+    }
+
+    pub fn repository(&self) -> TestEnvVarGuard {
+        let path = self.tools.path().join("repo");
+        std::fs::create_dir(&path).unwrap();
+        for args in [
+            "init -b main",
+            "config user.name tester",
+            "config user.email test@example.org",
+            "commit --allow-empty -m base",
+            "remote add origin https://github.com/Owner/Repo.git",
+        ] {
+            git(&path, args);
+        }
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_REPO_DIR", &path)
     }
 
     pub async fn project(&self, id: &str, writer: Value) {
@@ -1019,4 +1046,13 @@ impl World {
         sync_projects_with_adapter(&self.site.pool, workspaces, None, &github).await;
         github.calls.into_inner().unwrap()
     }
+}
+
+pub(super) fn git(path: impl AsRef<std::path::Path>, args: &str) -> String {
+    let out = crate::services::git::GitCommand::new()
+        .repo(path)
+        .args(args.split_whitespace())
+        .run_output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }

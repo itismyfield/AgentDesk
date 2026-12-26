@@ -461,7 +461,7 @@ async fn only_the_holder_of_a_run_settles_it_once_pg() {
     let send = |token| {
         let report = made(scenes());
         let (pool, workspaces) = (&lab.pool, &lab.workspaces);
-        async move { submit(pool, workspaces, run.id, token, &report, ME).await }
+        async move { submit(pool, workspaces, run.id, token, &report, ME, clean_review).await }
     };
     for token in [None, Some("other")] {
         assert_eq!(reason(&send(token).await.unwrap_err()), "token_mismatch");
@@ -499,7 +499,7 @@ async fn run_risk_tier_survives_settlement_pg() {
                 json!({"risk-low": null}),
             ] {
                 invalid["risk_tier"] = bad;
-                let refused = submit(pool, spaces, run.id, token, &invalid, ME)
+                let refused = submit(pool, spaces, run.id, token, &invalid, ME, clean_review)
                     .await
                     .unwrap_err();
                 assert_eq!(reason(&refused), "malformed");
