@@ -2012,7 +2012,7 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         let receipt = prepare_steered_group(shared, &root, CHANNEL, target, "", &["second"]).await;
         let clear = clear_channel_session_state(&http, shared, &provider, channel(), "/clear");
         let report = AFTER_CLEAR_CAPTURE
-            .scope(std::cell::Cell::new(Some(receipt())), clear)
+            .scope(std::cell::Cell::new(Some(receipt)), clear)
             .await
             .unwrap();
         assert!(
@@ -2031,6 +2031,93 @@ fn codex_clear_finishes_when_the_second_input_joins_during_capture_pg() {
         assert!(items(&node).await.is_empty());
         assert!(retained(&node).await.is_empty());
         assert!(!writer_check(&node).await);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn codex_clear_recovers_a_receipted_join_after_restart_pg() {
+    use crate::services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::native_receipt_tests::steered_group;
+
+    let name = "restart_channel_tests::codex_clear_recovers_a_receipted_join_after_restart_pg";
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let root = guard.path().canonicalize().unwrap();
+    runtime.block_on(async {
+        let provider = ProviderKind::Codex;
+        let state = herdr::HostedState::Retired;
+        let mut node = Node::bind_booted(&rig, Some(state), None, &provider, 1).await;
+        let stored = StoredRuntime::at(&root);
+        stored.attach(&node.shared);
+        install_owner(&node).await;
+        let http = Arc::new(serenity::Http::new(""));
+        node.shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        let persistence =
+            crate::services::discord::queue_persistence_context(&node.shared, &provider, channel());
+        node.shared
+            .mailbox(channel())
+            .v2_request(move |slot| {
+                let queue = slot.as_mut().unwrap();
+                let (proof, settled) =
+                    queue.capture_native_clear(&persistence, channel(), |_| true)?;
+                queue.remove_native_clear(
+                    &persistence,
+                    channel(),
+                    uuid::Uuid::new_v4(),
+                    &proof,
+                    &settled,
+                )
+            })
+            .await
+            .unwrap();
+        let record = rig.record_as((&node.shared.token_hash, &node.key), state, "codex");
+        let at = record.location.unwrap();
+        let target = json!({"host":at.host, "root":at.socket_addr, "owner":record.owner.logical_key,
+            "execution_nonce":record.execution_nonce});
+        steered_group(&node.shared, &root, CHANNEL, target, "second", &["second"]).await;
+        node.registry = Arc::new(HealthRegistry::new());
+        node.shared = stored.restart(node.shared);
+        install_owner(&node).await;
+        let snapshot = node
+            .shared
+            .mailbox(channel())
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert!(snapshot["native_clear"].is_array());
+        assert_eq!(snapshot["items"], json!([]));
+        let kept = &snapshot["retained_inputs"][0];
+        assert_eq!(kept["input"]["phase"], "may_have_sent");
+        assert_eq!(kept["disposition"], "native_held");
+        assert_eq!(kept["reason"]["kind"], "unconfirmed");
+        let report =
+            clear_channel_session_state(&http, &node.shared, &provider, channel(), "/clear")
+                .await
+                .unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        assert_eq!(report.discarded_count(), Some(0));
+        assert!(retained(&node).await.is_empty());
+        node.shared = stored.restart(node.shared);
+        install_owner(&node).await;
+        let owners = node.shared.restart.native_channel_owners.get().unwrap();
+        let owner = owners.channel(CHANNEL).await.unwrap();
+        assert!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .clear_fence()
+                .unwrap()
+                .confirmed()
+        );
+        assert!(!writer_check(&node).await);
+        assert!(items(&node).await.is_empty());
+        assert!(retained(&node).await.is_empty());
+        assert!(rig.writes().is_empty());
         node.finish().await;
     });
 }
