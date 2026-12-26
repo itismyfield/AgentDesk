@@ -1,6 +1,14 @@
 use std::fmt;
 use std::str::FromStr;
 
+pub fn is_valid_bot_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 32 {
+        return false;
+    }
+    name.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UtilityBotRole {
     Command = 0,

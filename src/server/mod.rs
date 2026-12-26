@@ -587,6 +587,39 @@ mod message_outbox_retry_tests {
 
 use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_lease_pg};
 
+#[cfg(test)]
+pub(crate) mod mailbox_fixture {
+    use super::*;
+    pub(crate) async fn stop_before_post(pool: &PgPool) {
+        let rows = claim_pending_message_outbox_batch_pg(pool, "stopped").await;
+        let [row] = rows.as_slice() else {
+            panic!("expected one publication")
+        };
+        outbox_actionable_delivery::routing_notice::checkpoint(pool, row, 0, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE message_outbox SET claimed_at=now()-interval '46 seconds' WHERE id=$1")
+            .bind(row.id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    pub(crate) async fn interrupted(pool: &PgPool, registry: &HealthRegistry, worker: &str) {
+        let batch = claim_pending_message_outbox_batch_pg(pool, worker).await;
+        assert_eq!(batch.len(), 1);
+        let row = &batch[0];
+        assert!(holds_claim_lease_pg(pool, row).await.unwrap());
+        let result = outbox_actionable_delivery::deliver(registry, pool, row).await;
+        let (status, error) = result.response();
+        assert_eq!(status, "503 Service Unavailable");
+        let retry = MessageOutboxFailureAction::Retry {
+            retry_count: row.retry_count + 1,
+            backoff_secs: 0,
+        };
+        assert!(settle::settle_outbox_lease_pg(pool, row, Some((error, retry))).await);
+    }
+}
+
 async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
@@ -662,6 +695,9 @@ where
             if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
                 settle::release_session(pg_pool, row, &error_text).await;
                 outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
+                if row.reason_code.as_deref() == Some("remote_agent.publish") {
+                    continue;
+                }
             }
             tracing::warn!(
                 "[outbox] ❌ msg {} → {} failed: {status} ({action:?})",

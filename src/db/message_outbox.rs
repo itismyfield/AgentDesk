@@ -1,6 +1,6 @@
 use sqlx::postgres::{PgArguments, PgQueryResult, PgRow};
 use sqlx::query::QueryScalar;
-use sqlx::{PgConnection, PgPool, Postgres};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres};
 
 use crate::domain::outbound::outbox::OutboxMessage;
 use routine_incident::Lease;
@@ -114,19 +114,25 @@ pub async fn replace_pending_body(
     .map(drop)
 }
 
+pub const ORDERED: &str = " AND NOT EXISTS (
+    SELECT 1 FROM message_outbox prior WHERE message_outbox.session_key LIKE 'remote-request:%'
+      AND prior.id < message_outbox.id AND prior.status IN ('pending','processing')
+      AND prior.session_key LIKE 'remote-request:%'
+      AND split_part(prior.session_key, ':', 2)=split_part(message_outbox.session_key, ':', 2))";
+
 pub async fn claim_pending(
     pool: &PgPool,
     claim_owner: &str,
     stale_secs: i64,
     (routing_source, routing_stale_secs): (&str, i64),
 ) -> Result<Vec<PgRow>, sqlx::Error> {
-    sqlx::query(
+    sqlx::query(AssertSqlSafe(format!(
         "WITH capability AS MATERIALIZED (
             SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
         ), candidates AS (
             SELECT id, attachment_data IS NOT NULL AS image
               FROM message_outbox CROSS JOIN capability
-             WHERE (
+             WHERE ((
                     status = 'pending'
                     AND (
                         next_attempt_at IS NULL
@@ -137,9 +143,9 @@ pub async fn claim_pending(
                     status = 'processing'
                     AND (
                         claimed_at IS NULL
-                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
+                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 OR starts_with(reason_code,'remote_agent.') THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
-                )
+                )){ORDERED}
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
@@ -159,7 +165,7 @@ pub async fn claim_pending(
          WHERE mo.id = claimed.id
         RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at,
                   mo.attachment_filename, mo.attachment_content_type, mo.attachment_data",
-    )
+    )))
     .bind(stale_secs)
     .bind(claim_owner)
     .bind(routing_source)
@@ -191,7 +197,8 @@ pub async fn settle(
 ) -> Result<bool, sqlx::Error> {
     let settled = sqlx::query(
         "UPDATE message_outbox
-            SET status = $4,
+            SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+                dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
                 attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,
@@ -217,24 +224,16 @@ pub async fn settle(
     Ok(settled.rows_affected() > 0)
 }
 
-pub async fn hold(
-    pool: &PgPool,
-    lease: Lease<'_>,
-    error: &str,
-    keep_claim: bool,
-) -> Result<bool, sqlx::Error> {
+pub async fn hold(pool: &PgPool, lease: Lease<'_>, error: &str) -> Result<bool, sqlx::Error> {
     let held = sqlx::query(
         "UPDATE message_outbox
-            SET status = 'held', error = $4,
-                claim_owner = CASE WHEN $5 THEN claim_owner END,
-                claimed_at = CASE WHEN $5 THEN claimed_at END
+            SET status = 'held', error = $4, claim_owner = NULL, claimed_at = NULL
           WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3",
     )
     .bind(lease.id)
     .bind(lease.claim_owner)
     .bind(lease.claimed_at)
     .bind(error)
-    .bind(keep_claim)
     .execute(pool)
     .await?;
     Ok(held.rows_affected() == 1)
