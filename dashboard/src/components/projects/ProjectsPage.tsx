@@ -49,7 +49,7 @@ function ProjectIndex({ isKo, tr }: { isKo: boolean; tr: Tr }) {
 }
 
 function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, language, tr }: {
-  query: UseQueryResult<Board>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
+  query: UseQueryResult<Board, unknown>; projectId: string; view: "board" | "list"; selectedId: string | null; onOpen: (id: string) => void; onClose: () => void; language: string; tr: Tr;
 }) {
   const client = useQueryClient();
   const project = useProject(projectId).data;
