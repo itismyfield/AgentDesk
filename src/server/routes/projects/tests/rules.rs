@@ -16,6 +16,10 @@ const BRIEF: &str = "/stages/0/run/brief";
 const GATE: &str = "/stages/1/pass/0/value";
 
 async fn setup(numeric: bool, approval: bool) -> World {
+    setup_with_writers(numeric, approval, &[]).await
+}
+
+async fn setup_with_writers(numeric: bool, approval: bool, others: &[Value]) -> World {
     let world = World::open().await;
     let writer = if !numeric && approval {
         world::thread()
@@ -23,6 +27,7 @@ async fn setup(numeric: bool, approval: bool) -> World {
         headless()
     };
     world.shaped("code",writer,|body|{
+        body["pipeline"]["roles"]["writer"].as_array_mut().unwrap().extend_from_slice(others);
         let stages = body["pipeline"]["stages"].as_array_mut().unwrap();
         stages.truncate(2);
         stages[0]["run"] = json!({"tool":"land"});
@@ -478,6 +483,78 @@ async fn failed_brief() -> (World, Turn) {
     (world, turn)
 }
 
+async fn compare_brief(world: &mut World, samples: usize) -> Vec<String> {
+    let turn = world.rules.try_recv().unwrap();
+    let edit =
+        json!([{"path":"/stages/1/run/brief","value":"빠진 조건을 확인한다","reason":"누락"}]);
+    reply(world, &turn, edit).await;
+    let asked = events::list(&world.site.pool, "code", Some("eval_asked"), 0)
+        .await
+        .unwrap();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].payload["samples"], samples);
+    let mut docs = Vec::new();
+    for _ in 0..samples {
+        tick(world).await;
+        let trial = world.turn().await;
+        let work = world.work(&trial).await;
+        let doc = work["inputs"]["make"]["doc"]["value"].as_str().unwrap();
+        docs.push(doc.to_owned());
+        let mut report = marks(doc != "bad");
+        report["status"] = json!("ok");
+        world.report(&trial, report).await;
+        tick(world).await;
+        let results = events::list(&world.site.pool, "code", Some("rule_evaluated"), 0)
+            .await
+            .unwrap();
+        if let Some(result) = results.first() {
+            assert_eq!(result.payload["unanswered"], 0, "{:?}", result.payload);
+            break;
+        }
+    }
+    assert_eq!(world.site.get(PIPE).await["pipeline"]["revision"], 2);
+    let history = world.site.get(&format!("{PIPE}/revisions")).await;
+    let why = history["revisions"][0]["reason"].as_str().unwrap();
+    assert!(why.contains(&format!("{samples}건 비교")), "{why}");
+    docs.sort();
+    docs
+}
+
+#[tokio::test]
+async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
+    let mut other = headless();
+    other["level"] = json!("top");
+    let mut world = setup_with_writers(false, true, &[other]).await;
+    for id in ["bad", "a", "b", "c", "d", "e", "f", "g", "h"] {
+        world.add("code", id, id).await;
+        attempt(&world, id, id, marks(true)).await;
+        vote(&world, id, if id == "bad" { "no" } else { "yes" }).await;
+    }
+    let item = json!({"id":"other","title":"other","priority":"1","level":"top",
+        "acceptance":[{"id":"done","text":"된다"}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    attempt(&world, "other", "other", marks(true)).await;
+    vote(&world, "other", "yes").await;
+    let docs = compare_brief(&mut world, 8).await;
+    assert_eq!(docs, ["b", "bad", "c", "d", "e", "f", "g", "h"]);
+    world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
+    let mut world = setup_with_writers(false, true, &[headless()]).await;
+    for (id, choice) in [("bad", "no"), ("good", "yes")] {
+        world.add("code", id, id).await;
+        attempt(&world, id, id, marks(true)).await;
+        vote(&world, id, choice).await;
+    }
+    Arc::make_mut(&mut world.site.config)
+        .projects
+        .max_agent_runs = 1;
+    assert_eq!(compare_brief(&mut world, 2).await, ["bad", "good"]);
+    world.site.close().await;
+}
+
 #[tokio::test]
 async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
     let mut world = setup(false, true).await;
@@ -535,17 +612,25 @@ async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
     let history = world.site.get(&format!("{PIPE}/revisions")).await;
     let why = history["revisions"][0]["reason"].as_str().unwrap();
     let declined = history["revisions"][1]["reason"].as_str().unwrap();
+    let loss = declined
+        .lines()
+        .find(|line| line.contains("과잉 반려"))
+        .unwrap();
     assert!(
-        declined.contains("정상 통과 손실 1건 · 과잉 반려"),
-        "{declined}"
+        loss.contains("2건 비교") && loss.contains("정상 통과 손실 1건"),
+        "{loss}"
     );
     assert!(declined.contains("비교하지 못함 · 판정 보류"), "{declined}");
     let before =
         world.site.get(&format!("{PIPE}/revisions/1")).await["pipeline"]["definition"].take();
-    assert_eq!(
-        why,
-        format!("잘못된 통과 1건 차단, 정상 통과 손실 0건 · {reason}")
-    );
+    for fact in [
+        "2건 비교",
+        "잘못된 통과 1건 차단",
+        "정상 통과 손실 0건",
+        reason,
+    ] {
+        assert!(why.contains(fact), "{why}");
+    }
     let restored = world
         .site
         .send(
