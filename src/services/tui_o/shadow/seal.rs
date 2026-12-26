@@ -1,6 +1,3 @@
-//! Seal and turn bookkeeping: a unit seals once and stays immutable, and Idle observations
-//! close the open native turn of one source.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
@@ -12,9 +9,7 @@ use crate::services::tui_o::size_estimate::map_bytes;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealOutcome {
     First,
-    /// Same key and plan again, e.g. a forked source copying an ancestor block.
     Repeat,
-    /// Same key with a different plan: the sealed unit would have changed.
     Conflict,
 }
 
@@ -36,7 +31,6 @@ impl SealRegistry {
         map_bytes(self.sealed.iter(), |(key, plan)| {
             let digest_bytes = match plan {
                 UnitPlan::Pieces(pieces) => {
-                    // The planner gives every piece a fixed-width hex SHA-256 digest.
                     let hash_bytes = pieces.first().map_or(0, |piece| piece.sha256.len());
                     pieces.len() * (size_of::<PieceDigest>() + hash_bytes)
                 }
@@ -87,7 +81,6 @@ impl SealRegistry {
         self.sealed.contains_key(key) || self.announced.contains_key(key)
     }
 
-    /// Announced units whose sealing record has not been captured yet.
     pub fn unsealed(&self) -> Vec<UnitKey> {
         self.announced.keys().cloned().collect()
     }
@@ -120,30 +113,22 @@ impl SealRegistry {
     }
 }
 
-/// What one record did to the turn state of its source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnEvent {
     None,
-    /// A turn opened under this native id.
     Opened(String),
-    /// The open turn closed under this native id.
     Closed(String),
-    /// Idle with no open turn, e.g. the second of consecutive E records.
     StrayIdle,
-    /// Idle closing a turn whose opener lies before the capture start.
     EdgeTurn,
 }
 
 #[derive(Clone, Debug)]
 enum TurnState {
-    /// Capture began mid-file, so the running turn's opener was never seen.
     Unknown,
     Idle,
-    /// An open turn and its native id when the opener carried one.
     Open(Option<String>),
 }
 
-/// Turn state of one source; turns never span sources.
 #[derive(Clone, Debug)]
 pub struct TurnTracker(TurnState);
 
@@ -155,12 +140,10 @@ impl TurnTracker {
         })
     }
 
-    /// Applies one record fact; `row_key` is the record's own identity.
     pub fn observe(&mut self, fact: &RecordFact, row_key: Option<&String>) -> TurnEvent {
         let opened =
             |id: Option<&String>| id.map_or(TurnEvent::None, |id| TurnEvent::Opened(id.clone()));
         match (fact, &mut self.0) {
-            // A prompt inside an open turn never reopens it.
             (RecordFact::Prompt(..), TurnState::Open(_)) => {}
             (RecordFact::Prompt(true, _), _) if row_key.is_some() => {
                 self.0 = TurnState::Open(row_key.cloned());
@@ -180,7 +163,6 @@ impl TurnTracker {
                     TurnState::Unknown => return TurnEvent::EdgeTurn,
                     TurnState::Idle => return TurnEvent::StrayIdle,
                 };
-                // A completion naming another turn means this turn's own end was missed.
                 return match (open_id, closer_id) {
                     (Some(open), Some(close)) if open != *close => TurnEvent::None,
                     (Some(id), _) => TurnEvent::Closed(id),

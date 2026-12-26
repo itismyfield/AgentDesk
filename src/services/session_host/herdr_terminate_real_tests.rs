@@ -1,5 +1,3 @@
-//! `agentdesk herdr terminate` against real protocol-22 Herdr scratch servers, judged by
-//! `scripts/test_p11_m2_activation.py` from printed lines; X1 reuses these servers, CLI and API.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -45,10 +43,8 @@ use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
 const NODE: &str = "mac-mini";
 const SESSION: &str = "adk";
 const REASON: &str = "operator test";
-/// Requests the API router took on the terminate route.
 pub(crate) static ROUTE_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
-/// The scratch copy of the server binary, the run's root and the pid ledger, from the runner.
 pub(crate) struct Scratch {
     bin: PathBuf,
     root: PathBuf,
@@ -80,8 +76,6 @@ fn start_of(pid: u32) -> Option<String> {
         .map(|start| start_text(start.identity))
 }
 
-/// One server run from its own directory, with every process it hosts for this test recorded
-/// in the ledger. Dropping it stops that server by its pid and waits for those processes.
 pub(crate) struct Real {
     pub(crate) name: String,
     dir: PathBuf,
@@ -109,7 +103,6 @@ impl Real {
         ] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        // No `curl` on the server's PATH: its update checks fail before any request leaves.
         for (tool, target) in [("git", "/usr/bin/git"), ("sh", "/bin/sh")] {
             std::os::unix::fs::symlink(target, dir.join("pathbin").join(tool)).unwrap();
         }
@@ -161,7 +154,6 @@ impl Real {
             assert!(Instant::now() < ready, "no server at {}", socket.display());
             std::thread::sleep(Duration::from_millis(100));
         }
-        // The group is read again once the socket is up, when the server has set it.
         let pgid = ps(&["-o", "pgid=", "-p", &pid.to_string()]);
         assert_eq!(
             pgid.trim(),
@@ -193,7 +185,6 @@ impl Real {
         writeln!(file, "{line}").unwrap();
     }
 
-    /// Records a process this server hosts, to be checked gone after it stops.
     fn record(&mut self, pid: u32, what: &str) {
         let start = start_of(pid).unwrap_or_else(|| panic!("{what} {pid} is not running"));
         let pgid = ps(&["-o", "pgid=", "-p", &pid.to_string()]);
@@ -238,7 +229,6 @@ impl Real {
         }
     }
 
-    /// One request on a fresh connection, as an operator's own client sends it.
     fn rpc(&self, id: &str, method: &str, params: Value) -> Value {
         let mut stream = UnixStream::connect(self.socket()).unwrap();
         stream
@@ -256,7 +246,6 @@ impl Real {
         reply["result"]["snapshot"].clone()
     }
 
-    /// Each pane with its workspace, terminal, root shell and foreground processes.
     pub(crate) fn panes(&self) -> Vec<Value> {
         let snapshot = self.snapshot();
         let mut panes: Vec<Value> = snapshot["panes"]
@@ -284,7 +273,6 @@ impl Real {
         panes
     }
 
-    /// The pane's root shell and its one foreground child, once the child has started.
     fn shell_and_child(&self, pane: &str) -> (u32, u32) {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
@@ -307,7 +295,6 @@ impl Real {
         }
     }
 
-    /// Server processes running `curl` under this server, by parent or group.
     fn curl_children(&self) -> usize {
         ps(&["-ax", "-o", "pid=,ppid=,pgid=,command="])
             .lines()
@@ -320,7 +307,6 @@ impl Real {
             .count()
     }
 
-    /// The log's API requests after `offset`, as `(request_id, line)`.
     pub(crate) fn requests_since(&self, offset: usize) -> Vec<(String, String)> {
         self.log()[offset..]
             .lines()
@@ -329,7 +315,6 @@ impl Real {
             .collect()
     }
 
-    /// Asserts nothing reached the network and prints how the update checks ended.
     pub(crate) fn assert_offline(&self) {
         let curl = self.curl_children();
         let log = self.log();
@@ -401,7 +386,6 @@ fn ps(args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// `name="value"` or `name=value` of one log line.
 pub(crate) fn field(line: &str, name: &str) -> String {
     let Some((_, rest)) = line.split_once(&format!(" {name}=")) else {
         return String::new();
@@ -412,7 +396,6 @@ pub(crate) fn field(line: &str, name: &str) -> String {
     }
 }
 
-/// One call the registered transport made, and the server that answered it.
 pub(crate) struct Seen {
     id: String,
     method: String,
@@ -420,8 +403,6 @@ pub(crate) struct Seen {
     outcome: String,
 }
 
-/// The registered endpoint's socket transport, keeping the server of each call; a write is sent
-/// only on a connection to `expected`, so a sent write was answered by that server.
 pub(crate) struct Witnessing {
     inner: HerdrSocketTransport,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -500,7 +481,6 @@ impl HerdrTransport for Witnessing {
     }
 }
 
-/// Every write the run sent, printed with the server that took it and that server's binary.
 fn print_writes(transport: &Witnessing) -> Vec<(String, String, ServerWitness)> {
     let writes = transport.writes.lock().unwrap();
     writes
@@ -528,8 +508,6 @@ fn print_writes(transport: &Witnessing) -> Vec<(String, String, ServerWitness)> 
         .collect()
 }
 
-/// Boots this node with `real` as its one endpoint, the witnessing registry and the terminate
-/// switch on, then runs `on_thread` on every runtime thread after those overrides.
 pub(crate) fn boot(
     real: &Real,
     channel: u64,
@@ -583,8 +561,6 @@ pub(crate) fn boot(
         .unwrap()
 }
 
-/// A launched, bound execution of `logical` on `real`: the real launch path creates its pane and
-/// types the provider fixture, whose exec-time environment names the execution's own context.
 pub(crate) struct Execution {
     pub(crate) key: String,
     pub(crate) nonce: String,
@@ -594,7 +570,6 @@ pub(crate) struct Execution {
     pub(crate) provider: (u32, String),
 }
 
-/// The channel's Claude session row before its first Herdr launch: Legacy, with no execution.
 pub(crate) async fn legacy_row(pool: &PgPool, key: &str, token_hash: &str, channel: u64) {
     sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)")
         .bind(key).bind(token_hash).bind(channel.to_string())
@@ -630,7 +605,6 @@ pub(crate) async fn launch(
         resume_start: None,
     };
     let work = real.work("providers");
-    // macOS keeps a platform binary's environment from other processes; python's is readable.
     let prepare = move |incarnation: &crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation| {
         let script = format!(
             "#!/bin/sh\n{}exec /usr/bin/python3 -c 'import time; time.sleep(3600)'\n",
@@ -650,8 +624,6 @@ pub(crate) async fn launch(
             HerdrSocketConfig::default(),
         ));
     let mut launched = launch_herdr_session(pool, launch(), prepare, host.clone()).await;
-    // Until the script's exec reaches python its environment is unreadable; the launch path
-    // probes the recorded pane again on the next launch, as it does in service.
     for _ in 0..10 {
         let Ok(HerdrLaunchOutcome::Launched {
             evidence: Err(crate::services::session_host::EvidenceGap::EnvUnreadable),
@@ -730,8 +702,6 @@ pub(crate) async fn stored(pool: &PgPool, key: &str) -> HostedExecution {
     }
 }
 
-/// A pane on `real` running `/bin/sleep`, created as the launch host creates one; its shell and
-/// sleep are recorded.
 pub(crate) fn control(real: &mut Real, label: &str) -> String {
     let host = crate::services::session_host::SocketHerdrLaunchHost::new(
         vec![real.endpoint()],
@@ -778,8 +748,6 @@ struct Cli {
     herdr: crate::cli::herdr::HerdrArgs,
 }
 
-/// `agentdesk herdr terminate` run on a blocking thread of this process against `api`, the only
-/// difference from the CLI binary being that process boundary.
 pub(crate) async fn cli_terminate(
     api: std::net::SocketAddr,
     key: &str,
@@ -819,7 +787,6 @@ pub(crate) async fn cli_terminate(
     result
 }
 
-/// The API router with its auth middleware under `/api` on a loopback listener.
 pub(crate) async fn serve_api(
     registry: Arc<crate::services::discord::health::HealthRegistry>,
     pool: PgPool,
@@ -849,7 +816,6 @@ pub(crate) async fn serve_api(
     addr
 }
 
-/// The one write a run sent, which must be its close on `real`'s own process.
 pub(crate) fn the_close(real: &Real, transport: &Witnessing) -> String {
     let writes = print_writes(transport);
     let [(id, method, witness)] = writes.as_slice() else {
@@ -939,7 +905,6 @@ fn a_p11_m2_confirmation_required_has_no_escalation() {
             repo.clone(),
         )
         .await;
-        // The operator opens a linked worktree of the target's checkout: a worktree group.
         let path = s2.dir.join("worktrees/repo/x2-wt");
         let created = s2.rpc(
             "x2-worktree",
@@ -1008,7 +973,6 @@ fn a_p11_m2_confirmation_required_has_no_escalation() {
         let results = print_results(results.take(), &target.key, &target.nonce);
         assert_eq!(results, ["confirmation_required"]);
 
-        // Nothing changed on the server: every pane, terminal and process is where it was.
         let after = s2.panes();
         print_panes(&s2, "after", &after);
         assert_eq!(after, before);
@@ -1039,7 +1003,6 @@ fn a_p11_m2_confirmation_required_has_no_escalation() {
         assert!(alive(&(s2.pid, s2.start.clone())));
         s2.assert_offline();
 
-        // The execution stays bound and held, and its turn is still the channel's.
         let record = stored(&pool, &target.key).await;
         assert_eq!(
             (record.state, record.execution_nonce.as_str()),

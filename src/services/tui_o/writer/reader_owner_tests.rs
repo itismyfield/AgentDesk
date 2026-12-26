@@ -1,11 +1,7 @@
-//! Reader counting after a later execution in the same pane replaced the source's writer.
-
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::writer::ReaderConfig;
 
-/// Hops through `ids`, gives each event the pane and execution nonce `run` names for its seq,
-/// and reads every source to its end.
 fn executions(
     harness: &Harness,
     bindings: &Arc<FakeBindings>,
@@ -16,7 +12,6 @@ fn executions(
     executions_with(harness, bindings, ids, run, body);
 }
 
-/// As `executions`, writing `body(i)` to source `i`.
 fn executions_with(
     harness: &Harness,
     bindings: &Arc<FakeBindings>,
@@ -82,7 +77,6 @@ fn restarted_as<B: BindingEvents>(
     (sources, (writer, health, counts), deriver)
 }
 
-/// The published count and alarm after a restart, with every source left unretired.
 fn restart_count(run: impl Fn(u64) -> (&'static str, String)) -> (usize, bool) {
     let (harness, ids, bindings) = fixture(MAX_READERS + 2);
     executions(&harness, &bindings, &ids, run);
@@ -359,7 +353,6 @@ async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
         });
         let (mut sources, (mut writer, health, counts), _) = restarted(&harness, bindings);
         assert_eq!(counts.lock().unwrap().last(), Some(&1));
-        // Tokio waits for the blocking age worker before auto-advancing paused time.
         tokio::time::sleep(Duration::from_millis(1)).await;
         sources.tend(&mut writer).unwrap();
         tokio::time::advance(Duration::from_secs(2 * 3600 - 1)).await;
@@ -375,8 +368,6 @@ async fn claude_large_retained_source_alarms_after_two_hours_only_if_old() {
     }
 }
 
-/// Replaced, fully read Claude sources quiet for days retire after a restart only once their dialogue
-/// is a week old, whether the pane still runs its last execution or the thread's session is gone.
 #[tokio::test(start_paused = true)]
 async fn claude_replaced_aged_sources_retire_without_retention_alarm() {
     use crate::services::tui_o::writer::rotation::RETIRE_QUIET;

@@ -1,9 +1,5 @@
-//! After a clear, no actor of this process reads back a file the clear could not rewrite, and its
-//! successors read back every write landed since; a restart may still read the old files.
-
 use super::*;
 
-/// The purge a live process runs: the idle actor goes and its successor takes the same fence.
 async fn recreated(registry: &ChannelMailboxRegistry, channel: ChannelId) -> ChannelMailboxHandle {
     let removed = registry.remove_idle_entry(channel).await;
     assert_eq!(removed, registry_purge::MailboxPurgeOutcome::Removed);
@@ -16,15 +12,12 @@ async fn hydrated(handle: &ChannelMailboxHandle, persistence: QueuePersistenceCo
     ids(queued(handle).await)
 }
 
-/// Fails every removal and publish of the channel's next clear, so its old files all stay.
 fn fail_every_clear_write(channel: ChannelId) {
     ChannelMailboxRegistry::fail_clear_removals(channel, false, 2, false);
     ChannelMailboxRegistry::fail_clear_removals(channel, true, 2, false);
     fail_queue_saves(channel, 2);
 }
 
-/// A queue and an Unknown head a failed clear left on disk are neither hydrated nor a claim
-/// barrier for the successor; only a restart reads them.
 #[test]
 fn a_successor_reads_nothing_a_failed_clear_left_on_disk() {
     let _root = root();

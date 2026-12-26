@@ -7,13 +7,11 @@ use serde::{Deserialize, Serialize};
 #[serde(default, deny_unknown_fields)]
 pub struct TurnConfig {
     pub channels: BTreeSet<u64>,
-    /// Selects every channel O owns; unset means on unless `channels` lists the selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub all_owned: Option<bool>,
 }
 
 impl TurnConfig {
-    /// Explicitly off: no channel is selected.
     pub fn off() -> Self {
         Self {
             channels: BTreeSet::new(),
@@ -25,7 +23,6 @@ impl TurnConfig {
         self.all_owned.unwrap_or(self.channels.is_empty())
     }
 
-    /// Whether any channel can be selected.
     pub fn selects_any(&self) -> bool {
         self.all_owned() || !self.channels.is_empty()
     }
@@ -37,7 +34,6 @@ impl TurnConfig {
 
 static CONFIRMED: OnceLock<RwLock<BTreeSet<u64>>> = OnceLock::new();
 
-// Configuration and current output ownership do not confirm a turn transition.
 pub fn transcript_turns(channel: u64) -> bool {
     CONFIRMED.get().is_some_and(|channels| {
         channels
@@ -47,7 +43,6 @@ pub fn transcript_turns(channel: u64) -> bool {
     })
 }
 
-// Returns whether this call added the channel to the confirmed set.
 pub fn confirm(channel: u64) -> bool {
     channel != 0
         && CONFIRMED
@@ -85,7 +80,6 @@ impl TestConfirmation {
         Self(channel)
     }
 
-    /// Takes over removal of a channel production code already confirmed.
     pub fn confirmed(channel: u64) -> Self {
         assert!(transcript_turns(channel));
         Self(channel)

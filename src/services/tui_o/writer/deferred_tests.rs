@@ -2,7 +2,6 @@ use std::time::Duration;
 
 pub(crate) use super::super::host_deferred_support::*;
 
-/// Long enough for the host to see a change, wait out its quiet period and retry.
 async fn retried() {
     tokio::time::sleep(Duration::from_secs(30)).await;
 }

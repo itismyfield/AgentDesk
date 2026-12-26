@@ -1,6 +1,3 @@
-//! A Pending its pane moved past, driven from the hook receiver through the real binding judgment
-//! to O: a later Pending, or a later prompt of the bound session, supersedes it and O passes it.
-
 use super::*;
 use crate::services::claude_tui::hook_server::adoption_retry::retry_deferred_claude_adoptions;
 use crate::services::claude_tui::hook_server::observation_ingress::{
@@ -24,7 +21,6 @@ impl ProducerPane {
     }
 }
 
-/// A channel whose O store starts on launch session `a`'s transcript, and that transcript's path.
 fn launched(a: &str) -> (Harness, PathBuf) {
     let mut bound_a = None;
     let harness = Harness::build(|runtime| {
@@ -262,7 +258,6 @@ fn kind(event: &BindingEvent) -> String {
     }
 }
 
-/// O applied every logged event without a Pending boundary or a wait, and a restart may adopt it.
 fn passed(harness: &Harness, events: &[BindingEvent], tag: &str) {
     let last = events.last().unwrap().seq;
     let checkpoint = harness.channel().binding_checkpoint().unwrap();
@@ -287,8 +282,6 @@ fn passed(harness: &Harness, events: &[BindingEvent], tag: &str) {
     assert!(logged.is_ok(), "{tag} adoptable {:?}", logged.err());
 }
 
-/// A → /clear X → /clear Y, neither written yet: Y's Pending replaces X's, so O passes X and binds
-/// the resolved Y; X's transcript appearing later resolves nothing.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn o_passes_a_pending_its_successor_overwrote_and_binds_the_resolved_one() {
@@ -420,7 +413,6 @@ async fn resume_after_unwritten_fork(start: Resume) {
     halt(stop, task).await;
 }
 
-/// A later Pending of another pane on the channel does not replace the first pane's.
 #[test]
 fn o_keeps_waiting_on_a_pending_another_pane_did_not_overwrite() {
     let pending = |seq: u64, tmux: &str, session: &str| BindingEvent {
@@ -455,8 +447,6 @@ fn o_keeps_waiting_on_a_pending_another_pane_did_not_overwrite() {
     );
 }
 
-/// Launch A, the pane clears to C, then an in-session /resume to B, never held: the pane moves to
-/// B at its start, and O holds B's rows, history and new alike, until an operator resolves it.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn an_adopted_resume_holds_its_rows_until_an_operator_resolves() {

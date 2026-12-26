@@ -1,5 +1,3 @@
-//! Node-local card preferences; published replacements immediately update every channel reader.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -43,7 +41,6 @@ type Versions = HashMap<PathBuf, watch::Sender<Value>>;
 static VERSIONS: LazyLock<Mutex<Versions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// An error before publication changes nothing; a rename followed by a failed sync is distinct.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Published {
     Durable,

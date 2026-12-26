@@ -1,13 +1,11 @@
 use super::*;
 
 impl ChannelMailboxHandle {
-    /// Like `snapshot`, but an actor that never answered is an error, not an empty queue.
     pub async fn try_snapshot(&self) -> Result<ChannelMailboxSnapshot, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::Snapshot { reply })
             .await
     }
 
-    /// Like `purge_queue`, but an actor that never answered is an error, not zero counts.
     pub async fn try_purge_queue(
         &self,
         persistence: QueuePersistenceContext,
@@ -25,7 +23,6 @@ impl ChannelMailboxHandle {
 #[cfg(unix)]
 pub use herdr::ExpectedQueue;
 
-/// Why a V2 checked purge changed nothing, or did not learn whether it did.
 #[cfg(unix)]
 pub(crate) enum V2PurgeStop {
     Refused(String),
@@ -35,14 +32,11 @@ pub(crate) enum V2PurgeStop {
 #[cfg(unix)]
 pub(super) use herdr::{CheckedPurgeRequest, OwnCaptureRequest};
 
-/// Arms a failure returned after the next queue save of `channel` is already published.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn fail_next_publication_for_test(channel: ChannelId) {
     super::pending_queue_persistence::post_save_fault::fail_next(channel);
 }
 
-/// The forced Herdr cancel's capture and purge: it removes only the queue the cancel captured from
-/// this actor and answers with what it actually removed.
 #[cfg(unix)]
 mod herdr {
     use std::time::{Instant, SystemTime};
@@ -54,13 +48,11 @@ mod herdr {
     use super::super::queued_head::{SnapshotMeta, meta_value};
     use super::*;
 
-    /// The queue and dispatch reservation a cancel read from the actor before asking to purge it.
     #[derive(Clone)]
     pub struct ExpectedQueue {
         queue: Vec<Intervention>,
         reserved: Option<MessageId>,
         reserved_sources: Vec<MessageId>,
-        /// The V2 owner's committed snapshot at the capture, namespace included.
         v2: Option<String>,
     }
 
@@ -79,8 +71,6 @@ mod herdr {
             self
         }
 
-        /// Why the actor no longer holds this queue: the order, every stored field of each item
-        /// as held (nothing derived or filled in) and the dispatch reservation.
         fn differs(&self, state: &ChannelMailboxState) -> Option<String> {
             if (
                 state.pending_user_dispatch,
@@ -136,8 +126,6 @@ mod herdr {
             && a.pending_uploads == b.pending_uploads
     }
 
-    /// An item as its queue file records it, clocks, channel name and override left out: the file
-    /// is compared only to find a writer other than this actor.
     fn filed(mut item: PendingQueueItem) -> Option<serde_json::Value> {
         item.created_at_wall_time_ms = None;
         item.channel_name = None;
@@ -148,29 +136,19 @@ mod herdr {
         serde_json::to_value(item).ok()
     }
 
-    /// Where a checked purge stopped; no stage after it ran.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum PurgeStage {
-        /// A purge-closed actor: its channel state now belongs to a successor.
         Closed,
-        /// Nothing changed: a reserved head, a changed queue, or a namespace or file that differs.
         Refused,
-        /// The queue save failed before it published; nothing changed.
         NotSaved,
-        /// The queue save failed and its file could not be matched to either queue.
         SaveUnknown,
-        /// The queue save returned an error after it published; the removal stands.
         SavedWithError,
-        /// The queue was saved, but the dispatch marker could not be removed.
         Marker,
     }
 
-    /// What a checked purge removed and, if it stopped early, where and why.
     pub struct CheckedPurge {
-        /// Items this purge took out of the queue, then an unreserved dispatch marker's input.
         pub receipt: Vec<Intervention>,
         pub failed: Option<(PurgeStage, String)>,
-        /// The depth measured where the purge stopped; `None` when no owner was there to measure.
         pub queue_len_after: Option<usize>,
     }
 
@@ -183,7 +161,6 @@ mod herdr {
             }
         }
 
-        /// Whether the actor kept its queue: true only when nothing changed, `None` when unknown.
         pub fn queue_preserved(&self) -> Option<bool> {
             match self.failed {
                 None => Some(false),
@@ -203,7 +180,6 @@ mod herdr {
     }
 
     impl CheckedPurgeRequest {
-        /// A closed actor's explicit answer, never an empty success.
         pub(in crate::services::turn_orchestrator) fn refuse_closed(self) -> &'static str {
             let reason = "the mailbox actor is purge-closed".to_string();
             let _ = (self.reply).send(CheckedPurge::stopped(PurgeStage::Closed, reason, None));
@@ -219,8 +195,6 @@ mod herdr {
             let _ = self.reply.send(purge);
         }
 
-        /// The V2 form: the request's queue file must be the owner's and the V1 shape unchanged, then the
-        /// owner's CAS runs only while it still holds the captured snapshot. Marker and files stay.
         pub(in crate::services::turn_orchestrator) fn run_v2(
             self,
             state: &mut ChannelMailboxState,
@@ -234,8 +208,6 @@ mod herdr {
                 reply,
             } = self;
             let (provider, token) = (&persistence.provider, &persistence.token_hash);
-            // A pending save is judged first, here at the purge: the candidate it published is
-            // input no path or capture comparison can count, and no depth may stand on it.
             let checked = (state.v2_settled_len().map_err(PurgeStop::SaveUnknown)).and_then(|_| {
                 let path = pending_queue_file_path(provider, token, channel_id)
                     .ok_or_else(|| PurgeStop::Refused("the request names no queue file".into()))?;
@@ -277,7 +249,6 @@ mod herdr {
         }
     }
 
-    /// The forced cancel's capture, taken once the actor absorbed its own queue file.
     pub(in crate::services::turn_orchestrator) struct OwnCaptureRequest {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<Result<ChannelMailboxSnapshot, String>>,
@@ -289,8 +260,6 @@ mod herdr {
             "CaptureOwnQueue"
         }
 
-        /// Another namespace is refused before any read; a file the actor cannot read or trust
-        /// absorbs nothing, and a read error answers no capture.
         pub(in crate::services::turn_orchestrator) fn run(
             self,
             state: &mut ChannelMailboxState,
@@ -306,7 +275,6 @@ mod herdr {
             let _ = self.reply.send(captured);
         }
 
-        /// A V2 owner's queue is not a V1 capture: an empty snapshot here would read as nothing queued.
         pub(in crate::services::turn_orchestrator) fn refuse_v2(self) {
             let error = "the V2 owner holds this queue; a V1 capture is refused".to_string();
             let _ = self.reply.send(Err(error));
@@ -314,8 +282,6 @@ mod herdr {
     }
 
     impl ChannelMailboxHandle {
-        /// Absorbs this actor's queue file of `persistence`'s namespace, then answers its queue;
-        /// the inner error is a refusal or a failed read, after which nothing was captured.
         pub(crate) async fn try_capture_own_queue(
             &self,
             persistence: QueuePersistenceContext,
@@ -327,8 +293,6 @@ mod herdr {
             .await
         }
 
-        /// A forced cancel's capture of a V2 owner's queue: its committed snapshot beside the V1
-        /// shape the owner leaves empty; `None` when no V2 owner holds this queue.
         pub async fn try_capture_v2(&self) -> Result<Option<ExpectedQueue>, String> {
             let fingerprint =
                 self.v2_request(|slot| slot.as_ref().map(|owner| owner.fingerprint()).transpose());
@@ -340,7 +304,6 @@ mod herdr {
             Ok(Some(ExpectedQueue::of(&snapshot).with_v2(fingerprint)))
         }
 
-        /// Purges this actor's queue only while it is still `expected`; unreachable is an error.
         pub async fn try_purge_queue_if_unchanged(
             &self,
             persistence: QueuePersistenceContext,
@@ -358,8 +321,6 @@ mod herdr {
         }
     }
 
-    /// The namespace, the queued-head fence, the capture and the queue file are checked before
-    /// anything changes; a save is judged by the file it left, and a reservation is never touched.
     fn purge_if_unchanged(
         state: &mut ChannelMailboxState,
         channel_id: ChannelId,
@@ -371,12 +332,10 @@ mod herdr {
             let len = Some(state.intervention_queue.len());
             CheckedPurge::stopped(PurgeStage::Refused, reason, len)
         };
-        // A V2 capture answered here lost its owner since: nobody measured that queue.
         if expected.v2.is_some() {
             let reason = "the V2 owner left since the capture".to_string();
             return CheckedPurge::stopped(PurgeStage::Refused, reason, None);
         }
-        // The namespace is compared first: the head fence adopts the namespace it is given.
         if let Err(error) = own_namespace(state, persistence) {
             return refused(state, error);
         }
@@ -438,7 +397,6 @@ mod herdr {
         }
     }
 
-    /// The capture names a token namespace, and it is the one this actor writes.
     fn own_namespace(
         state: &ChannelMailboxState,
         persistence: &QueuePersistenceContext,
@@ -455,8 +413,6 @@ mod herdr {
         }
     }
 
-    /// The queue file of the namespace holds the actor's queue; returns the input of a dispatch
-    /// marker no reservation holds, which the purge removes.
     fn own_files(
         state: &mut ChannelMailboxState,
         channel_id: ChannelId,
@@ -488,8 +444,6 @@ mod herdr {
         queue.iter().map(item).map(filed).collect()
     }
 
-    /// The channel's queue file in `persistence`'s namespace: a missing file is an empty queue,
-    /// one that cannot be read or parsed is an error.
     fn queue_file(
         channel_id: ChannelId,
         persistence: &QueuePersistenceContext,
@@ -500,8 +454,6 @@ mod herdr {
         super::super::queued_head::legacy(&path)
     }
 
-    /// After a save error, whether the file holds the drained queue (`true`), still the previous
-    /// one (`false`), or neither or cannot be read (`None`).
     fn published(
         state: &ChannelMailboxState,
         channel_id: ChannelId,

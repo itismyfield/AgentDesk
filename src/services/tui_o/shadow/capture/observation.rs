@@ -1,4 +1,3 @@
-//! Read-only bounded observation with no durable prefix proof or checkpoint API.
 use super::{
     CaptureBatch, CaptureOutcome, CaptureSource, CapturedRecord, Kind, SourceAnomaly, SourceId,
 };
@@ -94,7 +93,6 @@ impl ObservationCapture {
         }
         Ok(len)
     }
-    /// Revalidates the old reader's identity, snapshot floor, guard and buffered partial.
     pub fn validate_handoff(&self) -> io::Result<()> {
         self.file_len()?;
         if self.halted.is_some() {
@@ -126,7 +124,6 @@ impl ObservationCapture {
                 "bytes behind the cursor changed".into(),
             ));
         }
-        // Bootstrap reserves partial revalidation reads; installed polls limit only new bytes.
         let reserved = end.map_or(0, |_| self.partial.len() as u64);
         let budget = end.map_or(max, |(_, total)| total.saturating_sub(reserved).min(max));
         let limit = len
@@ -209,7 +206,6 @@ impl ObservationCapture {
                     if let Some((_, budget)) = &mut end {
                         *budget = budget.saturating_sub(self.forward_bytes - before.1);
                     }
-                    // Discard with fixed buffers while using this poll's available byte budget.
                     if self.aligning
                         && advanced > 0
                         && remaining > 0
@@ -231,7 +227,6 @@ impl ObservationCapture {
         self.halted = Some(anomaly.clone());
         CaptureOutcome::Anomaly(anomaly)
     }
-    /// Includes forward reads and partial rereads, and never reads beyond the initial snapshot.
     pub fn poll_until(&mut self, max: u64, end: u64, budget: u64) -> CaptureOutcome {
         self.capture(max, Some((end, budget)))
     }

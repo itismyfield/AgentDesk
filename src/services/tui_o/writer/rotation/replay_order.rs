@@ -28,7 +28,6 @@ pub(super) fn sort(rotation: &Rotation, cursors: &mut [Cursor]) -> OrderWork {
     let mut previous = HashMap::with_capacity(hop_limit);
     for (old, next) in &rotation.successors {
         work.check_link();
-        // Keep the first old key in the ledger's BTreeMap order.
         previous
             .entry(source_key(&next.source))
             .or_insert(old.as_str());
@@ -48,7 +47,6 @@ pub(super) fn sort(rotation: &Rotation, cursors: &mut [Cursor]) -> OrderWork {
                 break 0;
             };
             work.check_link();
-            // A revisit on this walk hits the same hop limit as the old cyclic walk.
             slot.insert(hop_limit);
             path.push(key);
             key = old;

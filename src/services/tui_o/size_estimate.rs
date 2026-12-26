@@ -1,5 +1,3 @@
-/// Estimate live entries and their heap data without walking the full map.
-/// Allocator overhead, spare capacity and table metadata are omitted.
 pub(super) fn map_bytes<'a, K: 'a, V: 'a>(
     entries: impl ExactSizeIterator<Item = (&'a K, &'a V)>,
     heap_bytes: impl FnMut((&'a K, &'a V)) -> usize,

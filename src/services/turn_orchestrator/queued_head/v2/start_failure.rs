@@ -106,7 +106,6 @@ impl Owner {
                 ));
             }
             next.retain_unattempted(members.len());
-            // A continuation refused before any key is retained, not retried: its barrier closes.
             let dropped = super::effort_continue::Dropped::Only(members);
             super::effort_continue::close_dropped(&mut next, dropped);
         }

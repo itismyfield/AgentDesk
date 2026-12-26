@@ -1,5 +1,3 @@
-//! Transcript source identity for the output track.
-
 use std::io;
 use std::path::Path;
 

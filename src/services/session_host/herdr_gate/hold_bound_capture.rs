@@ -1,4 +1,3 @@
-//! Read the foreground list of the stored pane on the same server.
 use std::path::Path;
 
 use super::{ForegroundProcesses, HerdrTarget, HostedExecution, Reads, ServerWitness, pane_probe};

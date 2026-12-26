@@ -1,4 +1,3 @@
-//! One reserved unit carries several queued originals, each under its own ticket.
 use super::source_admission::Custody;
 use super::*;
 use crate::config::TestRuntimeRootGuard;

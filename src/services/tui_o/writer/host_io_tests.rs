@@ -1,4 +1,3 @@
-//! Gateway IO fixtures for the real writer host.
 pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
@@ -216,17 +215,13 @@ impl BindingEvents for Startup {
 type FactsHook = Option<Box<dyn FnOnce() + Send>>;
 type CustodyProbe = Option<fn(u64, ShadowProvider) -> Result<Custody, String>>;
 
-/// Reports `facts` for every channel (none blocking by default); the store's own checks and
-/// the adoption still apply. `on_facts` runs once as the next facts are read.
 pub struct TestHost {
     pub posts: Arc<Posts>,
     pub alarms: Alarms,
     sources: BTreeMap<u64, SourceId>,
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
-    /// The tmux session each channel's binding names, `host-<channel>` when unset.
     pub sessions: Mutex<BTreeMap<u64, String>>,
-    /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
     pub(crate) busy: std::sync::atomic::AtomicBool,
     pub permit: Mutex<Option<Arc<crate::services::tui_o::ownership::execution::OwnerPermit>>>,

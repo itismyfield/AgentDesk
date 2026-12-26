@@ -1,5 +1,3 @@
-//! Fresh placement may precede source restoration while this host owns the channel.
-
 use super::*;
 
 pub fn initial_fresh_refusal(channel: u64) -> Option<&'static str> {

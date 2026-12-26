@@ -19,8 +19,6 @@ pub(super) fn intervention_sources_all_match_active(
     })
 }
 
-/// Pre-hydrate refusal of work the active turn already runs: its own message, or
-/// (#6035) only ids its merged head absorbed, which would otherwise run twice.
 pub(super) fn active_turn_enqueue_refusal(
     state: &ChannelMailboxState,
     intervention: &Intervention,

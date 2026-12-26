@@ -80,7 +80,6 @@ async fn thread_launch_decision_table_pg() {
             }
         }
     };
-    // The nested option distinguishes a missing row from a row with SQL NULL.
     let cases = [
         ("NewThread", None, None, ChildFresh),
         ("FreshAfterKill", Some(None), None, ChildFresh),

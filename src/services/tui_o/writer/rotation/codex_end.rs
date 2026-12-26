@@ -1,5 +1,3 @@
-//! A sealed execution end proves only its recorded old-to-fresh edge, including after restore.
-
 use super::*;
 use crate::services::codex_tui::execution_end::identity;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
@@ -26,7 +24,6 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.codex_end_due = false;
         let store = writer.store();
-        // A preliminary read avoids re-publishing seals whose edges already hold durable proof.
         let relevant = match store.codex_ends() {
             Ok(records) => records
                 .iter()
@@ -149,7 +146,6 @@ impl<B: BindingEvents> Sources<B> {
         {
             return None;
         }
-        // Later executions are outside this sealed interval and do not invalidate its history.
         let rows: Vec<_> = events
             .iter()
             .filter(|event| {
@@ -235,7 +231,6 @@ fn native_source(
         return false;
     };
     let mut source = stored.clone();
-    // Reopen proves the stored prefix before a reboot-renumbered dev reaches native validation.
     (source.dev, source.ino) = (fingerprint.dev, fingerprint.ino);
     identity::verify_source_for(context, &source, policy).is_ok_and(|observed| observed == root)
 }

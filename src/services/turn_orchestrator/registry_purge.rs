@@ -24,10 +24,6 @@ fn close_if_idle_verdict(state: &ChannelMailboxState) -> Result<(), &'static str
     if state.recovery_started_at.is_some() {
         return Err("recovery_in_progress");
     }
-    // #3297 r3 — a `TakeNextSoft` head handed out for dispatch but not yet
-    // claimed (`pending_user_dispatch`) IS live work: tombstoning during that
-    // window would force the in-flight user turn onto its requeue/retry
-    // fallbacks. Refuse, like any other live-work evidence.
     if state.pending_user_dispatch.is_some() {
         return Err("pending_user_dispatch");
     }
@@ -79,8 +75,6 @@ pub(super) fn gate_closed_arm(
             });
             "RequeueFront"
         }
-        // Reply dropped: the handle's offline fallback is the refusal, and what an idle closed
-        // actor would answer anyway; finish wrappers read `mailbox_online: false` and stop.
         M::CancelActiveTurn { .. } | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => {
             "CancelActiveTurn"
         }
@@ -105,7 +99,6 @@ pub(super) fn gate_closed_arm(
         M::CancelQueuedPrimaryMessage { .. } => "CancelQueuedPrimaryMessage",
         #[cfg(any(test, feature = "test-support"))]
         M::ReplaceQueue { .. } => "ReplaceQueue",
-        // Verdict arms: their empty answer would read as "nothing to do".
         M::ClearRecoveryMarker { reply } => reply.refuse("ClearRecoveryMarker"),
         M::TakeNextSoft { reply, .. } => reply.refuse("TakeNextSoft"),
         M::Clear { reply, .. } => reply.refuse("Clear"),
@@ -121,30 +114,19 @@ pub(super) fn gate_closed_arm(
     None
 }
 
-/// #3029(D): outcome of a `PurgeQueue` request.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct PurgeQueueResult {
-    /// The protected queued head refused the purge; queue and files are left untouched.
     pub queued_head_refused: bool,
-    /// Number of intervention-queue entries drained.
     pub drained: usize,
-    /// Number of persisted pending-queue/dispatch files removed across token
-    /// namespaces for this channel.
     pub(crate) disk_files_removed: usize,
-    /// Whether the request also released a *cancelled* active-turn anchor
-    /// (only possible when `clear_cancelled_active_anchor` was requested and
-    /// the anchored token was already cancelled).
     pub(crate) cleared_active_anchor: bool,
-    /// Own queue/marker entries the empty save and marker delete could unlink; `None` = unknown.
     #[allow(dead_code)]
     pub(crate) own_files_removed: Option<usize>,
-    /// In-memory queue length when the purge replied, after any rollback.
     #[allow(dead_code)]
     pub queue_len_after: usize,
 }
 
 impl ChannelMailboxHandle {
-    /// Like `hydrate_pending_queue_from_disk`, but an unreachable actor is an error.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn try_hydrate_pending_queue_from_disk(
         &self,
@@ -156,21 +138,14 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// Outcome of [`ChannelMailboxRegistry::remove_idle_entry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MailboxPurgeOutcome {
-    /// No registry entry existed for the channel — nothing to unlink.
     NoEntry,
     Removed,
-    /// Live-work evidence appeared on the actor's `CloseIfIdle` verdict —
-    /// refused, and the actor is left un-tombstoned.
     RefusedLiveWork(&'static str),
 }
 
 impl ChannelMailboxRegistry {
-    /// Non-creating lookup: returns the existing handle for `channel_id`, or
-    /// `None`. Unlike [`ChannelMailboxRegistry::handle`] this NEVER spawns a
-    /// mailbox actor or inserts registry/global entries — safe for probes.
     pub fn peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         self.handles
             .get(&channel_id)
@@ -284,9 +259,6 @@ mod tests {
     use super::MailboxPurgeOutcome;
     use crate::services::provider::{CancelToken, ProviderKind};
 
-    // The GLOBAL_* maps are process-wide; every test here uses a unique
-    // channel id (93293xxx block) so parallel tests cannot collide.
-
     struct EnvGuard;
 
     impl Drop for EnvGuard {
@@ -318,23 +290,10 @@ mod tests {
         QueuePersistenceContext::new(&ProviderKind::Claude, token_hash, None)
     }
 
-    /// #3297 round-2 red-green (codex TOCTOU finding): a `TryStartTurn`
-    /// processed by the actor AFTER the purge's idle verdict — i.e. the
-    /// interleaving where, pre-fix, the start landed between the idle
-    /// `snapshot()` and the registry unlink — must be REFUSED. To the actor,
-    /// "between verdict and unlink" and "after unlink" are indistinguishable
-    /// (the unlink never touches the actor), so driving the start through a
-    /// retained handle clone after `remove_idle_entry` pins exactly the
-    /// post-snapshot interleaving deterministically. Pre-fix this test fails:
-    /// the start returned `true`, activating a turn on an actor that the
-    /// purge had just severed from the registry/global mirrors.
     #[tokio::test]
     async fn purged_actor_refuses_a_racing_try_start_turn() {
         let registry = ChannelMailboxRegistry::default();
         let channel = ChannelId::new(93_293_006);
-        // The racing starter's retained handle clone (in production: a task
-        // that resolved the handle before the purge, or a start already
-        // queued in the actor mailbox behind the idle verdict).
         let stale_handle = registry.handle(channel);
 
         assert_eq!(
@@ -359,8 +318,6 @@ mod tests {
             "the tombstoned actor must remain idle"
         );
 
-        // The channel itself stays serviceable: a fresh registry resolution
-        // mints a NEW actor that accepts work normally.
         let fresh_handle = registry.handle(channel);
         assert!(
             fresh_handle

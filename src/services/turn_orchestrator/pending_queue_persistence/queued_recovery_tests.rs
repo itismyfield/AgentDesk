@@ -43,7 +43,6 @@ impl Write for CapturedLogs {
     }
 }
 
-/// A removed provider's saved queue stays readable and stays its own.
 #[test]
 fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -260,7 +259,6 @@ fn readonly_v2_quarantine_logs_once_per_state() {
     let idle = cleared_unconfirmed_snapshot();
     let mut one_retained = idle.clone();
     one_retained["retained_inputs"][0]["notice"]["enqueued"] = serde_json::json!(false);
-    // The fixture's attempt bind remains open when its retained input is removed.
     let mut no_retained = one_retained.clone();
     no_retained["retained_inputs"] = serde_json::json!([]);
 

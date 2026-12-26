@@ -31,18 +31,13 @@ use crate::services::herdr_launch::{
 use crate::services::session_host::herdr_gate::residue;
 use crate::services::session_host::model::HostMutation;
 
-/// What serves an endpoint now, against the server a nonce's grant admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantedServer {
-    /// The granted server answers, or no grant names one.
     Kept,
-    /// No server answered.
     Unanswered,
     Replaced(ReplacedServer),
 }
 
-/// Another server than the granted one answers; `startup` says `observe_policy` proved its policy
-/// from its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplacedServer {
     pub current: ServerWitness,
@@ -142,7 +137,6 @@ fn same_endpoint(
         && endpoint.herdr_session() == session
 }
 
-/// The pane opened where asked; Herdr silently falls back to HOME for a missing cwd.
 fn same_dir(requested: &Path, reported: Option<&str>) -> bool {
     let Some(reported) = reported.map(Path::new) else {
         return false;
@@ -150,7 +144,6 @@ fn same_dir(requested: &Path, reported: Option<&str>) -> bool {
     reported == requested || std::fs::canonicalize(requested).is_ok_and(|real| real == reported)
 }
 
-/// The policy's view of the server behind `socket`, read through `transport`; no I/O until used.
 fn peer_source(socket: &Path, transport: &Arc<HerdrSocketTransport>) -> Arc<dyn PeerSource> {
     let (hello, witness) = (transport.clone(), transport.clone());
     let source = SocketPeerSource::new(
@@ -183,8 +176,6 @@ pub(crate) fn probe_source(socket: &Path) -> Result<Arc<dyn PeerSource>, String>
     Ok(peer_source(socket, &Arc::new(transport)))
 }
 
-/// The pid of the server on `socket` that answered a hello within `wait`; a socket that only
-/// accepts is no server yet.
 pub(crate) fn accepting_pid(socket: &Path, wait: Duration) -> Option<u32> {
     let endpoint = HerdrEndpoint::new("autostart", "autostart", socket, "autostart").ok()?;
     let config = HerdrSocketConfig {
@@ -197,7 +188,6 @@ pub(crate) fn accepting_pid(socket: &Path, wait: Duration) -> Option<u32> {
 }
 
 impl SocketHerdrLaunchHost {
-    /// No I/O: every call dials its own connection.
     pub fn new(endpoints: Vec<HerdrEndpoint>, config: HerdrSocketConfig) -> Self {
         let endpoints = endpoints
             .into_iter()
@@ -247,8 +237,6 @@ impl SocketHerdrLaunchHost {
         })
     }
 
-    /// The current next-restart policy of `launch`'s server, recorded for health and remembered
-    /// as the witness later mutations of this endpoint compare against.
     pub async fn observe_policy(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -258,7 +246,6 @@ impl SocketHerdrLaunchHost {
         checked.map_err(|why| format!("next_restart_policy_unverified: {why:?}"))
     }
 
-    /// `observe_policy` through `source`, with the health observation it recorded.
     pub async fn observe_policy_from(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -304,8 +291,6 @@ impl SocketHerdrLaunchHost {
         Ok(())
     }
 
-    /// Remember settled admission observations per server/config incarnation; strict targets
-    /// still decide whether the observation actually proved this server's startup policy.
     pub async fn prepare_existing_policy(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -344,7 +329,6 @@ impl SocketHerdrLaunchHost {
         }
         let (checked, _) = self.observe_policy_from(launch, source).await;
         let result = checked.map(|_| ());
-        // Observation I/O and races remain retryable on the next reader pass.
         let remember = match result {
             Ok(()) => true,
             Err(
@@ -433,7 +417,6 @@ impl SocketHerdrLaunchHost {
             .flatten();
         let cache = self.grants.lock().map_err(|_| Unverified::Cache)?;
         let grant = cache.grants.get(&(key.clone(), nonce.into()));
-        // Async owners remember only grants whose durable save/load completed this process.
         if (cache.unknown_failure || cache.failed.contains(&key))
             && !grant.is_some_and(|grant| grant.remembered)
         {
@@ -443,7 +426,6 @@ impl SocketHerdrLaunchHost {
         Ok(ExistingMutationEvidence { startup, grant })
     }
 
-    /// The server on `launch` against the one `nonce`'s grant admitted; reads no policy.
     pub fn granted_server(&self, launch: &HerdrLaunchEndpoint, nonce: &str) -> GrantedServer {
         let Some((endpoint, transport)) = self.endpoint(launch) else {
             return GrantedServer::Kept;
@@ -538,20 +520,17 @@ impl SocketHerdrLaunchHost {
         self
     }
 
-    /// Test seam: replaces the process table and the provider window the pane probe reads.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_process_os_for_test(&mut self, os: Box<dyn ProcessOs>, window: Duration) {
         self.os = os;
         self.provider_window = window;
     }
 
-    /// Test seam: the transport of the endpoint at `index`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn endpoint_transport_for_test(&self, index: usize) -> &Arc<HerdrSocketTransport> {
         &self.endpoints[index].1
     }
 
-    /// Test seam: takes the last endpoint and its transport out of this host.
     #[cfg(any(test, feature = "test-support"))]
     pub fn pop_endpoint_for_test(&mut self) -> Option<(HerdrEndpoint, Arc<HerdrSocketTransport>)> {
         self.endpoints.pop()
@@ -565,8 +544,6 @@ impl SocketHerdrLaunchHost {
         }
     }
 
-    /// One read of the pane's root shell and foreground processes on its own connection,
-    /// with the server that answered it.
     fn read_processes(&self, transport: &HerdrSocketTransport, pane_id: &str) -> PaneProcesses {
         let call = self.call(HerdrRequest::PaneProcessInfo {
             pane_id: pane_id.to_string(),
@@ -625,7 +602,6 @@ impl SocketHerdrLaunchHost {
         Ok(false)
     }
 
-    /// Both policies authorize each mutation against the same server witness.
     fn create_checked(
         &self,
         request: PaneCommand<'_>,
@@ -634,7 +610,6 @@ impl SocketHerdrLaunchHost {
             &ServerWitness,
         ) -> Result<(), String>,
     ) -> HerdrCreateOutcome {
-        // The marker lets unplaced recovery identify the shell even if create never replies.
         let marker = workspace_marker(request.label, request.nonce);
         let mut ownership = match crate::config::test_instance::begin_herdr_create(
             request.endpoint,
@@ -767,7 +742,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             if self.endpoint(launch).is_none() {
                 return Err("endpoint is not configured".into());
             }
-            // A start only makes a server answer; the policy below still decides the permit.
             super::autostart::spawn::ensure(launch).await;
             let proof = self.observe_policy(launch).await?;
             CreatePermit::new(launch.clone(), proof).map_err(|why| format!("{why:?}"))
@@ -853,7 +827,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         )
     }
 
-    /// The pane probe over the location's configured socket and this host's process table.
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
         let location = &probe.location;
         let found = self.endpoints.iter().find(|(endpoint, _)| {
@@ -937,7 +910,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         Ok(panes)
     }
 
-    /// Removes the residue only while the endpoint's write policy still names its server.
     fn dispose_residue(
         &self,
         launch: &HerdrLaunchEndpoint,
@@ -971,7 +943,6 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     }
 }
 
-/// The socket launch host the composed upper-crate scenarios script (KRX-TS).
 #[cfg(any(test, feature = "test-support"))]
 #[path = "launch_host_support.rs"]
 mod support;

@@ -1,6 +1,3 @@
-//! Per-channel journal of reply anchors fixed for native runs, made durable before any
-//! `Prepared` names one, so a restart replies to the same message.
-
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 
@@ -12,7 +9,6 @@ use crate::services::tui_o::shadow::SourceId;
 
 pub(super) const FILE: &str = "anchor_bindings.jsonl";
 
-/// A run's fixed anchor and the joined inputs already marked.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct AnchorBinding {
     pub(crate) source: SourceId,
@@ -23,7 +19,6 @@ pub(crate) struct AnchorBinding {
 }
 
 impl ChannelStore {
-    /// Every readable complete line; a line torn by an interrupted append is no binding.
     pub(crate) fn anchor_bindings(&self) -> io::Result<Vec<AnchorBinding>> {
         let bytes = match std::fs::read(self.dir.join(FILE)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

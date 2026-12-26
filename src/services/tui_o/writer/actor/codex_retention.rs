@@ -1,4 +1,3 @@
-/// One bind of an old source: the binding row, the row naming its file, and the binding's pane.
 pub(crate) struct Bind<'a> {
     pub seq: u64,
     pub binder_seq: u64,
@@ -6,8 +5,6 @@ pub(crate) struct Bind<'a> {
     pub nonce: &'a str,
 }
 
-/// The old source's last bind, when every bind ran in `pane` before the hop at `seq` under a
-/// known execution nonce; a later bind means the source was taken up again.
 pub(crate) fn last_bind<'a>(
     binds: impl IntoIterator<Item = Result<Bind<'a>, &'static str>>,
     seq: u64,
@@ -33,8 +30,6 @@ pub(crate) fn last_bind<'a>(
     Ok(last)
 }
 
-/// The same-pane basis: whether the execution now in the bind's pane replaced its binder;
-/// `None` when the pane differs.
 pub(crate) fn superseded(bind: &Bind, pane: &str, nonce: &str) -> Option<bool> {
     (bind.pane == pane).then(|| bind.nonce != nonce)
 }

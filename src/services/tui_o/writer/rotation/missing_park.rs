@@ -284,7 +284,6 @@ impl<B: BindingEvents> Sources<B> {
         {
             return None;
         }
-        // A fork or provisional start can change which records it owes on a later resume.
         match self.rotation.links.get(key) {
             None => Some((0, 0)),
             Some(link) if link.parent.is_none() && link.hot_candidate.is_none() => {

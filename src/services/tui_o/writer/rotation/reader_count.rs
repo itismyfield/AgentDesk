@@ -1,8 +1,3 @@
-//! The reader count health alarms on: readers that may still be written. An old source whose
-//! execution a later one replaced in its pane is left out while fully read.
-//! The retention alarm also leaves out such Claude sources whose known dialogue age is still Young;
-//! an AgeEligible one retires once its file is quiet, as a replaced Codex source does.
-
 use std::sync::mpsc;
 
 use super::*;
@@ -89,8 +84,6 @@ impl<B: BindingEvents> Sources<B> {
             .ok()
     }
 
-    /// The whole log by stored name, binds the delivery policy now holds included, since a later
-    /// execution's policy holds every earlier one's; `None` unless every seq from 1 is this channel's.
     pub(super) fn replacement_history(
         &self,
         store: &ChannelStore,
@@ -153,7 +146,6 @@ fn replaced(rotation: &Rotation, reader: &Reader) -> bool {
 }
 
 impl Reader {
-    /// Its last dialogue, observed on the file as `fp` describes it, is at least seven days old.
     pub(super) fn dialogue_aged(&self, fp: &Fingerprint, now: SystemTime) -> bool {
         self.age.as_ref().is_some_and(|seen| {
             seen.fingerprint == *fp
@@ -197,7 +189,6 @@ impl AgeResult {
     }
 }
 
-/// A verified Young source is left out. Reuse the observation while the cursor and file agree.
 fn retained_reason(
     reader: &mut Reader,
     store: &ChannelStore,

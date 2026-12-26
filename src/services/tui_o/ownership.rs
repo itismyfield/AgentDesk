@@ -1,6 +1,3 @@
-//! Gateway ownership as O admission sees it. Every lease transition and every O admission take
-//! the same lock, so once a change lands no new POST is admitted under the old state.
-
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
@@ -13,13 +10,9 @@ pub mod execution;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GatewayOwnership {
-    /// This process holds the gateway lease; `epoch` grows with every acquisition.
     Owned { epoch: u64 },
-    /// A channel's PG execution owner; the local epoch is separate from its PG generation.
     ExecutionOwned { epoch: u64, generation: i64 },
-    /// The lease connection failed and re-acquisition has not settled.
     Unknown,
-    /// Never held, handed off, or released.
     Lost,
 }
 
@@ -82,7 +75,6 @@ struct GateState {
     last_epoch: u64,
     gateway_run: Option<u64>,
     execution_generation: Option<i64>,
-    /// Set by `close`; a re-acquisition by the closed lease task cannot reopen admission.
     closed: bool,
 }
 
@@ -205,7 +197,6 @@ impl OwnershipGate {
         self.locked().observed.current()
     }
 
-    /// [`Self::current`] without waiting: a held lock is `WouldBlock`, a poisoned one `Poisoned`.
     pub fn try_current(&self) -> TryLockResult<GatewayOwnership> {
         match self.state.try_lock() {
             Ok(state) => Ok(state.observed.current()),
@@ -236,7 +227,6 @@ impl OwnershipGate {
         async move { updates.changed().await }
     }
 
-    /// A new lease task was granted the lease; returns the new epoch.
     pub fn acquired(&self) -> u64 {
         let mut state = self.locked();
         state.closed = false;
@@ -244,7 +234,6 @@ impl OwnershipGate {
         self.own(&mut state)
     }
 
-    /// The running lease task won the lease back; `None` once `close` has retired that task.
     pub fn reacquired(&self) -> Option<u64> {
         let mut state = self.locked();
         (!state.closed && state.gateway_run.is_none()).then(|| self.own(&mut state))
@@ -264,7 +253,6 @@ impl OwnershipGate {
         epoch
     }
 
-    /// The lease connection failed; admission closes before any re-acquisition attempt.
     pub(crate) fn uncertain(&self) {
         let mut state = self.locked();
         if state.gateway_run.is_none() && state.observed.ownership != GatewayOwnership::Lost {
@@ -283,7 +271,6 @@ impl OwnershipGate {
         self.set(&mut state, GatewayOwnership::Lost, None);
     }
 
-    /// The lease is being released for good: `Lost` until the next `acquired`.
     pub fn close(&self) {
         let mut state = self.locked();
         state.closed = true;
@@ -306,8 +293,6 @@ impl OwnershipGate {
         }
     }
 
-    /// Runs `hand_off` under the gate lock only while `Owned`; it must hand the request to the
-    /// HTTP client without awaiting, so a transition never waits on a response.
     pub fn admit<T>(&self, hand_off: impl FnOnce(u64) -> T) -> Option<T> {
         let state = self.locked();
         state.observed.epoch().map(hand_off)
@@ -316,7 +301,6 @@ impl OwnershipGate {
 
 static GATES: LazyLock<Mutex<HashMap<String, Arc<OwnershipGate>>>> = LazyLock::new(Mutex::default);
 
-/// The process-wide gate of one provider's gateway lease.
 pub fn gate(provider: &str) -> Arc<OwnershipGate> {
     let mut gates = GATES.lock().unwrap_or_else(PoisonError::into_inner);
     Arc::clone(gates.entry(provider.to_string()).or_default())
@@ -326,7 +310,6 @@ pub fn try_registered_gate(provider: &str) -> Option<Arc<OwnershipGate>> {
     GATES.try_lock().ok()?.get(provider).cloned()
 }
 
-/// Every normal lease release goes through here: the gate closes before the unlock or drop runs.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn release_gateway<F: Future>(gate: &OwnershipGate, release: F) -> F::Output {
     gate.close();

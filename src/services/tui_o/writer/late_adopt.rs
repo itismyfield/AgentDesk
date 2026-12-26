@@ -12,7 +12,6 @@ use crate::services::tui_o::store::OStore;
 pub mod claude;
 pub(super) mod codex;
 
-/// Subscribe before reading; a closed notice still gets the bounded disk fallback.
 pub(super) struct Wake {
     binding: watch::Receiver<u64>,
     config: watch::Receiver<Option<std::sync::Arc<crate::config::Config>>>,
@@ -92,7 +91,6 @@ pub async fn activate<I: HostIo>(
     if provider == ShadowProvider::Codex {
         return codex::activate(io, channel, store, log, candidate, gate).await;
     }
-    // A Herdr Claude root launches only once O is ready, so its init comes before any launch.
     if crate::services::tui_o::cutover::intake_route::prelaunch_reserved(channel) {
         let at = (channel, provider);
         return super::host::first_init::prelaunch(io, at, store, log, candidate, gate).await;
@@ -172,7 +170,6 @@ pub async fn activate<I: HostIo>(
                         tracing::info!(channel, detail, "[tui_o] Claude takeover waits");
                         logged = Some(detail);
                     }
-                    // Claude writes the turn's output records after its prompt; look again soon.
                     if short < 40 {
                         short += 1;
                         tokio::time::sleep(std::time::Duration::from_millis(250)).await;

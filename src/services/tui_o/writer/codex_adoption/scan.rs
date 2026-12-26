@@ -1,6 +1,3 @@
-//! A strict read of one Codex rollout: every byte to the end read once and hashed, every record
-//! classified, and the end judged closed only by the last turn's own completion.
-
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -22,35 +19,28 @@ enum Class {
     Context,
     Prompt,
     Start(Option<String>),
-    /// A turn's completion or named abort; it may carry a fallback body.
     Close(Option<String>),
     Announce(String),
     Thought(String),
-    /// A body, a tool call or its output; a tool call opens `call_id` until its output.
     Output {
         seals: Option<String>,
         opens: Option<String>,
         closes: Option<String>,
     },
-    /// A tool call with no `call_id`: no output can be shown to answer it.
     UnkeyedCall,
     Unrecognized,
     Unjudgeable,
 }
 
-/// A rollout as one open read it.
 #[derive(Clone, Debug)]
 pub struct Scanned {
     pub file: (u64, u64),
     pub len: u64,
     pub hash: String,
-    /// The `session_meta` id the file names first.
     pub session: Option<String>,
     pub prefix: Parse,
     pub closed: Closed,
-    /// Each complete record's end with its class, in file order.
     records: Vec<(u64, Class)>,
-    /// The file ends inside a record.
     torn: bool,
 }
 
@@ -63,7 +53,6 @@ impl SourceId {
     }
 }
 
-/// Reads `path` to its end, refusing more than `budget` bytes.
 pub fn scan(path: &Path, budget: u64) -> Result<Scanned, String> {
     let shown = path.display();
     let io = |error: std::io::Error| format!("source {shown}: {error}");
@@ -114,7 +103,6 @@ pub fn scan(path: &Path, budget: u64) -> Result<Scanned, String> {
         len,
         hash: hex::encode(hasher.finalize()),
         session,
-        // Strict only when every byte read is a complete JSONL record.
         prefix: if malformed || torn {
             Parse::Malformed
         } else {
@@ -127,8 +115,6 @@ pub fn scan(path: &Path, budget: u64) -> Result<Scanned, String> {
 }
 
 impl Scanned {
-    /// The records in `[from, len)`: quiet only when `from` ends a record and nothing past it
-    /// posts, prompts, starts, closes or is unknown.
     pub fn suffix(&self, from: u64) -> Suffix {
         let on_record = from == 0 || self.records.iter().any(|(end, _)| *end == from);
         if self.torn || from > self.len || !on_record {
@@ -234,11 +220,8 @@ fn class(record: &Value) -> Class {
     }
 }
 
-/// `Own` when the last turn closed by its own named completion with no announcement unsealed, no
-/// tool call unanswered or unkeyed, and nothing but quiet records after it; no turn is `Own` too.
 fn closed(records: &[(u64, Class)]) -> Closed {
     let (mut turn, mut idle, mut unnamed) = (None::<Option<String>>, true, false);
-    // A call with no key can never be answered; announcements and calls stay open across turns.
     let mut unkeyed = false;
     let (mut announced, mut calls) = (BTreeSet::new(), BTreeSet::new());
     for (_, class) in records {
@@ -254,7 +237,6 @@ fn closed(records: &[(u64, Class)]) -> Closed {
                     continue;
                 }
                 Some(None) if id.is_none() => unnamed = true,
-                // Another turn's completion, or one with no turn open, leaves the end open.
                 _ => {}
             },
             Class::Announce(id) => {

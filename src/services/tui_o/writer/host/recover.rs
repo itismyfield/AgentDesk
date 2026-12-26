@@ -1,5 +1,3 @@
-//! Store recovery for a hosted channel: a recovered store, a fresh one, or why not.
-
 use std::path::Path;
 use tokio::sync::watch;
 
@@ -12,11 +10,9 @@ use adk_failure_policy::{Alarm, Failure, resolve};
 
 pub(super) enum Recovered {
     Store(Box<ChannelStore>),
-    /// Neither the era nor an `init` names the channel: only a first activation may create it.
     Fresh(OStore),
 }
 
-/// Why a store was not recovered; a transient one may recover on a later attempt.
 pub(super) struct Unrecovered {
     pub(super) detail: String,
     pub(super) transient: bool,
@@ -43,8 +39,6 @@ impl From<&str> for Unrecovered {
     }
 }
 
-/// Recovers the channel's store, first taking back `unsent` if the ledger still ends with it.
-/// Damage, a foreign init, an era channel without init or an init without era holds it.
 pub(super) fn recover(
     runtime_root: &Path,
     channel: u64,
@@ -80,7 +74,6 @@ pub(super) fn recover(
     }
 }
 
-/// Retry only passing I/O refusals during boot, until recovery succeeds or hosting stops.
 pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,

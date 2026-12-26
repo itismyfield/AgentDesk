@@ -1,4 +1,3 @@
-//! The stall clock at the actor API: which drain events wipe it and which leave it running.
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -10,7 +9,6 @@ use super::super::{
 use super::*;
 use crate::services::provider::{CancelToken, ProviderKind};
 
-/// One tick past the fail-open window; no test can reach it by waiting.
 const PAST_THE_WINDOW: Duration = Duration::from_secs(INBOUND_ORDER_FAIL_OPEN_AFTER.as_secs() + 1);
 
 struct Channel {
@@ -45,7 +43,6 @@ impl Channel {
         );
     }
 
-    /// A claim as Discord text intake makes it: behind queued work.
     async fn claim(&self, message_id: u64) -> bool {
         let token = Arc::new(CancelToken::new());
         self.claim_with(token, message_id, TurnAdmissionOrder::BehindQueue)
@@ -70,8 +67,6 @@ impl Channel {
         claim.await.started
     }
 
-    /// One drain round the head does not survive: dequeue it, let `arrival` arm
-    /// the clock and age it past the window, then hand the head back.
     async fn round_restoring_head(&self, head: u64, arrival: u64) {
         let taken = self.handle.take_next_soft(self.persistence.clone()).await;
         let promoted = taken.intervention.expect("the head must be promotable");
@@ -92,8 +87,6 @@ impl Channel {
     }
 }
 
-/// A head whose dispatch keeps failing comes back every round. Only the first returns, one per
-/// backstop round the window spans, wipe it; past those the stalled window fails open.
 #[tokio::test]
 async fn a_head_that_keeps_returning_unclaimed_stops_wiping_the_stall_window() {
     let channel = Channel::new(5_985_101);

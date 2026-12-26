@@ -29,7 +29,6 @@ pub fn load_pending_queues_checked(
     provider: &ProviderKind,
     token_hash: &str,
 ) -> PendingQueueRecovery {
-    // V1 recovery clears stale writer temp files just before its scan; the catalog itself only reads.
     if let Some(root) = pending_queue_root() {
         let _ = cleanup_stale_pending_queue_tmp_files_in_dir(
             provider,
@@ -112,7 +111,6 @@ pub fn boot_queue_channels(
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
-    // Receipts and the admission sequence are history the untouched file keeps for that owner.
     let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
     v2.map(|(channel, _)| channel).collect()
 }
@@ -248,7 +246,6 @@ fn report_quarantines(provider: &ProviderKind, token_hash: &str, loaded: &Pendin
         }
     }
 
-    // A complete scan can clear a channel's observation. An unreadable file stays quarantined.
     let changes = OBSERVATIONS.retain_and_record(
         |(seen_provider, seen_hash, channel)| {
             !loaded.scan_errors.is_empty()

@@ -391,7 +391,7 @@ fn current_peer_source_fingerprint() -> PeerSourceFingerprint {
 }
 
 #[cfg(test)]
-#[allow(dead_code)] // #3034: test cache-reset helper; no active test caller currently.
+#[allow(dead_code)]
 pub(in crate::services::discord) fn invalidate_peer_guidance_cache_for_tests() {
     let mut guard = peer_guidance_cache()
         .lock()

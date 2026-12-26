@@ -114,7 +114,6 @@ fn shapes(facts: &InputFacts) -> Vec<String> {
     facts.events().iter().map(shape).collect()
 }
 
-// Input injected while a turn runs joins that turn; only its closer ends it.
 #[test]
 fn a_prompt_inside_an_open_turn_keeps_that_turn() {
     let root = tempfile::tempdir().unwrap();
