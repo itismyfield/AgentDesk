@@ -196,20 +196,21 @@ pub(crate) fn claude_sidechain_record(raw: &Value) -> bool {
 pub(crate) struct LocalCommand(Option<String>);
 
 impl LocalCommand {
+    pub(crate) fn from_prompt(row: ClaudeRecord<'_>) -> Self {
+        Self(row.prompt_id().map(str::to_owned))
+    }
+
+    pub(crate) fn matches(&self, row: &Value) -> bool {
+        Self::output(row) && self.0.as_ref().is_some_and(|id| row["parentUuid"] == *id)
+    }
+
     pub(crate) fn observe(&mut self, row: &Value, first: bool) -> bool {
-        let parent = self.0.take();
-        if row["type"] == "user"
-            && row["isMeta"] != true
-            && row["message"]["content"]
-                .as_str()
-                .is_some_and(|text| text.trim_start().starts_with('/'))
-        {
-            self.0 = row["uuid"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned);
+        let previous = std::mem::take(self);
+        let command = ClaudeRecord::new(row);
+        if command.user_text().starts_with('/') {
+            *self = Self::from_prompt(command);
         }
-        Self::output(row) && (first || parent.is_some_and(|id| row["parentUuid"] == id))
+        previous.matches(row) || first && Self::output(row)
     }
 
     pub(crate) fn pending(&self) -> bool {
