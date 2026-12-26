@@ -658,7 +658,7 @@ fn register_config_secrets(config: &Config) {
     for server in config.mcp_servers.values() {
         if let Some(auth) = server.auth.as_ref()
             && let Some(env_var) = auth.token_env_var.as_deref()
-            && let Some(value) = crate::credential::read_secret(env_var)
+            && let Ok(value) = std::env::var(env_var)
         {
             crate::utils::redact::register_known_secret(&value);
         }

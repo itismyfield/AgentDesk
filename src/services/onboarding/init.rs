@@ -236,6 +236,16 @@ fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: Str
     }
 }
 
+fn tilde_display_path(path: &Path) -> String {
+    dirs::home_dir()
+        .and_then(|home| {
+            path.strip_prefix(&home)
+                .ok()
+                .map(|relative| format!("~/{}", relative.display()))
+        })
+        .unwrap_or_else(|| path.display().to_string())
+}
+
 pub(super) fn onboarding_channel(
     root: &Path,
     agent: &mut crate::config::AgentDef,
@@ -244,7 +254,7 @@ pub(super) fn onboarding_channel(
     name: &str,
 ) -> Result<crate::config::AgentChannelConfig, String> {
     let workspace = root.join("workspaces").join(&agent.id);
-    let shown = super::tilde_display_path(&workspace);
+    let shown = tilde_display_path(&workspace);
     fs::create_dir_all(&workspace)
         .map_err(|error| format!("failed to create workspace {shown}: {error}"))?;
     agent.provider = provider.to_string();

@@ -1315,16 +1315,6 @@ fn apply_discord_config(
     Ok(())
 }
 
-fn tilde_display_path(path: &Path) -> String {
-    dirs::home_dir()
-        .and_then(|home| {
-            path.strip_prefix(&home)
-                .ok()
-                .map(|relative| format!("~/{}", relative.display()))
-        })
-        .unwrap_or_else(|| path.display().to_string())
-}
-
 fn validate_unique_roles<'a>(roles: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
     for role in roles {
