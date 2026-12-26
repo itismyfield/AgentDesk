@@ -3,7 +3,7 @@ import type * as Wire from "./generated/dashboardResponses";
 
 export type Workspace = Wire.ProjectWorkspace;
 export type Project = Wire.ProjectCard;
-export type ProjectItem = Wire.ProjectItemCard;
+export type ProjectItem = Wire.ProjectItemCard & { observation?: TaskState };
 export type ProjectItemDetail = Wire.ProjectItemResponse["item"];
 export type Pipeline = Wire.PipelineRevision;
 export type DashboardUser = Wire.DashboardUser;
@@ -76,3 +76,29 @@ export const savePipeline = (id: string, body: { definition: unknown; expected_r
   request(`${at(id)}/pipeline`, { ...QUIET, method: "PUT", body: JSON.stringify(body) }, "PipelineSaveResponse");
 
 export const isMissing = (error: unknown) => error instanceof ApiRequestError && error.status === 404;
+
+export type TaskState = Wire.ProjectTaskState;
+export type ItemFields = Pick<ProjectItemDetail, "title" | "repo" | "issue_number" | "priority" | "acceptance" | "depends_on">;
+export type ProjectChange =
+  | { kind: "start" | "resume" | Wire.ProjectStopMode }
+  | { kind: "cancel" | "reopen"; task: TaskState }
+  | { kind: "create" | "edit"; id: string; revision?: number; fields: Partial<ItemFields> };
+
+export function changeProject(p: Project, change: ProjectChange) {
+  const url = at(p.id);
+  const write = (body: object, method = "POST") => ({ ...QUIET, method, body: JSON.stringify(body), maxRetries: 0 });
+  const expected = { expected_control_epoch: p.control_epoch, expected_pipeline_revision: p.pipeline_revision, expected_revision: p.revision };
+  const reason = "Dashboard · " + change.kind;
+  switch (change.kind) {
+    case "start": return request(url, write({ status: "active", ...expected }, "PATCH"), "ProjectResponse");
+    case "resume": return request(url + "/resume", write({ ...expected, reason }), "ProjectResponse");
+    case "finish":
+    case "immediate": return request(url + "/stop", write({ ...expected, reason, mode: change.kind }), "ProjectStopResponse");
+    case "create": return request(url + "/items", write({ id: change.id, ...change.fields }), "ProjectItemResponse");
+    case "edit": return request(url + "/items/" + encodeURIComponent(change.id), write({ expected_revision: change.revision, ...change.fields }, "PATCH"), "ProjectItemResponse");
+    case "cancel":
+    case "reopen": return request(url + "/items/" + encodeURIComponent(change.task.id) + "/actions", write({
+      action: change.kind, reason, expected: { control_epoch: p.control_epoch, pipeline_revision: p.pipeline_revision, revision: change.task.revision },
+    }), "ProjectItemActionResponse");
+  }
+}
