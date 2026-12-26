@@ -12,7 +12,7 @@ import { Cap, cn, StatusDot } from "../common/KitPrimitives";
 import MarkdownContent from "../common/MarkdownContent";
 import { decisionPath } from "../decisions/decisionModel";
 import { ItemProgress } from "./ProjectBoard";
-import { ProjectRunEvidence } from "./ProjectRunEvidence";
+import { ProjectRunEvidence, stageThread, Thread } from "./ProjectRunEvidence";
 import { useProjectItem } from "./projectQueries";
 import { itemNumber, itemState, nextStep, leadLine, personWait, projectPath, readableBody, stageState, type Tr } from "./projectView";
 
@@ -52,6 +52,11 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
   const lead = detail && leadLine(detail.body, detail.title);
   const over = item.status === "done" || item.status === "cancelled";
   const stages = detail?.stages.filter((stage) => !over || stage.started) ?? [];
+  const stageName = (id: string) => project.board?.find((known) => known.id === id)?.name ?? id;
+  const threads = over || item !== detail ? [] : stages.flatMap((stage) => {
+    const thread = stageThread(stage);
+    return thread && (stage.state === "started" || stage.state === "consumed") ? [{ stage, thread }] : [];
+  });
   const passed = stages.filter(({ state }) => state === "passed" || state === "skipped").length;
   const needs = project.controls?.tasks.filter((task) => detail?.depends_on.includes(task.id) && task.status !== "done") ?? [];
   const body = detail && readableBody(detail.body);
@@ -64,7 +69,14 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
         {lead ? <p className="m-0 line-clamp-3 text-[13px] leading-5 text-[var(--fg-dim)]">{lead}</p> : null}
       </header>
       <dl className={FACTS}>
-        <Fact label={tr("지금", "Now")} testId="item-now"><ItemProgress item={item} tr={tr} isKo={language === "ko"} /></Fact>
+        <Fact label={tr("지금", "Now")} testId="item-now">
+          <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1">
+            <ItemProgress item={item} tr={tr} isKo={language === "ko"} />
+            {threads.map(({ stage, thread }) => (
+              <Thread key={thread} id={thread} tr={tr} name={threads.length > 1 ? [stageName(stage.id), stage.key].filter(Boolean).join(" · ") : undefined} />
+            ))}
+          </div>
+        </Fact>
         <Fact label={tr("다음", "Next")} testId="item-next">
           {next}{decision ? <> · <Link to={decisionPath(decision)} className={LINK}>{tr("결정 열기", "Open the decision")}</Link></> : null}
         </Fact>
@@ -100,7 +112,7 @@ export function ProjectItemPanel({ project, id, listed, language, tr }: { projec
                 return (
                   <ProjectRunEvidence key={JSON.stringify([detail!.uid, stage.id, stage.key, stage.run_id])} item={detail!} stage={stage} tr={tr}>
                     <StatusDot tone={tone} />
-                    <span className="min-w-0 flex-1 truncate">{[project.board?.find((known) => known.id === stage.id)?.name ?? stage.id, stage.key].filter(Boolean).join(" · ")}</span>
+                    <span className="min-w-0 flex-1">{[stageName(stage.id), stage.key].filter(Boolean).join(" · ")}</span>
                     <Cap className="shrink-0">{[text, stage.duration_ms != null && formatDurationMs(stage.duration_ms, language === "ko")].filter(Boolean).join(" · ")}</Cap>
                   </ProjectRunEvidence>
                 );

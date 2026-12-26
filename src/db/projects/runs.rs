@@ -370,6 +370,9 @@ impl Open {
         }
         let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
         for run in &mut self.case.runs {
+            if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
+                record_thread_host(conn, run).await?;
+            }
             let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
             if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
                 run.evidence[TOOL_HASH] = json!(hash);
@@ -858,6 +861,33 @@ pub async fn thread_session(
     Ok(rows.pop())
 }
 
+async fn record_thread_host(conn: &mut PgConnection, run: &mut Run) -> Result<()> {
+    let (Some(thread), Some(agent), Some(start)) = (
+        run.evidence["thread_id"].as_str(),
+        run.agent(),
+        run.started_at,
+    ) else {
+        return Ok(());
+    };
+    let host = sqlx::query_scalar::<_, String>(
+        "SELECT instance_id FROM sessions
+         WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
+           AND last_heartbeat >= $4 AND created_at <= $5 AND instance_id IS NOT NULL
+         ORDER BY last_heartbeat DESC, id DESC LIMIT 1",
+    )
+    .bind(thread)
+    .bind(&agent.agent)
+    .bind(&agent.provider)
+    .bind(start)
+    .bind(run.settled_at)
+    .fetch_optional(conn)
+    .await?;
+    if let Some(host) = host {
+        run.evidence["session"] = json!({"host": host});
+    }
+    Ok(())
+}
+
 pub async fn name_models(pool: &PgPool) -> Result<()> {
     sqlx::query(
         "UPDATE stage_runs r SET evidence = jsonb_set(r.evidence, '{model}', said.model)
@@ -1199,7 +1229,28 @@ fn redacted(mut run: Run) -> Run {
 }
 
 pub async fn get(pool: &PgPool, id: Uuid) -> Result<Run> {
-    one(&mut *pool.acquire().await?, id).await.map(redacted)
+    let mut conn = pool.acquire().await?;
+    let mut run = redacted(one(&mut conn, id).await?);
+    if run.state == State::Settled
+        && run.evidence["session"].is_null()
+        && let Some(thread) = run.evidence["thread_id"].as_str()
+        && let Some(turn) = run.evidence["turn_id"].as_str()
+    {
+        let host = sqlx::query_scalar::<_, String>(
+            "SELECT s.instance_id FROM session_transcripts t JOIN sessions s USING (session_key)
+             WHERE t.turn_id = $1 AND s.thread_channel_id = $2 AND s.created_at <= $3
+               AND s.instance_id IS NOT NULL",
+        )
+        .bind(turn)
+        .bind(thread)
+        .bind(run.settled_at)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if let Some(host) = host {
+            run.evidence["session"] = json!({"host": host});
+        }
+    }
+    Ok(run)
 }
 
 pub async fn since(
