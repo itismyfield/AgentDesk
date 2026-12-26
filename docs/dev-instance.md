@@ -225,7 +225,7 @@ hc 프로세스에만 종료 신호를 보내면 holder가 서버를 다시 띄�
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `hc_bin`의 안전한 절대경로와
 `startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
-`hc_bin`은 링크를 풀어 얻은 실행 파일의 절대경로(예시 `/home/adk/.local/bin/herdr-core`)다.
+`hc_bin`에는 심볼릭 링크를 모두 해석한 `herdr-core` 실행 파일의 절대경로를 적는다.
 `max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·hc·tmux), 없으면 2(PG·hc)다.
 `manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
