@@ -607,10 +607,11 @@ mod external_adoption {
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, test_support};
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedExecution, HostedLocation, test_support,
+    };
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::external_adopt::{Place, Refusal, commit};
-    use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::herdr::contract::ServerWitness;
     use crate::services::session_host::herdr::external_probe::ExternalSession;
@@ -636,7 +637,6 @@ mod external_adoption {
         pool: PgPool,
         answer: Arc<Mutex<Value>>,
         place: Place,
-        endpoint: HerdrLaunchEndpoint,
         session: ExternalSession,
         children: PathBuf,
     }
@@ -685,15 +685,16 @@ mod external_adoption {
                 pool,
                 answer,
                 place,
-                endpoint: HerdrLaunchEndpoint {
-                    execution_node: NODE.into(),
-                    config_key: "herdr.default".into(),
-                    socket_addr: "/adk/herdr.sock".into(),
-                    herdr_session: "agentdesk".into(),
-                },
                 session: ExternalSession {
                     provider: ProviderKind::Claude,
-                    pane_id: "w1-1".into(),
+                    location: HostedLocation {
+                        host: "herdr".into(),
+                        execution_node: NODE.into(),
+                        endpoint_config_key: "herdr.default".into(),
+                        socket_addr: "/adk/herdr.sock".into(),
+                        named_session: "agentdesk".into(),
+                        pane_id: "w1-1".into(),
+                    },
                     witness: ServerWitness {
                         socket: "/adk/herdr.sock".into(),
                         pid: 7,
@@ -710,15 +711,7 @@ mod external_adoption {
         }
 
         async fn commit(&self) -> Result<HostedExecution, Refusal> {
-            commit(
-                &self.pool,
-                &self.place,
-                &self.endpoint,
-                &self.session,
-                NONCE,
-                None,
-            )
-            .await
+            commit(&self.pool, &self.place, &self.session, NONCE, None).await
         }
 
         async fn close(self) {

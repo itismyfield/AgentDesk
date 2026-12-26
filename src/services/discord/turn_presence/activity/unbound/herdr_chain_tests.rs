@@ -257,6 +257,53 @@ async fn retired_named_herdr_child_follows_its_parent_and_drains_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_ended_child_is_idle_after_its_parent_moves_to_another_engine_pg() {
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    use crate::services::session_host::thread_host::{begin_switch, end_switch, reattach_route};
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+
+    for (id, named) in [(71_340_617, false), (71_340_618, true)] {
+        let (mut rig, _relation, _turn) = retired_child(id, named).await;
+        let (herdr, core) = (HerdrRig::start(), FakeCore::start(HostKind::HerdrCore));
+        let hosts = &mut rig.config.session_hosts;
+        let (key, endpoint) = hosts.herdr.endpoints.iter_mut().next().unwrap();
+        endpoint.socket_path = herdr.socket().into();
+        let _registry = herdr.registry_as_on_this_thread("test-node", key, &endpoint.herdr_session);
+        hosts.herdr_core = serde_json::from_value(serde_json::json!({"endpoints": {"here": {
+            "execution_node": "test-node", "socket_path": core.socket()}}}))
+        .unwrap();
+        let _hosts = crate::config::session_hosts::force_config_for_test(&rig.config);
+        seed_row_with(&rig, &rig.name(), Case::Retired, NONCE, |run| {
+            run.expected = Some(herdr.expected(NONCE));
+            run.location.as_mut().unwrap().pane_id = PANE.into();
+        })
+        .await;
+        herdr.run_provider(&herdr.context(NONCE), false);
+        let idle = (Activity::Idle, "no_session");
+        let seen = async || {
+            let now = tick(&rig).await;
+            (now.activity, now.reason)
+        };
+        assert_eq!(seen().await, idle, "named={named} before the move");
+
+        begin_switch(id + 1000, HostKind::HerdrCore, None);
+        end_switch(id + 1000, true);
+        assert_eq!(
+            reattach_route(id).unwrap().endpoint.host,
+            HostKind::HerdrCore
+        );
+        assert_eq!(
+            seen().await,
+            (Activity::Unknown, "session_identity_unresolved"),
+            "named={named} while the old pane still runs"
+        );
+        herdr.show_panes(&[]);
+        herdr.exists(PROVIDER, false);
+        assert_ended_child_drains(&rig, ("moved", named)).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn retired_herdr_child_holds_on_policy_owner_endpoint_or_live_witness_pg() {
     for (id, named) in [(71_340_612, false), (71_340_614, true)] {
         Box::pin(assert_retired_child_holds(id, named)).await;
@@ -264,10 +311,6 @@ async fn retired_herdr_child_holds_on_policy_owner_endpoint_or_live_witness_pg()
 }
 
 async fn assert_retired_child_holds(id: u64, named: bool) {
-    use crate::services::session_backend::{
-        SessionHandle, insert_process_session, remove_process_session,
-    };
-
     let (rig, relation, _turn) = retired_child(id, named).await;
     let name = rig.name();
     let provider = ProviderKind::Claude;
@@ -322,15 +365,10 @@ async fn assert_retired_child_holds(id: u64, named: bool) {
     std::fs::write(&marker, "claude_tui").unwrap();
     check("runtime_kind").await;
     std::fs::remove_file(marker).unwrap();
-    insert_process_session(
-        &name,
-        SessionHandle::TestProcess {
-            pid: 42,
-            alive: Arc::new(true.into()),
-        },
-    );
-    check("process").await;
-    assert!(remove_process_session(&name).is_some());
+    let host = marker_path(&name, "host_kind");
+    std::fs::write(&host, "process").unwrap();
+    check("host_kind").await;
+    std::fs::write(&host, "herdr").unwrap();
     let saved = reading().await;
     assert_eq!(saved.observed.activity, Activity::Idle);
     drop(relation);

@@ -6,10 +6,11 @@ This document is the **public, operator-facing contract** for how AgentDesk
 names the session of a Discord channel. The work that first used the convention
 to adopt sessions by name (E2 discovery, E3 registry/supervisor, E4 relay) was
 removed with the legacy tmux host and the old relay (#7651). AgentDesk no longer
-adopts a session because its name matches. An operator binds a Claude or Codex
-pane that was started by hand with `agentdesk herdr adopt`. The command refuses a
-pane whose workspace or tab label follows this convention, because AgentDesk
-started that pane.
+adopts a session because its name matches. An operator binds a session that was
+started by hand with `agentdesk herdr adopt`: Claude on Herdr, Herdr Core (hc) or
+rex, and Codex on Herdr. The command refuses a Herdr pane whose workspace or tab
+label follows this convention, and on every host a process that carries AgentDesk's
+binding context, because AgentDesk started it.
 
 ## TL;DR
 
