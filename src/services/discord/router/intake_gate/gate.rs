@@ -76,8 +76,10 @@ pub(super) async fn admit_message_id(
         return Arrival::Changed;
     };
     let owns = parent_owns.await;
-    let entry = entries.entry(key);
-    if matches!(&entry, dashmap::mapref::entry::Entry::Occupied(seen) if *seen.get() != stamp) {
+    let dashmap::mapref::entry::Entry::Occupied(mut entry) = entries.entry(key) else {
+        return Arrival::Changed;
+    };
+    if *entry.get() != stamp {
         return Arrival::Changed;
     }
     let taken = owns || !super::busy_inject::thread_may_take(provider, parent, message);
@@ -96,16 +98,7 @@ pub(super) async fn parent_owns_message(
 ) -> bool {
     let Some(parent) = parent else { return false };
     let read = crate::logging::intake_stage::Span::start(message.get(), "dedup_actor");
-    let mut holds = parent_holds(shared, parent, message).await;
-    if holds.is_none() {
-        tracing::warn!(%parent, message_id = %message, "thread input held: parent unreadable");
-    }
-    while holds.is_none() {
-        tokio::time::sleep(super::super::intake_dispatch::boot_custody::RECHECK).await;
-        session_runtime::restart_intake_reads();
-        holds = parent_holds(shared, parent, message).await;
-    }
-    let owns = holds == Some(true);
+    let owns = parent_holds(shared, parent, message).await;
     read.finish(if owns { "parent_owned" } else { "not_owned" });
     owns
 }
@@ -114,28 +107,29 @@ async fn parent_holds(
     shared: &SharedData,
     parent: serenity::ChannelId,
     message: serenity::MessageId,
-) -> Option<bool> {
+) -> bool {
     use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
     if let Some(mailbox) = shared.mailbox_peek(parent) {
-        let running = mailbox.try_snapshot().await.ok()?;
+        let running = mailbox.snapshot().await;
         if running.active_user_message_id == Some(message)
             || running.active_absorbed_source_ids.contains(&message)
         {
-            return Some(true);
+            return true;
         }
-        match mailbox.v2_input_location(message.get()).await.ok()? {
-            InputLocation::Queued | InputLocation::Held => return Some(true),
-            InputLocation::Left => return Some(false),
-            InputLocation::Unobserved => {}
+        match mailbox.v2_input_location(message.get()).await {
+            Ok(InputLocation::Queued | InputLocation::Held) => return true,
+            Ok(InputLocation::Left) => return false,
+            Ok(InputLocation::Unobserved) | Err(_) => {}
         }
     }
-    let queue = crate::services::turn_orchestrator::read_channel_queue(
+    crate::services::turn_orchestrator::read_channel_queue(
         &shared.provider,
         &shared.token_hash,
         parent,
     )
-    .ok()?;
-    Some(queue.is_some_and(|queue| queue.held_sources().owed.contains(&message.get())))
+    .ok()
+    .flatten()
+    .is_some_and(|queue| queue.held_sources().owed.contains(&message.get()))
 }
 
 pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
