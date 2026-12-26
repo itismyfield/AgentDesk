@@ -56,7 +56,8 @@ REL_PORT=18791
 DEPLOY_HEALTH_RETRIES=1
 DEPLOY_HEALTH_DELAY_SECS=1
 ADK_DEFAULT_LOOPBACK=127.0.0.1
-mkdir -p "$ADK_REL/bin" "$ADK_REL/runtime"
+ROUTE_CALLS='{}'
+mkdir -p "$ADK_REL/bin" "$ADK_REL/runtime" "$ADK_REL/logs"
 event() { printf '%s at=%s\n' "$*" "$(cat "$TMP_ROOT/tick")" >>"$TMP_ROOT/events"; }
 _launchd_domain() { echo gui/501; }
 _rollback_would_brick_on_migration() { return 1; }
