@@ -42,6 +42,7 @@ dependencies = [
  "libc",
  "log",
  "notify",
+ "parking_lot",
  "plist",
  "poise",
  "pulldown-cmark",

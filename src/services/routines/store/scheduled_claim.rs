@@ -16,15 +16,6 @@ type DueRow = (
 );
 
 impl RoutineStore {
-    pub async fn claim_due_runs(&self, limit: u32) -> Result<Vec<ClaimedRoutineRun>> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        self.seed_due_schedules().await?;
-        self.claim_placed_due_runs(limit, async |_| Ok(true)).await
-    }
-
     pub async fn seed_due_schedules(&self) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         Self::seed_scheduled_due_times(&mut tx, &self.default_timezone).await?;

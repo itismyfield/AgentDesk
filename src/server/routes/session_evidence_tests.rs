@@ -253,9 +253,6 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
 
 #[tokio::test]
 async fn list_sessions_hides_closed_background_children_pg() {
-    use crate::db::session_observability::{
-        BackgroundChildSpawn, close_background_child_pg, insert_background_child_pg,
-    };
     use axum::{
         body::{Body, to_bytes},
         http::Request,
@@ -265,34 +262,35 @@ async fn list_sessions_hides_closed_background_children_pg() {
     let (db, pool) = postgres().await;
     let parent_key = "background-parent";
     let parent_id: i64 = sqlx::query_scalar(
-        "INSERT INTO sessions (session_key, provider, status)
-         VALUES ($1, 'claude', 'awaiting_bg') RETURNING id",
+        "INSERT INTO sessions (session_key, provider, status, active_children)
+         VALUES ($1, 'claude', 'awaiting_bg', 1) RETURNING id",
     )
     .bind(parent_key)
     .fetch_one(&pool)
     .await
     .unwrap();
-    let mut spawn = BackgroundChildSpawn {
-        parent_session_key: parent_key.to_owned(),
-        provider: Some("claude".to_owned()),
-        tool_name: "Agent".to_owned(),
-        tool_input: String::new(),
-        tool_use_id: Some("open".to_owned()),
-    };
-    let open_id = insert_background_child_pg(&pool, &spawn)
-        .await
-        .unwrap()
-        .unwrap();
-    spawn.tool_use_id = Some("closed".to_owned());
-    let closed_id = insert_background_child_pg(&pool, &spawn)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(
-        close_background_child_pg(&pool, closed_id, "idle")
-            .await
-            .unwrap()
-    );
+    let open_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (
+             session_key, provider, status, parent_session_id, spawned_at, purpose, created_at
+         ) VALUES ($1, 'claude', 'turn_active', $2, NOW(), 'Agent', NOW())
+         RETURNING id",
+    )
+    .bind(format!("{parent_key}:child:open"))
+    .bind(parent_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let closed_id: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (
+             session_key, provider, status, parent_session_id, spawned_at, closed_at, purpose, created_at
+         ) VALUES ($1, 'claude', 'idle', $2, NOW(), NOW(), 'Agent', NOW())
+         RETURNING id",
+    )
+    .bind(format!("{parent_key}:child:closed"))
+    .bind(parent_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let state = state(pool.clone());
     let app = super::super::domains::runtime::router(state.clone()).with_state(state);

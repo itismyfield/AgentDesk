@@ -181,17 +181,8 @@ pub mod services {
         mod replay_disposition_compatibility;
         #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
         mod replay_disposition_consumer;
-        #[path = "../db/session_observability/background_ordering_pg_tests.rs"]
-        mod session_observability_background_ordering_pg;
         #[path = "../db/status_check_migration_tests.rs"]
         mod status_check_migration;
-    }
-
-    #[cfg(test)]
-    #[path = "."]
-    mod krx_db_tests {
-        #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
-        mod dispatched_sessions_authority_tests;
     }
 
     #[cfg(all(test, unix))]

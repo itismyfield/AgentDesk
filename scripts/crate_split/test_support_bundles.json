@@ -84,23 +84,6 @@
    {"file": "src/services/session_host/recover.rs", "item": "fn recover_in_effect", "cfg": "test"},
    {"file": "src/services/session_host/recover.rs", "item": "thread_local!{IN_PORT}", "cfg": "test"}
   ]},
-  {"name": "GENERATION_STAMP_BEFORE_CREATE_HOOK", "class": "A", "why": "step-e errors: src/services/tmux_common/spawn_markers.rs:361 E0425", "items": [
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "fn set_generation_before_create_hook", "cfg": "test"},
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "static GENERATION_STAMP_BEFORE_CREATE_HOOK", "cfg": "test"}
-  ]},
-  {"name": "GENERATION_STAMP_AFTER_CREATE_HOOK", "class": "A", "why": "step-e errors: src/services/tmux_common/spawn_markers.rs:368 E0425", "items": [
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "fn set_generation_after_create_hook", "cfg": "test"},
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "static GENERATION_STAMP_AFTER_CREATE_HOOK", "cfg": "test"}
-  ]},
-  {"name": "GENERATION_MTIME_BUMP_STEPS_OVERRIDE", "class": "A", "why": "step-e errors: src/services/tmux_common/spawn_markers.rs:375 E0425", "items": [
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "fn generation_mtime_bump_steps_ns > stmt if let Some(steps) = GENERATION_MTIME_BUMP_STEPS_OVERRIDE", "cfg": "test"},
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "fn set_generation_mtime_bump_steps", "cfg": "test"},
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "static GENERATION_MTIME_BUMP_STEPS_OVERRIDE", "cfg": "test"}
-  ]},
-  {"name": "SPAWN_MARKERS_AFTER_GENERATION_HOOK", "class": "A", "why": "step-e errors: src/services/tmux_common/spawn_markers.rs:382 E0425", "items": [
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "fn set_spawn_after_generation_hook", "cfg": "test"},
-   {"file": "src/services/tmux_common/spawn_markers.rs", "item": "static SPAWN_MARKERS_AFTER_GENERATION_HOOK", "cfg": "test"}
-  ]},
   {"name": "ProbeGuard", "class": "A", "why": "step-e errors: src/services/tui_o/cutover/intake_route/input.rs:177 E0425; src/services/tui_o/cutover/intake_route/input.rs:178 E0425; src/services/tui_o/cutover/intake_route/input.rs:181 E0425", "items": [
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "fn install_probe", "cfg": "test"},
    {"file": "src/services/tui_o/cutover/intake_route/input.rs", "item": "static PROBE", "cfg": "test"},

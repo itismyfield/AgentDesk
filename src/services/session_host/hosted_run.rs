@@ -27,10 +27,11 @@ pub trait HostedRun: CodexPane {
     fn nonce(&self) -> &str;
     fn rests(&self) -> bool;
     fn ended(&self) -> bool;
-    fn pin_cancel(&self) -> bool {
-        true
+    fn cancel_wait(&self) -> Duration {
+        super::herdr_gate::HERDR_MUTATION_WAIT
     }
-    fn drop_pin(&self) {}
+    fn pin_cancel(&self, wait: Duration) -> bool;
+    fn drop_pin(&self);
     fn interrupt(&self) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
@@ -57,8 +58,8 @@ impl HostedRun for HerdrTarget {
         matches!(self.provider_absent(), Ok(true))
     }
 
-    fn pin_cancel(&self) -> bool {
-        self.pin(HerdrMutation::Cancel).is_ok()
+    fn pin_cancel(&self, wait: Duration) -> bool {
+        self.pin(HerdrMutation::Cancel(wait)).is_ok()
     }
 
     fn drop_pin(&self) {
@@ -165,6 +166,21 @@ impl HostedRun for CoreExecution {
 
     fn ended(&self) -> bool {
         self.gone()
+    }
+
+    fn cancel_wait(&self) -> Duration {
+        super::herdr_gate::CORE_MUTATION_WAIT
+    }
+
+    fn pin_cancel(&self, wait: Duration) -> bool {
+        let mut pinned = self.cancel_pin.lock();
+        *pinned = None;
+        *pinned = self.permit(HerdrMutation::Cancel(wait)).ok();
+        pinned.is_some()
+    }
+
+    fn drop_pin(&self) {
+        self.cancel_pin.lock().take();
     }
 
     fn interrupt(&self) -> Result<HostMutation, HostError> {

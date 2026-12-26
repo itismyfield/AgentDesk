@@ -244,16 +244,55 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))
 }
 
-pub(super) fn should_skip_for_missing_required_mention(
+pub(in crate::services::discord) fn is_forwarded(message: &serenity::Message) -> bool {
+    !message.message_snapshots.is_empty()
+        || message
+            .message_reference
+            .as_ref()
+            .is_some_and(|reference| reference.kind == serenity::MessageReferenceKind::Forward)
+}
+
+pub(in crate::services::discord) fn forwarded_message(
+    message: &serenity::Message,
+) -> Option<Box<serenity::Message>> {
+    if !is_forwarded(message) {
+        return None;
+    }
+    let mut input = Box::new(message.clone());
+    if !input.content.trim().is_empty() {
+        input.content.push_str("\n\n");
+    }
+    input.content.push_str("[전달한 글]");
+    let mut readable = false;
+    for snapshot in &mut input.message_snapshots {
+        let text = snapshot.content.trim();
+        readable |= !text.is_empty() || !snapshot.attachments.is_empty();
+        for line in text.lines() {
+            input.content.push_str("\n> ");
+            input.content.push_str(line);
+        }
+        input.attachments.append(&mut snapshot.attachments);
+    }
+    if !readable {
+        input.content.push_str(
+            " Discord가 본문이나 첨부를 제공하지 않아 읽을 수 없다고 한 줄로 알려 주세요.",
+        );
+    }
+    Some(input)
+}
+
+pub(in crate::services::discord) fn should_skip_for_missing_required_mention(
     settings: &DiscordBotSettings,
     effective_channel_id: serenity::ChannelId,
     content: &str,
-    bot_user_id: serenity::UserId,
+    bot_user_id: impl Into<Option<serenity::UserId>>,
 ) -> bool {
     settings
         .require_mention_channel_ids
         .contains(&effective_channel_id.get())
-        && !content_has_explicit_user_mention(content, bot_user_id)
+        && !bot_user_id
+            .into()
+            .is_some_and(|id| content_has_explicit_user_mention(content, id))
 }
 
 pub(super) fn strip_leading_bot_mention(text: &str) -> String {

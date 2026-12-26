@@ -1,38 +1,32 @@
-<!-- Keep title concise (≤70 chars). Use the body for details. -->
+## 무엇이 바뀌나요
 
-## Summary
-<!-- 1–3 bullets: what changed and why. -->
+사용자에게 달라지는 동작과 그 이유를 적어 주세요.
 
-## Test plan
-<!-- Bulleted checklist: how to verify the change. -->
+## 어떻게 확인했나요
 
-## Queue Hygiene & Merge-Readiness checklist
-- [ ] **Duplicate PR guard:** I have checked for overlapping open PRs before creating this PR (especially for generated refresh work). If `gh` is unavailable, I used `git fetch` and checked remote branches.
-- [ ] **No-change verification:** If this PR claims no change, I have verified it modifies zero files using `gh pr view --json files` (or `git show --stat` if `gh` is unavailable). (If an unavoidable no-change PR is opened, its body lists the exact overlapping PR numbers and branches).
-- [ ] **Stale branch cleanup:** I am not salvaging a stale broad branch in-place. Instead, I am closing stale branches and recreating clean branches from main.
-- [ ] **Scratch file cleanup:** I have run `git status` or a changed-file audit to ensure no ad-hoc scratch files (e.g. `plan.md`, `pr-body.md`) or unrelated test scripts (e.g. `.sh`, `.sql`) are included in this PR.
-- [ ] **PR size:** I ran `scripts/pr_cap_check.sh` on this PR head (net +5000 code lines, no file cap; semantics: `docs/pr-cap-check.md`).
-- [ ] **Runtime guide:** 에이전트가 알아야 할 동작이 바뀌었으면 `prompts/agentdesk-runtime-guide.md`도 같은 PR에서 갱신했는가?
-- [ ] **Docs-only verification:** If this is a docs-only change, I have explicitly stated 'docs-only' in the PR body and listed the source files or commands used to verify the documentation.
+실행한 시험과 관찰한 결과, 생략한 항목과 이유를 적어 주세요.
 
-## Dashboard / UI checklist
-- [ ] **시안에 없는 기존 기능을 임의로 삭제하지 않았다.** Reference 시안(redesign reference)에서 빠진 위젯·필터·탭이라도 기존 dashboard에 있던 기능은 사용자 명시 제거 요청 없이 삭제하지 않는다. 시안의 톤·간격·타이포에 맞춰 확장하거나 별도 sub-issue로 분리한다. (관련 결정: #1254 audit, 2026-04-15 결정 기록)
-- [ ] 에이전트 아바타는 sprite 컴포넌트(`AgentAvatar`)로 표시한다. inline `${emoji} ${name}` 문자열 패턴은 sprite 또는 name-only로 대체한다 (#1251 / #1254).
-- [ ] 추가 또는 변경한 위젯이 mobile/desktop 모두에서 깨지지 않는다.
-- [ ] 새 dashboard API 엔드포인트는 zod 응답 스키마를 정의하고 `request`의 parser 인자로 전달한다 (#4520).
+<details>
+<summary>자세한 내용</summary>
 
-## Closes
-<!-- e.g. Closes #1234 -->
+관련 이슈는 병합으로 닫을 때 `Closes #번호`, 배포 뒤 닫을 때 `Refs #번호`를 별도 줄에 적습니다.
 
 ## WorkFingerprint
 
-- Agent:
-- Boundary:
-- Primary files:
-- Verification commands and results:
-- Skipped checks with reasons:
-- Risk:
-- Rollback notes:
-- Queue hygiene invariant:
-- Related PRs/issues checked:
-- Why this is non-overlapping:
+- 담당자와 변경 범위, 주요 파일
+- 실행 기록, 위험과 복구 방법
+- 확인한 관련 PR과 이슈, 중복되지 않는 이유
+
+## Queue Hygiene & Merge-Readiness checklist
+
+- [ ] 열린 PR과 중복이 없고, 변경이 없다고 보고했다면 실제 파일 차이가 없는지 확인했다.
+- [ ] 오래된 브랜치와 임시 파일을 정리하고 `scripts/pr_cap_check.sh`로 크기를 확인했다.
+- [ ] 에이전트가 알아야 할 동작이 바뀌었으면 `prompts/agentdesk-runtime-guide.md`도 같은 PR에서 갱신했는가?
+- [ ] 문서만 바꿨다면 docs-only 표시와 대조한 자료를 남겼다.
+
+## Dashboard / UI checklist
+
+- [ ] 기존 기능을 보존하고 데스크톱과 모바일에서 확인했다.
+- [ ] 아바타는 `AgentAvatar`로 표시하고 새 API는 `request`에 zod 응답 파서를 전달한다.
+
+</details>

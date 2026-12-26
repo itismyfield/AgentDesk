@@ -1258,3 +1258,66 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     );
     assert!(transport.notices.lock().unwrap().is_empty());
 }
+
+#[test]
+fn forwarded_inputs_reach_live_intake() {
+    use crate::services::discord::catch_up::classification_order_tests::forwarded_inputs;
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "forwarded_inputs_reach_live_intake",
+        &[branch],
+        |root, _, runtime| {
+            runtime.block_on(async {
+                let (message, shared) = live_fixture(branch, root).await;
+                let transport = Transport::start().await;
+                assert!(
+                    shared
+                        .http
+                        .cached_serenity_ctx
+                        .set(transport.ctx.clone())
+                        .is_ok()
+                );
+                let data = Data {
+                    shared,
+                    token: "test-token".into(),
+                    provider: ProviderKind::Claude,
+                };
+                let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let seen = delivered.clone();
+                let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                    seen.borrow_mut().push((
+                        submission.request.user_msg_id,
+                        submission.request.user_text.clone(),
+                        submission.preloaded_uploads.len(),
+                    ));
+                    Ok(router::IntakeExecution::Executed)
+                });
+                let messages = forwarded_inputs(message);
+                for msg in &messages {
+                    transport.send(&data, msg.clone()).await;
+                }
+                let mut blocked = messages[0].clone();
+                blocked.id = serenity::MessageId::new(blocked.id.get() + 3);
+                blocked.message_snapshots[0].content =
+                    format!("<@{}>", transport.ctx.cache.current_user().id);
+                data.shared
+                    .settings
+                    .write()
+                    .await
+                    .require_mention_channel_ids
+                    .push(blocked.channel_id.get());
+                transport.send(&data, blocked).await;
+                let rows = delivered.borrow();
+                assert_eq!(rows.len(), 3);
+                for (row, msg) in rows.iter().zip(messages) {
+                    assert_eq!(row.0, msg.id);
+                    assert!(row.1.contains("전달한 글"));
+                }
+                assert!(rows[0].1.contains("> /clear\n> !stop <@9001>"));
+                assert!(rows[1].1.contains("사진"));
+                assert_eq!(rows[1].2, 1);
+                assert!(rows[2].1.contains("읽을 수 없"));
+            });
+        },
+    );
+}

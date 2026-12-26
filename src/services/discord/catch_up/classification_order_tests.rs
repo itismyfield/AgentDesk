@@ -1447,3 +1447,92 @@ async fn agy_active_thread_inherits_parent_and_recovers_attachment_only_input_pg
     assert!(fake.dead_letters.lock().unwrap().is_empty());
     assert!(fake.expired.lock().unwrap().is_empty());
 }
+
+pub(in crate::services::discord) fn forwarded_inputs(
+    mut base: serenity::Message,
+) -> Vec<serenity::Message> {
+    use base64::Engine;
+    use serde_json::json;
+    let url = "https://cdn.discordapp.com/attachments/11393/99/photo.png";
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap();
+    let photo = json!({"id":"99","filename":"photo.png","size":png.len(),"content_type":"image/png","url":url,"proxy_url":url});
+    super::super::router::message_handler::TEST_DOWNLOADS
+        .with(|map| map.borrow_mut().insert(url.into(), png));
+    base.content.clear();
+    base.message_reference = Some(
+        serde_json::from_value(json!({"type":1,"channel_id":"11393","message_id":"92"})).unwrap(),
+    );
+    [
+        ("/clear\n!stop <@9001>", vec![]),
+        ("사진", vec![photo]),
+        ("", vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (text, files))| {
+        let mut msg = base.clone();
+        msg.id = MessageId::new(base.id.get() + i as u64);
+        if i != 2 {
+            msg.message_snapshots.push(
+                serde_json::from_value(json!({
+                    "type":0,"timestamp":msg.timestamp,"content":text,"mentions":[],
+                    "attachments":files,"embeds":[]
+                }))
+                .unwrap(),
+            );
+        }
+        msg
+    })
+    .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn forwarded_inputs_recovered_once_pg() {
+    let root = scoped_runtime_root();
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "forwarded",
+        "forwarded inputs",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let shared = super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.settings.write().await.owner_user_id = Some(HUMAN_ID);
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(8_113_930);
+    let bot = message_id_with_age(1, Duration::from_secs(120));
+    write_checkpoint(root.path(), &provider, channel, bot.get());
+    let messages = forwarded_inputs(discord_message(
+        channel,
+        message_id_with_age(2, Duration::from_secs(30)),
+        HUMAN_ID,
+        false,
+        "",
+    ));
+    let mut history: Vec<_> = messages.iter().rev().cloned().collect();
+    history.push(discord_message(
+        channel,
+        bot,
+        CURRENT_BOT_ID,
+        true,
+        "previous response",
+    ));
+    let api = TestCatchUpApi::new(Vec::new()).with_phase2_messages(history);
+    for _ in 0..2 {
+        run_catch_up_sweep(CatchUpDeps::new(&api, &shared, &provider)).await;
+    }
+    let rows = super::super::mailbox_snapshot(&shared, channel)
+        .await
+        .intervention_queue;
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(rows.len(), 3);
+    for (row, msg) in rows.iter().zip(messages) {
+        assert_eq!(row.message_id, msg.id);
+        assert_eq!(row.author_id, msg.author.id);
+        assert!(row.text.contains("전달한 글"));
+    }
+    assert!(rows[0].text.contains("> /clear\n> !stop <@9001>"));
+    assert!(rows[1].text.contains("사진"));
+    assert_eq!(rows[1].pending_uploads.len(), 1);
+    assert!(rows[2].text.contains("읽을 수 없"));
+}

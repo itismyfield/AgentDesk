@@ -244,7 +244,8 @@ use axum::{
 use std::{net::SocketAddr, path::Path as FsPath, sync::Arc};
 use tower::ServiceExt;
 
-use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::services::routines::RoutineScriptLoader;
+use crate::services::routines::test_support::run_due_tick;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {

@@ -67,7 +67,7 @@ pub(super) async fn run_bot_framework_setup(
 
     super::spawns::run_bot_spawn_upload_cleanup(&provider_for_setup);
 
-    super::spawns::run_bot_spawn_stale_session_gc(&shared_clone, &provider_for_setup);
+    super::spawns::run_bot_spawn_stale_session_gc(shared_clone.clone());
     super::intake_delivery_sweep::spawn_intake_delivery_sweep(shared_clone.clone());
 
     Ok(Data {

@@ -2261,9 +2261,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertFalse({"needs", "if"} & set(job))
         self.assertIs(job["continue-on-error"], True)
         steps = {step.get("name"): step for step in job["steps"]}
-        build = steps["Build lib test dependencies"]
+        build = steps["Build lib test and binary dependencies"]
         self.assertEqual(build["if"], f"steps.{steps['Cache Cargo dependencies']['id']}.outputs.cache-hit != 'true'")
-        self.assertEqual(build["run"], "cargo test --workspace --exclude adk-upper-relay --lib --no-run")
+        binary = "cargo build -p agentdesk --bin agentdesk"
+        self.assertEqual(build["run"].splitlines(), ["cargo test --workspace --exclude adk-upper-relay --lib --no-run", binary])
+        self.assertIn(binary, (REPO_ROOT / "scripts/ci/prepare-fake-e2e.sh").read_text(encoding="utf-8"))
         self.assertGreaterEqual(job["timeout-minutes"], build["timeout-minutes"] + 30)
         pr_steps = {step.get("name"): step for step in yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]}
         for name in ("Install Rust toolchain", "Setup sccache", "Ensure swap for the lib test build"):
@@ -2308,8 +2310,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
                                    ("push", "refs/heads/main"), ("workflow_dispatch", "refs/heads/topic")):
                     if name == PR_WORKFLOW.name and event != "pull_request":
                         continue
-                    self.assertEqual(eval_expression(mode, {"github.event_name": event, "github.ref": ref}),
-                                     "READ_WRITE" if event != "pull_request" and ref == "refs/heads/main" else "READ_ONLY")
+                    actual = eval_expression(mode, {"github.event_name": event, "github.ref": ref}) if mode.startswith("${{") else mode
+                    self.assertEqual(actual,
+                                     "READ_WRITE" if name == MAIN_WORKFLOW.name and event != "pull_request" and ref == "refs/heads/main" else "READ_ONLY")
                 seen.add((name, job_id))
         self.assertEqual(seen, targets)
 
