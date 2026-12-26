@@ -1,4 +1,5 @@
-import { useId, useState, type ReactNode, type RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
+import { Tip } from "../common/Tip";
 import { useI18n } from "../../i18n";
 import { Cap, StatusDot, cn, toneText, type DotTone } from "../common/KitPrimitives";
 
@@ -65,25 +66,6 @@ export function StatusRow({ tone, name, note, label, state, lines = [], children
 }
 
 export const STATUS_LIST = "m-0 list-none border-t border-[var(--line-soft)] p-0";
-
-export function Tip({ text }: { text: string }) {
-  const id = useId();
-  const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  return (
-    <span className="inline-flex shrink-0">
-      <button type="button" aria-label={text} aria-expanded={Boolean(position)} aria-describedby={position ? id : undefined}
-        className="inline-flex size-7 items-center justify-center rounded-full border-0 bg-transparent text-xs font-medium text-[var(--fg-muted)] hover:text-[var(--fg)] max-[899px]:size-11 pointer-coarse:size-11"
-        onBlur={() => setPosition(null)} onKeyDown={event => { if (event.key === "Escape") setPosition(null); }}
-        onClick={event => {
-          const rect = event.currentTarget.getBoundingClientRect();
-          setPosition(position ? null : { left: Math.max(16, Math.min(rect.left, window.innerWidth - 304)), top: Math.max(16, Math.min(rect.bottom + 4, window.innerHeight - 200)) });
-        }}>
-        <span aria-hidden className="inline-flex size-4 items-center justify-center rounded-full border border-[var(--line)] text-[11px] leading-none">?</span>
-      </button>
-      {position ? <span id={id} role="tooltip" className="pointer-events-none fixed z-[90] max-h-40 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] px-3 py-2.5 text-xs leading-5 font-normal break-keep whitespace-pre-wrap text-[var(--fg)] shadow-[var(--shadow-md)]" style={position}>{text}</span> : null}
-    </span>
-  );
-}
 
 export function ChecklistPanel({ title, items, verbose = false }: { title: string; items: ChecklistItem[] | CompletionChecklistItem[]; verbose?: boolean }) {
   const { t } = useI18n();
