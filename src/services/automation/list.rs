@@ -189,7 +189,8 @@ fn resolved(channel: &str) -> Option<u64> {
 
 fn routine_item(row: AutomationRow, agents: &BTreeMap<String, AgentChannelBindings>) -> Item {
     let agent = row.agent_id.as_ref().and_then(|agent| agents.get(agent));
-    let channel = agent.and_then(|bindings| resolved(&bindings.primary_channel()?));
+    let channel =
+        agent.and_then(|bindings| resolved(&bindings.selected_channel(row.provider.as_deref())?));
     Item {
         id: format!("routine:{}", row.id),
         kind: match (row.wake_on_check, row.one_shot) {
