@@ -5,14 +5,15 @@ use crate::services::onboarding::{
 
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let body: CompleteBody = serde_json::from_value(serde_json::json!({
         "token": "onboarding-token", "guild_id": "guild-1", "channels": []
     }))
     .expect("onboarding body");
-    let mapping = ResolvedChannelMapping {
-        channel_id: "channel-1".to_string(),
+    let mappings = [ResolvedChannelMapping {
+        channel_id: "101".to_string(),
         channel_name: "dev".to_string(),
         requested_channel_name: "dev".to_string(),
         role_id: "onboarded-agent".to_string(),
@@ -22,9 +23,10 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
         secretary_answers: None,
         created: false,
         resolution: ChannelResolutionKind::ProvidedId,
-    };
+    }];
 
-    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
+    super::super::write_agentdesk_config(root.path(), &body, "codex", &mappings).unwrap();
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &mappings)
         .await
         .expect("the onboarding agent write must satisfy agents_status_known_check");
     let stored: String =
@@ -139,6 +141,7 @@ fn new_onboarding_writes_provider_bot_keys() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn onboarding_completion_skips_department_writes_pg() {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let departments_before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM departments")
@@ -150,8 +153,8 @@ async fn onboarding_completion_skips_department_writes_pg() {
         "template": "delivery"
     }))
     .expect("onboarding body");
-    let mapping = ResolvedChannelMapping {
-        channel_id: "channel-dept".to_string(),
+    let mappings = [ResolvedChannelMapping {
+        channel_id: "202".to_string(),
         channel_name: "delivery".to_string(),
         requested_channel_name: "delivery".to_string(),
         role_id: "delivery-agent".to_string(),
@@ -161,19 +164,20 @@ async fn onboarding_completion_skips_department_writes_pg() {
         secretary_answers: None,
         created: false,
         resolution: ChannelResolutionKind::ProvidedId,
-    };
+    }];
 
-    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
+    super::super::write_agentdesk_config(root.path(), &body, "codex", &mappings).unwrap();
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &mappings)
         .await
         .expect("persist onboarding");
 
-    let (channel, department): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT discord_channel_id, department FROM agents WHERE id = 'delivery-agent'",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("read the onboarded agent");
-    assert_eq!(channel.as_deref(), Some("channel-dept"));
+    let status = super::super::status_pg(&pool).await.unwrap();
+    assert_eq!(status.agents[0].channel_id.as_deref(), Some("202"));
+    let department: Option<String> =
+        sqlx::query_scalar("SELECT department FROM agents WHERE id = 'delivery-agent'")
+            .fetch_one(&pool)
+            .await
+            .expect("read the onboarded agent");
     assert_eq!(department, None, "onboarding must not assign a department");
     let complete: Option<String> =
         sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = 'onboarding_complete'")

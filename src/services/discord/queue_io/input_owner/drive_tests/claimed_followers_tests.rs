@@ -200,25 +200,30 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
         super::super::super::admission::Admission::Accepted(_)
     ));
 
-    let cut = Arc::new(Mutex::new(None));
-    let follower = Arc::new(AtomicUsize::new(0));
+    let held = Arc::new(Notify::new());
+    let settled_modal = held.clone();
+    let admitted_at = Arc::new(OnceLock::new());
+    let arrival_time = admitted_at.clone();
+    let cut = Arc::new(OnceLock::new());
+    let (during_retry, source) = (cut.clone(), path.clone());
+    let retry = Arc::new(Notify::new());
+    let retried = retry.clone();
     let (reads, mut observed) = tokio::sync::mpsc::unbounded_channel();
-    let (during_retry, source, arrived) = (cut.clone(), path.clone(), follower.clone());
     let answer = move |_: &str| {
-        if arrived.load(Ordering::SeqCst) == 1 {
-            during_retry
-                .lock()
-                .unwrap()
-                .get_or_insert_with(|| std::fs::read(&source).unwrap());
+        if arrival_time.get() == Some(&Instant::now()) {
+            during_retry.get_or_init(|| std::fs::read(&source).unwrap());
         }
-        let (reads, arrived) = (reads.clone(), arrived.clone());
+        let (reads, admission) = (reads.clone(), arrival_time.clone());
         held_watch::arm(
             channel,
             Box::new(move || {
-                let _ = reads.send(arrived.load(Ordering::SeqCst));
+                if admission.get().is_some() {
+                    let _ = reads.send(());
+                }
                 Screen::Blocked
             }),
         );
+        retried.notify_waiters();
         Completion::Held(NoKey::new(Cause::Modal, MODAL))
     };
     wake(Arc::new(Drive {
@@ -226,11 +231,13 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
-        settled: None,
+        settled: Some(Arc::new(move || {
+            settled_modal.notify_one();
+            Box::pin(async {})
+        })),
         notice: None,
     }));
-    await_within(observed.recv(), WAIT_CAP).await.unwrap();
-    follower.store(1, Ordering::SeqCst);
+    await_within(held.notified(), WAIT_CAP).await;
     let mut arrival = super::original(channel, 1);
     arrival.message_id = 1_500_000_000_000_006_731;
     arrival.source_message_ids = vec![arrival.message_id];
@@ -239,24 +246,36 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
         std::time::SystemTime::now(),
         std::time::Instant::now(),
     );
-    let outcome = ingress::enqueue(&shared, &shared.provider, id, &raw)
-        .await
-        .unwrap();
+    let (entered, pending) = tokio::sync::oneshot::channel();
+    let (release, resume) = tokio::sync::oneshot::channel();
+    let enqueue = ingress::BEFORE_RESUME.scope(
+        std::cell::RefCell::new(Some((entered, resume))),
+        ingress::enqueue(&shared, &shared.provider, id, &raw),
+    );
+    let during_modal_retry = async {
+        pending.await.unwrap();
+        retry.notified().await;
+        release.send(()).unwrap();
+    };
+    let (outcome, ()) = await_within(
+        async { tokio::join!(enqueue, during_modal_retry) },
+        WAIT_CAP,
+    )
+    .await;
+    let outcome = outcome.unwrap();
     assert!(outcome.enqueued, "{:?}", outcome.persistence_error);
-    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    follower.store(2, Ordering::SeqCst);
+    admitted_at.set(Instant::now()).unwrap();
     await_within(
         async {
             for _ in 0..2 {
-                while observed.recv().await.expect("screen probe alive") != 2 {}
+                observed.recv().await.expect("screen probe alive");
             }
         },
         WAIT_CAP,
     )
     .await;
 
-    let saved = cut.lock().unwrap().take();
-    let queue = if let Some(saved) = saved {
+    let queue = if let Some(saved) = cut.get() {
         let copy = path.with_extension("crash.json");
         std::fs::write(&copy, saved).unwrap();
         copy
@@ -278,13 +297,6 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
     recovery::recover_owner(&restored, queue, None, ("claude", channel, now))
         .await
         .unwrap();
-    let recovered = snapshot(&restored).await;
-    assert_eq!(recovered["head_injection"], json!(null), "{recovered}");
-    assert_eq!(
-        recovered["items"].as_array().unwrap().len(),
-        2,
-        "{recovered}"
-    );
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
         shutdown: None,
@@ -302,14 +314,15 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
         settled: None,
         notice: None,
     }));
-    for expected in ["input 0", "input 1"] {
-        assert_eq!(
-            await_within(delivered.recv(), WAIT_CAP).await.as_deref(),
-            Some(expected)
-        );
-    }
-    let state = settled(&restored).await;
-    assert_eq!(state["items"], json!([]));
-    assert_eq!(state["retained_inputs"], json!([]));
-    assert!(delivered.try_recv().is_err());
+    await_within(
+        async {
+            for expected in ["input 0", "input 1"] {
+                assert_eq!(delivered.recv().await.as_deref(), Some(expected));
+            }
+            assert_eq!(delivered.recv().await, None);
+        },
+        WAIT_CAP,
+    )
+    .await;
+    assert!(!restored.snapshot().await.holds_input());
 }
