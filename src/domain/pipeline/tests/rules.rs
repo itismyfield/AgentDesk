@@ -943,11 +943,11 @@ fn a_hash_of_digits_still_makes_a_valid_option() {
     }
     let limit = flow.only("draw");
     let options = flow.run(limit).input.ask.clone().unwrap().options;
-    assert!(
-        options
-            .iter()
-            .any(|option| option.key.as_deref() == Some("accept-1-12345678"))
-    );
+    let first = options
+        .iter()
+        .find(|option| option.key.as_deref() == Some("accept-1-12345678"))
+        .unwrap();
+    assert_eq!(first.label, "1회차 받아들이기");
     crate::domain::decision_options::stored_options(&options, false).unwrap();
 }
 

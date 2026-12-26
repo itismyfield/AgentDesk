@@ -12,14 +12,6 @@ const TRIAGE: &str = "멈춘 실행입니다. 기록을 읽고 할 일을 하나
     retry_stage는 이 단계를 다시, return_to는 앞 단계(stage, key)부터 다시, wait는 그대로 기다리기입니다. \
     규칙으로 정할 수 없으면 needs_decision과 질문, 선택지(고르면 일어나는 일을 detail에)로 사람에게 물으세요.";
 
-pub(super) fn link(open: &Open) -> String {
-    let item = &open.item;
-    match (&item.repo, item.issue_number) {
-        (Some(repo), Some(issue)) => format!("https://github.com/{repo}/issues/{issue}"),
-        _ => format!("{} 프로젝트의 일감", open.project.name),
-    }
-}
-
 pub(super) fn title(open: &Open, run: &Run) -> String {
     let number = open.item.issue_number.map(|by| format!("#{by} "));
     named(open, run, &number.unwrap_or_default())
@@ -86,15 +78,9 @@ pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
     listed
 }
 
-pub(super) fn safe_reason(text: &str) -> String {
-    let clean = crate::utils::redact::redact_known_secrets(text);
-    crate::utils::format::safe_prefix(&clean, 1024).to_owned()
-}
-
 pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
     let watched = case.runs.iter().find(|by| run.target_run_id == Some(by.id));
-    let escalation = run.evidence["limit_review"]["escalation"].as_str();
-    let mut listed: Vec<_> = escalation.into_iter().map(str::to_owned).collect();
+    let mut listed = Vec::new();
     for field in ["exception", "error"] {
         let why = watched.and_then(|by| by.evidence[field].as_str());
         listed.extend(why.map(str::to_owned));

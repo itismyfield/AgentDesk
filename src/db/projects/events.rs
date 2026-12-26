@@ -72,18 +72,36 @@ pub async fn list(
 }
 
 pub async fn pending_rules(db: &mut PgConnection, id: &str, guard: bool) -> Result<Vec<Value>> {
-    Ok(sqlx::query_scalar(
-        "SELECT r.payload || jsonb_build_object('actor',r.actor) FROM project_events r
-         WHERE r.project_id=$1 AND r.kind='rule_review' AND NOT EXISTS (
-             SELECT 1 FROM project_events a WHERE a.project_id=$1 AND a.kind='rule_answer'
-             AND a.payload->>'review'=r.payload->>'review')
-         UNION ALL
-         SELECT a.payload || jsonb_build_object('chosen',e.option_ordinals[1]-1,'actor',coalesce(e.actor_user_id,a.actor))
-         FROM project_events a JOIN decision_requests q ON q.request_id=(a.payload->>'request')::uuid
-         LEFT JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
-         WHERE a.project_id=$1 AND a.kind='rule_answer'
-           AND CASE WHEN $2 THEN e.request_id IS NULL AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL
-                    ELSE e.request_id IS NOT NULL END AND NOT EXISTS (
-             SELECT 1 FROM project_events f WHERE f.project_id=$1 AND f.kind='rule_selected'
-             AND f.payload->>'review'=a.payload->>'review')").bind(id).bind(guard).fetch_all(db).await?)
+    let rows: Vec<(Value, String, String, Vec<String>)> = sqlx::query_as(
+        "WITH latest AS (
+            SELECT DISTINCT ON (payload->>'review') payload,actor,kind FROM project_events
+            WHERE project_id=$1 AND kind IN ('rule_review','rule_proposed','rule_answer','rule_selected')
+            ORDER BY payload->>'review',seq DESC)
+         SELECT r.payload || jsonb_build_object('actor',CASE WHEN $2 THEN r.actor ELSE coalesce(e.actor_user_id,r.actor) END,
+                'chosen',coalesce(to_jsonb(o.option_key),to_jsonb(o.ordinal-1)),
+                'proposals',CASE WHEN $2 OR e.request_id IS NULL THEN r.payload->'proposals' ELSE
+                   (SELECT jsonb_agg(edit) FROM jsonb_array_elements(r.payload->'proposals') WITH ORDINALITY p(edit,pos)
+                    WHERE CASE WHEN o.option_key IS NULL THEN pos=o.ordinal ELSE edit->>'key'=o.option_key END) END),
+                'project-rule:' || (r.payload->>'review'), r.actor, array_remove(ARRAY[r.payload->>'thread'],NULL)
+         FROM latest r LEFT JOIN decision_requests q ON q.request_id=(r.payload->>'request')::uuid
+         LEFT JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection' AND r.payload->'automatic'->0 IS NULL
+         LEFT JOIN decision_options o ON o.request_id=q.request_id AND o.ordinal=e.option_ordinals[1]
+         WHERE r.kind IN ('rule_review','rule_proposed')
+           OR r.kind='rule_answer' AND (r.payload->'automatic'->0 IS NOT NULL OR e.request_id IS NOT NULL
+              OR q.request_id IS NOT NULL AND q.closed_at IS NULL AND q.forum_deleted_at IS NULL
+                 AND ($2 OR q.record_only AND q.request_ref=r.payload->>'review'
+                      AND r.payload->'proposals'->0->>'path' ~ '^/stages/[0-9]+/run/brief$'
+                      AND r.payload->'proposals'->1 IS NULL))")
+        .bind(id).bind(guard).fetch_all(&mut *db).await?;
+    let mut pending = Vec::new();
+    for (row, origin, actor, threads) in rows {
+        let receipt = crate::db::turns::find_origin_receipt(&mut *db, &origin, &actor, &threads);
+        if row["request"].is_string()
+            || row["automatic"][0].is_object() && (!guard || row["proposals"][0].is_null())
+            || receipt.await?.is_none() == guard
+        {
+            pending.push(row);
+        }
+    }
+    Ok(pending)
 }
