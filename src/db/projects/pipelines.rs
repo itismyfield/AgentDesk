@@ -76,23 +76,14 @@ pub struct Saved {
 pub async fn save(
     pool: &PgPool,
     project: &str,
-    (expected, dry_run): (i64, bool),
-    definition: &Value,
+    wanted: (i64, bool),
+    source: &Value,
     actor: &str,
-    reason: &str,
+    why: &str,
 ) -> Result<Saved> {
     let mut tx = pool.begin().await?;
-    let project = lock(&mut tx, project).await?;
-    let saved = save_locked(
-        &mut tx,
-        project,
-        (expected, dry_run),
-        definition,
-        actor,
-        reason,
-        false,
-    )
-    .await?;
+    let p = lock(&mut tx, project).await?;
+    let saved = save_locked(&mut tx, p, wanted, source, actor, why, false).await?;
     tx.commit().await?;
     Ok(saved)
 }
@@ -128,19 +119,11 @@ pub async fn save_locked(
             SELECT 1 FROM project_events e WHERE project_id=$1 AND actor=$2 AND kind='rule_review'
                 AND payload->'revision'=to_jsonb($3::bigint) AND NOT EXISTS (
                     SELECT 1 FROM project_events a WHERE a.project_id=e.project_id AND a.kind='rule_answer'
-                    AND a.payload->>'review'=e.payload->>'review' AND a.payload->>'request' IS NULL))");
-        if !reviewed
-            && pending
-                .bind(&project.id)
-                .bind(actor)
-                .bind(expected)
-                .fetch_one(&mut *tx)
-                .await?
-        {
-            return Err(conflict(
-                "rule_approval_required",
-                "검토 수정안은 사용자가 선택해야 합니다.",
-            ));
+                    AND a.payload->>'review'=e.payload->>'review' AND a.payload->>'request' IS NULL))")
+            .bind(&project.id).bind(actor).bind(expected);
+        if !reviewed && pending.fetch_one(&mut *tx).await? {
+            let rule = "검토 수정안은 사용자가 선택해야 합니다.";
+            return Err(conflict("rule_approval_required", rule));
         }
         project.pipeline_revision += 1;
         revise(tx, &project, definition, actor, reason).await?;
@@ -156,42 +139,41 @@ pub async fn save_locked(
     })
 }
 
-pub async fn tighten(
+pub async fn proposals(
     conn: &mut PgConnection,
     base: &Revision,
-    path: &str,
-    new: &Value,
-) -> Result<Option<i64>> {
-    let parts: Vec<_> = path.split('/').collect();
-    let ["", "stages", index, "pass", gate, "value"] = parts[..] else {
-        return Ok(None);
-    };
-    let stage = &base.definition["stages"][index.parse::<usize>().unwrap_or(usize::MAX)];
-    let gate = &stage["pass"][gate.parse::<usize>().unwrap_or(usize::MAX)];
-    let Some((old, new)) = gate["value"].as_f64().zip(new.as_f64()) else {
-        return Ok(None);
-    };
-    let higher = gate["op"] == ">=" && new > old;
-    if !higher && !(gate["op"] == "<=" && new < old) {
-        return Ok(None);
-    }
-    let count:Option<i64>=sqlx::query_scalar(
-        "WITH blocked AS (
-            SELECT r.item_uid, r.input FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-            WHERE r.pipeline_revision_id=$1 AND r.stage_id=$2 AND r.kind='work' AND r.outcome='passed'
-              AND i.eval IS NULL AND i.project_id=$3
-              AND CASE WHEN jsonb_typeof(r.verdict->'report'->'measures'->$4::text)='number'
-                  THEN CASE WHEN $5 THEN (r.verdict->'report'->'measures'->>$4::text)::float8 < $6
-                       ELSE (r.verdict->'report'->'measures'->>$4::text)::float8 > $6 END ELSE true END)
-         SELECT count(*) FROM blocked b
-         HAVING count(*)>0 AND bool_and(EXISTS (
-             SELECT 1 FROM stage_runs d JOIN decision_requests q ON d.id=q.stage_run_id
-             JOIN decision_input_events e ON q.request_id=e.request_id AND e.kind='selection'
-             JOIN project_pipeline_revisions v ON v.id=d.pipeline_revision_id
-             JOIN jsonb_array_elements(v.definition->'stages') s ON s->>'id'=d.stage_id
-             WHERE d.item_uid=b.item_uid AND v.id=$1 AND d.kind='work' AND d.outcome='failed'
-                 AND s->>'judges'=$7 AND d.input->'refs'=b.input->'refs'))")
-        .bind(base.id).bind(stage["id"].as_str()).bind(&base.project_id).bind(gate["measure"].as_str())
-        .bind(higher).bind(new).bind(stage["judges"].as_str()).fetch_optional(conn).await?;
-    Ok(count)
+    proposals: &Value,
+) -> Result<Vec<(Value, Value, Option<i64>)>> {
+    Ok(sqlx::query_as(
+        "WITH changes AS (
+            SELECT edit, pos, path, $1::jsonb #> path AS before, edit->'value' AS val,
+                $1 #> path[1:2] AS stage, $1 #> path[1:4] AS gate
+            FROM jsonb_array_elements($2) WITH ORDINALITY p(edit,pos)
+            CROSS JOIN LATERAL (SELECT string_to_array(substr(edit->>'path',2),'/') AS path) k
+            WHERE pos<=4 AND edit ? 'value' AND length(trim(edit->>'reason'))>0
+              AND edit->>'path' ~ '^(/[a-zA-Z0-9_-]+)+$'
+              AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
+        )
+        SELECT edit || jsonb_build_object('before',before,'kind',CASE WHEN path[1]='stages'
+                    THEN coalesce(path[3],'stage') ELSE path[1] END),
+               CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
+               CASE WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'
+                    AND jsonb_typeof(val)='number' AND jsonb_typeof(before)='number'
+                    AND (gate->>'op'='>=' AND val>before OR gate->>'op'='<=' AND val<before)
+               THEN (
+                  SELECT nullif(count(*),0) FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+                  CROSS JOIN LATERAL (SELECT r.verdict->'report'->'measures'->(gate->>'measure') AS x) m
+                  WHERE r.pipeline_revision_id=$3 AND r.stage_id=stage->>'id' AND r.kind='work'
+                    AND r.outcome='passed' AND i.eval IS NULL AND i.project_id=$4
+                    AND CASE WHEN jsonb_typeof(x)='number' THEN CASE WHEN gate->>'op'='>='
+                        THEN x::float8 < val::float8 ELSE x::float8 > val::float8 END ELSE true END
+                  HAVING bool_and(coalesce(jsonb_typeof(x)='number',false) AND EXISTS (
+                      SELECT 1 FROM stage_runs d JOIN decision_requests q ON q.stage_run_id=d.id
+                      JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
+                      JOIN jsonb_array_elements($1->'stages') s ON s->>'id'=d.stage_id
+                      WHERE d.item_uid=r.item_uid AND d.pipeline_revision_id=$3 AND d.kind='work'
+                        AND d.outcome='failed' AND s->>'judges'=stage->>'judges'
+                        AND d.input->'refs'=r.input->'refs'))
+               ) END FROM changes ORDER BY pos")
+        .bind(&base.definition).bind(proposals).bind(base.id).bind(&base.project_id).fetch_all(conn).await?)
 }

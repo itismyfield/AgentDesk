@@ -297,8 +297,7 @@ const JUDGED: &str = "WITH RECURSIVE judged AS (
              JOIN stage_runs m ON s.input->'refs' @> jsonb_build_array(jsonb_build_object('run_id', m.id))
              WHERE m.item_uid = j.item_uid AND m.failures @> '[{\"from\": null}]'
              ORDER BY m.id, j.settled_at DESC
-         )
-         , reversed AS (
+         ), reversed AS (
              SELECT j.id FROM judged j WHERE j.outcome = 'failed' AND j.accepted_by <> j.made
              UNION SELECT id FROM redone
          ), later AS (
@@ -312,12 +311,15 @@ const JUDGED: &str = "WITH RECURSIVE judged AS (
 pub async fn report(pool: &PgPool, project: &str) -> Result<ProjectEvalReportResponse> {
     let evals = events::list(pool, project, Some(EVALUATED), 0).await?;
     let sql = format!("{JUDGED}
-                 SELECT j.stage_id AS stage,
+         SELECT j.stage_id AS stage,
              COUNT(*) FILTER (WHERE j.outcome = 'failed' AND j.accepted_by <> j.made) AS accepted,
              (SELECT COUNT(DISTINCT r.item_uid) FROM redone r WHERE r.stage_id = j.stage_id) AS redone,
              COUNT(DISTINCT j.made) FILTER (WHERE j.id IN (SELECT id FROM later WHERE class <> 'conflict')) AS missed
          FROM judged j GROUP BY j.stage_id ORDER BY j.stage_id");
-    let overruled = sqlx::query_as(&sql).bind(project).fetch_all(pool).await?;
+    let overruled = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
     Ok(ProjectEvalReportResponse { evals, overruled })
 }
 
@@ -349,7 +351,9 @@ pub async fn review(
         ), findings AS (
             SELECT a.*, c.criterion, pin->>'text' AS sentence FROM attempts a
             LEFT JOIN LATERAL (
-                SELECT f->>'id' AS criterion FROM jsonb_path_query(report,'$.**.criteria[*]') f
+                SELECT f->>'id' AS criterion FROM (
+                    SELECT jsonb_array_elements(report->'criteria') AS f
+                    UNION ALL SELECT jsonb_path_query(report,'$.candidates.*.criteria[*]')) marks
                     WHERE f->>'pass'='false' OR kind='overruled'
                 UNION SELECT g->>'measure' FROM jsonb_array_elements(s->'pass') g
                     CROSS JOIN LATERAL (SELECT report->'measures'->(g->>'measure') AS val) m
@@ -358,8 +362,8 @@ pub async fn review(
                         WHEN '<=' THEN val > g->'value' ELSE val <> g->'value' END
             ) c ON true LEFT JOIN jsonb_array_elements(pinned) pin ON pin->>'id'=c.criterion
         ), grouped AS (
-            SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_build_object(
-                'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures','reason',report->'reason')) AS runs
+            SELECT stage,kind,criterion,sentence,jsonb_agg(DISTINCT jsonb_strip_nulls(jsonb_build_object(
+                'item',item,'id',id,'criteria',report->'criteria','measures',report->'measures','reason',report->'reason'))) AS runs
             FROM findings GROUP BY stage,kind,criterion,sentence
             HAVING count(DISTINCT id)>=2 OR (SELECT done FROM finished) IS NOT NULL
         )
@@ -369,7 +373,7 @@ pub async fn review(
                 SELECT 1 FROM history h, jsonb_array_elements(h.payload->'groups') past
                 WHERE h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs')
         ) fresh WHERE done IS NOT NULL OR groups IS NOT NULL");
-    Ok(sqlx::query_scalar(&sql)
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(&project.id)
         .bind(project.pipeline_revision)
         .fetch_optional(conn)

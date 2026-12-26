@@ -58,11 +58,7 @@ impl Engine {
         let rev = project.pipeline_revision;
         for mut review in events::pending_rules(&mut tx, &project.id).await? {
             let chosen = review["chosen"].as_u64();
-            let kind = if chosen.is_some() {
-                "rule_selected"
-            } else {
-                "rule_answer"
-            };
+            let kind = ["rule_answer", "rule_selected"][usize::from(chosen.is_some())];
             let actor = review["actor"].as_str().unwrap_or_default().to_owned();
             let origin = review["review"].as_str().context("review")?;
             if review["revision"] != rev {
@@ -145,34 +141,22 @@ impl Engine {
         let base = pipelines::get(tx, &p.id, rev).await?;
         let mut options = Vec::new();
         let mut choices = Vec::new();
-        let props = review["proposals"].as_array().into_iter().flatten().take(4);
-        for (i, proposal) in props.enumerate() {
-            let Some(path) = proposal["path"].as_str().filter(|s| s.starts_with('/')) else {
-                continue;
-            };
-            let Some(reason) = proposal["reason"].as_str().filter(|s| !s.trim().is_empty()) else {
-                continue;
-            };
-            let Some(value) = proposal.get("value") else {
-                continue;
-            };
-            let fields: Vec<_> = path[1..].split('/').collect();
-            let change = sqlx::query_scalar::<_, Value>(
-                "SELECT CASE WHEN $3::jsonb='null' THEN $1::jsonb #- $2::text[] ELSE jsonb_set($1,$2,$3) END",
-            );
-            let definition = change
-                .bind(&base.definition)
-                .bind(&fields)
-                .bind(value)
-                .fetch_one(&mut **tx)
-                .await?;
-            let workspace = &config.workspaces[&p.workspace_id];
+        let Some(props) = review["proposals"].as_array() else {
+            return Ok(());
+        };
+        let edits = pipelines::proposals(tx, &base, &json!(props)).await?;
+        let workspace = config
+            .workspaces
+            .get(&p.workspace_id)
+            .context("workspace")?;
+        for (i, (proposal, definition, proof)) in edits.into_iter().enumerate() {
             if definition == base.definition
                 || check(&self.pool, workspace, &definition).await.is_err()
             {
                 continue;
             }
-            let proof = pipelines::tighten(tx, &base, path, value).await?;
+            let path = proposal["path"].as_str().context("path")?;
+            let reason = proposal["reason"].as_str().context("reason")?;
             if chosen == Some(i as u64) || chosen.is_none() && proof.is_some() {
                 let result = proof.map_or("사용자 선택".to_owned(), |n| {
                     format!("잘못된 통과 {n}건 차단, 정상 통과 손실 0건")
@@ -183,16 +167,9 @@ impl Engine {
                     .await?;
                 return Ok(());
             }
-            let before = base.definition.pointer(path).unwrap_or(&Value::Null);
-            let label = format!("수정안 {} · {path}", i + 1);
-            let detail = format!("{before} → {value} ({reason})");
+            let label = format!("수정안 {} · {path}", choices.len() + 1);
+            let detail = format!("{} → {} ({reason})", proposal["before"], proposal["value"]);
             options.push(json!({"label":label,"detail":detail}));
-            let mut proposal = proposal.clone();
-            proposal["kind"] = json!(
-                fields
-                    .iter()
-                    .find(|s| **s != "stages" && s.parse::<usize>().is_err())
-            );
             choices.push(proposal);
         }
         if chosen.is_some() || options.is_empty() {
