@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
 use crate::services::discord::{make_shared_data_for_tests, runtime_store};
 use crate::services::turn_orchestrator as queues;
 use std::fs;
@@ -412,60 +411,25 @@ async fn antigravity_boot_keeps_native_settlement_and_the_waiting_input() {
 }
 
 #[cfg(unix)]
-fn legacy_fifo_item(id: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(id),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(id)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: format!("input {id}"),
-        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
-}
-
-#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn queued_recovery_legacy_preserves_fifo() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 891_601;
-    let _boot = crate::config::session_hosts::force_for_test(Some("node"), &[]);
-    let root = crate::config::runtime_root().unwrap();
-    let config = crate::runtime_layout::config_file_path(&root);
-    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
-    std::fs::write(config, format!("server:\n  port: 8791\nagents:\n  - id: queue-legacy\n    name: queue-legacy\n    provider: claude\n    channels:\n      claude:\n        id: \"{channel}\"\n        name: queue-legacy\n")).unwrap();
     let provider = ProviderKind::Claude;
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let items = [legacy_fifo_item(channel + 1), legacy_fifo_item(channel + 2)];
-    crate::services::turn_orchestrator::save_channel_queue(
+    let shared = make_shared_data_for_tests();
+    let channel = ChannelId::new(891_601);
+    let path = queues::pending_queue_file_path(&provider, &shared.token_hash, channel).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let raw = br#"[{"message_id":891602},{"message_id":891603}]"#;
+    fs::write(&path, raw).unwrap();
+    restore_queued_work(
+        &Arc::new(serenity::Http::new("Bot test-token")),
+        &shared,
         &provider,
-        &shared.token_hash,
-        ChannelId::new(channel),
-        &items,
-        None,
     )
-    .unwrap();
-    let http = Arc::new(serenity::Http::new("Bot test-token"));
-    restore_queued_work(&http, &shared, &provider).await;
-    let live = shared
-        .mailbox(ChannelId::new(channel))
-        .try_snapshot()
-        .await
-        .unwrap();
-    assert!(
-        live.intervention_queue
-            .iter()
-            .map(|item| item.message_id.get())
-            .eq([channel + 1, channel + 2]),
-        "legacy_startup_junction_original_fifo_contract"
-    );
+    .await;
+    assert!(shared.mailbox_peek(channel).is_none());
+    assert!(shared.channel_restart_recovery_pending(channel));
+    assert_eq!(fs::read(path).unwrap(), raw);
 }
 
 fn fingerprint(path: &Path) -> Option<(Vec<u8>, std::time::SystemTime)> {
@@ -481,22 +445,10 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
     let shared = make_shared_data_for_tests();
     let (target, other) = (ChannelId::new(5340101), ChannelId::new(5340102));
     let (provider, token) = (&shared.provider, &shared.token_hash);
-    queues::save_channel_queue(
-        provider,
-        token,
-        target,
-        &[item(11, "restored request")],
-        Some(99),
-    )
-    .unwrap();
-    queues::save_channel_pending_dispatch_marker(
-        provider,
-        token,
-        target,
-        &item(12, "restored request"),
-        Some(99),
-    )
-    .unwrap();
+    let path = queues::pending_queue_file_path(provider, token, target).unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"[]").unwrap();
+    fs::write(path.with_extension("dispatch"), b"retired").unwrap();
     let tmp = runtime_store::discord_pending_queue_root()
         .unwrap()
         .join(provider.as_str())
@@ -510,14 +462,11 @@ async fn s3act_b1_scoped_readers_preserve_foreign_files_and_mailboxes() {
         .set_times(std::fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
         .unwrap();
     let before = fingerprint(&tmp);
-    let (queued, role) =
-        queues::test_support::load_channel_pending_queue_checked(provider, token, target).unwrap();
-    assert_eq!(queued.len(), 1);
-    assert_eq!(role, Some(ChannelId::new(99)));
-    assert!(
-        queues::test_support::load_channel_pending_dispatch_marker_checked(provider, token, target)
-            .unwrap()
-            .is_some()
+    assert!(queues::read_channel_queue(provider, token, target).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"[]");
+    assert_eq!(
+        fs::read(path.with_extension("dispatch")).unwrap(),
+        b"retired"
     );
     assert_eq!(
         fingerprint(&tmp),
@@ -536,17 +485,9 @@ fn s3act_b1_checked_reads_distinguish_absence_from_corruption() {
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let (provider, target, token) = (ProviderKind::Claude, ChannelId::new(5340111), "scope");
     assert!(
-        queues::test_support::load_channel_pending_queue_checked(&provider, token, target)
+        queues::read_channel_queue(&provider, token, target)
             .unwrap()
-            .0
-            .is_empty()
-    );
-    assert!(
-        queues::test_support::load_channel_pending_dispatch_marker_checked(
-            &provider, token, target
-        )
-        .unwrap()
-        .is_none()
+            .is_none()
     );
     let dir = runtime_store::discord_pending_queue_root()
         .unwrap()
@@ -556,13 +497,13 @@ fn s3act_b1_checked_reads_distinguish_absence_from_corruption() {
     for suffix in ["json", "dispatch"] {
         fs::write(dir.join(format!("{}.{}", target.get(), suffix)), "bad").unwrap();
     }
-    assert!(
-        queues::test_support::load_channel_pending_queue_checked(&provider, token, target).is_err()
+    assert!(queues::read_channel_queue(&provider, token, target).is_err());
+    assert_eq!(
+        fs::read(dir.join(format!("{}.json", target.get()))).unwrap(),
+        b"bad"
     );
-    assert!(
-        queues::test_support::load_channel_pending_dispatch_marker_checked(
-            &provider, token, target
-        )
-        .is_err()
+    assert_eq!(
+        fs::read(dir.join(format!("{}.dispatch", target.get()))).unwrap(),
+        b"bad"
     );
 }

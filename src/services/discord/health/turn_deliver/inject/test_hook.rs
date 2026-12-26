@@ -14,7 +14,7 @@ pub(crate) fn start_without_gateway(channel_id: u64) -> Arc<Notify> {
 }
 
 pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
-    shared: &'a crate::services::discord::SharedData,
+    shared: &'a Arc<crate::services::discord::SharedData>,
     request: &'a HumanInputRequest,
     reservation: &'a crate::services::discord::router::HeadlessTurnReservation,
     metadata: &'a Option<serde_json::Value>,
@@ -29,9 +29,44 @@ pub(in crate::services::discord::health::turn_deliver) fn start<'a>(
         let claim = crate::services::discord::router::claim_reserved_headless_turn;
         match claim(shared, channel, owner, reservation, None).await {
             Ok(_) => StartAttempt::Started(reservation.turn_id(channel)),
-            Err(_) => StartAttempt::Busy,
+            Err(_) => admit(shared, request, reservation, metadata).await,
         }
     })
+}
+
+#[cfg(unix)]
+async fn admit(
+    shared: &Arc<crate::services::discord::SharedData>,
+    request: &HumanInputRequest,
+    reservation: &crate::services::discord::router::HeadlessTurnReservation,
+    metadata: &Option<serde_json::Value>,
+) -> StartAttempt {
+    use crate::services::discord::queue_io::input_owner::{ingress::Intake, start};
+    use crate::services::discord::router::message_handler::owner_admit_start;
+    let turn_id = reservation.turn_id(request.channel_id);
+    let context = start::HeadlessProvenance {
+        owner: (request.author_id, &request.source),
+        source: Some(&request.source),
+        metadata: metadata.clone(),
+        channel_hint: None,
+        dm: None,
+    }
+    .json(&turn_id);
+    let input = (turn_id.as_str(), request.text.as_str());
+    match owner_admit_start(shared, request.channel_id, input, context).await {
+        Some(Intake::Accepted) => StartAttempt::Accepted(turn_id),
+        _ => StartAttempt::Busy,
+    }
+}
+
+#[cfg(not(unix))]
+async fn admit(
+    _: &Arc<crate::services::discord::SharedData>,
+    _: &HumanInputRequest,
+    _: &crate::services::discord::router::HeadlessTurnReservation,
+    _: &Option<serde_json::Value>,
+) -> StartAttempt {
+    StartAttempt::Busy
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

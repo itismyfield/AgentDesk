@@ -1,4 +1,4 @@
-use super::super::compat::{SnapshotRead, inspect};
+use super::super::compat::read;
 use super::super::v2_types::{AdmissionBind, BindAt, InputAttempt, OwedDrop, SnapshotV2};
 use super::Owner;
 use crate::db::turns::TerminalOutcome;
@@ -150,23 +150,10 @@ pub fn waiting_origin(
     origin: &str,
 ) -> Result<Option<Waiting>, String> {
     for path in kept_files(provider, channel)? {
-        let Some(kept) = read_kept(&path)? else {
+        let Some(kept) = read(&path)? else {
             continue;
         };
-        let snapshot = match kept {
-            SnapshotRead::ReadOnlyV2(snapshot) => snapshot,
-            SnapshotRead::Legacy(items, meta) => {
-                let head = meta.as_ref().and_then(|m| m.head_injection.as_ref());
-                if items.iter().chain(head.map(|h| &h.original)).any(|item| {
-                    item.source_message_queued_generations
-                        .iter()
-                        .any(|source| source.origin_id.as_deref() == Some(origin))
-                }) {
-                    return Ok(Some(Waiting::Accepted));
-                }
-                continue;
-            }
-        };
+        let snapshot = kept;
         let names = |origins: &[String]| origins.iter().any(|o| o == origin);
         let mut owed = snapshot.owed_drop_receipts.iter();
         if let Some(owed) = owed.find(|owed| names(&owed.origins)) {
@@ -220,19 +207,11 @@ fn kept_files(provider: &str, channel: u64) -> Result<Vec<std::path::PathBuf>, S
         .collect())
 }
 
-fn read_kept(path: &std::path::Path) -> Result<Option<SnapshotRead>, String> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => inspect(&raw).map(Some),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("read {}: {error}", path.display())),
-    }
-}
-
 pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, String> {
     let mut found = Vec::new();
     for path in kept_files(provider, channel)? {
-        match read_kept(&path)? {
-            Some(SnapshotRead::ReadOnlyV2(snapshot)) => {
+        match read(&path)? {
+            Some(snapshot) => {
                 for (at, item) in snapshot.items.iter().enumerate() {
                     let origins = snapshot.queued_binds(at).flat_map(origins_of);
                     found.extend(origins.map(|origin| (item.message_id, origin)));
@@ -247,14 +226,6 @@ pub fn live_origins(provider: &str, channel: u64) -> Result<Vec<(u64, String)>, 
                     if let Some(message) = head.or_else(|| snapshot.sent_message(attempt)) {
                         found.extend(origins_of(bind).map(|origin| (message, origin)));
                     }
-                }
-            }
-            Some(SnapshotRead::Legacy(items, meta)) => {
-                let head = meta.as_ref().and_then(|meta| meta.head_injection.as_ref());
-                for item in items.iter().chain(head.map(|head| &head.original)) {
-                    let sources = item.source_message_queued_generations.iter();
-                    let origins = sources.filter_map(|source| source.origin_id.clone());
-                    found.extend(origins.map(|origin| (item.message_id, origin)));
                 }
             }
             None => {}

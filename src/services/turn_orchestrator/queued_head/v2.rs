@@ -110,6 +110,66 @@ impl ChannelMailboxHandle {
 }
 
 impl Owner {
+    pub(super) fn duplicate_location(&self, message: u64) -> InputLocation {
+        let names = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        let snapshot = &self.snapshot;
+        if self
+            .front_claim
+            .as_ref()
+            .is_some_and(|front| names(&front.1))
+            || self.claimed_followers.iter().any(names)
+            || snapshot
+                .head_injection
+                .as_ref()
+                .is_some_and(|head| head.phase != HeadPhase::Reserved && head.members().any(names))
+            || snapshot
+                .retained_inputs
+                .iter()
+                .any(|entry| entry.owed_to_owner() && entry.input.members().any(names))
+        {
+            InputLocation::Held
+        } else {
+            self.input_location(message)
+        }
+    }
+
+    pub(super) fn input_location(&self, message: u64) -> InputLocation {
+        let queue = &self.snapshot;
+        let names = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        if queue
+            .retained_inputs
+            .iter()
+            .any(|r| r.native_held() && !r.notice.enqueued && r.holds_custody(message))
+            || queue.head_injection.as_ref().is_some_and(|head| {
+                head.phase != HeadPhase::Reserved
+                    && head.has_native_intent()
+                    && head.members().any(names)
+            })
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, next)| next.holds_source(message))
+        {
+            return InputLocation::Held;
+        }
+        if queue
+            .items
+            .iter()
+            .chain(queue.head_injection.iter().flat_map(|head| head.members()))
+            .any(names)
+        {
+            InputLocation::Queued
+        } else {
+            InputLocation::Left
+        }
+    }
+}
+
+impl Owner {
     pub fn retry_original(
         &self,
         raw: &str,
@@ -194,6 +254,7 @@ impl Owner {
     }
 
     pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
+        super::super::pending_queue_persistence::refuse_dispatch_marker(&path)?;
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -717,6 +778,18 @@ impl Owner {
             || self.holds(message)
             || self.snapshot.head_injection.is_some()
             || (order != TurnAdmissionOrder::Immediate && !self.snapshot.items.is_empty())
+    }
+
+    pub(super) fn confirms_snapshot(
+        &self,
+        path: &std::path::Path,
+        namespace: &str,
+        bytes: Option<&str>,
+    ) -> bool {
+        self.path == path
+            && self.snapshot.namespace.as_deref() == Some(namespace)
+            && self.pending.is_none()
+            && self.bytes.as_deref() == bytes
     }
 
     pub fn json(&self) -> Result<serde_json::Value, String> {

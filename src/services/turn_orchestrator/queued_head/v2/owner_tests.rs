@@ -1,6 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::queued_head::{self, HeadPhase, v2::Owner, v2_types::*};
+use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2::Owner, v2_types::*};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
     pending_queue_file_path,
@@ -117,7 +117,10 @@ fn v2_restart_adopts_reserved_and_unknown_without_reset_or_resend() {
             restored.tick(31_000).unwrap();
             drop(restored);
             let context = QueuePersistenceContext::new(&ProviderKind::Claude, "v2-owner", None);
-            let catalog = queued_head::read_catalog(&context.provider, &context.token_hash);
+            let catalog = crate::services::turn_orchestrator::read_catalog(
+                &context.provider,
+                &context.token_hash,
+            );
             assert!(
                 catalog.snapshots.contains_key(&ChannelId::new(channel)),
                 "metadata-only catalog keeps retained channels"

@@ -34,18 +34,16 @@ pub(crate) async fn execute_intake_turn_core(
     if let Some((stopped, _)) = stopped {
         return Ok(stopped);
     }
-    if ingress::adopt(shared, &shared.provider, request.channel_id).await != Ok(false) {
-        if let Some(intake) = ingress::intake(
-            shared,
-            &shared.provider,
-            &request,
-            uploads.clone(),
-            IntakeSource::RoutedWorker,
-        )
-        .await
-        {
-            return intake.worker();
-        }
+    if let Some(intake) = ingress::intake(
+        shared,
+        &shared.provider,
+        &request,
+        uploads.clone(),
+        IntakeSource::RoutedWorker,
+    )
+    .await
+    {
+        return intake.worker();
     }
     super::handle_text_message(
         &IntakeDeps {

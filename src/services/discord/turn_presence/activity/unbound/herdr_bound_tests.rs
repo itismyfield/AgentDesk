@@ -11,9 +11,9 @@ use crate::services::discord::turn_presence::activity::unbound::live::fixture_te
 use crate::services::discord::turn_presence::activity::unbound::live::marker_path;
 use crate::services::discord::turn_presence::activity::{Activity, reading_now};
 use crate::services::discord::turn_presence::supervisor::tests::NoticeProbe;
-use crate::services::discord::{mailbox_snapshot, mailbox_take_next_automatic_intervention};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{admit_herdr_execution, withhold_herdr_execution};
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 use poise::serenity_prelude::{MessageId, UserId};
 use std::io::Write;
@@ -140,7 +140,8 @@ async fn drained(id: u64, case: Case, named: bool) -> (&'static str, bool) {
         true,
         false,
     )
-    .await;
+    .await
+    .with_owner_wake_probe();
     let channel = rig.channel;
     rig.shared.core.lock().await.sessions.remove(&channel);
     let basis = if named { "s1e" } else { "unnamed" };
@@ -247,22 +248,39 @@ async fn settle_and_take(rig: &Rig, label: impl std::fmt::Debug) -> (&'static st
     let context =
         crate::services::discord::queue_persistence_context(&rig.shared, &provider, channel);
     let head = id + 1_000_000;
-    rig.shared
-        .mailbox(channel)
-        .replace_queue(vec![queued(head), queued(head + 1)], context)
-        .await;
-    let take = mailbox_take_next_automatic_intervention(&rig.shared, &provider, channel).await;
-    let taken = take.intervention.as_ref().map(|i| i.message_id.get());
+    let mailbox = rig.shared.mailbox(channel);
+    for id in [head, head + 1] {
+        admit_v2_fixture(&mailbox, channel, queued(id), &context)
+            .await
+            .unwrap();
+    }
+    let supervisor =
+        crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor::new(
+            rig.shared.clone(),
+            provider,
+            id,
+        );
+    supervisor.tick().await;
+    let woke = supervisor.woken_head();
     assert!(
-        taken.is_none_or(|taken| taken == head),
-        "{label:?}: took {taken:?}"
+        woke.is_none_or(|woke| woke == head),
+        "{label:?}: woke {woke:?}"
     );
-    let left = mailbox_snapshot(&rig.shared, channel)
+    let ids: Vec<u64> = mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect())
+        })
         .await
-        .intervention_queue
-        .len();
-    assert_eq!(left, if taken.is_some() { 1 } else { 2 }, "{label:?}");
-    (reason, taken.is_some())
+        .unwrap();
+    assert_eq!(ids, [head, head + 1], "{label:?}");
+    (reason, woke.is_some())
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -443,7 +461,8 @@ async fn restarted_channel_with_only_archived_session_evidence_drains_pg() {
             legacy,
             false,
         )
-        .await;
+        .await
+        .with_owner_wake_probe();
         let name = rig.name();
         rig.shared.core.lock().await.sessions.remove(&rig.channel);
         rig.history(&name);
@@ -519,7 +538,9 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     for (id, thread) in [(71_340_430, false), (71_340_431, true)] {
-        let rig = Rig::new_on(make, id, true, false).await;
+        let rig = Rig::new_on(make, id, true, false)
+            .await
+            .with_owner_wake_probe();
         rig.shared.core.lock().await.sessions.remove(&rig.channel);
         let parent = if thread { id + 1_000 } else { id };
         let _hosts = crate::config::session_hosts::force_for_test(
@@ -553,7 +574,9 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
         (71_340_442, true, "rex"),
         (71_340_443, false, "rex"),
     ] {
-        let rig = Rig::new_on(make, id, true, false).await;
+        let rig = Rig::new_on(make, id, true, false)
+            .await
+            .with_owner_wake_probe();
         if !named {
             rig.shared.core.lock().await.sessions.remove(&rig.channel);
             unname(&rig, id);
@@ -617,7 +640,9 @@ struct RoutineThread {
 async fn routine_thread(id: u64, run: Option<&str>) -> RoutineThread {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
-    let rig = Rig::new_on(make, id, false, false).await;
+    let rig = Rig::new_on(make, id, false, false)
+        .await
+        .with_owner_wake_probe();
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let parent = id + 1_000;
     let hosts =

@@ -103,7 +103,6 @@ fn request(row: &outbox::IntakeOutboxRow) -> IntakeRequest {
         channel_id: ChannelId::new(row.channel_id.parse().unwrap()),
         user_msg_id: MessageId::new(row.user_msg_id.parse().unwrap()),
         source_message_ids: vec![MessageId::new(row.user_msg_id.parse().unwrap())],
-        busy_followup_retry_user_msg_id: MessageId::new(row.user_msg_id.parse().unwrap()),
         request_owner: UserId::new(100),
         request_owner_name: "operator".into(),
         user_text: row.user_text.clone(),

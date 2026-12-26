@@ -6,7 +6,7 @@ use crate::services::discord::turn_view_reconciler::{
     TurnViewIdentity, TurnViewOwner, TurnViewState, TurnViewTarget,
 };
 use crate::services::discord::{Intervention, SharedData};
-use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
 
 pub(super) fn eligible(input: &Intervention) -> bool {
     crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)

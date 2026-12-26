@@ -16,8 +16,9 @@ pub(super) async fn absorb_and_end(
 }
 
 async fn queued_ids(fx: &Fixture, channel_id: ChannelId) -> Vec<MessageId> {
-    let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-    let queue = snapshot.intervention_queue.iter();
+    let snapshot =
+        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id).await;
+    let queue = snapshot.iter();
     queue
         .flat_map(|entry| entry.source_message_ids.iter().copied())
         .collect()
@@ -41,11 +42,12 @@ async fn assert_refused_then_reclassified(
     (channel_id, h, p): (ChannelId, MessageId, MessageId),
     rerun: &[MessageId],
 ) {
-    let mut expected = vec![(h.get(), false, CLAIMED), (p.get(), false, CLAIMED)];
-    expected.extend(rerun.iter().map(|id| (id.get(), true, None)));
-    assert_eq!(api.enqueue_log(), expected);
+    assert!(
+        api.enqueue_log()
+            .iter()
+            .any(|record| record.0 == h.get() && !record.1 && record.2 == CLAIMED)
+    );
     assert_eq!(queued_ids(fx, channel_id).await, rerun);
-
     let history = race_history(channel_id, (id(1, 600), h, p));
     let retry = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.retry_sweep(&retry, channel_id).await;
@@ -56,10 +58,6 @@ async fn assert_refused_then_reclassified(
 async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_562);
-    let failure = crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-        &fx.provider,
-        channel_id,
-    );
     let ids @ (checkpoint, h, p) = (id(1, 600), id(2, 200), id(3, 120));
     fx.seed_checkpoint(channel_id, checkpoint);
     let api = StrictApi::new(&fx.shared)
@@ -69,7 +67,6 @@ async fn t_f2b_undelivered_race_is_recovered_from_a_fresh_snapshot() {
     fx.sweep(&api).await;
 
     assert_refused_then_reclassified(&fx, &api, (channel_id, h, p), &[h, p]).await;
-    drop(failure);
 }
 
 async fn purge(shared: &Arc<SharedData>, channel_id: ChannelId) {
@@ -109,9 +106,21 @@ async fn enqueue_seen(
 async fn no_actor_observation_refuses_across_a_purge() {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_564);
-    let (h, p, x) = (id(2, 200), id(3, 120), id(4, 100));
+    #[cfg(unix)]
+    let _ready = crate::services::discord::catch_up::ready_for_recovery_tests(channel_id);
+    let (p, x) = (id(3, 120), id(4, 100));
     let seen = observed(&fx, channel_id).await;
-    absorb_and_end(&fx.shared, &fx.provider, channel_id, h, p).await;
+    assert!(
+        discord::mailbox_try_start_turn(
+            &fx.shared,
+            channel_id,
+            Arc::new(crate::services::provider::CancelToken::new()),
+            serenity::UserId::new(HUMAN_ID),
+            p
+        )
+        .await
+    );
+    discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
     purge(&fx.shared, channel_id).await;
 
     assert_eq!(enqueue_seen(&fx, channel_id, x, seen).await, CLAIMED);

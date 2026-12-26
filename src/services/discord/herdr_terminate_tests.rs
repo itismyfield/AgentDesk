@@ -372,13 +372,15 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                 std::time::SystemTime::now(),
                 std::time::Instant::now(),
             );
-            assert!(
-                shared
-                    .mailbox(channel)
-                    .enqueue(item, persistence.clone())
-                    .await
-                    .enqueued
-            );
+            let mailbox = shared.mailbox(channel);
+            crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                &mailbox,
+                channel,
+                item,
+                &persistence,
+            )
+            .await
+            .unwrap();
             begin_reaction_cleanup_recording();
             assert_eq!(
                 settle_captured(&shared, &provider, Some(old)).await,
@@ -405,14 +407,30 @@ async fn rowless_host_termination_releases_only_the_captured_turn() {
                 eligible += usize::from(event.queue_is_eligible());
             }
             assert_eq!((released, eligible), (1, 1));
-            let taken = shared.mailbox(channel).take_next_soft(persistence).await;
-            assert_eq!(
-                taken.intervention.as_ref().unwrap().message_id.get(),
-                next_id
+            let front = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().expect("next input");
+                    assert!(owner.grant_front(&front)?);
+                    Ok(owner.claim_turn(front.1.message_id, &front).unwrap())
+                })
+                .await
+                .unwrap();
+            assert_eq!(front.1.message_id, next_id);
+            assert_eq!(front.1.text, "next input");
+            let next = Arc::new(CancelToken::new());
+            assert!(
+                super::super::queue_io::mailbox_try_start_turn_behind_queue(
+                    &shared,
+                    channel,
+                    next.clone(),
+                    UserId::new(7),
+                    MessageId::new(next_id),
+                    Some(front),
+                )
+                .await
             );
-            assert_eq!(taken.intervention.as_ref().unwrap().text, "next input");
-            let next = start_rowless(&shared, channel, next_id, None).await;
-            drop(taken);
+            super::super::bot_runtime::increment_global_active(&shared, "termination regression");
             begin_reaction_cleanup_recording();
             assert_eq!(
                 settle_captured(&shared, &provider, duplicate).await,

@@ -58,9 +58,8 @@ async fn an_unanswered_input_both_scans_can_read_is_enqueued_once() {
 
     assert_eq!(accepted(&missed_by_phase1), [m.get()]);
     assert!(accepted(&seen_by_both).is_empty());
-    let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-    let queued: Vec<_> = (snapshot.intervention_queue.iter())
-        .map(|item| item.message_id)
-        .collect();
+    let snapshot =
+        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id).await;
+    let queued: Vec<_> = (snapshot.iter()).map(|item| item.message_id).collect();
     assert_eq!(queued, [m]);
 }

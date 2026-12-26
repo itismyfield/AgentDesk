@@ -3,16 +3,6 @@
 #![deny(clippy::await_holding_lock)]
 #![deny(clippy::mistyped_literal_suffixes)]
 #![deny(clippy::correctness)]
-// Non-dead-code clippy debt predates the bin/lib split. Keep the existing
-// style/complexity debt explicit here so this change can remove the crate-wide
-// dead_code blanket without rewriting unrelated modules.
-//
-// Structural complexity lints are denied crate-wide through Cargo.toml. Legacy
-// occurrences carry narrow item/module allows so newly introduced debt remains
-// visible to Clippy.
-//
-// Test environment wrappers intentionally hold their lock across await to serialize per-test runtimes.
-// Clippy cannot see the MutexGuard stored inside those wrappers.
 #![allow(
     clippy::assertions_on_constants,
     clippy::bind_instead_of_map,
@@ -87,38 +77,21 @@ mod enum_label_macros;
 mod bootstrap;
 mod cli;
 mod cluster_join;
-// Config helpers are shared by CLI/server/tests, with some provider-onboarding
-// helpers only called from rollout flows.
+pub(crate) use adk_engine::api_caller_observability;
+use adk_engine::app_state;
+use adk_engine::github;
 use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::credential;
-// Database repositories intentionally expose cross-route helpers that are only
-// wired from selected API/maintenance paths.
-use adk_engine::github;
 use adk_runtime::db;
 use adk_runtime::domain;
-// Error-code helpers are kept for API response boundaries that only some
-// routes currently surface.
 use adk_runtime::error;
-// In-process broadcast event bus shared by the WS server layer and background
-// services; lives at crate root to avoid a service→server backflow (#3037).
 use adk_runtime::eventbus;
-// Shared HTTP route handler state; lives at crate root (below server+services)
-// so service-layer handlers reference it without a service→server backflow (#3037).
-pub(crate) use adk_engine::api_caller_observability;
-use adk_engine::app_state;
 mod launch;
 use adk_runtime::logging;
 pub(crate) use adk_runtime::receipt;
-// Runtime layout exposes migration helpers used by setup and repair commands.
 pub(crate) use adk_runtime::runtime_layout;
 mod server;
-// Service modules contain provider, Discord, maintenance, and observability
-// feature surfaces that are enabled by runtime config rather than all targets.
-// #3034: the crate-wide dead_code blanket has been lowered into `services::mod`
-// as per-submodule scoped allows, so the lint is now live on the ~37 clean
-// service submodules. The remaining dirty submodules each carry a scoped allow
-// (with a residual count) to be retired subtree-by-subtree.
 mod services;
 
 #[cfg(feature = "test-support")]
@@ -230,7 +203,6 @@ pub use services::routines::agent_executor::test_support as routine_agent_execut
 pub use services::claude_command::ClaudeBinary;
 
 use adk_engine::ui;
-// Utility detectors are shared opportunistically across provider paths.
 use adk_runtime::utils;
 
 use anyhow::{Context, Result};
@@ -255,15 +227,11 @@ pub fn run_from_args() -> Result<()> {
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::discord::outbound::install_engine_ports();
-    // A failure-marker handoff restarts this executable as a short-lived writer.
-    // Dispatch it before Clap so no public/hidden CLI surface is needed and the
-    // writer can outlive the one-shot hook relay process that launched it.
     if let Some(worker_result) =
         services::claude_tui::hook_relay::run_failure_marker_worker_from_env()
     {
         return worker_result.map_err(anyhow::Error::msg);
     }
-    // A recorded relay pane starts this executable with its spec; the relay outlives AgentDesk.
     if let Some(relay_result) =
         services::agy_acp::relay::launch::run_from_env(services::claude_tui::observe_agy_result)
     {

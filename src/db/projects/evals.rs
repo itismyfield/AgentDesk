@@ -362,12 +362,12 @@ pub async fn review(db: &mut PgConnection, p: &super::Project) -> Result<Option<
             FROM findings GROUP BY stage,kind,criterion,sentence
             HAVING count(DISTINCT id)>=2 OR (SELECT done FROM finished) IS NOT NULL
         )
-        SELECT jsonb_build_object('previous',(SELECT max(seq) FROM history),'done',done,'revision',$2,'groups',coalesce(groups,'[]'))
+        SELECT jsonb_build_object('previous',(SELECT max(seq) FROM history),'done',done,'revision',$2,'groups',groups)
         FROM finished CROSS JOIN LATERAL (
             SELECT jsonb_agg(g) AS groups FROM grouped g WHERE NOT EXISTS (
                 SELECT 1 FROM history h, jsonb_array_elements(h.payload->'groups') past
                 WHERE h.payload->'revision'=to_jsonb($2::bigint) AND past-'runs'=to_jsonb(g)-'runs')
-        ) fresh WHERE done IS NOT NULL OR groups IS NOT NULL");
+        ) fresh WHERE groups IS NOT NULL");
     let query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(&p.id);
     Ok(query.bind(p.pipeline_revision).fetch_optional(db).await?)
 }

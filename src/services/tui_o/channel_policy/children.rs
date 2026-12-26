@@ -33,6 +33,7 @@ struct ChildEntry {
     record_unreadable: bool,
     record_stamp: Option<RecordStamp>,
     boot_discovered: bool,
+    awaiting_first_wake: bool,
     policy_alarm: Option<(tokio::time::Instant, bool)>,
     surface: Option<VerifiedSurface>,
     life: lifecycle::Lifecycle,
@@ -377,17 +378,21 @@ impl BootChannels {
         OStore::foreign_output_settled(self.store_root.as_deref()?, channel, provider)
     }
 
-    pub(in crate::services::tui_o) fn with_child_alarm<R>(
-        &self,
-        channel: u64,
-        update: impl FnOnce(&mut Option<(tokio::time::Instant, bool)>) -> R,
-    ) -> Option<R> {
+    fn with_entry<R>(&self, channel: u64, change: impl FnOnce(&mut ChildEntry) -> R) -> Option<R> {
         let mut entries = self
             .children
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        Some(update(&mut entries.get_mut(&channel)?.policy_alarm))
+        Some(change(entries.get_mut(&channel)?))
+    }
+
+    pub(in crate::services::tui_o) fn with_child_alarm<R>(
+        &self,
+        channel: u64,
+        update: impl FnOnce(&mut Option<(tokio::time::Instant, bool)>) -> R,
+    ) -> Option<R> {
+        self.with_entry(channel, |entry| update(&mut entry.policy_alarm))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -462,21 +467,11 @@ impl BootChannels {
     }
 
     pub(super) fn execution_child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
-        let entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.read()
+        self.with_entry(channel, |entry| entry.read())?
     }
 
     pub(crate) fn unresolved_child(&self, channel: u64) -> Option<Candidate> {
-        let entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.unresolved_late().cloned()
+        self.with_entry(channel, |entry| entry.unresolved_late().cloned())?
     }
 
     #[cfg(any(test, feature = "test-support"))]

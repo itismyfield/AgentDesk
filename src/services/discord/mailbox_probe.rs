@@ -164,13 +164,6 @@ pub async fn mailbox_has_active_turn(shared: &SharedData, channel_id: ChannelId)
     mailbox.has_active_turn().await.unwrap_or(false)
 }
 
-pub async fn mailbox_has_blocking_active_turn(shared: &SharedData, channel_id: ChannelId) -> bool {
-    let Some(mailbox) = shared.mailbox_peek(channel_id) else {
-        return false;
-    };
-    mailbox.has_blocking_active_turn().await.unwrap_or(false)
-}
-
 #[cfg(unix)]
 pub async fn mailbox_has_active_turn_or_unreachable(
     shared: &SharedData,
@@ -214,8 +207,7 @@ mod mailbox_unreachable_tests {
     #[cfg(unix)]
     use super::mailbox_has_active_turn_or_unreachable;
     use super::{
-        mailbox_has_active_turn, mailbox_has_blocking_active_turn,
-        mailbox_has_blocking_active_turn_or_unreachable, wait_for_turn_end,
+        mailbox_has_active_turn, mailbox_has_blocking_active_turn_or_unreachable, wait_for_turn_end,
     };
     use crate::services::discord::make_shared_data_for_tests;
     use poise::serenity_prelude::ChannelId;
@@ -227,7 +219,6 @@ mod mailbox_unreachable_tests {
         shared.mailboxes.insert_unreachable_for_test(channel_id);
 
         assert!(!mailbox_has_active_turn(&shared, channel_id).await);
-        assert!(!mailbox_has_blocking_active_turn(&shared, channel_id).await);
         assert!(!wait_for_turn_end(&shared, channel_id, std::time::Duration::ZERO).await);
         #[cfg(unix)]
         assert!(mailbox_has_active_turn_or_unreachable(&shared, channel_id).await);
