@@ -95,7 +95,7 @@ function WhyUnread({ t, text }: { t: TFunction; text: string | null }) {
   if (!text) return null;
   return (
     <details className="min-w-0 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
-      <summary className="w-fit cursor-pointer py-1 text-[var(--accent-fg)] pointer-coarse:py-3">{t(msg("못 읽은 까닭 보기", "Why it could not be read"))}</summary>
+      <summary className="w-fit cursor-pointer py-1 text-[var(--accent-fg)] pointer-coarse:py-3">{t(msg("못 읽은 이유 보기", "Why it could not be read"))}</summary>
       {text}
     </details>
   );
