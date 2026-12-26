@@ -383,9 +383,6 @@ mod movement_tests {
             .mailbox(channel.into())
             .finish_turn(shared.queue_persistence_context(&provider))
             .await;
-        if let Some(child) = child {
-            acquire(&rig.pool, child, NODE).await;
-        }
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let first = rig.record();
