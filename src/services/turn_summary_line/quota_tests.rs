@@ -705,9 +705,7 @@ fn claude_fable_scoped_window_supplements_the_fresh_session_quota() {
 #[test]
 fn fable_bucket_is_available_for_claude_profiles_and_ignored_for_codex() {
     let data = json!({"buckets":[
-        {"name":"7d Fable","key":"weekly_fable","used":22,"limit":100,"remaining":78,
-         "remaining_pct":78.0,"utilization":22.0,"reset":1793084400_i64,
-         "resets_at_millis":1793084400000_i64}
+        {"name":"7d Fable","used":22,"limit":100,"reset":1793084400_i64}
     ]})
     .to_string();
     assert_eq!(codex(&data, now()), None);
