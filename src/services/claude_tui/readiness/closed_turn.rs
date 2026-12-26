@@ -2,7 +2,8 @@ use super::evidence::Stamp;
 use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 const WINDOW: u64 = 256 * 1024;
@@ -64,10 +65,15 @@ fn at(record: &Value) -> Option<DateTime<Utc>> {
 }
 
 fn tail(path: &Path, stamp: &Stamp) -> Option<Vec<Value>> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let start = stamp.len.saturating_sub(WINDOW);
+    let mut records = tail_records(&mut File::open(path).ok()?, stamp.len)?;
+    records.retain(|record| !crate::services::tui_turn_state::claude_sidechain_record(record));
+    (Stamp::read(path).as_ref() == Some(stamp)).then_some(records)
+}
+
+pub(super) fn tail_records(file: &mut File, len: u64) -> Option<Vec<Value>> {
+    let start = len.saturating_sub(WINDOW);
     file.seek(SeekFrom::Start(start)).ok()?;
-    let mut reader = BufReader::new(std::io::Read::take(file, stamp.len - start));
+    let mut reader = BufReader::new(file.take(len - start));
     let mut line = Vec::new();
     if start > 0 {
         reader.read_until(b'\n', &mut line).ok()?;
@@ -78,11 +84,8 @@ fn tail(path: &Path, stamp: &Stamp) -> Option<Vec<Value>> {
         if !line.ends_with(b"\n") {
             return None;
         }
-        let record = serde_json::from_slice(&line).ok()?;
-        if !crate::services::tui_turn_state::claude_sidechain_record(&record) {
-            records.push(record);
-        }
+        records.push(serde_json::from_slice(&line).ok()?);
         line.clear();
     }
-    (Stamp::read(path).as_ref() == Some(stamp)).then_some(records)
+    Some(records)
 }

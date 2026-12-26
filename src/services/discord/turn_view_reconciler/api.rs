@@ -8,41 +8,6 @@ pub fn turn_view_owner_for_message(
     TurnViewOwner::for_message(channel_id, message_id, generation)
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_started(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_started_with_attempt(shared, http, channel_id, message_id, generation, source)
-        .await
-        .delivered()
-}
-
-pub(in crate::services::discord) async fn note_intake_turn_started_with_attempt(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> TurnViewStartRecord {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_started_with_attempt(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            source,
-        )
-        .await
-}
-
 pub async fn note_intake_queue_marker_added(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
@@ -64,22 +29,6 @@ pub async fn note_intake_queue_marker_added(
             emoji,
             source,
         )
-        .await
-}
-
-pub async fn note_intake_start_rolled_back_to_queued(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    start_attempt: TurnStartAttempt,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_start_rolled_back_to_queued(shared, target, owner, start_attempt, source)
         .await
 }
 
@@ -125,30 +74,6 @@ pub async fn note_intake_turn_cleared(
         .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_cleared_if_attempt_matches(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    start_attempt: TurnStartAttempt,
-    source: &'static str,
-) -> bool {
-    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
-    let owner = turn_view_owner_for_message(channel_id, message_id, generation);
-    shared
-        .turn_view_reconciler
-        .note_turn_cleared_if_attempt_matches(
-            shared,
-            target,
-            owner,
-            TurnViewIdentity::IntakeHttp(http.clone()),
-            start_attempt,
-            source,
-        )
-        .await
-}
-
 pub async fn note_intake_turn_cleared_current_if_attempt_matches(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,
@@ -160,16 +85,20 @@ pub async fn note_intake_turn_cleared_current_if_attempt_matches(
     let Some(start_attempt) = start_attempt else {
         return true;
     };
-    note_intake_turn_cleared_if_attempt_matches(
-        shared,
-        http,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        start_attempt,
-        source,
-    )
-    .await
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    let owner =
+        turn_view_owner_for_message(channel_id, message_id, shared.restart.current_generation);
+    shared
+        .turn_view_reconciler
+        .note_turn_cleared_if_attempt_matches(
+            shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeHttp(http.clone()),
+            start_attempt,
+            source,
+        )
+        .await
 }
 
 pub(in crate::services::discord) async fn note_intake_queue_marker_removed(
@@ -203,15 +132,9 @@ pub async fn note_intake_turn_started_current(
     message_id: MessageId,
     source: &'static str,
 ) -> bool {
-    note_intake_turn_started(
-        shared,
-        http,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        source,
-    )
-    .await
+    note_intake_turn_started_current_with_attempt(shared, http, channel_id, message_id, source)
+        .await
+        .delivered()
 }
 
 pub async fn note_intake_turn_started_current_with_attempt(
@@ -221,15 +144,19 @@ pub async fn note_intake_turn_started_current_with_attempt(
     message_id: MessageId,
     source: &'static str,
 ) -> TurnViewStartRecord {
-    note_intake_turn_started_with_attempt(
-        shared,
-        http,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        source,
-    )
-    .await
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    let owner =
+        turn_view_owner_for_message(channel_id, message_id, shared.restart.current_generation);
+    shared
+        .turn_view_reconciler
+        .note_turn_started_with_attempt(
+            shared,
+            target,
+            owner,
+            TurnViewIdentity::IntakeHttp(http.clone()),
+            source,
+        )
+        .await
 }
 
 pub async fn note_intake_queue_marker_added_current(
@@ -259,15 +186,13 @@ pub async fn note_intake_start_rolled_back_to_queued_current(
     start_attempt: TurnStartAttempt,
     source: &'static str,
 ) -> bool {
-    note_intake_start_rolled_back_to_queued(
-        shared,
-        channel_id,
-        message_id,
-        shared.restart.current_generation,
-        start_attempt,
-        source,
-    )
-    .await
+    let target = TurnViewTarget::intake_user_message(channel_id, message_id);
+    let owner =
+        turn_view_owner_for_message(channel_id, message_id, shared.restart.current_generation);
+    shared
+        .turn_view_reconciler
+        .note_start_rolled_back_to_queued(shared, target, owner, start_attempt, source)
+        .await
 }
 
 pub async fn note_intake_turn_cleared_current(

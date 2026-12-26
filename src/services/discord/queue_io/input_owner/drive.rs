@@ -157,10 +157,14 @@ fn request(drive: Arc<Drive>, wake: bool) {
     }
     if let Some(active) = slot.as_mut() {
         if !active.drive.mailbox.same_actor(&drive.mailbox) {
-            if !wake {
+            if !wake
+                && !active.drive.mailbox.recovery_done().is_retired()
+                && !active.drive.mailbox.is_closed()
+            {
                 return;
             }
             active.drive = drive;
+            active.pass = None;
             active.arm = false;
         } else if wake && !lane.passing.load(Ordering::Relaxed) {
             active.drive = drive;
@@ -204,7 +208,7 @@ type Held = (Source, hold_once::Reason);
 type RunningPass = Pin<Box<dyn Future<Output = Option<Held>> + Send>>;
 
 const RECHECK_SECONDS: [u64; 4] = [1, 2, 5, 10];
-const WARN_AFTER: Duration = Duration::from_secs(120);
+pub(super) const WARN_AFTER: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Pass {
@@ -297,6 +301,7 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
     let mut recheck = Recheck::default();
     let mut held: Option<Held> = None;
     let mut pass: Option<RunningPass> = None;
+    let mut observing: Option<super::held_watch::Look> = None;
     let mut next_pass = None;
     let mut deadline_retry: Option<DeadlineRetry> = None;
     let mut armed_during_pass = false;
@@ -344,7 +349,10 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             } else {
                 false
             };
-            held_watch::discard(&drive, if expired { Verdict::Wake } else { Verdict::End });
+            if expired || !held_watch::keeps_actor(&drive) {
+                held_watch::discard(&drive, if expired { Verdict::Wake } else { Verdict::End });
+                observing = None;
+            }
             if expired {
                 next_pass = next_pass.max(Some(Pass::Due));
             }
@@ -390,7 +398,9 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             pass = Some(Box::pin(run_pass(drive.clone(), kind)));
         }
         if pass.is_none() {
-            if state.is_none() {
+            if super::held_watch::keeps_actor(&drive) {
+                recheck.at = None;
+            } else if state.is_none() {
                 return;
             } else if !shutdown && source.is_some() && !custody_retry {
                 recheck.at.get_or_insert_with(|| {
@@ -431,7 +441,16 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                 .as_ref()
                 .map_or(Some(at), |retry| retry.next_at(ms, at))
         });
-        let next_timer = [due, recheck.at, warn].into_iter().flatten().min();
+        let look = if pass.is_none() && observing.is_none() {
+            super::held_watch::next_look(&drive)
+        } else {
+            None
+        };
+        let watch_warn = super::held_watch::warning_due(&drive);
+        let next_timer = [due, recheck.at, warn, look, watch_warn]
+            .into_iter()
+            .flatten()
+            .min();
         tokio::select! {
             biased;
             _ = drive.mailbox.recovery_done().wait_for_retirement() => {}
@@ -441,10 +460,27 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                     None => pending().await,
                 }
             } => {
+                if result.is_some() {
+                    super::held_watch::defer_look(&drive);
+                }
                 held = result;
                 pass = None;
                 armed_during_pass = false;
                 lane.passing.store(false, Ordering::Relaxed);
+            }
+            ready = async {
+                match observing.as_mut() {
+                    Some(work) => work.await,
+                    None => pending().await,
+                }
+            } => {
+                observing = None;
+                if ready {
+                    crate::services::tui_o::store::wake_writer(drive.channel);
+                    next_pass = Some(Pass::Wake);
+                    recheck.at = None;
+                    recheck.step = 0;
+                }
             }
             _ = async {
                 match next_timer {
@@ -475,6 +511,13 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
                             }));
                         }
                     }
+                } else if look == next_timer {
+                    observing = super::held_watch::look(drive.clone(), || {
+                        lane.request().as_ref().is_some_and(|request| {
+                            request.drive.mailbox.same_actor(&drive.mailbox)
+                                && (shutdown || request.pass != Some(Pass::Wake))
+                        })
+                    });
                 } else if recheck.at == next_timer {
                     recheck.step = (recheck.step + 1).min(RECHECK_SECONDS.len() - 1);
                     next_pass = next_pass.max(Some(Pass::Recheck));

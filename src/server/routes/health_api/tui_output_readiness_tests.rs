@@ -221,7 +221,10 @@ async fn public_health_proves_the_tui_gateway_reason_to_the_readiness_predicate(
         &public_body(false, Some(CHANNELS)).await.to_string(),
         true,
     );
-    let blocked = WriterAlarm::Blocked { status: 403 };
+    let blocked = WriterAlarm::Blocked {
+        serial: 1,
+        status: 403,
+    };
     router.raise_at_for_test(WRITER_CHANNEL, &blocked, Instant::now());
     alarm::gateway_resumed(WRITER_CHANNEL);
     assert_ready(

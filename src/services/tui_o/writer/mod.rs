@@ -222,6 +222,7 @@ pub type RetainedReader = (String, RetainedReaderReason);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriterAlarm {
     Blocked {
+        serial: u64,
         status: u16,
     },
     PausedNoGateway,

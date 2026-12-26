@@ -34,7 +34,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             PieceDisposition::Blocked { serial, status } => {
                 tracing::warn!(channel = self.channel, serial, status, unit_key = ?piece.unit_key,
                     "[tui_o] output blocked; fix the refusal and use /clear for a fresh session");
-                return self.stop(WriterAlarm::Blocked { status });
+                return self.stop(WriterAlarm::Blocked { serial, status });
             }
             PieceDisposition::Settled => return Step::Done,
             PieceDisposition::Open { .. } => {

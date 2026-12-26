@@ -114,6 +114,7 @@ pub(crate) struct Wire {
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
     history_failed: AtomicBool,
+    history_requests: Mutex<Vec<(u64, Option<NonZeroU64>)>>,
     unavailable: Mutex<Option<(NonZeroU64, bool)>>,
     next: Mutex<Option<Post>>,
     lose_ack_for: Mutex<Option<String>>,
@@ -227,6 +228,10 @@ impl Transport for Wire {
         channel: u64,
         before: Option<NonZeroU64>,
     ) -> Result<Vec<Evidence>, String> {
+        self.history_requests
+            .lock()
+            .unwrap()
+            .push((channel, before));
         if self.history_failed.load(Ordering::Relaxed) {
             return Err("history read failed".into());
         }
@@ -4054,7 +4059,14 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
     wire.drop_last();
     let look = async |replay: &mut Replay<'_>| {
         tokio::time::advance(SECOND_PASS_AFTER).await;
-        replay.advance(&wire, &Delivery, &effects).await.unwrap()
+        let start = wire.history_requests.lock().unwrap().len();
+        let progress = replay.advance(&wire, &Delivery, &effects).await.unwrap();
+        let requests = wire.history_requests.lock().unwrap();
+        let heads = requests[start..]
+            .iter()
+            .filter(|(_, before)| before.is_none());
+        assert_eq!(heads.copied().collect::<Vec<_>>(), [(7, None)]);
+        progress
     };
     wire.own(1500, &plan.body[1].payload);
     wire.own(1501, &plan.body[1].payload);
@@ -4086,7 +4098,7 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
     assert_eq!(wire.posts(), 2);
     assert_eq!(look(&mut replay).await, Progress::More);
     wire.lose_next();
-    look(&mut replay).await;
+    replay.advance(&wire, &Delivery, &effects).await.unwrap();
     assert_eq!(wire.posts(), 3);
     let landed = wire.messages.lock().unwrap().pop().unwrap();
     for _ in 0..4 {
@@ -4100,8 +4112,10 @@ async fn lost_body_piece_is_posted_again_once_unless_history_is_ambiguous() {
         look(&mut replay).await;
     }
     assert_eq!(wire.posts(), 3, "a piece is posted again only once");
+    let landed_id = landed.id;
     wire.messages.lock().unwrap().push(landed);
     finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().receipts[1].message, landed_id);
     assert_eq!(wire.messages.lock().unwrap().len(), plan.body.len() + 1);
 }
 
@@ -4179,9 +4193,25 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
     drop(store);
     let mut store = fixture.open_store();
     let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    let same_body = |message, channel, bot| Evidence {
+        id: id(message),
+        channel,
+        bot,
+        content: plan.body[0].payload.clone(),
+    };
+    wire.messages.lock().unwrap().extend([
+        same_body(millisecond | 7, 8, 9),
+        same_body(millisecond | 6, 7, 8),
+        same_body(millisecond - 1, 7, 9),
+    ]);
+    let start = wire.history_requests.lock().unwrap().len();
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
+    );
+    assert_eq!(
+        &wire.history_requests.lock().unwrap()[start..],
+        &[(7, None)]
     );
     let receipts = &replay.journal.state().receipts;
     assert_eq!(receipts.len(), 1);

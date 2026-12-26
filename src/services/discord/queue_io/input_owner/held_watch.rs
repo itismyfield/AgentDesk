@@ -1,10 +1,12 @@
 #![cfg(unix)]
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, wake};
+use super::drive::{Drive, WARN_AFTER, arm_deadline};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -14,7 +16,6 @@ pub mod readiness;
 pub type ScreenProbe = Box<dyn FnMut() -> Screen + Send>;
 
 const LOOK: Duration = Duration::from_secs(2);
-const WARN_AFTER: Duration = Duration::from_secs(120);
 
 struct WatchStats {
     started: tokio::time::Instant,
@@ -44,19 +45,32 @@ struct Watch {
     spare: Option<ScreenProbe>,
     stats: Option<WatchStats>,
     actor: Option<ChannelMailboxHandle>,
-    runner: Option<(u64, tokio::task::AbortHandle)>,
-    warn_long: bool,
+    next_look: Option<tokio::time::Instant>,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
 }
 
 impl Watch {
-    fn warn_if_long(&mut self, channel: u64) {
-        if self.warn_long
-            && let Some(stats) = &mut self.stats
-            && !stats.warned
-            && stats.started.elapsed() >= WARN_AFTER
-        {
+    fn active(&self) -> bool {
+        self.stats.is_some()
+    }
+
+    fn matches_actor(&self, drive: &Drive) -> bool {
+        self.actor
+            .as_ref()
+            .is_some_and(|actor| actor.same_actor(&drive.mailbox))
+    }
+
+    fn schedule(&mut self) {
+        self.next_look = Some(tokio::time::Instant::now() + LOOK);
+    }
+
+    fn warn_if_long(&mut self, channel: u64) -> Option<tokio::time::Instant> {
+        if self.queued_generation.is_some() {
+            return None;
+        }
+        let stats = self.stats.as_mut()?;
+        if !stats.warned && stats.started.elapsed() >= WARN_AFTER {
             stats.warned = true;
             tracing::warn!(
                 channel_id = channel,
@@ -66,10 +80,11 @@ impl Watch {
                 "held watch reached 120 seconds"
             );
         }
+        (!stats.warned).then_some(stats.started + WARN_AFTER)
     }
 
     fn finish_stats(&mut self, channel: u64, reason: &'static str) {
-        self.warn_if_long(channel);
+        let _ = self.warn_if_long(channel);
         if let Some(stats) = self.stats.take() {
             tracing::info!(
                 channel_id = channel,
@@ -136,7 +151,7 @@ pub async fn advance_to_next_look(channel: u64) -> Observation {
         let mut all = watches();
         let watch = all
             .get_mut(&channel)
-            .filter(|watch| watch.runner.is_some())
+            .filter(|watch| watch.active())
             .expect("the drive has a running held watch");
         assert!(watch.completion.replace(sender).is_none());
     }
@@ -159,6 +174,35 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+pub(super) fn keeps_actor(drive: &Drive) -> bool {
+    watches().get(&drive.channel).is_some_and(|watch| {
+        watch.active() && watch.matches_actor(drive) && watch.queued_generation.is_none()
+    })
+}
+
+pub(super) fn next_look(drive: &Drive) -> Option<tokio::time::Instant> {
+    watches()
+        .get(&drive.channel)
+        .filter(|watch| watch.matches_actor(drive))
+        .and_then(|watch| watch.next_look)
+}
+
+pub(super) fn warning_due(drive: &Drive) -> Option<tokio::time::Instant> {
+    watches()
+        .get_mut(&drive.channel)
+        .filter(|watch| watch.matches_actor(drive))
+        .and_then(|watch| watch.warn_if_long(drive.channel))
+}
+
+pub(super) fn defer_look(drive: &Drive) {
+    if let Some(watch) = watches()
+        .get_mut(&drive.channel)
+        .filter(|watch| watch.matches_actor(drive) && watch.next_look.is_some())
+    {
+        watch.schedule();
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub fn armed(channel: u64) -> bool {
     watches().get(&channel).is_some_and(|w| w.armed.is_some())
@@ -166,9 +210,9 @@ pub fn armed(channel: u64) -> bool {
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn has_watch(channel: u64) -> bool {
-    watches().get(&channel).is_some_and(|watch| {
-        watch.armed.is_some() || watch.probe.is_some() || watch.runner.is_some()
-    })
+    watches()
+        .get(&channel)
+        .is_some_and(|watch| watch.armed.is_some() || watch.active())
 }
 
 pub fn arm(channel: u64, probe: ScreenProbe) {
@@ -203,12 +247,8 @@ fn take_watch(drive: &Drive) -> Option<Watch> {
             .actor
             .as_ref()
             .is_none_or(|actor| actor.same_actor(&drive.mailbox))
-    }) && let Some(mut watch) = all.remove(&drive.channel)
-    {
-        if let Some((_, task)) = watch.runner.take() {
-            task.abort();
-        }
-        return Some(watch);
+    }) {
+        return all.remove(&drive.channel);
     }
     None
 }
@@ -247,24 +287,16 @@ pub fn discard_for_test(drive: &Drive) {
     discard(drive, Verdict::End);
 }
 
-pub fn watch(drive: Arc<Drive>, message: u64) {
-    start(drive, message, None, false);
-}
-
 pub(super) fn rewatch(
     drive: Arc<Drive>,
     (message, queued_generation): (u64, u64),
     same_hold: bool,
 ) {
-    start(drive, message, Some(queued_generation), same_hold);
-}
-
-fn start(drive: Arc<Drive>, message: u64, queued_generation: Option<u64>, same_hold: bool) -> u64 {
     let mut all = watches();
     let Some(watch) = all.get_mut(&drive.channel) else {
-        return 0;
+        return;
     };
-    start_watch(drive, watch, message, queued_generation, same_hold)
+    start_watch(drive, watch, message, Some(queued_generation), same_hold);
 }
 
 fn start_watch(
@@ -280,149 +312,128 @@ fn start_watch(
     let Some(probe) = watch.armed.take() else {
         return watch.generation;
     };
-    if watch
-        .actor
-        .as_ref()
-        .is_some_and(|actor| actor.same_actor(&drive.mailbox))
+    if watch.matches_actor(&drive)
+        && same_hold
+        && watch.active()
+        && watch.message == message
+        && watch.queued_generation == queued_generation
     {
-        if same_hold
-            && watch.runner.is_some()
-            && watch.message == message
-            && watch
-                .queued_generation
-                .is_none_or(|active| Some(active) == queued_generation)
-        {
-            watch.queued_generation = queued_generation;
-            watch.spare = Some(probe);
-            return watch.generation;
-        }
-    } else {
-        if let Some((_, task)) = watch.runner.take() {
-            task.abort();
-        }
-        watch.actor = Some(drive.mailbox.clone());
+        watch.spare = Some(probe);
+        return watch.generation;
     }
+    watch.actor = Some(drive.mailbox.clone());
     watch.spare = None;
     watch.finish_stats(drive.channel, "replaced");
     watch.generation = next_generation();
     watch.stats = Some(WatchStats::new());
-    watch.warn_long = queued_generation.is_none();
     watch.message = message;
     watch.queued_generation = queued_generation;
     watch.probe = Some(probe);
-    if watch.runner.is_none() {
-        let runner = watch.generation;
-        watch.runner = Some((
-            runner,
-            tokio::spawn(run_watch(drive, runner)).abort_handle(),
-        ));
+    watch.schedule();
+    if queued_generation.is_none() {
+        arm_deadline(drive);
     }
     watch.generation
 }
 
-async fn run_watch(drive: Arc<Drive>, runner: u64) {
+pub(super) type Look = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+pub(super) fn look(drive: Arc<Drive>, allowed: impl FnOnce() -> bool) -> Option<Look> {
+    let mut all = watches();
+    let watch = all.get_mut(&drive.channel).filter(|watch| {
+        watch.matches_actor(&drive)
+            && watch
+                .next_look
+                .is_some_and(|at| tokio::time::Instant::now() >= at)
+    })?;
+    if !allowed() {
+        return None;
+    }
+    watch.next_look = None;
+    Some(Box::pin(run_look(
+        drive,
+        watch.generation,
+        watch.message,
+        watch.probe.take()?,
+    )))
+}
+
+async fn run_look(
+    drive: Arc<Drive>,
+    generation: u64,
+    message: u64,
+    mut probe: ScreenProbe,
+) -> bool {
     let channel = drive.channel;
-    let drive_owned = loop {
-        tokio::select! {
-            _ = tokio::time::sleep(LOOK) => {}
-            _ = drive.mailbox.recovery_done().wait_for_retirement() => {
-                discard(&drive, Verdict::End);
-                return;
-            }
-        }
-        let taken = {
-            let mut all = watches();
-            let Some(watch) = all.get_mut(&channel).filter(|watch| {
-                watch
-                    .runner
-                    .as_ref()
-                    .is_some_and(|(active, _)| *active == runner)
-            }) else {
-                return;
-            };
-            (watch.generation, watch.message, watch.probe.take())
-        };
-        let (generation, message, Some(mut probe)) = taken else {
-            return;
-        };
-        let read = tokio::task::spawn_blocking(move || {
-            let started = std::time::Instant::now();
-            (probe(), probe, started.elapsed())
-        })
-        .await;
-        let (read, probe, elapsed) = read.map_or((None, None, None), |(read, probe, elapsed)| {
-            (Some(read), Some(probe), Some(elapsed))
-        });
-        let look = verdict(read, front_leads(&drive, generation, message).await);
+    let read = tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        (probe(), probe, started.elapsed())
+    })
+    .await;
+    let (read, probe, elapsed) = read.map_or((None, None, None), |(read, probe, elapsed)| {
+        (Some(read), Some(probe), Some(elapsed))
+    });
+    let verdict = verdict(read, front_leads(&drive, generation, message).await);
+    let drive_owned = {
         let mut all = watches();
-        let Some(watch) = all.get_mut(&channel).filter(|watch| {
-            watch
-                .runner
-                .as_ref()
-                .is_some_and(|(active, _)| *active == runner)
-        }) else {
-            return;
+        let Some(watch) = all
+            .get_mut(&channel)
+            .filter(|watch| watch.matches_actor(&drive) && watch.generation == generation)
+        else {
+            return false;
         };
-        if watch.generation != generation {
-            continue;
-        }
         if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
             stats.probe_count += 1;
             stats.probe_elapsed += elapsed;
         }
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(completion) = watch.completion.take() {
-            let _ = completion.send(Observation {
-                generation,
-                message,
-                read,
-                verdict: look,
-            });
-        }
-        match look {
+        watch.complete(message, read, verdict);
+        match verdict {
             Verdict::Keep => {
-                watch.warn_if_long(channel);
                 watch.probe = probe;
+                watch.schedule();
+                return false;
             }
             Verdict::End if watch.spare.is_some() => {
                 watch.finish_stats(channel, "end");
                 watch.generation = next_generation();
                 watch.stats = Some(WatchStats::new());
                 watch.probe = watch.spare.take();
+                watch.schedule();
+                return false;
             }
             Verdict::End | Verdict::Wake => {
-                let waking = look == Verdict::Wake;
                 let drive_owned = watch.queued_generation.is_some();
                 watch.spare = None;
-                watch.finish_stats(channel, if waking { "wake" } else { "end" });
-                watch.runner = None;
+                watch.finish_stats(
+                    channel,
+                    if verdict == Verdict::Wake {
+                        "wake"
+                    } else {
+                        "end"
+                    },
+                );
                 if watch.armed.is_none() {
                     all.remove(&channel);
                 }
-                if waking {
-                    break drive_owned;
+                if verdict == Verdict::End {
+                    return false;
                 }
-                return;
+                drive_owned
             }
         }
     };
-    if drive_owned {
-        let mailbox = drive.mailbox.clone();
-        let _ = mailbox
-            .v2_request(move |slot| {
-                if slot
+    !drive_owned
+        || drive
+            .mailbox
+            .v2_request(|slot| {
+                Ok(slot
                     .as_ref()
                     .and_then(|owner| owner.drive_state(false))
-                    .is_some()
-                {
-                    wake(drive);
-                }
-                Ok(())
+                    .is_some())
             })
-            .await;
-    } else {
-        wake(drive);
-    }
+            .await
+            .unwrap_or(false)
 }
 
 async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {
