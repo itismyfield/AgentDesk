@@ -104,6 +104,28 @@ impl Rig {
         channel: u64,
         parent: Option<u64>,
     ) -> Self {
+        let rig = Self::vacant(host, provider, channel, parent).await;
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                   discord_token_hash, channel_id)
+             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4)",
+        )
+        .bind(rig.session_key())
+        .bind(rig.provider.as_str())
+        .bind(TOKEN)
+        .bind(channel.to_string())
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        rig
+    }
+
+    async fn vacant(
+        host: HostKind,
+        provider: ProviderKind,
+        channel: u64,
+        parent: Option<u64>,
+    ) -> Self {
         let configured = parent.unwrap_or(channel).to_string();
         let root = TestRuntimeRootGuard::new();
         events::set_test_root(Some(root.path()));
@@ -154,7 +176,7 @@ impl Rig {
                 force_relation_for_test(channel, Relation::Child { parent }),
             )
         };
-        let rig = Self {
+        Self {
             channel,
             parent: parent.map(relation),
             provider,
@@ -173,20 +195,7 @@ impl Rig {
             _forced: forced,
             _db: db,
             root,
-        };
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                                   discord_token_hash, channel_id)
-             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4)",
-        )
-        .bind(rig.session_key())
-        .bind(rig.provider.as_str())
-        .bind(TOKEN)
-        .bind(channel.to_string())
-        .execute(&rig.pool)
-        .await
-        .unwrap();
-        rig
+        }
     }
 
     pub fn session_key(&self) -> String {
@@ -687,6 +696,7 @@ impl CodexHerdrPorts for Rig {
     ) -> Result<String, String> {
         let operation = "settings".to_owned();
         *self.resumes.lock().unwrap() = Some(EffortResume {
+            original: None,
             operation: operation.clone(),
             native_session,
             retired_nonce: record.execution_nonce.clone(),
@@ -1466,3 +1476,6 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
         );
     }
 }
+
+#[cfg(test)]
+mod bind_resume_tests;

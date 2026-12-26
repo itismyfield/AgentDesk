@@ -16,8 +16,8 @@ use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwnership,
-    HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
+    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwner,
+    HostedOwnership, HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
@@ -84,6 +84,8 @@ const OWNERSHIP_UNREAD_NOTICE: &str = "이 채널이 외부 세션에 연결되�
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,7 +214,7 @@ async fn place(
     health: &dyn RuntimeHealth,
     provider: &ProviderKind,
     request: &AdoptRequest,
-    session: &ExternalSession,
+    cwd: &std::path::Path,
 ) -> Result<Place, Refusal> {
     let unserved = |parent| Refusal::new(409, "parent_not_served", parent);
     let (existing, parent) = match request.destination()? {
@@ -253,7 +255,7 @@ async fn place(
     if parent.kind != ChannelType::Text {
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
-    let directory = session.cwd.file_name().unwrap_or_default();
+    let directory = cwd.file_name().unwrap_or_default();
     let name = named(&request.name).map_or_else(
         || format!("{} {}", provider.as_str(), directory.to_string_lossy()),
         str::to_owned,
@@ -331,13 +333,13 @@ impl Place {
     }
 }
 
-fn adoption_record(
+pub mod binding;
+
+pub(super) fn destination(
     place: &Place,
-    session: &ExternalSession,
-    nonce: &str,
-) -> Result<(String, HostedExecution), Refusal> {
+    provider: &ProviderKind,
+) -> Result<(String, String, HostedOwner), Refusal> {
     let thread = place.thread.id;
-    let provider = &session.provider;
     let basis = super::session_runtime::synthetic_thread_channel_name(&place.parent.name, thread);
     let session_key = build_namespaced_session_key(
         &place.shared.token_hash,
@@ -347,6 +349,16 @@ fn adoption_record(
     let owner =
         crate::services::turn_host::expected_owner(provider, thread.get(), Some(&session_key))
             .ok_or_else(|| unavailable("this node has no runtime identity"))?;
+    Ok((basis, session_key, owner))
+}
+
+fn adoption_record(
+    place: &Place,
+    session: &ExternalSession,
+    nonce: &str,
+) -> Result<(String, HostedExecution), Refusal> {
+    let (basis, session_key, owner) = destination(place, &session.provider)?;
+    let provider = &session.provider;
     let sid = &session.provider_session_id;
     let pin = |sid: &str, path: &std::path::Path| {
         adopted::pin_transcript(sid, path)
@@ -396,6 +408,9 @@ pub async fn adopt(
     pool: &PgPool,
     request: AdoptRequest,
 ) -> Result<Value, Refusal> {
+    if let Some(pid) = request.pid {
+        return binding::bind(health, pool, pid, request).await;
+    }
     request.check()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let (asked, probing) = (request.clone(), nonce.clone());
@@ -407,7 +422,7 @@ pub async fn adopt(
     .await
     .map_err(unavailable)??;
     let grant = session.admitted(herdr_endpoints(), &nonce).await?;
-    let place = place(health, &session.provider, &request, &session).await?;
+    let place = place(health, &session.provider, &request, &session.cwd).await?;
     let committed = match commit(pool, &place, &session, &nonce, grant).await {
         Ok(record) => record,
         Err(refusal) => {
@@ -516,7 +531,13 @@ pub async fn list(pool: &PgPool) -> Result<Value, Refusal> {
         .iter()
         .filter_map(|row| known(row).map(summary))
         .collect();
-    Ok(json!({ "ok": true, "adoptions": adoptions }))
+    let bindings: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(e) FROM external_threads e WHERE bind_state IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(unavailable)?;
+    Ok(json!({ "ok": true, "adoptions": adoptions,"bindings":bindings }))
 }
 
 fn known(row: &HostedObservation) -> Option<&HostedExecution> {
@@ -657,6 +678,7 @@ pub async fn unbind_offline(pool: &PgPool, thread: ChannelId) -> Result<Value, R
 }
 
 pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+    binding::settle(shared, pool, provider).await;
     for held in adopted::of_bot(provider.as_str(), &shared.token_hash) {
         let Some(channel) = channel_of(&held) else {
             continue;

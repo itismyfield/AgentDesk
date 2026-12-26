@@ -328,6 +328,7 @@ async fn clear_drops_the_moved_conversation(node: &Node) {
     let mut moved = TerminalMove {
         host: "rex".into(),
         resume: Some(EffortResume {
+            original: None,
             operation: "terminal-switch".into(),
             native_session: SELECTOR.into(),
             retired_nonce: herdr::EXECUTION.into(),
