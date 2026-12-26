@@ -3,7 +3,6 @@ use sqlx::{PgConnection, PgPool};
 use super::resolve_session_locator_pg;
 use crate::db::agents::resolve_agent_channel_for_provider_pg;
 use crate::db::session_agent_resolution::normalize_thread_channel_id;
-use crate::db::session_status::{AWAITING_BG, IDLE};
 
 type ForceKillSession = (
     Option<String>,
@@ -213,28 +212,6 @@ impl LockedExecution {
     }
 }
 
-pub async fn disconnect_session_pg(pool: &PgPool, session_key: &str) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("begin postgres force-kill transaction: {error}"))?;
-
-    sqlx::query(
-        "UPDATE sessions
-             SET status = 'disconnected',
-                 active_dispatch_id = NULL
-             WHERE session_key = $1",
-    )
-    .bind(session_key)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| format!("disconnect postgres session {session_key}: {error}"))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit postgres force-kill transaction: {error}"))
-}
-
 pub async fn disconnect_and_forget_provider_pg(
     pool: &PgPool,
     session_key: &str,
@@ -381,46 +358,4 @@ pub(crate) async fn forget_agent_pg(
         .execute(connection)
         .await
         .map(drop)
-}
-
-pub(crate) async fn close_background_child_pg(
-    connection: &mut PgConnection,
-    child_id: i64,
-    parent_id: Option<i64>,
-    status: &str,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE sessions SET closed_at = NOW(), status = $2 WHERE id = $1")
-        .bind(child_id)
-        .bind(status)
-        .execute(&mut *connection)
-        .await?;
-    let Some(parent_id) = parent_id else {
-        return Ok(());
-    };
-    sqlx::query("SELECT 1 FROM sessions WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(parent_id)
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query(
-        "UPDATE sessions
-            SET active_children = GREATEST(active_children - 1, 0),
-                status = CASE
-                    WHEN GREATEST(active_children - 1, 0) = 0
-                     AND status = $2
-                     AND NOT EXISTS (
-                         SELECT 1 FROM sessions child
-                          WHERE child.parent_session_id = sessions.id
-                            AND child.closed_at IS NULL
-                     )
-                    THEN $3
-                    ELSE status
-                END
-          WHERE id = $1",
-    )
-    .bind(parent_id)
-    .bind(AWAITING_BG)
-    .bind(IDLE)
-    .execute(connection)
-    .await
-    .map(drop)
 }

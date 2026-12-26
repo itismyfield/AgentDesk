@@ -42,7 +42,6 @@ pub mod relay_dead_letter;
 pub mod replay_disposition;
 pub mod session_agent_resolution;
 pub mod session_evidence;
-pub mod session_observability;
 pub mod session_status;
 pub mod session_transcripts;
 #[cfg(any(test, feature = "test-support"))]

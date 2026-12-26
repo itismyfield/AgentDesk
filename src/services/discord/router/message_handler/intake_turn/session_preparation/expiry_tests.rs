@@ -217,7 +217,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
 #[tokio::test]
 async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> anyhow::Result<()> {
     use super::{ChannelId, EXPIRED, ExpiryTarget, ProviderKind, expire_before_resume};
-    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
     use crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use std::time::{Duration, SystemTime};
@@ -246,7 +245,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
         &logical,
     );
     let cwd = cwd.to_str().unwrap();
-    let row = sqlx::query_scalar(
+    let row: i64 = sqlx::query_scalar(
         "INSERT INTO sessions (session_key, provider, status, channel_id, cwd, claude_session_id)
          VALUES ($1, 'claude', 'idle', $2, $3, $4) RETURNING id",
     )
@@ -285,9 +284,22 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let active = expire(other, &key, Some(fresh.clone())).await;
     let memory_only = expire(other, &key, Some(other_old)).await;
     let expired = expire(owner, &key, Some(old.clone())).await;
-    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, Some(&ProviderKind::Claude))
-        .await
-        .map_err(anyhow::Error::msg)?;
+    sqlx::query(
+        "UPDATE sessions
+         SET cwd = $2,
+             claude_session_id = $3,
+             raw_provider_session_id = $3,
+             claude_session_id_recorded_at = CASE
+               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
+               ELSE COALESCE(claude_session_id_recorded_at, NOW())
+             END
+         WHERE id = $1",
+    )
+    .bind(row)
+    .bind(cwd)
+    .bind(&fresh)
+    .execute(&pool)
+    .await?;
     let replaced = expire(owner, &key, Some(old.clone())).await;
     let legacy_key = adk_session::build_legacy_session_key(&logical);
     sqlx::query(

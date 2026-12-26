@@ -59,8 +59,6 @@ use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 mod synthetic_start_wiring;
 
 #[cfg(unix)]
-pub(in crate::services::discord) use super::task_notification_delivery::background_child_completion;
-#[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]
 mod claude_source;
