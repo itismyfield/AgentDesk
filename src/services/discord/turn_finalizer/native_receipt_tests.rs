@@ -2097,6 +2097,12 @@ async fn codex_primary(
     root: &Path,
     channel: u64,
 ) -> (Arc<SharedData>, Fixture, AttemptId, EffectOwner) {
+    let shared = codex_shared(pool, root, channel).await;
+    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
+    (shared, fixture, id, owner)
+}
+
+async fn codex_shared(pool: &sqlx::PgPool, root: &Path, channel: u64) -> Arc<SharedData> {
     let mut shared = b2b_shared(Some(pool.clone()));
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
     shared.settings.write().await.provider = ProviderKind::Codex;
@@ -2107,14 +2113,13 @@ async fn codex_primary(
         "codex",
     )
     .await;
-    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
-    (shared, fixture, id, owner)
+    shared
 }
 
-fn codex_prompt(file: &mut File, session: &str) -> u64 {
+fn codex_prompt(file: &mut File, session: &str, started: i64) -> u64 {
     for row in [
         json!({"type":"session_meta","payload":{"id":session}}),
-        json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
+        json!({"type":"event_msg","timestamp":chrono::DateTime::from_timestamp_millis(started).unwrap(),
             "payload":{"type":"task_started","turn_id":"one"}}),
         json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
     ] {
@@ -2129,14 +2134,18 @@ fn codex_prompt(file: &mut File, session: &str) -> u64 {
 }
 
 fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    codex_rollout_at(f, 1_796_439_600_250)
+}
+
+fn codex_rollout_at(f: &Fixture, started: i64) -> (u64, u64) {
     let source = f.ticket.source.as_ref().unwrap();
     let mut file = File::create(&source.transcript).unwrap();
-    let start = codex_prompt(&mut file, &source.session_id);
+    let start = codex_prompt(&mut file, &source.session_id, started);
     let end = file.metadata().unwrap().len();
     for row in [
         json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
             "item":{"type":"CommandExecution","id":"command"},
-            "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
+            "started_at_ms":started + 100,"completed_at_ms":started + 350}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
         json!({"type":"event_msg","payload":{"type":"token_count","info":{
@@ -2690,9 +2699,50 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_715;
-    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    let shared = codex_shared(&pool, &root, channel).await;
+    let target = receipt_target(&shared, &root, channel).await;
+    use crate::db::dispatched_sessions::rotation_selector::{
+        SelectorClear, capture_selector_pg, clear_selector_pg,
+    };
+    let (row_id, key): (i64, String) =
+        sqlx::query_as("SELECT id,session_key FROM sessions WHERE channel_id=$1")
+            .bind(channel.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut run = b2b_context(channel, channel + 1);
+    run.provider = ProviderKind::Codex;
+    run.input_origin_ids = vec!["dlg:8705:codex".into()];
+    run.session_key = Some(key);
+    let snapshot = capture_selector_pg(
+        &pool,
+        row_id,
+        "codex",
+        &shared.token_hash,
+        &channel.to_string(),
+        Some(("incarnation-1", None)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        clear_selector_pg(&pool, &snapshot, uuid::Uuid::new_v4())
+            .await
+            .unwrap(),
+        SelectorClear::Cleared
+    );
+    let (f, id, owner) = effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/registered.json"),
+        channel,
+        run.user_msg_id,
+        true,
+        target,
+        Some(run.stored()),
+    )
+    .await;
     let (turn, _actor) = b2b_active(&f, &shared).await;
-    let (row, end) = codex_rollout(&f);
+    let (row, end) = codex_rollout_at(&f, chrono::Utc::now().timestamp_millis() + 1);
     let source = f.ticket.source.as_ref().unwrap();
     let bytes = std::fs::read(&source.transcript).unwrap();
     let through = bytes.len() as u64;
@@ -2769,7 +2819,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     let saved = receipts(&pool, turn).await;
     assert_eq!(tokens(&pool, turn).await, [7, 0, 13, 42]);
     let answers = sqlx::query_as::<_, (String, Value, Value)>(
-        "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1",
+        "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1 AND channel_context",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -3282,7 +3332,7 @@ pub(in crate::services::discord) async fn prepare_steered_group(
     let transcript = path.with_extension("jsonl");
     let mut file = File::create(&transcript).unwrap();
     if codex {
-        codex_prompt(&mut file, "native");
+        codex_prompt(&mut file, "native", 1_796_439_600_250);
     } else {
         let started = answer("answer", "the native answer");
         writeln!(file, "{}\n{started}", user("own", FRAME)).unwrap();
