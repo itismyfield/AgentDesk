@@ -180,8 +180,12 @@ async fn restored_workspace_wakes_the_parked_canary_pg() {
     );
     assert!(parked(&fixture.shared, &ProviderKind::Codex, canary).await);
     std::fs::write(fixture.root.path().join("unrelated"), b"").unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(kicks.try_recv().is_err());
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(500), kicks.recv())
+            .await
+            .is_err(),
+        "unrelated writes must not wake the canary"
+    );
     std::fs::create_dir_all(fixture.root.path().join("missing-workspace")).unwrap();
     assert_eq!(
         tokio::time::timeout(std::time::Duration::from_secs(5), kicks.recv())

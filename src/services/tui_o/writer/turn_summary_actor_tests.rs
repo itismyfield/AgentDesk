@@ -1,26 +1,9 @@
 use super::*;
 
-async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
-    for _ in 0..20 {
-        polls(1).await;
-        if harness.port.posts().len() >= expected || task.is_finished() {
-            break;
-        }
-    }
-    assert_eq!(
-        harness.port.posts().len(),
-        expected,
-        "{:?}",
-        harness.alarms.taken()
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns_summary() {
     let channel = 585_803;
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let mut paths = Vec::new();
     let harness = Harness::build_channel(channel, |runtime| {
         let sources = ["stale", "live"].map(|name| {
@@ -36,14 +19,7 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
         });
         sources.to_vec()
     });
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _root = install_writer_config(&harness);
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<_> = harness
         .channel()
@@ -151,29 +127,9 @@ fn backlog_append(path: &Path, session: Option<&str>, line: Vec<u8>) {
 }
 
 fn empty_session_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
-    let mut bound_source = None;
-    let harness = Harness::build_channel(channel, |runtime| {
-        let path = runtime.join("t.jsonl");
-        std::fs::write(&path, b"").unwrap();
-        let source_id = source_id_for("", &path).unwrap();
-        bound_source = Some((path, source_id.clone()));
-        vec![InitSource {
-            source_id,
-            delivery_start: 0,
-            prefix_hash: hex::encode(Sha256::digest(b"")),
-        }]
-    });
-    let (path, source) = bound_source.unwrap();
-    let bindings = Arc::new(FakeBindings::new());
-    let mut binding = bound(
-        1,
-        None,
-        BindingTarget::Source(source),
-        BindingCause::Startup,
-        None,
-    );
-    binding.channel_id = channel;
-    bindings.commit(binding);
+    let (harness, path, source) =
+        crate::services::tui_o::writer::test_support::switched_over_with_session(channel, "", &[]);
+    let bindings = startup_bindings(channel, source);
     harness.gate.acquired();
     (harness, path, bindings)
 }
@@ -296,24 +252,13 @@ async fn drain_backlog_actor() {
 }
 
 async fn stale_backlog_case(channel: u64, case: BacklogCase) {
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let session = matches!(case, BacklogCase::EmptyBindingSession).then_some(BACKLOG_SESSION);
     let (harness, path, bindings) = match session {
         Some(_) => empty_session_fixture(channel),
         None => live_card_fixture(channel),
     };
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _scene = stale_scene(channel, &harness);
     append_backlog_turn(&path, 1, "first final answer", session);
     append_backlog_stop(&path, 1, session);
     let repl = matches!(case, BacklogCase::LateRepl);
@@ -439,9 +384,7 @@ async fn boot_posts_two_ended_answers_with_footers_and_excludes_four_stale_progr
 
 #[tokio::test(start_paused = true)]
 async fn a_turn_answered_across_a_restart_posts_its_answer_and_footer_without_a_notice() {
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     for (channel, tools) in [(8_801_111, true), (8_801_112, false)] {
         let (harness, path, bindings) = live_card_fixture(channel);
         let _scene = stale_scene(channel, &harness);
@@ -480,20 +423,10 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use crate::services::tui_o::store::restart_end::TurnFailure;
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(env_lock);
     let (harness, path, source) = switched_over_on(channel, &[]);
-    let _hosts =
-        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+    let _scene = stale_scene(channel, &harness);
     harness.gate.acquired();
     let target = BindingTarget::Source(source);
     let mut binding = bound(1, None, target, BindingCause::Startup, None);
@@ -710,24 +643,14 @@ fn stale_scene(
 ) {
     let hosts =
         crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(channel, "mac-mini")]);
-    let root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-    (root, hosts)
+    (install_writer_config(harness), hosts)
 }
 
 async fn released_confirmation_case(channel: u64, rebound: bool) {
     use crate::services::tui_o::writer::test_support::Reply;
     use std::sync::atomic::Ordering;
 
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, mut path, bindings) = live_card_fixture(channel);
     let _scene = stale_scene(channel, &harness);
     let old = harness.channel().cursors().next().unwrap().source.clone();
@@ -803,9 +726,7 @@ async fn released_confirmation_excludes_progress_of_a_turn_whose_process_died() 
     use std::sync::atomic::Ordering;
 
     let channel = 8_801_109;
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, source) = switched_over_on(channel, &[]);
     let _scene = stale_scene(channel, &harness);
     harness.gate.acquired();
@@ -846,9 +767,7 @@ async fn released_confirmation_excludes_progress_of_a_turn_whose_process_died() 
 #[tokio::test(start_paused = true)]
 async fn restart_posts_the_footer_of_every_turn_ended_while_down() {
     let channel = 8_801_110;
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
+    let _live = live_config_guard();
     let (harness, path, bindings) = live_card_fixture(channel);
     let _scene = stale_scene(channel, &harness);
     let spawn = || spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());

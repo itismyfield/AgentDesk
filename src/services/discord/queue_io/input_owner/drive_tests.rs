@@ -174,14 +174,22 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
     let (busy, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (b, p, s) = (busy.clone(), peak.clone(), seen.clone());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (started, resume) = (entered.clone(), release.clone());
     let before = move |front: &Front| {
         let (b, p, s) = (b.clone(), p.clone(), s.clone());
+        let (started, resume) = (started.clone(), resume.clone());
         let text = front.1.text.clone();
         Box::pin(async move {
             let now = b.fetch_add(1, Ordering::SeqCst) + 1;
             p.fetch_max(now, Ordering::SeqCst);
+            let first = text == "input 0";
             s.lock().unwrap().push(text);
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            if first {
+                started.notify_one();
+                resume.notified().await;
+            }
             b.fetch_sub(1, Ordering::SeqCst);
         }) as Pin<Box<dyn Future<Output = ()> + Send>>
     };
@@ -193,11 +201,21 @@ async fn one_drive_per_channel_hands_each_front_on_once_in_order() {
         handoff: handoff(mailbox.clone(), channel, before, |_| Completion::Submitted),
         settled: None,
     });
-    for _ in 0..3 {
-        let drive = drive.clone();
-        tokio::spawn(async move { wake(drive) });
-    }
-    let after = settled(&mailbox).await;
+    let after = tokio::time::timeout(Duration::from_secs(4), async {
+        wake(drive.clone());
+        entered.notified().await;
+        let peer = drive.clone();
+        let (left, right) = tokio::join!(
+            tokio::spawn(async move { wake(peer) }),
+            tokio::spawn(async move { wake(drive) })
+        );
+        left.unwrap();
+        right.unwrap();
+        release.notify_one();
+        settled(&mailbox).await
+    })
+    .await
+    .expect("all three wakes and handoffs complete");
     assert!(after["items"].as_array().unwrap().is_empty(), "{after}");
     assert_eq!(*seen.lock().unwrap(), ["input 0", "input 1", "input 2"]);
     assert_eq!(
@@ -955,16 +973,23 @@ async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
         n.fetch_add(1, Ordering::SeqCst);
         Completion::Submitted
     };
+    let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
         shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, answer),
-        settled: None,
+        settled: Some(Arc::new(move || {
+            let _ = finished.send(());
+            Box::pin(async {})
+        })),
     });
     wake(drive.clone());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::timeout(Duration::from_millis(300), passes.recv())
+        .await
+        .unwrap()
+        .unwrap();
     let counts = (handed.load(Ordering::SeqCst), sent.load(Ordering::SeqCst));
     assert_eq!(counts, (1, 0), "one handoff for the wake, no content");
     std::fs::write(&path, &bytes).unwrap();

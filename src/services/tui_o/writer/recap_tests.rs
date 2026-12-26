@@ -140,21 +140,6 @@ async fn claude_thinking_keeps_label_at_fence_repair_boundary() {
     assert!(deriver.derive(&record).is_empty());
 }
 
-async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
-    for _ in 0..20 {
-        polls(1).await;
-        if harness.port.posts().len() >= expected || task.is_finished() {
-            break;
-        }
-    }
-    assert_eq!(
-        harness.port.posts().len(),
-        expected,
-        "{:?}",
-        harness.alarms.taken()
-    );
-}
-
 #[tokio::test(start_paused = true)]
 async fn recap_uuid_survives_replay_restart_and_fork() {
     let (harness, path, source) = switched_over(b"");
