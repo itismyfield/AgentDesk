@@ -13,10 +13,11 @@ use crate::domain::decision_options;
 use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
 use crate::domain::outbound::outbox::OutboxMessage;
 use crate::domain::pipeline::{Artifact, Draft, Executor, Kind, Outcome, Run};
-use crate::services::agents::input_result::terminal_details;
+use crate::services::agents::input_result::{awaits_record, terminal_details};
 use crate::services::discord::internal_api;
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
+use crate::services::routines::provider_choice::ProviderRouteError;
 
 const IMAGES: usize = 4;
 const IMAGE_BYTES: usize = 2 << 20;
@@ -49,6 +50,14 @@ fn owner_first(run: &Run) -> bool {
         && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
 }
 
+fn names_file(word: &str) -> bool {
+    let (folder, name) = word.rsplit_once(['/', '\\']).unwrap_or_default();
+    let folder = folder.trim_start_matches(['(', '[', '`', '"', '\'']);
+    let mut endings = name.split('.').skip(1);
+    let typed = endings.any(|by| by.starts_with(|c: char| c.is_ascii_alphabetic()));
+    !word.contains("://") && (typed || folder.starts_with(['/', '~', '.', '\\']))
+}
+
 impl Engine {
     fn limit_claim(&self, project: &Project, pending: Run) -> RoutineInputClaim {
         let claim = (self.pool.clone(), project.id.clone(), pending);
@@ -74,8 +83,7 @@ impl Engine {
         config: &Config,
         open: &Open,
         run: &Run,
-        (provider, channel): (String, u64),
-        question: &str,
+        (provider, channel): &(String, u64),
     ) -> Result<bool> {
         let (pool, id) = (&self.pool, run.id);
         let who = asker(config, &open.project);
@@ -85,6 +93,7 @@ impl Engine {
             .as_str()
             .filter(|_| known["recipient"] == recipient);
         let post = previous.is_some() && known["escalation"].is_string();
+        let channel = *channel;
         let scope = [channel.to_string()];
         let receipt = match previous {
             Some(from) if !post => find_agent_input_receipt(pool, from, who, &scope).await?,
@@ -92,11 +101,12 @@ impl Engine {
         };
         let answer = match &receipt {
             None if !post && previous.is_some() && known["sent"] == true => return Ok(false),
-            Some(by) if by.channel_id == scope[0] && by.provider.as_ref() == Some(&provider) => {
-                terminal_details(pool, by, who)
-                    .await
-                    .map_err(Error::msg)?
-                    .answer
+            Some(by) if by.channel_id == scope[0] && by.provider.as_ref() == Some(provider) => {
+                let details = terminal_details(pool, by, who).await.map_err(Error::msg)?;
+                if awaits_record(by, &details) {
+                    return Ok(false);
+                }
+                details.answer
             }
             _ => None,
         };
@@ -152,8 +162,6 @@ impl Engine {
             admission.check().await?;
             return Ok(true);
         }
-        let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
-        let target = bots.input_target(&provider, channel, false).await?;
         let retries = work::past(&open.case, run)
             .filter(|by| owner_first(by) && by.ended(Outcome::Granted) && by.chose("retry"))
             .count();
@@ -164,23 +172,33 @@ impl Engine {
                 "item": work::safe_reason(&work::title(open, run)),
                 "scope": work::safe_reason(&open.case.spec.body),
                 "link": work::safe_reason(&work::link(open)),
-                "question": work::safe_reason(question),
+                "question": run.input.ask.as_ref().map(|by| work::safe_reason(&by.question)),
                 "previous_retries": retries,
                 "reasons": reasons.iter().map(|text| work::safe_reason(text)).collect::<Vec<_>>(),
             })
         );
         let request = RoutineTurnStartRequest {
             admission,
-            provider,
+            provider: provider.clone(),
             parent_channel_id: channel,
             channel_id: channel,
             prompt,
             origin_id: origin.clone(),
         };
-        bots.start_agent_turn(&target, request).await?;
+        let started = async {
+            let bots = self.bots.as_ref().context("담당 봇 연결 실패")?;
+            let target = bots.input_target(provider, channel, false).await?;
+            bots.start_agent_turn(&target, request).await
+        };
+        if let Err(error) = started.await {
+            self.refused(config, run, error).await?;
+            return Ok(false);
+        }
         super::mark(pool, config, run, |current, _| {
             if current.evidence["limit_review"]["origin"] == origin {
                 current.evidence["limit_review"]["sent"] = json!(true);
+                current.evidence["error"] = Value::Null;
+                current.evidence["error_at"] = Value::Null;
             }
         })
         .await?;
@@ -199,7 +217,23 @@ impl Engine {
                 .fetch_optional(&self.pool)
                 .await?;
         let Some(request) = bound else {
-            let Err(error) = self.ask(config, open, run).await else {
+            let who = asker(config, &open.project);
+            let route = agent::parent_of(&self.pool, who, None).await;
+            let asked = match route {
+                Err(error)
+                    if matches!(error.downcast_ref(), Some(ProviderRouteError::Database(_))) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => Err(error),
+                Ok(route) => {
+                    if owner_first(run) && !self.limit_owner(config, open, run, &route).await? {
+                        return Ok(());
+                    }
+                    self.ask(config, open, run, route.1).await
+                }
+            };
+            let Err(error) = asked else {
                 return Ok(());
             };
             let why = format!("결정 글을 맡기지 못했습니다: {error}");
@@ -231,25 +265,17 @@ impl Engine {
         end(&self.pool, config, run, outcome, why).await
     }
 
-    async fn ask(&self, config: &Config, open: &Open, run: &Run) -> Result<()> {
+    async fn ask(&self, config: &Config, open: &Open, run: &Run, channel_id: u64) -> Result<()> {
         let ask = run.input.ask.clone().unwrap_or_default();
         let agent_id = asker(config, &open.project).to_owned();
-        let route = agent::parent_of(&self.pool, &agent_id, None).await?;
-        let channel_id = route.1;
-        let limit = owner_first(run);
-        let review = self.limit_owner(config, open, run, route, &ask.question);
-        if limit && !review.await? {
-            return Ok(());
-        }
         let mut reasons = work::reasons(&open.case, run);
-        if limit {
+        if owner_first(run) {
             for reason in &mut reasons {
                 let clean = work::safe_reason(reason);
-                let words = clean
-                    .split_whitespace()
-                    .filter(|word| !word.contains(['/', '\\']));
+                let words = clean.split_whitespace().filter(|word| !names_file(word));
                 *reason = words.collect::<Vec<_>>().join(" ");
             }
+            reasons.retain(|reason| !reason.is_empty());
         }
         let (title, reference) = (work::title(open, run), run.id.to_string());
         let fits = |context: &str| {
