@@ -1,3 +1,4 @@
+use crate::domain::intake_identity::InputWriter;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
 use crate::services::session_host::thread_host::reattach_route;
@@ -86,21 +87,51 @@ pub(crate) async fn routed_home_ready(
     {
         return false;
     }
-    super::with_boot_channels(|snapshot| {
-        snapshot.is_some_and(|boot| {
-            if boot.child_dormant(channel) && boot.child_input_arrived(channel).is_err() {
-                return false;
-            }
-            boot.execution(channel)
-                .and_then(|view| view.permit.ok())
-                .is_some_and(|permit| {
-                    permit.executor == target
-                        && Some(permit.generation) == generation
-                        && permit.identity.provider() == provider
-                        && permit.identity.raw_channel_id() == raw
-                })
-        })
+    if super::child_dormant(channel) && super::claimed_child_input(channel).is_err() {
+        return false;
+    }
+    generation.is_some() && execution_generation(provider, channel, raw, target) == generation
+}
+
+pub fn input_writer(provider: &str, raw: &str, target: &str) -> InputWriter {
+    let Some(channel) = raw.parse().ok().filter(|&ch| super::owns_output(ch)) else {
+        return InputWriter::Unmanaged;
+    };
+    InputWriter::Managed(match execution_writer(provider, channel, raw, target) {
+        Some((generation, WriterState::Ready)) => Some(generation),
+        _ => None,
     })
+}
+
+pub(crate) fn execution_generation(
+    provider: &str,
+    channel: u64,
+    raw: &str,
+    target: &str,
+) -> Option<i64> {
+    match execution_writer(provider, channel, raw, target)? {
+        (generation, WriterState::Absent | WriterState::Ready) => Some(generation),
+        _ => None,
+    }
+}
+
+fn execution_writer(
+    provider: &str,
+    channel: u64,
+    raw: &str,
+    target: &str,
+) -> Option<(i64, WriterState)> {
+    let permit = super::with_boot_channels(|boot| boot?.execution(channel)?.permit.ok())?;
+    if permit.executor != target
+        || permit.identity.provider() != provider
+        || permit.identity.raw_channel_id() != raw
+    {
+        return None;
+    }
+    let gate = permit.gate();
+    gate.current().epoch()?;
+    let state = host::process_readiness().writer_state_for(channel, Some(&gate));
+    Some((permit.generation, state))
 }
 
 pub fn worker_required(provider: &str) -> bool {
@@ -435,8 +466,8 @@ impl Observed {
             (.., Claim::Unverified) => Err("execution_unverified"),
             (.., Claim::OtherIdentity) => Err("execution_identity_mismatch"),
             (.., Claim::Permitted(Lost)) => Err("execution_lost"),
-            (_, WriterState::Down, _) => Err("writer_stopped"),
             (.., Claim::Reading | Claim::Permitted(Unknown)) => Ok(Some(ExecutionRead)),
+            (_, WriterState::Down, _) => Err("writer_stopped"),
             (Unknown, ..) => Ok(Some(GatewayLease)),
             _ => Ok(Some(WriterStarting)),
         }

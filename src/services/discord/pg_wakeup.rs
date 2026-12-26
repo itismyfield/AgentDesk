@@ -255,6 +255,10 @@ pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
     Subscription::new(hub(pool), SubscriptionSource::Topic(topic))
 }
 
+pub fn wake_intake(pool: &PgPool, target: &str, provider: &str) {
+    hub(pool).wake_intake(Some(&(target.into(), provider.into())));
+}
+
 pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
     let signal = hub.intake_signal(target, provider);
