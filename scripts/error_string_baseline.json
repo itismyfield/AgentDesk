@@ -32,8 +32,5 @@
   },
   "src/services/maintenance/jobs/worktree_orphan_sweep.rs": {
     "ends_with": 1
-  },
-  "src/services/turn_orchestrator/dispatch_reservation.rs": {
-    "starts_with": 1
   }
 }
