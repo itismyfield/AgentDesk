@@ -40,8 +40,20 @@ pub(in crate::services::discord::router) fn steerable(
     channel: u64,
 ) -> bool {
     shared.provider == ProviderKind::Antigravity
-        && !shared.restart.input_grants.stopped()
         && crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+}
+
+pub(in crate::services::discord) async fn offer_seat(
+    shared: &super::SharedData,
+    seat: &recorded_steering::Active,
+    pool: &sqlx::PgPool,
+    message: u64,
+    input: String,
+) -> recorded_steering::SteeringOffer {
+    seat.offer(pool, &shared.token_hash, message, input, |action| {
+        shared.restart.input_grants.unless_stopped(action).is_some()
+    })
+    .await
 }
 
 pub(in crate::services::discord::router) async fn offer_body(
@@ -62,10 +74,7 @@ pub(in crate::services::discord::router) async fn offer_body(
         return Some(Held);
     };
     if let Some(seat) = recorded_steering::active(channel) {
-        return Some(
-            seat.offer(pool, &shared.token_hash, message, content.await?)
-                .await,
-        );
+        return Some(offer_seat(shared, &seat, pool, message, content.await?).await);
     }
     Some(match owns_message(pool, channel, message).await {
         Ok(true) => Joined,

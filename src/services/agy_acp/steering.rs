@@ -31,6 +31,7 @@ mod recorded {
         (provider, token): (&str, &str),
         message: u64,
         original: &str,
+        admitted: impl FnOnce() -> bool + Send,
     ) -> Result<Joined, sqlx::Error> {
         if message == key.id.get() {
             return Ok(Joined::AlreadyOwned);
@@ -55,6 +56,12 @@ mod recorded {
         {
             return Ok(Joined::AlreadyOwned);
         }
+        sqlx::query("LOCK TABLE global_stop IN SHARE MODE")
+            .execute(&mut *tx)
+            .await?;
+        if !admitted() {
+            return Ok(Joined::Closed);
+        }
         let inserted = sqlx::query(
             "INSERT INTO agy_acp_steering
                 (channel_id, message_id, turn_id, turn_nonce, execution_nonce, relay_log, original)
@@ -62,7 +69,7 @@ mod recorded {
               WHERE provider=$12 AND identity_kind='discord_channel'
                 AND channel_id=$1 AND discord_token_hash=$8 AND active_turn_nonce=$9
                 AND hosted_execution->>'execution_nonce'=$10 AND instance_id=$11
-                AND status='turn_active'
+                AND status='turn_active' AND NOT EXISTS (SELECT 1 FROM global_stop)
              ON CONFLICT (channel_id, message_id) DO NOTHING",
         )
         .bind(&channel)

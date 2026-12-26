@@ -87,6 +87,7 @@ impl LiveTransport for AcpSink {
 pub(in crate::services::discord::router) fn acp_child(
     execution: uuid::Uuid,
     said_around_tools: &[&str],
+    received: &std::path::Path,
 ) -> tokio::process::Child {
     use std::process::Stdio;
 
@@ -121,6 +122,7 @@ pub(in crate::services::discord::router) fn acp_child(
     let script = r#"ack=
     person=
     while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$4"
         case "$line" in
             *"bot update"*) ack="$2";;
             *"admitted person steering"*) person="$3";;
@@ -136,6 +138,7 @@ pub(in crate::services::discord::router) fn acp_child(
             &format!("{steered}\n"),
             &format!("{person_steered}\n"),
         ])
+        .arg(received)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
