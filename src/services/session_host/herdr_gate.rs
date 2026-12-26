@@ -14,12 +14,12 @@ mod closing;
 #[cfg(unix)]
 #[path = "herdr_gate/placed_pending.rs"]
 pub mod placed_pending;
-pub use closing::execution_closing;
 #[cfg(any(test, feature = "test-support"))]
 pub use closing::shut_execution_for_test;
+pub use closing::{execution_closing, execution_detached};
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -98,6 +98,7 @@ const PASTE_END: &str = "\x1b[201~";
 struct ExecutionFence {
     state: Mutex<(Option<Mutation>, bool)>,
     released: Condvar,
+    detached: AtomicBool,
 }
 
 pub(super) type PermitResult = Result<MutationPermit, HerdrGateRefusal>;

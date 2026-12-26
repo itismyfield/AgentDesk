@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::external;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
 
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
@@ -169,6 +170,15 @@ pub(super) async fn admit_after_remote_check(
             }
             ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
+            }
+        }
+    }
+    if let Some(pool) = &deps.shared.pg_pool {
+        match external::detached(pool, &channel_id).await {
+            Ok(false) => {}
+            Ok(true) => return dependency_refusal(IntakeBlockedReason::ExternalSessionUnbound),
+            Err(error) => {
+                return dependency_refusal(IntakeBlockedReason::postgres("released thread", error));
             }
         }
     }

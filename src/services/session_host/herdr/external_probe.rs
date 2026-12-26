@@ -207,7 +207,12 @@ pub async fn available(channel: u64, provider: &str) -> bool {
         use crate::services::session_resume::background::listed;
         return listed(&id, Some(channel), "", Some(at.home)).await == Some(false);
     }
-    let mut list = tokio::process::Command::new("lsof");
+    use tokio::process::Command;
+    let mut list = if cfg!(target_os = "macos") {
+        Command::new("/usr/sbin/lsof")
+    } else {
+        Command::new("/usr/bin/lsof")
+    };
     list.args(["-w", "-nP", "-t", "--"])
         .arg(at.path)
         .kill_on_drop(true);
