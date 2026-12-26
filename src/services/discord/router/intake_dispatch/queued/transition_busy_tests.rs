@@ -98,6 +98,16 @@ impl Fixture {
         Self::with_db(channel, db, pool).await
     }
     async fn with_db(channel: u64, db: TestPostgresDb, pool: sqlx::PgPool) -> Self {
+        let f = Self::without_session(channel, db, pool).await;
+        f.shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .insert(f.channel, session(f.root.path()));
+        f
+    }
+    async fn without_session(channel: u64, db: TestPostgresDb, pool: sqlx::PgPool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
             "AGENTDESK_ROOT_DIR",
@@ -136,12 +146,6 @@ impl Fixture {
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
         Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
         Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .insert(channel, session(root.path()));
         shared.settings.write().await.provider = ProviderKind::Codex;
         Self {
             shared,
@@ -542,15 +546,75 @@ async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::
 }
 
 async fn drain_routed(f: &Fixture) {
+    drain_one(f).await;
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+async fn drain_one(f: &Fixture) {
     let items = f.items().await;
     assert_eq!(items.len(), 1);
     let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
     let result = start_owner_front(&f.deps(), at, &items[0], "operator".into(), owner).await;
     assert_eq!(result, Ok(IntakeExecution::Executed));
+    assert!(
+        f.items().await.is_empty(),
+        "handled message would be retried"
+    );
     assert_eq!(settled.await.unwrap(), Ok(()));
-    assert!(f.items().await.is_empty());
-    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+#[tokio::test]
+async fn missing_workspace_notifies_once_then_starts_the_next_message_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut f = Fixture::without_session(8_093_300, db, pool).await;
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let channel = f.channel;
+    let workspace = f.root.path().join("missing-project");
+    discord::agentdesk_config::write_bindings_for_test(
+        f.root.path(),
+        serde_json::json!([{
+            "id":"project", "name":"Project", "provider":"codex",
+            "channels":{"codex":{"id":channel.to_string(),"workspace":workspace}}
+        }]),
+    );
+    let api = discord::admin_host_guard::tests::Recorder::start_with(Arc::new(move |_, path| {
+        path.ends_with(&format!("/channels/{channel}")).then(|| {
+            serde_json::json!({
+                "id":channel.to_string(), "type":0, "name":"r1-test-cdx",
+                "guild_id":"8000000", "position":0, "permission_overwrites":[]
+            })
+        })
+    }))
+    .await;
+    f.http = api.http.clone();
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    f.enqueue(item(8_093_301)).await;
+    drain_one(&f).await;
+    assert!(starts.try_recv().is_err());
+
+    std::fs::create_dir(&workspace).unwrap();
+    let next = item(8_093_302);
+    f.enqueue(next.clone()).await;
+    drain_routed(&f).await;
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((channel.get(), next.message_id.get(), true))
+    );
+    assert!(starts.try_recv().is_err());
+    let notices: Vec<_> = api
+        .take()
+        .into_iter()
+        .filter(|call| {
+            call.starts_with("POST ") && call.contains(&format!("/channels/{channel}/messages "))
+        })
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0].contains("missing-project"));
+    assert!(notices[0].contains("다시 보내"));
 }
 
 #[tokio::test]

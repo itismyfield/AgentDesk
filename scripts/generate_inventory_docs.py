@@ -503,126 +503,18 @@ def scan_balanced(text: str, open_index: int, open_char: str = "(", close_char: 
 def split_top_level(text: str, delimiter: str = ",", maxsplit: int = 1) -> list[str]:
     parts: list[str] = []
     last = 0
-    depth_paren = 0
-    depth_brace = 0
-    depth_bracket = 0
-    index = 0
-    in_string = False
-    escape = False
-    raw_hashes: int | None = None
-    line_comment = False
-    block_comment_depth = 0
-
-    while index < len(text):
-        ch = text[index]
-
-        if line_comment:
-            if ch == "\n":
-                line_comment = False
-            index += 1
-            continue
-
-        if block_comment_depth:
-            if text.startswith("/*", index):
-                block_comment_depth += 1
-                index += 2
-                continue
-            if text.startswith("*/", index):
-                block_comment_depth -= 1
-                index += 2
-                continue
-            index += 1
-            continue
-
-        if in_string:
-            if raw_hashes is not None:
-                if ch == '"' and text[index + 1 : index + 1 + raw_hashes] == "#" * raw_hashes:
-                    closing_hashes = raw_hashes
-                    in_string = False
-                    raw_hashes = None
-                    index += 1 + closing_hashes
-                    continue
-                index += 1
-                continue
-            if escape:
-                escape = False
-                index += 1
-                continue
-            if ch == "\\":
-                escape = True
-                index += 1
-                continue
-            if ch == '"':
-                in_string = False
-            index += 1
-            continue
-
-        raw_start = split_raw_string_start(text, index)
-        if raw_start is not None:
-            index, raw_hashes = raw_start
-            in_string = True
-            continue
-        # Byte-string / raw-byte-string / byte-char literals: b"..", br#".."#, b'x'.
-        if ch == "b" and index + 1 < len(text):
-            byte_raw = split_raw_string_start(text, index + 1)
-            if byte_raw is not None:
-                index, raw_hashes = byte_raw
-                in_string = True
-                continue
-            if text[index + 1] == '"':
-                in_string = True
-                index += 2
-                continue
-            if text[index + 1] == "'":
-                byte_len = char_literal_length(text, index + 1)
-                if byte_len is not None:
-                    index += 1 + byte_len
-                    continue
-        if text.startswith("//", index):
-            line_comment = True
-            index += 2
-            continue
-        if text.startswith("/*", index):
-            block_comment_depth = 1
-            index += 2
-            continue
-        if ch == '"':
-            in_string = True
-            index += 1
-            continue
-        if ch == "'":
-            char_len = char_literal_length(text, index)
-            if char_len is not None:
-                index += char_len
-                continue
-            # Lifetime (``'a``, ``'static`` ...): skip only the quote.
-            index += 1
-            continue
-        if ch == "(":
-            depth_paren += 1
-        elif ch == ")":
-            depth_paren -= 1
-        elif ch == "{":
-            depth_brace += 1
-        elif ch == "}":
-            depth_brace -= 1
-        elif ch == "[":
-            depth_bracket += 1
-        elif ch == "]":
-            depth_bracket -= 1
-        elif (
-            ch == delimiter
-            and depth_paren == 0
-            and depth_brace == 0
-            and depth_bracket == 0
-        ):
+    depth = 0
+    (code,) = blank_segments(text, {COMMENT, LITERAL})
+    for index, ch in enumerate(code):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == delimiter and depth == 0:
             parts.append(text[last:index])
             last = index + 1
             if len(parts) == maxsplit:
-                parts.append(text[last:])
-                return parts
-        index += 1
-
+                break
     parts.append(text[last:])
     return parts
 
@@ -1547,12 +1439,6 @@ def render_giant_file_registry(registrations: list[GiantFileRegistration]) -> st
     return "\n".join(lines)
 
 
-def extract_call_args(text: str, match: re.Match[str]) -> tuple[str, int]:
-    open_index = match.end() - 1
-    args, end_index = scan_balanced(text, open_index)
-    return args, end_index
-
-
 def parse_method_chain(method_expr: str) -> list[tuple[str, str]]:
     entries: list[tuple[str, str]] = []
     index = 0
@@ -1581,35 +1467,32 @@ def parse_route_file(
     path_prefix: str,
     by_file: dict[Path, dict[str, int]],
     by_name: dict[str, list[tuple[Path, int]]],
+    function: str | None = None,
 ) -> list[RouteEntry]:
-    text = read_text(path)
     entries: list[RouteEntry] = []
-    route_re = re.compile(r"\.route\s*\(")
-    for match in route_re.finditer(text):
-        args, _ = extract_call_args(text, match)
+    for source, decl_line, prefix, args in _route_calls(path, path_prefix, function):
         pieces = split_top_level(args, maxsplit=1)
         if len(pieces) != 2:
-            raise ParseError(f"expected route(path, handler) in {path}")
+            raise ParseError(f"expected route(path, handler) in {source}")
         path_expr = pieces[0].strip()
         methods_expr = pieces[1].strip()
         if not path_expr.startswith('"') or not path_expr.endswith('"'):
-            raise ParseError(f"unsupported non-literal path {path_expr!r} in {path}")
+            raise ParseError(f"unsupported non-literal path {path_expr!r} in {source}")
         route_path = path_expr[1:-1]
-        decl_line = offset_to_line(text, match.start())
         for method, handler in parse_method_chain(methods_expr):
             resolved = resolve_function_source(handler, by_file, by_name)
-            if resolved is None and "::" not in handler and handler in by_file.get(path, {}):
-                resolved = (path, by_file[path][handler])
+            if resolved is None and "::" not in handler and handler in by_file.get(source, {}):
+                resolved = (source, by_file[source][handler])
             if resolved is None:
                 raise ParseError(f"could not resolve handler source for {handler!r}")
             handler_path, handler_line = resolved
             entries.append(
                 RouteEntry(
                     method=method,
-                    path=f"{path_prefix}{route_path}",
+                    path=prefix if route_path == "/" and prefix else prefix.rstrip("/") + route_path,
                     handler=f"`{handler}`",
                     handler_source=format_path_with_line(handler_path, handler_line),
-                    route_decl=format_path_with_line(path, decl_line),
+                    route_decl=format_path_with_line(source, decl_line),
                 )
             )
     return entries
@@ -1629,73 +1512,104 @@ def find_function_body(text: str, fn_name: str) -> tuple[str, int]:
     return body, open_brace + 1
 
 
-def _router_source_path_from_merge_expr(expr: str, routes_root: Path) -> Path:
-    stripped = expr.strip()
-    domain_match = re.match(
-        r"^(?:(?:crate::server::routes|self)::)?domains::"
-        r"(?P<module>[A-Za-z_][A-Za-z0-9_]*)::router\s*\(",
-        stripped,
-    )
-    if domain_match:
-        source_path = routes_root / "domains" / f"{domain_match.group('module')}.rs"
-    else:
-        top_level_match = re.match(
-            r"^(?:(?:crate::server::routes|self)::)?"
-            r"(?P<module>[A-Za-z_][A-Za-z0-9_]*)::router\s*\(",
-            stripped,
-        )
-        if top_level_match is None:
-            raise ParseError(
-                "unsupported compose_api_router merge expression: "
-                f"{strip_wrapping_whitespace(stripped)!r}"
-            )
-        source_path = routes_root / f"{top_level_match.group('module')}.rs"
-
-    if not source_path.exists():
-        raise ParseError(
-            "compose_api_router merge references missing router source: "
-            f"{rel_posix(source_path) if source_path.is_relative_to(REPO_ROOT) else source_path}"
-        )
-    return source_path
+def _router_function(path: Path, target: str) -> tuple[Path, str]:
+    *modules, name = target.split("::")
+    if not modules:
+        return path, name
+    base = _file_module_dir(path)
+    if modules[0] == "crate":
+        base = REPO_ROOT / "src"
+        modules = modules[1:]
+    for module in modules:
+        if module != "self":
+            base = base.parent if module == "super" else base / module
+    for candidate in (base.with_suffix(".rs"), base / "mod.rs"):
+        if candidate.is_file():
+            return candidate, name
+    raise ParseError(f"missing router source for {target} in {path}")
 
 
-def mounted_api_route_source_paths(
-    routes_mod_path: Path | None = None,
-    routes_root: Path | None = None,
-) -> list[Path]:
-    """Return route declaration files merged by ``compose_api_router``.
+def _route_calls(
+    path: Path, prefix: str, function: str | None, stack: tuple[tuple[Path, str], ...] = (),
+) -> Iterator[tuple[Path, int, str, str]]:
+    code, text = _active_views(read_text(path))
+    if function is None:
+        for match in re.finditer(r"\.route\s*\(", code):
+            args, _ = scan_balanced(text, match.end() - 1)
+            yield path, offset_to_line(text, match.start()), prefix, args
+        return
 
-    ``src/server/web_surface.rs`` nests the composed API router under ``/api``. The
-    composed router itself is centralized in ``src/server/routes/mod.rs``; parse
-    that merge chain so coverage follows the actual mounted router graph instead
-    of scanning files by convention.
-    """
+    if (path, function) in stack:
+        raise ParseError(f"recursive router {function} in {path}")
+    stack = (*stack, (path, function))
+    body, start = find_function_body(code, function)
+    end = start + len(body)
+    bindings: dict[str, list[tuple[int, int, int]]] = {}
+    seen: set[tuple[int, str]] = set()
+    operations = re.compile(r"\.(route|nest|merge)\s*\(")
 
-    if routes_mod_path is None:
-        routes_mod_path = REPO_ROOT / "src" / "server" / "routes" / "mod.rs"
-    if routes_root is None:
-        routes_root = routes_mod_path.parent
+    def block(begin: int, end: int, mount: str) -> Iterator[tuple[Path, int, str, str]]:
+        for statement in split_top_level(text[begin:end], ";", maxsplit=-1):
+            right = begin + len(statement)
+            binding = re.match(r"\s*(?:#\[[^]]*\]\s*)*let\s+(?:mut\s+)?(\w+)\s*(?::[^=]+)?=", statement)
+            if binding:
+                bindings.setdefault(binding[1], []).append((begin + binding.end(), right, end))
+            elif statement.strip() and (right == end or statement.lstrip().startswith("return ")):
+                yield from walk(begin, right, mount)
+            begin = right + 1
 
-    text = read_text(routes_mod_path)
-    body, _offset = find_function_body(text, "compose_api_router")
-    paths: list[Path] = []
-    seen: set[Path] = set()
-    for match in re.finditer(r"\.merge\s*\(", body):
-        args, _end = extract_call_args(body, match)
-        pieces = split_top_level(args, maxsplit=1)
-        if len(pieces) != 1:
-            raise ParseError(
-                "expected one router expression in compose_api_router merge: "
-                f"{strip_wrapping_whitespace(args)!r}"
-            )
-        source_path = _router_source_path_from_merge_expr(pieces[0], routes_root)
-        if source_path not in seen:
-            paths.append(source_path)
-            seen.add(source_path)
+    def walk(begin: int, end: int, mount: str) -> Iterator[tuple[Path, int, str, str]]:
+        if (begin, mount) in seen:
+            return
+        seen.add((begin, mount))
+        expr = code[begin:end]
+        branch = re.match(r"\s*(?:if\b[^{]*)?\{", expr)
+        if branch:
+            opening = begin + branch.end() - 1
+            _, after = scan_balanced(code, opening, "{", "}")
+            yield from block(opening + 1, after - 1, mount)
+            alternative = re.match(r"\s*else\b", code[after:end])
+            if alternative:
+                after += alternative.end()
+            if code[after:end].strip():
+                yield from walk(after, end, mount)
+            return
 
-    if not paths:
-        raise ParseError(f"could not find merged API routers in {rel_posix(routes_mod_path)}")
-    return paths
+        head = re.match(r"\s*(?:return\s+)?(?:\w+_api_domain\(\s*)?([\w:]+)\s*(\()?", expr)
+        if not head:
+            raise ParseError(f"unsupported router expression in {path}:{offset_to_line(text, begin)}")
+        target = head[1]
+        if head[2]:
+            if target not in {"Router::new", "axum::Router::new"}:
+                child, name = _router_function(path, target)
+                yield from _route_calls(child, mount, name, stack)
+        else:
+            for left, right, scope_end in reversed(bindings.get(target, [])):
+                if right < begin < scope_end:
+                    yield from walk(left, right, mount)
+                    break
+            else:
+                raise ParseError(f"unknown router binding {target} in {path}")
+
+        cursor = begin
+        for match in operations.finditer(code, begin, end):
+            if match.start() < cursor:
+                continue
+            args, cursor = scan_balanced(text, match.end() - 1)
+            if match[1] == "route":
+                yield path, offset_to_line(text, match.start()), mount, args
+                continue
+            child_start = match.end()
+            child_prefix = mount
+            if match[1] == "nest":
+                nested = re.match(r'\s*"(/[^"]*)"\s*,', args)
+                if not nested:
+                    raise ParseError(f"expected nest(path, router) in {path}")
+                child_start += nested.end()
+                child_prefix = mount.rstrip("/") + nested[1]
+            yield from walk(child_start, cursor - 1, child_prefix)
+
+    yield from block(start, end, prefix)
 
 
 def collect_mounted_api_route_entries(
@@ -1712,9 +1626,10 @@ def collect_mounted_api_route_entries(
             )
         by_file, by_name = build_function_index(function_paths)
 
-    route_entries: list[RouteEntry] = []
-    for route_path in mounted_api_route_source_paths():
-        route_entries.extend(parse_route_file(route_path, "/api", by_file, by_name))
+    root = REPO_ROOT / "src/server/routes/mod.rs"
+    route_entries = parse_route_file(root, "/api", by_file, by_name, "compose_api_router")
+    if not route_entries:
+        raise ParseError(f"could not find mounted API routes in {root}")
     route_entries.sort(key=lambda entry: (entry.path, entry.method, entry.handler))
     return route_entries
 
