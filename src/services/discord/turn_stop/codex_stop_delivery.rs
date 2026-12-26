@@ -187,16 +187,20 @@ pub(super) async fn stop_restarted(
     )
     .await
     {
-        Ok(Authority::Claimed(claim)) => claim,
-        Ok(Authority::Ordinary) => return Refused("no_claim"),
+        Ok(Authority::Claimed(claim)) => Some(claim),
+        Ok(Authority::Ordinary) => None,
         Ok(Authority::AlreadyRequested | Authority::Settled(..)) => {
             return Stop(HerdrStop::AlreadyRequested);
         }
-        Err(_) => return Refused("authority"),
+        Err(detail) => {
+            tracing::warn!(channel_id = id, %detail, "restarted stop authority held");
+            return Refused("authority");
+        }
     };
-    let receipt = match identity {
-        TurnIdentity::Claude(_) => claim.user_receipt().await,
-        TurnIdentity::Codex(_) => None,
+    let recorded = claim.is_some();
+    let receipt = match &claim {
+        Some(claim) => claim.user_receipt().await,
+        None => None,
     };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
@@ -210,21 +214,26 @@ pub(super) async fn stop_restarted(
             }
             let turn = match &identity {
                 TurnIdentity::Claude(turn) => {
-                    let (uuid, receipt) = receipt.as_ref().ok_or(Refused("no_user_receipt"))?;
-                    if !turn.matches(uuid, receipt) {
-                        return Err(Refused("foreign_prompt"));
-                    }
-                    let now =
-                        activity::observe_restarted_stop(&logical, receipt.row, target.working());
+                    let now = activity::observe_restarted_stop(&logical, target.working());
                     if !turn.still_current() {
                         return Err(Refused("identity"));
                     }
                     if now.foreground == Foreground::Idle {
                         return Err(Idle);
                     }
+                    if !recorded {
+                        return Err(Refused("no_claim"));
+                    }
+                    let (uuid, receipt) = receipt.as_ref().ok_or(Refused("no_user_receipt"))?;
+                    if !turn.matches(uuid, receipt) {
+                        return Err(Refused("foreign_prompt"));
+                    }
                     let file = (source.dev, source.ino);
                     if !now.foreground_matches(&source.path, Some(&nonce), Some(file), Some(id)) {
                         return Err(Refused("foreground"));
+                    }
+                    if !now.starts_at(receipt.row) {
+                        return Err(Refused("foreign_prompt"));
                     }
                     return Ok(Some(now));
                 }
@@ -251,6 +260,9 @@ pub(super) async fn stop_restarted(
             }
             turn.unasked(&nonce, &*target)
                 .map_err(|_| Refused("codex_approval"))?;
+            if !recorded {
+                return Err(Refused("no_claim"));
+            }
             Ok(None)
         };
         let first = match check() {
@@ -295,7 +307,8 @@ pub(super) async fn stop_restarted(
         }
         _ => Some(NativeControlResult::Unconfirmed),
     };
-    if let Some(result) = result
+    if let Some(claim) = claim
+        && let Some(result) = result
         && let Err(detail) = claim.record(result).await
     {
         tracing::warn!(channel_id = id, %detail, "restarted stop confirmation held");

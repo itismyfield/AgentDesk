@@ -175,17 +175,19 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             continue;
         }
         if row["type"] == "user" && results.is_empty() && row["isMeta"] != true {
-            frame.turn = time(&row).map(|at| Turn {
-                floor,
-                prompt: row["promptId"]
-                    .as_str()
-                    .or_else(|| row["uuid"].as_str())
-                    .map(str::to_owned),
-                at,
-            });
+            if !record.compact_summary {
+                frame.turn = time(&row).map(|at| Turn {
+                    floor,
+                    prompt: row["promptId"]
+                        .as_str()
+                        .or_else(|| row["uuid"].as_str())
+                        .map(str::to_owned),
+                    at,
+                });
+                frame.terminal = 0;
+            }
             frame.uses.clear();
             frame.results.clear();
-            frame.terminal = 0;
             frame.progress = None;
         }
         if row["type"] == "progress"
@@ -318,7 +320,7 @@ mod tests {
             let frame = read(&source, Some(frame)).unwrap();
             assert_eq!(frame.terminal, frame.through);
             assert_eq!(
-                foreground(&Entry::default(), &frame, Utc::now(), false, false, false),
+                foreground(&Entry::default(), &frame, Utc::now(), false, false),
                 Foreground::Idle
             );
             assert_eq!(
@@ -379,7 +381,6 @@ mod tests {
                         turn.at + chrono::Duration::seconds(2),
                         false,
                         prompted,
-                        false,
                     )
                 };
                 assert_eq!(status(true), Foreground::Generating);
