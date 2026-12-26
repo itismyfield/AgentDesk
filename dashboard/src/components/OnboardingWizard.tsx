@@ -12,6 +12,7 @@ import {
 } from "./onboardingDraft";
 import { providerSuffix } from "./onboarding/providerConfig";
 import type { CompletionChecklistItem } from "./onboarding/OnboardingWizardSections";
+import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
 import { buildOnboardingWizardDerived } from "./onboarding/OnboardingWizardDerived";
 import { useOnboardingDraftLifecycle } from "./onboarding/useOnboardingDraftLifecycle";
@@ -42,6 +43,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   // Step control
+  const [engine, setEngine] = useState(initialDraft?.engine ?? null);
   const [step, setStep] = useState(initialDraft?.step ?? 1);
   const TOTAL_STEPS = 5;
 
@@ -89,6 +91,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   const primaryProvider = providerBots[0]?.provider ?? "claude";
   const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
+  const engineSetup = useEngineSetup(draftSyncReady && step >= 2 && uniqueProviders.some((provider) => provider === "claude" || provider === "codex"), engine, setEngine);
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
     providerBots.length > 0 &&
@@ -118,6 +121,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = !hasExistingSetup || confirmRerunOverwrite;
   const completionReady =
+    draftSyncReady && !engineSetup?.busy &&
     providerBotsReady &&
     commandReady &&
     providersReady &&
@@ -160,6 +164,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     customDescEn,
     customName,
     customNameEn,
+    engine: engineSetup?.engine ?? null,
     hasExistingSetup,
     notifyToken,
     onComplete,
@@ -193,6 +198,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   });
 
   const { resetDraft } = useOnboardingDraftLifecycle({
+    engine,
+    setEngine,
     agents,
     commandBotInfo,
     commandToken,
@@ -355,6 +362,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       draftNoticeDetail={draftNoticeDetail}
       draftNoticeTitle={draftNoticeTitle}
       draftNoticeVisible={draftNoticeVisible}
+      engineSetup={engineSetup}
       error={error}
       expandedAgent={expandedAgent}
       chooseAgentKind={chooseAgentKind}

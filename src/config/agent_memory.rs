@@ -3,6 +3,8 @@ use serde::de::Deserializer;
 use super::agent_channels::{is_true, normalized_channel_value};
 use super::*;
 
+pub const MEMORY_SERVERS: [&str; 2] = ["anchormind", "memento"];
+
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
@@ -126,9 +128,9 @@ impl Config {
     }
 
     pub(crate) fn memento_available(&self) -> bool {
-        self.mcp_servers
-            .iter()
-            .any(|(name, server)| name.trim() == "memento" && !server.url.trim().is_empty())
+        self.mcp_servers.iter().any(|(name, server)| {
+            MEMORY_SERVERS.contains(&name.trim()) && !server.url.trim().is_empty()
+        })
     }
 
     pub fn shared_knowledge_injection_enabled(&self) -> bool {
