@@ -6,55 +6,6 @@ use sqlx::PgPool;
 #[cfg(unix)]
 use std::sync::Arc;
 
-pub enum IdleCleanupRow<'a> {
-    Legacy(&'a str),
-    #[cfg(unix)]
-    Retired(&'a crate::services::turn_orchestrator::RetiredExclusion),
-}
-
-impl<'a> From<&'a str> for IdleCleanupRow<'a> {
-    fn from(key: &'a str) -> Self {
-        Self::Legacy(key)
-    }
-}
-
-impl<'a> From<&'a String> for IdleCleanupRow<'a> {
-    fn from(key: &'a String) -> Self {
-        Self::Legacy(key.as_str())
-    }
-}
-
-pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
-    pg_pool: Option<&sqlx::PgPool>,
-    target: impl Into<IdleCleanupRow<'a>>,
-) -> bool {
-    let Some(pool) = pg_pool else {
-        return false;
-    };
-    let session_key = match target.into() {
-        IdleCleanupRow::Legacy(key) => key,
-        #[cfg(unix)]
-        IdleCleanupRow::Retired(held) => {
-            return held
-                .disconnect_session_keeping_provider(pool)
-                .await
-                .unwrap_or(false);
-        }
-    };
-    let prior_status = sqlx::query_scalar::<_, String>(
-        "SELECT status FROM sessions WHERE session_key = $1 AND hosted_execution IS NULL",
-    )
-    .bind(session_key)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-
-    let _ = termination::disconnect_unhosted_pg(pool, session_key).await;
-
-    prior_status.is_some_and(|status| status != "disconnected")
-}
-
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
 
 pub(super) fn content_looks_like_idle_recap_card(content: &str) -> bool {
@@ -186,13 +137,6 @@ pub mod test_support {
     };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    pub async fn mark_session_disconnected_for_idle_cleanup(
-        pg_pool: Option<&sqlx::PgPool>,
-        session_key: &str,
-    ) -> bool {
-        super::mark_session_disconnected_for_idle_cleanup(pg_pool, session_key).await
-    }
 
     pub async fn discord(
         content: &str,
@@ -483,19 +427,6 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    let open_sql = sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider='antigravity' AND channel_id=$1
-                          AND (status IN ({}) OR routing_state='held'))",
-        crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL,
-    ));
-    if sqlx::query_scalar::<_, bool>(open_sql)
-        .bind(&raw)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?
-    {
-        return Ok(());
-    }
     if end_agy_relay(channel, record, selector.is_none()).await? != IdleRelay::Sealed
         || !idle_agy_local(shared, channel).await
     {
@@ -595,7 +526,7 @@ async fn idle_agy_selector(
          WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
-           AND active_turn_nonce IS NULL
+           AND active_turn_nonce IS NULL AND session_idle_status(sessions, NULL) = 'disconnected'
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
          FOR UPDATE NOWAIT",
     )
