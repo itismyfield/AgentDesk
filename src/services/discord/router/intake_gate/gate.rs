@@ -127,8 +127,10 @@ async fn parent_holds(
         &shared.token_hash,
         parent,
     )
-    .ok()
-    .flatten()
+    .unwrap_or_else(|error| {
+        tracing::warn!(%parent, message_id = %message, %error, "parent queue unreadable; thread input runs");
+        None
+    })
     .is_some_and(|queue| queue.held_sources().owed.contains(&message.get()))
 }
 
