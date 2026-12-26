@@ -1345,6 +1345,12 @@ fn installed_runtime_guide_fits_after_binding() {
                     .replace("{{sendfile_key}}", &key)
             );
             assert!(limited.chars().count() <= 2_000);
+            let automation = limited
+                .lines()
+                .find(|line| line.contains("requester=me"))
+                .unwrap();
+            assert!(automation.contains("사람이 연 턴에서만"));
+            assert!(automation.contains("agentdesk guide automation"));
             let expected = format!("<adk:runtime-guide>\n{limited}\n</adk:runtime-guide>");
             assert!(!expected.contains("agentdesk guide cards"));
             for required in [

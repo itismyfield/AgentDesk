@@ -279,6 +279,28 @@ fn resume(
     })
 }
 
+fn check_binding(
+    config: &crate::config::Config,
+    provider: &str,
+    db: &OnboardingConnectionStatus,
+    target: &ResolvedChannelMapping,
+) -> Result<(), Reply> {
+    use crate::services::channel_roles::config_projection::role_projection_from_channel;
+    let missing = || failed("bindings", "Restore the role and channel mappings");
+    let configured = config.agents.iter().find(|a| a.id == target.role_id);
+    let agent = configured.ok_or_else(missing)?;
+    let binding = agent.channels.get(provider).ok_or_else(missing)?;
+    let role = role_projection_from_channel(agent, provider, binding);
+    let stored = db.agents.iter().find(|a| a.agent_id == target.role_id);
+    if !Path::new(&role.prompt_file).is_file()
+        || binding.id.as_ref() != Some(&target.channel_id)
+        || stored.and_then(|a| a.channel_id.as_ref()) != Some(&target.channel_id)
+    {
+        return Err(missing());
+    }
+    Ok(())
+}
+
 pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
     let executing = input.is_some();
     if input.as_ref().is_some_and(|v| !v.is_object()) {
@@ -476,23 +498,7 @@ pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
             ));
         }
         for target in representatives(&targets) {
-            let bound = config
-                .agents
-                .iter()
-                .find(|a| a.id == target.role_id)
-                .and_then(|a| {
-                    let binding=a.channels.get(&plan.ctx.provider)?;
-                    let role=crate::services::channel_roles::config_projection::role_projection_from_channel(a,&plan.ctx.provider,binding);
-                    Path::new(&role.prompt_file).is_file().then_some(binding)
-                });
-            if bound.and_then(|b| b.id.as_ref()) != Some(&target.channel_id)
-                || !db.agents.iter().any(|a| {
-                    a.agent_id == target.role_id
-                        && a.channel_id.as_ref() == Some(&target.channel_id)
-                })
-            {
-                return Err(failed("bindings", "Restore the role and channel mappings"));
-            }
+            check_binding(&config, &plan.ctx.provider, &db, target)?;
         }
         targets[0].channel_id.clone()
     } else {
@@ -561,6 +567,45 @@ mod tests {
             assert_eq!(code, 1);
             assert!(reply["action"].as_str().unwrap().contains(expected));
             assert!(!reply.to_string().contains(&secret));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn completion_recheck_preserves_provider_channel_after_startup_sync_pg() {
+        for provider in ["agy", "codex"] {
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            let body = serde_json::from_value(json!({
+                "token":"bot", "command_token":"utility", "guild_id":"123", "provider":provider,
+                "channels":[{"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}]
+            })).unwrap();
+            let plan = plan_completion(&saved_config().unwrap(), &body)
+                .unwrap_or_else(|_| panic!("invalid {provider} request"));
+            save_existing_for_test(&pool, plan)
+                .await
+                .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
+            let config = saved_config().unwrap();
+            postgres::sync_agents_from_config_pg(&pool, &config.agents)
+                .await
+                .unwrap();
+            let state = load_onboarding_completion_state(root.path())
+                .unwrap()
+                .unwrap();
+            let resumed = resume(&config, &state).unwrap();
+            let db = status_pg(&pool).await.unwrap();
+            pool.close().await;
+            fixture.drop().await;
+            assert!(db.completed && !db.partial_apply);
+            let target = &resumed.channels[0];
+            let mapping = target
+                .resolved(
+                    &target.channel_id,
+                    &target.channel_name,
+                    ChannelResolutionKind::Checkpoint,
+                )
+                .unwrap();
+            check_binding(&config, &state.provider, &db, &mapping).unwrap();
         }
     }
 
