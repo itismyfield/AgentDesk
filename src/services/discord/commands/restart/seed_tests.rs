@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::router::HeadlessTurnStartError;
 use std::future::ready;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn busy_seed_retries_once_then_reports_busy() {
     use HeadlessTurnStartError::{Conflict, Internal, InvalidTarget};
     use RestartSeedStatus::{Busy, Failed, RetryFailed, Started};
