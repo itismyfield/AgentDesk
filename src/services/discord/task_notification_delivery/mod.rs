@@ -449,7 +449,9 @@ pub(super) fn stable_nonce(scope: &TaskCardScope, revision: i32) -> String {
     format!("adktn{}", &digest[..20])
 }
 
-fn content_hash(content: &str) -> String {
+pub(crate) use gateway::reconcile_post;
+
+pub(crate) fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])
 }
 

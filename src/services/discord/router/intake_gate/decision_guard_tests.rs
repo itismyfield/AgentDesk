@@ -390,7 +390,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             let posts = posts.lock().unwrap();
             assert_eq!(posts.len(),5);
             let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
-            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),3);
+            assert_eq!(bodies.iter().filter(|s|s.contains("/clear @everyone https://example.test/")).count(),3);
             assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
             assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
             for post in posts.iter() {

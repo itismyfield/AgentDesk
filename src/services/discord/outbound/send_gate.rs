@@ -96,6 +96,27 @@ pub async fn post_stored_notice(
     .map_err(|error| ("500 Internal Server Error", error))
 }
 
+pub async fn mailbox_receipt(
+    http: std::sync::Arc<serenity::Http>,
+    channel: u64,
+    content: &str,
+    nonce: &str,
+    started: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<String> {
+    use super::super::task_notification_delivery::{
+        CardPostReconcile, content_hash, reconcile_post,
+    };
+    let Some(start) = started else {
+        return post_stored_notice(http, channel, content, nonce, true)
+            .await
+            .ok();
+    };
+    match reconcile_post(&http, channel, None, &content_hash(content), start).await {
+        CardPostReconcile::Found(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 pub async fn resolve_original_bot_http(
     registry: &impl RuntimeHealth,
     (channel, guild, bot): (u64, u64, u64),

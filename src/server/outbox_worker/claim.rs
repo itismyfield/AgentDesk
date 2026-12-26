@@ -2,9 +2,11 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::server::*;
 use crate::services::cluster::intake_router_hook::owner_record::event as routing;
 
-fn routing_reclaim_seconds() -> i64 {
-    routing::RECLAIM_SECONDS
-}
+const ORDERED: &str = " AND NOT EXISTS (
+    SELECT 1 FROM message_outbox prior WHERE message_outbox.session_key LIKE 'remote-request:%'
+      AND prior.id < message_outbox.id AND prior.status <> 'sent'
+      AND prior.session_key LIKE 'remote-request:%'
+      AND split_part(prior.session_key, ':', 2)=split_part(message_outbox.session_key, ':', 2))";
 
 pub(super) async fn next_wakeup_delay(
     pool: &PgPool,
@@ -13,18 +15,18 @@ pub(super) async fn next_wakeup_delay(
 ) -> Result<std::time::Duration, sqlx::Error> {
     use chrono::{DateTime, Utc};
     let (now, due): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
-        "SELECT NOW(), MIN(
+        &format!("SELECT NOW(), MIN(
              CASE WHEN status = 'pending' THEN COALESCE(next_attempt_at, NOW())
-                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 THEN $3 ELSE $1 END)::bigint
+                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 OR starts_with(reason_code,'remote_agent.') THEN $3 ELSE $1 END)::bigint
                                             * INTERVAL '1 second'), NOW())
              END
          )
          FROM message_outbox
-         WHERE status IN ('pending', 'processing')",
+         WHERE status IN ('pending', 'processing'){ORDERED}"),
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
     .bind(routing::SOURCE)
-    .bind(routing_reclaim_seconds())
+    .bind(routing::RECLAIM_SECONDS)
     .fetch_one(pool)
     .await?;
     Ok(due.map_or(fallback, |due| {
@@ -42,13 +44,13 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     claim_owner: &str,
 ) -> Vec<PendingMessageOutboxRow> {
     let rows = match sqlx::query(
-        "WITH capability AS MATERIALIZED (
+        &format!("WITH capability AS MATERIALIZED (
             SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
         ), candidates AS (
 
             SELECT id, attachment_data IS NOT NULL AS image
               FROM message_outbox CROSS JOIN capability
-             WHERE (
+             WHERE ((
                     status = 'pending'
                     AND (
                         next_attempt_at IS NULL
@@ -59,9 +61,9 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
                     status = 'processing'
                     AND (
                         claimed_at IS NULL
-                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
+                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 OR starts_with(reason_code,'remote_agent.') THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
                     )
-                )
+                )){ORDERED}
              ORDER BY id ASC
              FOR UPDATE SKIP LOCKED
              LIMIT 10
@@ -81,12 +83,12 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
           FROM claimed
          WHERE mo.id = claimed.id
         RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at,
-                  mo.attachment_filename, mo.attachment_content_type, mo.attachment_data",
+                  mo.attachment_filename, mo.attachment_content_type, mo.attachment_data"),
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
     .bind(claim_owner)
     .bind(routing::SOURCE)
-    .bind(routing_reclaim_seconds())
+    .bind(routing::RECLAIM_SECONDS)
     .fetch_all(pool)
     .await
     {

@@ -415,6 +415,9 @@ pub struct Destination {
     pub guild: u64,
     pub bot: u64,
     pub nonce: String,
+    pub confirmed: Vec<String>,
+    pub started: Option<DateTime<Utc>>,
+    pub publication: bool,
 }
 
 pub async fn destination(
@@ -422,32 +425,44 @@ pub async fn destination(
     id: i64,
     content: &str,
 ) -> Result<Option<Destination>, Error> {
-    let owner: Option<(String, String, String, Uuid, String)> = sqlx::query_as(
-        "SELECT origin_channel_id,origin_guild_id,reply_bot_identity,request_id,
-                CASE WHEN outbox_id=$1 THEN terminal_digest
-                ELSE progress_digests[array_position(progress_outbox_ids,$1)] END
-         FROM remote_agent_requests WHERE outbox_id=$1 OR progress_outbox_ids @> ARRAY[$1::bigint]",
-    )
-    .bind(id)
-    .fetch_optional(pool)
-    .await?;
-    let Some((channel, guild, bot, request, expected)) = owner else {
+    use crate::domain::message_split::mailbox_parts;
+    use sqlx::Row;
+    let count = mailbox_parts(content).len() as i32;
+    let Some(owner) = sqlx::query(
+        "WITH fresh AS (
+           INSERT INTO remote_agent_delivery_batches
+             (outbox_id,channel,guild,bot,request_id,digest,part_count)
+           SELECT $1,origin_channel_id,origin_guild_id,reply_bot_identity,request_id,
+                  CASE WHEN outbox_id=$1 THEN terminal_digest
+                  ELSE progress_digests[array_position(progress_outbox_ids,$1)] END,$2
+           FROM remote_agent_requests WHERE outbox_id=$1 OR progress_outbox_ids @> ARRAY[$1::bigint]
+           ON CONFLICT DO NOTHING RETURNING *
+         ) SELECT * FROM fresh UNION ALL SELECT * FROM remote_agent_delivery_batches WHERE outbox_id=$1",
+    ).bind(id).bind(count).fetch_optional(pool).await? else {
         return Ok(None);
     };
-    if expected != digest(content) {
+    let expected: String = owner.try_get("digest")?;
+    let publication: Option<Uuid> = owner.try_get("publication_id")?;
+    let request = publication
+        .or(owner.try_get("request_id")?)
+        .ok_or(Error::Storage)?;
+    if expected != digest(content) || owner.try_get::<i32, _>("part_count")? != count {
         return Err(Error::Conflict);
     }
-    let parse = |raw: String| {
-        raw.parse::<u64>()
-            .ok()
-            .filter(|x| *x > 0)
-            .ok_or(Error::Storage)
+    let parse = |key: &str| {
+        owner
+            .try_get::<&str, _>(key)?
+            .parse()
+            .map_err(|_| Error::Storage)
     };
     Ok(Some(Destination {
-        channel: parse(channel)?,
-        guild: parse(guild)?,
-        bot: parse(bot)?,
-        nonce: format!("ra_{}", &digest(&format!("{request}:{id}"))[..22]),
+        channel: parse("channel")?,
+        guild: parse("guild")?,
+        bot: parse("bot")?,
+        nonce: format!("ra_{}", &digest(&format!("{request}:{id}"))[..21]),
+        confirmed: owner.try_get("confirmed")?,
+        started: owner.try_get("started_at")?,
+        publication: publication.is_some(),
     }))
 }
 

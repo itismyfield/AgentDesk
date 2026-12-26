@@ -180,83 +180,98 @@ impl TaskCardTransport for DiscordTaskCardTransport {
         expected_content_hash: &str,
         post_started_at: chrono::DateTime<chrono::Utc>,
     ) -> CardPostReconcile {
-        const PAGE_SIZE: usize = 100;
-        const MAX_PAGES: usize = 10;
-        let history = DiscordResponseChunkTransport::new(bot.http.as_ref());
-        let bot_user_id = match history.bot_user_id().await {
-            Ok(bot_user_id) => bot_user_id,
-            Err(error) => return CardPostReconcile::Transient(error),
+        reconcile_post(
+            &bot.http,
+            channel_id,
+            Some(nonce),
+            expected_content_hash,
+            post_started_at,
+        )
+        .await
+    }
+}
+
+pub(crate) async fn reconcile_post(
+    http: &serenity::Http,
+    channel_id: u64,
+    nonce: Option<&str>,
+    expected_content_hash: &str,
+    post_started_at: chrono::DateTime<chrono::Utc>,
+) -> CardPostReconcile {
+    const PAGE_SIZE: usize = 100;
+    const MAX_PAGES: usize = 10;
+    let history = DiscordResponseChunkTransport::new(http);
+    let bot_user_id = match history.bot_user_id().await {
+        Ok(bot_user_id) => bot_user_id,
+        Err(error) => return CardPostReconcile::Transient(error),
+    };
+    let mut before = None;
+    let mut previous_oldest = None;
+    for page_index in 0..MAX_PAGES {
+        let page = match history.history_page(channel_id, before, PAGE_SIZE).await {
+            Ok(page) => page,
+            Err(ResponseChunkHistoryError::Transient(error)) => {
+                return CardPostReconcile::Transient(error);
+            }
+            Err(ResponseChunkHistoryError::Permanent(error)) => {
+                return CardPostReconcile::Permanent(error);
+            }
         };
-        let mut before = None;
-        let mut previous_oldest = None;
-        for page_index in 0..MAX_PAGES {
-            let page = match history.history_page(channel_id, before, PAGE_SIZE).await {
-                Ok(page) => page,
-                Err(ResponseChunkHistoryError::Transient(error)) => {
-                    return CardPostReconcile::Transient(error);
-                }
-                Err(ResponseChunkHistoryError::Permanent(error)) => {
-                    return CardPostReconcile::Permanent(error);
-                }
-            };
-            if page.is_empty() {
+        if page.is_empty() {
+            return CardPostReconcile::Ambiguous(
+                "empty Discord history cannot disprove task-card POST-then-delete".into(),
+            );
+        }
+        for pair in page.windows(2) {
+            if pair[0].created_at < pair[1].created_at || pair[0].message_id <= pair[1].message_id {
                 return CardPostReconcile::Ambiguous(
-                    "empty Discord history cannot disprove task-card POST-then-delete".into(),
-                );
-            }
-            for pair in page.windows(2) {
-                if pair[0].created_at < pair[1].created_at
-                    || pair[0].message_id <= pair[1].message_id
-                {
-                    return CardPostReconcile::Ambiguous(
-                        "task-card history was not contiguous newest-first".into(),
-                    );
-                }
-            }
-            if let Some(previous_id) = previous_oldest
-                && page[0].message_id >= previous_id
-            {
-                return CardPostReconcile::Ambiguous(
-                    "task-card history pagination overlapped or went forward".into(),
-                );
-            }
-            for message in &page {
-                if message.channel_id != channel_id {
-                    return CardPostReconcile::Ambiguous(
-                        "task-card history crossed the persisted channel".into(),
-                    );
-                }
-                if message.author_id != bot_user_id {
-                    continue;
-                }
-                if message.nonce.as_deref() == Some(nonce) {
-                    return if message.content_hash == expected_content_hash
-                        && message.referenced_message_id.is_none()
-                    {
-                        CardPostReconcile::Found(message.message_id)
-                    } else {
-                        CardPostReconcile::Ambiguous(
-                            "task-card nonce was observed with different content/reference".into(),
-                        )
-                    };
-                }
-            }
-            let oldest = page.last().expect("nonempty page checked");
-            if oldest.created_at <= post_started_at || page.len() < PAGE_SIZE {
-                return CardPostReconcile::Ambiguous(
-                    "task-card history reached the attempt boundary without deletion proof".into(),
-                );
-            }
-            previous_oldest = Some(oldest.message_id);
-            before = Some(oldest.message_id);
-            if page_index + 1 == MAX_PAGES {
-                return CardPostReconcile::Ambiguous(
-                    "task-card history reconciliation hit its page cap".into(),
+                    "task-card history was not contiguous newest-first".into(),
                 );
             }
         }
-        CardPostReconcile::Ambiguous(
-            "task-card history reconciliation exhausted unexpectedly".into(),
-        )
+        if let Some(previous_id) = previous_oldest
+            && page[0].message_id >= previous_id
+        {
+            return CardPostReconcile::Ambiguous(
+                "task-card history pagination overlapped or went forward".into(),
+            );
+        }
+        for message in &page {
+            if message.channel_id != channel_id {
+                return CardPostReconcile::Ambiguous(
+                    "task-card history crossed the persisted channel".into(),
+                );
+            }
+            if message.author_id != bot_user_id {
+                continue;
+            }
+            if nonce.map_or(message.content_hash == expected_content_hash, |n| {
+                message.nonce.as_deref() == Some(n)
+            }) {
+                return if message.content_hash == expected_content_hash
+                    && message.referenced_message_id.is_none()
+                {
+                    CardPostReconcile::Found(message.message_id)
+                } else {
+                    CardPostReconcile::Ambiguous(
+                        "task-card nonce was observed with different content/reference".into(),
+                    )
+                };
+            }
+        }
+        let oldest = page.last().expect("nonempty page checked");
+        if oldest.created_at <= post_started_at || page.len() < PAGE_SIZE {
+            return CardPostReconcile::Ambiguous(
+                "task-card history reached the attempt boundary without deletion proof".into(),
+            );
+        }
+        previous_oldest = Some(oldest.message_id);
+        before = Some(oldest.message_id);
+        if page_index + 1 == MAX_PAGES {
+            return CardPostReconcile::Ambiguous(
+                "task-card history reconciliation hit its page cap".into(),
+            );
+        }
     }
+    CardPostReconcile::Ambiguous("task-card history reconciliation exhausted unexpectedly".into())
 }
