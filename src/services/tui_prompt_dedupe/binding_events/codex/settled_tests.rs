@@ -51,7 +51,7 @@ fn read_current(history: Vec<(&str, BindingTarget)>) -> Option<SettledSource> {
     let root = tempfile::tempdir().unwrap();
     let saved = test_root();
     set_test_root(Some(root.path()));
-    let path = log_path(CHANNEL).unwrap().unwrap();
+    let path = log_path(CHANNEL).unwrap();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let lines: String = history
         .into_iter()

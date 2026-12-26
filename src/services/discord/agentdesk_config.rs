@@ -12,12 +12,20 @@ use crate::services::provider::ProviderKind;
 use crate::utils::format::expand_tilde_string as expand_tilde;
 
 #[derive(Clone, Debug)]
+pub struct AgentDisplay {
+    pub name: String,
+    pub name_ko: Option<String>,
+    pub avatar_emoji: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct AgentSetupConfigInput {
     pub agent_id: String,
     pub provider: String,
     pub channel_id: String,
     pub prompt_file: String,
     pub workspace: String,
+    pub display: Option<AgentDisplay>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,22 +210,14 @@ pub fn ensure_agent_setup_config(
         ));
     };
 
-    if ProviderKind::from_str(&input.provider).is_none() {
-        return AgentSetupConfigMutation::Conflict(format!(
-            "unsupported provider '{}'",
-            input.provider
-        ));
+    let mut agent = new_agent(&input.agent_id, &input.provider);
+    agent.channels.insert(&input.provider, channel);
+    if let Some(display) = input.display.clone() {
+        agent.name = display.name;
+        agent.name_ko = display.name_ko;
+        agent.avatar_emoji = display.avatar_emoji;
     }
-    let mut channels = AgentChannels::default();
-    channels.insert(&input.provider, channel);
-    let mut next_agents = config.agents.clone();
-    next_agents.push(AgentDef {
-        channels,
-        ..new_agent(&input.agent_id, &input.provider)
-    });
-
-    config.agents = next_agents;
-
+    config.agents.push(agent);
     AgentSetupConfigMutation::Created
 }
 
@@ -233,7 +233,11 @@ fn agent_channel_for_setup(input: &AgentSetupConfigInput) -> Option<AgentChannel
 }
 
 fn agent_setup_config_matches(agent: &AgentDef, input: &AgentSetupConfigInput) -> bool {
-    if agent.provider != input.provider {
+    let renamed = input.display.as_ref().is_some_and(|display| {
+        (&display.name, &display.name_ko, &display.avatar_emoji)
+            != (&agent.name, &agent.name_ko, &agent.avatar_emoji)
+    });
+    if renamed || agent.provider != input.provider {
         return false;
     }
     let channel = agent.channels.get(&input.provider);

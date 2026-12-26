@@ -599,7 +599,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         "parent_hint": null, "evidence": {"hook_event": "session_start", "received_at": "2000-01-01T00:00:00Z"},
         "committed_at": "2000-01-01T00:00:00Z", "verified": !unverified,
     });
-    let log = events::log_path(channel).unwrap().unwrap();
+    let log = events::log_path(channel).unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     std::fs::write(&log, format!("{binding}\n")).unwrap();
     events::forget_channel_for_tests(channel);

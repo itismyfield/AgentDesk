@@ -14,6 +14,7 @@ fn body(path: &Path, id: &str) -> AgentSetupBody {
         prompt_template_path: path.display().to_string(),
         skills: vec![],
         dry_run: true,
+        display: None,
     }
 }
 
@@ -207,10 +208,9 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
     )
     .await;
     let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
-    let state = pg_route_state(pool.clone(), None);
 
     let cases: [(usize, &[usize], &[usize], &[usize]); 5] = [
-        (0, &[], &[], &[]),
+        (0, &[0, 1, 2, 3, 4, 5, 6], &[], &[6, 5, 4, 3, 2, 1, 0]),
         (2, &[0, 1], &[], &[1, 0]),
         (3, &[0, 1, 2], &[], &[2, 1, 0]),
         (4, &[0, 1, 3], &[2], &[3, 1, 0]),
@@ -229,11 +229,12 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
             std::fs::create_dir_all(prompt_path.parent().unwrap()).unwrap();
             std::fs::write(prompt_path, "fixture prompt").unwrap();
         }
+        let begun = agents::begin_definition_edit_pg(&pool);
+        let mut tx = await_within(begun, WAIT_CAP).await.unwrap();
         let ctx = SetupContext::from_body(request).unwrap();
-        let plan = await_within(build_setup_plan(&state, &ctx), WAIT_CAP).await;
+        let plan = await_within(build_setup_plan(&mut tx, &ctx), WAIT_CAP).await;
         assert!(plan.errors.is_empty(), "{:?}", plan.errors);
 
-        let mut apply_state = state.clone();
         let (kind, message) = match failed {
             0 => {
                 std::fs::create_dir_all(config_path).unwrap();
@@ -268,8 +269,12 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
                 )
             }
             4 => {
-                apply_state.pg_pool = None;
-                ("db", "postgres pool unavailable".to_owned())
+                let taken = agents::insert_agent_row_pg(&mut tx, AGENT, "Taken");
+                assert!(await_within(taken, WAIT_CAP).await.unwrap());
+                (
+                    "conflict",
+                    format!("agent '{AGENT}' already exists in DB with different setup data"),
+                )
             }
             5 => {
                 std::fs::remove_dir(root.path().join("skills/second")).unwrap();
@@ -283,7 +288,7 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
             }
             _ => unreachable!(),
         };
-        let report = await_within(execute_setup(&apply_state, ctx, plan), WAIT_CAP).await;
+        let report = await_within(execute_setup(tx, ctx, plan), WAIT_CAP).await;
         let body = json!(report);
         let records = |indices: &[usize], status, validation: Option<&str>| {
             Value::Array(

@@ -2,42 +2,21 @@ use super::BINDING_EVENTS_DIR;
 use std::io;
 use std::path::PathBuf;
 
-pub(super) enum Root {
-    Required(Option<PathBuf>),
-    Disabled,
-}
-
-impl Root {
-    fn events_dir(self) -> io::Result<Option<PathBuf>> {
-        let Self::Required(root) = self else {
-            return Ok(None);
-        };
-        let root = root
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
-        Ok(Some(root.join(BINDING_EVENTS_DIR)))
-    }
-
-    pub(super) fn log_path(self, channel_id: u64) -> io::Result<Option<PathBuf>> {
-        Ok(self
-            .events_dir()?
-            .map(|dir| dir.join(format!("{channel_id}.log"))))
-    }
-}
-
-fn root() -> Root {
+fn root() -> Option<PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
-    if let Ok(root) = TEST_ROOT.try_with(|slot| slot.borrow().clone()) {
-        return root.map_or(Root::Disabled, |path| Root::Required(Some(path)));
+    if let Ok(Some(root)) = TEST_ROOT.try_with(|slot| slot.borrow().clone()) {
+        return Some(root);
     }
-    Root::Required(crate::config::runtime_root())
+    crate::config::runtime_root()
 }
 
-pub(super) fn events_dir() -> io::Result<Option<PathBuf>> {
-    root().events_dir()
+pub(super) fn events_dir() -> io::Result<PathBuf> {
+    let missing = || io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable");
+    Ok(root().ok_or_else(missing)?.join(BINDING_EVENTS_DIR))
 }
 
-pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
-    root().log_path(channel_id)
+pub fn log_path(channel_id: u64) -> io::Result<PathBuf> {
+    Ok(events_dir()?.join(format!("{channel_id}.log")))
 }
 
 pub(super) fn fault(step: &str) -> io::Result<()> {

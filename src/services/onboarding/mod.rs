@@ -1356,7 +1356,7 @@ fn validate_unique_resolved_channels(
 }
 
 async fn collect_onboarding_conflicts_pg(
-    pool: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     runtime_root: &Path,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
@@ -1384,7 +1384,7 @@ async fn collect_onboarding_conflicts_pg(
     )
     .bind(role_ids)
     .bind(channel_ids)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
     .map_err(|e| format!("failed to query postgres agents for onboarding: {e}"))?;
 
@@ -1559,16 +1559,11 @@ const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 6] = [
 ];
 
 async fn persist_onboarding_pg(
-    pool: &sqlx::PgPool,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     body: &CompleteBody,
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("failed to start postgres onboarding transaction: {error}"))?;
-
     shared_config::delete_kv_meta(&mut *tx, &ONBOARDING_PLAINTEXT_TOKEN_KEYS)
         .await
         .map_err(|error| format!("failed to clear postgres onboarding token keys: {error}"))?;
@@ -1942,14 +1937,24 @@ async fn complete_reply<R>(
         has_partial_apply,
     )?;
 
-    let conflicts = if let Some(pool) = state.pg_pool_ref() {
-        collect_onboarding_conflicts_pg(pool, &root, provider, &resolved_channels, rerun_policy)
+    let definitions = match state.pg_pool_ref() {
+        Some(pool) => crate::db::agents::begin_definition_edit_pg(pool)
             .await
-    } else {
-        Err("Postgres pool is required to check onboarding database conflicts".to_string())
+            .map_err(|error| format!("failed to start postgres onboarding transaction: {error}")),
+        None => Err("Postgres pool is required to check onboarding database conflicts".to_string()),
     };
-
-    let conflicts = conflicts.map_err(|error| {
+    let mut tx = definitions.map_err(|error| {
+        fail_and_persist_completion_state(&ctx, &root, &mut completion_state, error)
+    })?;
+    let conflicts = collect_onboarding_conflicts_pg(
+        &mut *tx,
+        &root,
+        provider,
+        &resolved_channels,
+        rerun_policy,
+    )
+    .await
+    .map_err(|error| {
         fail_and_persist_completion_state(&ctx, &root, &mut completion_state, error)
     })?;
     if !conflicts.is_empty() {
@@ -1972,13 +1977,11 @@ async fn complete_reply<R>(
 
     completion_state = checkpoint_stage(OnboardingCompletionStage::ArtifactsPersisted, true)?;
 
-    match state.pg_pool_ref() {
-        Some(pool) => persist_onboarding_pg(pool, body, provider, &resolved_channels).await,
-        None => Err("Postgres pool is required to persist onboarding state".to_string()),
-    }
-    .map_err(|error| {
-        fail_and_persist_completion_state(&ctx, &root, &mut completion_state, error)
-    })?;
+    persist_onboarding_pg(tx, body, provider, &resolved_channels)
+        .await
+        .map_err(|error| {
+            fail_and_persist_completion_state(&ctx, &root, &mut completion_state, error)
+        })?;
 
     completion_state = checkpoint_stage(OnboardingCompletionStage::Completed, false)?;
     if let Err(error) = clear_onboarding_draft(&root) {
@@ -2681,7 +2684,7 @@ mod role_map_retirement_tests {
                 ..channels[0].clone()
             },
         ];
-        persist_onboarding_pg(&pool, &body, "claude", &stored)
+        persist_onboarding_pg(pool.begin().await.unwrap(), &body, "claude", &stored)
             .await
             .unwrap();
         let requested = [ResolvedChannelMapping {

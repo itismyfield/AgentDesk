@@ -17,9 +17,8 @@ use crate::db::agents::{self, AgentPatch};
 use crate::db::session_status::presence_status;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::agent_prompt::{resolve_agent_prompt_path, write_prompt_if_changed};
-use crate::services::agents::query::agent_exists_pg;
 use crate::services::cluster::{node_registry, session_routing};
-use crate::services::discord::agentdesk_config::AgentDefinitionEdit;
+use crate::services::discord::agentdesk_config::{AgentDefinitionEdit, AgentDisplay};
 use crate::services::discord::health::turn_busy;
 use crate::services::discord::org_schema::api_agent_identity;
 use crate::services::observability::session_inventory::derive_visual_status;
@@ -330,59 +329,47 @@ pub(super) async fn update_agent(
         || body.avatar_emoji.is_some()
         || provider.is_some()
         || channels.iter().any(Option::is_some);
-    let changes_row = defines || patch != AgentPatch::default();
-    let mut prompt = None;
-    if let Some(content) = &body.prompt_content {
-        if !agent_exists_pg(pool, &id).await.map_err(database_error)? {
-            return Err(agent_not_found());
-        }
-        let commit_message = body.commit_message.as_deref();
-        prompt = Some(
-            write_prompt_if_changed(
-                &id,
-                provider.as_deref(),
-                content,
-                body.auto_commit,
-                commit_message,
-            )
-            .await
-            .map_err(config_error)?,
-        );
-    }
-
-    if !changes_row && prompt.is_none() && body.auth_profile.is_none() {
+    if !defines
+        && patch == AgentPatch::default()
+        && body.prompt_content.is_none()
+        && body.auth_profile.is_none()
+    {
         return Err(AppError::bad_request("no fields to update"));
     }
-    if changes_row {
-        let mut tx = agents::begin_definition_edit_pg(pool)
-            .await
-            .map_err(database_error)?;
-        if !agents::patch_agent_pg(&mut tx, &id, &patch)
-            .await
-            .map_err(database_error)?
-        {
-            return Err(agent_not_found());
-        }
-        if defines {
-            let mut edit = AgentDefinitionEdit::existing(&id)
-                .map_err(config_error)?
-                .ok_or_else(|| AppError::not_found("agent is not defined in agentdesk.yaml"))?;
-            edit.rebind(
-                provider.as_deref(),
-                channels.each_ref().map(Option::as_deref),
-            )
-            .map_err(AppError::bad_request)?;
-            let agent = edit.agent();
-            agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
-            agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
-            agent.avatar_emoji = body.avatar_emoji.or_else(|| agent.avatar_emoji.take());
-            save_definition(tx, edit).await?;
-        } else {
-            tx.commit().await.map_err(database_error)?;
-        }
+    let mut tx = agents::begin_definition_edit_pg(pool)
+        .await
+        .map_err(database_error)?;
+    if !agents::patch_agent_pg(&mut tx, &id, &patch)
+        .await
+        .map_err(database_error)?
+    {
+        return Err(agent_not_found());
+    }
+    if defines {
+        let mut edit = AgentDefinitionEdit::existing(&id)
+            .map_err(config_error)?
+            .ok_or_else(|| AppError::not_found("agent is not defined in agentdesk.yaml"))?;
+        edit.rebind(
+            provider.as_deref(),
+            channels.each_ref().map(Option::as_deref),
+        )
+        .map_err(AppError::bad_request)?;
+        let agent = edit.agent();
+        agent.name = body.name.unwrap_or_else(|| std::mem::take(&mut agent.name));
+        agent.name_ko = body.name_ko.or_else(|| agent.name_ko.take());
+        agent.avatar_emoji = body.avatar_emoji.or_else(|| agent.avatar_emoji.take());
+        save_definition(tx, edit).await?;
+    } else {
+        tx.commit().await.map_err(database_error)?;
     }
     if let Some(auth_profile) = &body.auth_profile {
         super::provider_auth_profiles::apply_agent_auth_profile_patch(&id, auth_profile)?;
+    }
+    let mut prompt = None;
+    if let Some(content) = &body.prompt_content {
+        let commit_message = body.commit_message.as_deref();
+        let written = write_prompt_if_changed(&id, content, body.auto_commit, commit_message);
+        prompt = Some(written.await.map_err(config_error)?);
     }
 
     let agent = load_agent_pg(pool, &id)
@@ -406,6 +393,11 @@ pub(super) async fn duplicate_agent(
         .await?
         .ok_or_else(agent_not_found)?;
 
+    let display = AgentDisplay {
+        name: clean_optional_text(body.name).unwrap_or(source.item.name),
+        name_ko: clean_optional_text(body.name_ko).or(source.item.name_ko),
+        avatar_emoji: clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji),
+    };
     let provider = clean_optional_text(body.provider)
         .or(source.item.provider)
         .unwrap_or_else(|| "claude".to_string());
@@ -424,6 +416,7 @@ pub(super) async fn duplicate_agent(
         prompt_template_path,
         skills: body.skills,
         dry_run: body.dry_run,
+        display: Some(display),
     };
     let (setup_status, Json(setup)) =
         agents_setup::setup_agent(State(state.clone()), Json(setup_body)).await;
@@ -439,23 +432,10 @@ pub(super) async fn duplicate_agent(
         return Ok((setup_status, Json(response)));
     }
 
-    let new_agent_id = &response.new_agent_id;
-    let name = clean_optional_text(body.name).unwrap_or(source.item.name);
-    let name_ko = clean_optional_text(body.name_ko).or(source.item.name_ko);
-    let avatar_emoji = clean_optional_text(body.avatar_emoji).or(source.item.avatar_emoji);
-    let tx = agents::begin_definition_edit_pg(pool)
+    response.agent = load_agent_pg(pool, &response.new_agent_id)
         .await
-        .map_err(database_error)?;
-    let mut edit = AgentDefinitionEdit::existing(new_agent_id)
-        .map_err(config_error)?
-        .ok_or_else(|| config_error("duplicated agent is missing from agentdesk.yaml"))?;
-    let agent = edit.agent();
-    agent.name = name;
-    agent.name_ko = name_ko;
-    agent.avatar_emoji = avatar_emoji;
-    save_definition(tx, edit).await?;
-
-    response.agent = load_agent_pg(pool, new_agent_id).await.ok().flatten();
+        .ok()
+        .flatten();
     Ok((StatusCode::CREATED, Json(response)))
 }
 

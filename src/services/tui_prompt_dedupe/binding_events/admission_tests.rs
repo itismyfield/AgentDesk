@@ -36,7 +36,7 @@ fn cold_admission_recovers_only_the_uncommitted_tail() {
     let _scope = BindingRoot::enter(root.path());
     let channel = 6_325_805;
     pending(channel, &root.path().join("a.jsonl"));
-    let path = log_path(channel).unwrap().unwrap();
+    let path = log_path(channel).unwrap();
     let bytes = fs::read(&path).unwrap();
     forget_channel_for_tests(channel);
     let mut torn = bytes.clone();

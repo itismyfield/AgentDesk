@@ -45,7 +45,6 @@ struct Watch {
     stats: Option<WatchStats>,
     actor: Option<ChannelMailboxHandle>,
     runner: Option<(u64, tokio::task::AbortHandle)>,
-    unread: bool,
     warn_long: bool,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
@@ -158,21 +157,6 @@ fn verdict(read: Option<Screen>, leads: Result<bool, String>) -> Verdict {
 fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     static WATCHES: LazyLock<Mutex<HashMap<u64, Watch>>> = LazyLock::new(Default::default);
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-pub(super) fn covers(drive: &Drive, (message, queued_generation): (u64, u64)) -> bool {
-    watches().get(&drive.channel).is_some_and(|watch| {
-        watch.runner.is_some()
-            && !watch.unread
-            && watch
-                .actor
-                .as_ref()
-                .is_some_and(|actor| actor.same_actor(&drive.mailbox))
-            && watch.message == message
-            && watch
-                .queued_generation
-                .is_none_or(|generation| generation == queued_generation)
-    })
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -325,7 +309,6 @@ fn start_watch(
     watch.warn_long = queued_generation.is_none();
     watch.message = message;
     watch.queued_generation = queued_generation;
-    watch.unread = false;
     watch.probe = Some(probe);
     if watch.runner.is_none() {
         let runner = watch.generation;
@@ -383,7 +366,6 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
         if watch.generation != generation {
             continue;
         }
-        watch.unread = read == Some(Screen::Unknown);
         if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
             stats.probe_count += 1;
             stats.probe_elapsed += elapsed;

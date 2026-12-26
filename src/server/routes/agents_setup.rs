@@ -1,13 +1,15 @@
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::{Acquire, Postgres, Transaction};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::{AppState, respond};
 use crate::config::Config;
+use crate::db::agents;
 use crate::services::discord::agentdesk_config::{
-    AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
+    AgentDisplay, AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
     load_agent_setup_config,
 };
 use crate::services::provider::ProviderKind;
@@ -25,6 +27,8 @@ pub(super) struct AgentSetupBody {
     pub(super) skills: Vec<String>,
     #[serde(default)]
     pub(super) dry_run: bool,
+    #[serde(skip)]
+    pub(super) display: Option<AgentDisplay>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS), ts(rename = "AgentSetupRecord"))]
@@ -57,10 +61,10 @@ struct SetupContext {
     workspace_path: PathBuf,
     runtime_root: PathBuf,
     config_path: PathBuf,
-    original_config_bytes: Option<Vec<u8>>,
     config: Config,
     skills: Vec<String>,
     dry_run: bool,
+    display: Option<AgentDisplay>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,11 +77,10 @@ enum PlannedStatus {
 enum RollbackAction {
     Restore(PathBuf, Option<Vec<u8>>),
     RemovePath(PathBuf),
-    DeleteAgent,
 }
 
 struct Rollback {
-    action: RollbackAction,
+    action: Option<RollbackAction>,
     records: Vec<MutationRecord>,
 }
 
@@ -160,6 +163,7 @@ impl StepSpec {
 }
 
 const CONFIG: &str = "agentdesk_yaml";
+const DB: &str = "db_seed";
 const SKILL: &str = "skill_mapping";
 const BINDING: StepSpec = StepSpec {
     skipped: "already present through agentdesk.yaml",
@@ -190,12 +194,7 @@ const STEPS: &[StepSpec] = &[
         "create_agent_workspace",
         "workspace created",
     ),
-    StepSpec::new(
-        Operation::Db,
-        "db_seed",
-        "seed_agent_row",
-        "agent row inserted",
-    ),
+    StepSpec::new(Operation::Db, DB, "seed_agent_row", "agent row inserted"),
     StepSpec::new(
         Operation::Skills,
         SKILL,
@@ -208,25 +207,39 @@ pub(super) async fn setup_agent(
     State(state): State<AppState>,
     Json(body): Json<AgentSetupBody>,
 ) -> (StatusCode, Json<AgentSetupResponse>) {
+    let refused = |status, errors| {
+        let report = AgentSetupResponse {
+            errors,
+            ..AgentSetupResponse::default()
+        };
+        (status, Json(report))
+    };
+    let begun = match state.pg_pool_ref() {
+        Some(pool) => agents::begin_definition_edit_pg(pool)
+            .await
+            .map_err(|error| error.to_string()),
+        None => Err(respond::POOL_UNAVAILABLE.to_string()),
+    };
+    let mut tx = match begun {
+        Ok(tx) => tx,
+        Err(error) => {
+            let errors = vec![setup_error(DB, error, "db")];
+            return refused(StatusCode::SERVICE_UNAVAILABLE, errors);
+        }
+    };
     let ctx = match SetupContext::from_body(body) {
         Ok(ctx) => ctx,
-        Err(errors) => {
-            let report = AgentSetupResponse {
-                errors,
-                ..AgentSetupResponse::default()
-            };
-            return (StatusCode::BAD_REQUEST, Json(report));
-        }
+        Err(errors) => return refused(StatusCode::BAD_REQUEST, errors),
     };
 
     let dry_run = ctx.dry_run;
-    let mut report = build_setup_plan(&state, &ctx).await;
+    let mut report = build_setup_plan(&mut tx, &ctx).await;
     let status = if dry_run {
         StatusCode::OK
     } else if !report.errors.is_empty() {
         StatusCode::CONFLICT
     } else {
-        report = execute_setup(&state, ctx, report).await;
+        report = execute_setup(tx, ctx, report).await;
         if !report.errors.is_empty() {
             StatusCode::INTERNAL_SERVER_ERROR
         } else if report.created.is_empty() {
@@ -288,7 +301,6 @@ impl SetupContext {
 
         let (config, config_path, _) = load_agent_setup_config(&runtime_root)
             .map_err(|error| vec![setup_error(CONFIG, error, "config")])?;
-        let original_config_bytes = std::fs::read(&config_path).ok();
 
         Ok(Self {
             agent_id,
@@ -299,10 +311,10 @@ impl SetupContext {
             workspace_path,
             runtime_root,
             config_path,
-            original_config_bytes,
             config,
             skills,
             dry_run: body.dry_run,
+            display: body.display,
         })
     }
 
@@ -313,11 +325,15 @@ impl SetupContext {
             channel_id: self.channel_id.clone(),
             prompt_file: self.prompt_dest_path.display().to_string(),
             workspace: self.workspace_path.display().to_string(),
+            display: self.display.clone(),
         }
     }
 }
 
-async fn build_setup_plan(state: &AppState, ctx: &SetupContext) -> AgentSetupResponse {
+async fn build_setup_plan(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &SetupContext,
+) -> AgentSetupResponse {
     let mut plan = AgentSetupResponse::default();
     let mut config = ctx.config.clone();
     for step in STEPS {
@@ -328,7 +344,7 @@ async fn build_setup_plan(state: &AppState, ctx: &SetupContext) -> AgentSetupRes
             continue;
         }
         let status = step
-            .check(state, ctx, &mut config)
+            .check(tx, ctx, &mut config)
             .await
             .unwrap_or_else(PlannedStatus::Conflict);
         for (record, target) in step.targets(ctx) {
@@ -375,7 +391,7 @@ impl StepSpec {
 
     async fn check(
         &self,
-        state: &AppState,
+        tx: &mut Transaction<'_, Postgres>,
         ctx: &SetupContext,
         config: &mut Config,
     ) -> Result<PlannedStatus, String> {
@@ -383,7 +399,7 @@ impl StepSpec {
             Operation::Config => config_planned_status(ctx, config),
             Operation::Prompt => prompt_planned_status(ctx),
             Operation::Workspace => workspace_planned_status(ctx),
-            Operation::Db => return db_planned_status(state, ctx).await,
+            Operation::Db => return db_planned_status(tx, ctx).await,
             Operation::Skills => unreachable!(),
         })
     }
@@ -456,28 +472,38 @@ fn skill_planned_statuses(ctx: &SetupContext) -> Vec<(&str, PlannedStatus)> {
 }
 
 async fn execute_setup(
-    state: &AppState,
+    mut tx: Transaction<'_, Postgres>,
     ctx: SetupContext,
     mut report: AgentSetupResponse,
 ) -> AgentSetupResponse {
     let mut rollback = Vec::new();
     let mut config = ctx.config.clone();
+    let mut applied = Ok(());
     for step in STEPS {
-        match step.apply(state, &ctx, &mut config, &mut report).await {
-            Ok(Some(entry)) => rollback.push(entry),
-            Ok(None) => {}
+        match step.apply(&mut tx, &ctx, &mut config, &mut report).await {
+            Ok(entry) => rollback.extend(entry),
             Err(error) => {
-                report.errors.push(error);
-                for entry in rollback.into_iter().rev() {
-                    if entry.action.apply(state, &ctx).await {
-                        for mut record in entry.records {
-                            record.status = "rolled_back".into();
-                            record.validation = "rollback applied".into();
-                            report.rolled_back.push(record);
-                        }
+                applied = Err(error);
+                break;
+            }
+        }
+    }
+    match applied.and_then(|()| save_config(&ctx, &config)) {
+        Ok(()) => {
+            if let Err(error) = tx.commit().await {
+                report.errors.push(setup_error(DB, error, "db"));
+            }
+        }
+        Err(error) => {
+            report.errors.push(error);
+            for entry in rollback.into_iter().rev() {
+                if entry.action.is_none_or(RollbackAction::apply) {
+                    for mut record in entry.records.into_iter().rev() {
+                        record.status = "rolled_back".into();
+                        record.validation = "rollback applied".into();
+                        report.rolled_back.push(record);
                     }
                 }
-                break;
             }
         }
     }
@@ -491,7 +517,7 @@ async fn execute_setup(
 impl StepSpec {
     async fn apply(
         &self,
-        state: &AppState,
+        tx: &mut Transaction<'_, Postgres>,
         ctx: &SetupContext,
         config: &mut Config,
         report: &mut AgentSetupResponse,
@@ -501,7 +527,7 @@ impl StepSpec {
         }
         let name = self.name;
         let status = self
-            .check(state, ctx, config)
+            .check(tx, ctx, config)
             .await
             .map_err(|error| setup_error(name, error, "db"))?;
         let action = match status {
@@ -514,7 +540,7 @@ impl StepSpec {
             }
             PlannedStatus::Conflict(error) => return Err(setup_error(name, error, "conflict")),
             PlannedStatus::Planned => match self.operation {
-                Operation::Config => apply_config_step(ctx, config)?,
+                Operation::Config => None,
                 Operation::Prompt => {
                     let dest = &ctx.prompt_dest_path;
                     create_parent(dest, name, "create prompt dir")?;
@@ -523,19 +549,19 @@ impl StepSpec {
                         let action = format!("copy '{}' to", template.display());
                         io_error(name, &action, dest, error)
                     })?;
-                    RollbackAction::RemovePath(dest.clone())
+                    Some(RollbackAction::RemovePath(dest.clone()))
                 }
                 Operation::Workspace => {
                     let path = &ctx.workspace_path;
                     std::fs::create_dir_all(path)
                         .map_err(|error| io_error(name, "create workspace", path, error))?;
-                    RollbackAction::RemovePath(path.clone())
+                    Some(RollbackAction::RemovePath(path.clone()))
                 }
                 Operation::Db => {
-                    insert_db_agent(state, ctx, config)
+                    insert_db_agent(tx, ctx, config)
                         .await
                         .map_err(|error| setup_error(name, error, "db"))?;
-                    RollbackAction::DeleteAgent
+                    None
                 }
                 Operation::Skills => unreachable!(),
             },
@@ -545,10 +571,7 @@ impl StepSpec {
             .map(|(spec, target)| spec.record(ctx, target, "created", spec.created))
             .collect();
         report.created.extend(records.iter().cloned());
-        Ok(Some(Rollback {
-            action,
-            records: records.into_iter().rev().collect(),
-        }))
+        Ok(Some(Rollback { action, records }))
     }
 }
 
@@ -567,15 +590,13 @@ fn create_parent(path: &Path, step: &str, action: &str) -> Result<(), SetupError
     Ok(())
 }
 
-fn apply_config_step(ctx: &SetupContext, config: &Config) -> Result<RollbackAction, SetupError> {
+fn save_config(ctx: &SetupContext, config: &Config) -> Result<(), SetupError> {
+    if *config == ctx.config {
+        return Ok(());
+    }
     let path = &ctx.config_path;
-    create_parent(path, CONFIG, "create config dir")?;
     crate::config::save_to_path(path, config)
-        .map_err(|error| io_error(CONFIG, "write", path, error))?;
-    Ok(RollbackAction::Restore(
-        path.clone(),
-        ctx.original_config_bytes.clone(),
-    ))
+        .map_err(|error| io_error(CONFIG, "write", path, error))
 }
 
 fn apply_skills(
@@ -618,35 +639,26 @@ fn apply_skills(
         .map_err(|error| setup_error(spec.name, error, "serialize"))?;
     std::fs::write(&path, rendered).map_err(|error| io_error(spec.name, "write", &path, error))?;
     Ok(Some(Rollback {
-        action: RollbackAction::Restore(path, original),
+        action: Some(RollbackAction::Restore(path, original)),
         records,
     }))
 }
 
 impl RollbackAction {
-    async fn apply(self, state: &AppState, ctx: &SetupContext) -> bool {
+    fn apply(self) -> bool {
         match self {
             Self::Restore(path, Some(bytes)) => std::fs::write(path, bytes).is_ok(),
             Self::Restore(path, None) => remove_file_if_exists(&path),
             Self::RemovePath(path) => remove_path_if_exists(&path),
-            Self::DeleteAgent => match state.pg_pool_ref() {
-                Some(pool) => match pool.acquire().await {
-                    Ok(mut connection) => {
-                        crate::db::agents::delete_agent_row_pg(&mut connection, &ctx.agent_id)
-                            .await
-                            .unwrap_or(false)
-                    }
-                    Err(_) => false,
-                },
-                None => false,
-            },
         }
     }
 }
 
-async fn db_planned_status(state: &AppState, ctx: &SetupContext) -> Result<PlannedStatus, String> {
-    let pool = state.pg_pool_ref().ok_or(respond::POOL_UNAVAILABLE)?;
-    let Some(bindings) = crate::db::agents::load_agent_channel_bindings_pg(pool, &ctx.agent_id)
+async fn db_planned_status(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &SetupContext,
+) -> Result<PlannedStatus, String> {
+    let Some(bindings) = agents::load_agent_channel_bindings_on(&mut **tx, &ctx.agent_id)
         .await
         .map_err(|error| format!("query agent '{}': {error}", ctx.agent_id))?
     else {
@@ -667,26 +679,25 @@ async fn db_planned_status(state: &AppState, ctx: &SetupContext) -> Result<Plann
 }
 
 async fn insert_db_agent(
-    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
     ctx: &SetupContext,
     config: &Config,
 ) -> Result<(), String> {
-    let pool = state.pg_pool_ref().ok_or(respond::POOL_UNAVAILABLE)?;
     let agent = config
         .agents
         .iter()
         .find(|agent| agent.id == ctx.agent_id)
         .ok_or_else(|| format!("agent '{}' is missing from agentdesk.yaml", ctx.agent_id))?;
     let failed = |error: sqlx::Error| format!("insert agent: {error}");
-    let mut tx = pool.begin().await.map_err(failed)?;
-    if !crate::db::agents::insert_agent_row_pg(&mut tx, &agent.id, &agent.name)
+    let mut row = tx.begin().await.map_err(failed)?;
+    if !agents::insert_agent_row_pg(&mut row, &agent.id, &agent.name)
         .await
         .map_err(failed)?
     {
         return Err(format!("insert agent: '{}' already exists", agent.id));
     }
-    crate::db::postgres::upsert_agent_from_config_pg(&mut tx, agent).await?;
-    tx.commit().await.map_err(failed)
+    crate::db::postgres::upsert_agent_from_config_pg(&mut row, agent).await?;
+    row.commit().await.map_err(failed)
 }
 
 fn setup_error(step: &str, message: impl ToString, kind: &str) -> SetupError {
@@ -878,17 +889,17 @@ mod config_secret_tests {
             workspace_path: root.path().join("workspace"),
             runtime_root: root.path().to_path_buf(),
             config_path,
-            original_config_bytes: None,
             config,
             skills: Vec::new(),
             dry_run: false,
+            display: None,
         };
         let mut config = ctx.config.clone();
         assert_eq!(
             config_planned_status(&ctx, &mut config),
             PlannedStatus::Planned
         );
-        apply_config_step(&ctx, &config).unwrap();
+        save_config(&ctx, &config).unwrap();
 
         assert_secrets_on_disk(&path);
         let saved = crate::config::load_from_path(&path).unwrap();

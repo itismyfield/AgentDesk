@@ -27,8 +27,7 @@ SQL_PART = re.compile(
 QUOTED = {"'": re.compile(r"(?:[^']|'')*'"), '"': re.compile(r'(?:""|[^"])*"'),
           "E'": re.compile(r"(?:\\.|''|[^'\\])*'", re.S)}
 COMMENT = re.compile(r"/\*|\*/")
-WRITE = re.compile(r"\b(?:(?:INSERT|MERGE) INTO|DELETE FROM|TRUNCATE(?: TABLE)?|"
-                   r"(?<!FOR )(?<!KEY )(?<!DO )(?<!THEN )UPDATE) (?:ONLY )?(?:\w+ \. )?(\w+)", re.I)
+WRITES = {("INSERT", "INTO"), ("MERGE", "INTO"), ("DELETE", "FROM")}
 
 
 def _sql_parts(sql):
@@ -53,6 +52,7 @@ def _sql_parts(sql):
             end = QUOTED[part.upper()].match(sql, i)
             if not end:
                 raise ValueError("unterminated SQL quote")
+            part += end[0] if part == '"' else ""
             i = end.end()
         elif len(part) > 1 and part.startswith("$"):
             end = sql.find(part, i)
@@ -85,8 +85,19 @@ def classify_sql(sql):
 
 
 def written_tables(row):
-    texts = row.get("sqls") or [row.get("sql") or row.get("statement") or ""]
-    return {match[1].lower() for sql in texts for match in WRITE.finditer(" ".join(_sql_parts(sql)))}
+    tables = set()
+    for sql in (*row.get("sqls", ()), *row.get("statements", ()), row.get("sql") or row.get("statement") or ""):
+        parts = [*_sql_parts(sql), ""]
+        words = [part.upper() for part in parts]
+        for i, word in enumerate(pairwise(words)):
+            if word in WRITES or word[0] == "TRUNCATE" or (
+                    word[0] == "UPDATE" and words[i - 1] not in {"FOR", "KEY", "DO", "THEN"}):
+                i += 1
+                while words[i] in {"INTO", "FROM", "TABLE", "ONLY"} or words[i + 1:i + 2] == ["."]:
+                    i += 1 + (words[i + 1] == ".")
+                quoted = parts[i].startswith('"')
+                tables.add(parts[i][1:-1].replace('""', '"') if quoted else parts[i].lower())
+    return tables
 
 
 class Unresolved(ValueError):
@@ -182,6 +193,18 @@ class Source:
         scope = self.metadata[declaration][0]
         return self.metadata[position][0][:len(scope)] == scope
 
+    def reads(self, n):
+        """Whether naming a variable at ``n`` leaves its text as it was."""
+        values = self.values
+        if values[n - 1] in {".", "::", "let"} or values[n - 2:n] == ["let", "mut"]:
+            return True
+        if values[n + 1] == ".":
+            return values[n + 2] in KEEPS_TEXT
+        opening = max(start for start, end in self.matched.items() if start < n < end)
+        callee, before = values[opening - 1], values[n - 1 - (values[n - 1] == "&")]
+        return (before in {"(", ","} and values[n + 1] in {")", ","} and values[opening] == "("
+                and (callee.islower() or callee in {">", *WRAPPERS}))
+
     def qualified(self, position, name):
         return (*self.module, *self.aliases.contexts.get(self.metadata[position][0], ()), name)
 
@@ -237,7 +260,7 @@ class Shapes:
         return self.text(self.bind(items, bound), caller, i, {})
 
     def text(self, items, source, at, env):
-        while _is(items, 0, "&") or _is(items, 0, "mut"):
+        while _is(items, 0, "&"):
             items = items[1:]
         if items and _is(items, len(items) - 1, ","):
             items = items[:-1]
@@ -445,8 +468,6 @@ class Shapes:
     def name(self, names, source, at, env):
         name = names[-1]
         if len(names) == 1:
-            if name in env:
-                return env[name]
             local = self.local(name, source, at, env)
             if local is not None:
                 return local
@@ -487,23 +508,48 @@ class Shapes:
             end = source.until(equal, {";"})
             if end > at:
                 continue
-            if any(values[n] == name and values[n + 1:n + 3] in ([".", "push_str"], [".", "push"], ["+", "="])
-                   for n in range(end, at)):
-                raise Unresolved(f"{name} is appended at runtime")
             value = source.items(equal + 1, end)
-            while len(pattern) > 1 and value[0][0].value in {"if", "match"}:
-                value, _ = self.branch(value, source, value[0][1])
-                if value[0][0].value in DIVERGES:
-                    raise Diverges
-            return self.text(self.project(pattern, name, value), source, start, env)
+            return self.reaching(name, source, end, at, env, [(start, lambda: self.bound(
+                pattern, name, value, source, start, env))] if value else [])
         params = source.params(function[0])
         if name not in params:
             return None
-        owner = next(values[n + 1] for n in range(function[0], -1, -1) if values[n] == "fn")
-        calls = list(self.callers(source, owner, at=function[0], method=params[0] == "self", arity=len(params)))
-        caller, i, args = self.choose(calls, "caller", source.path, function[0])
-        return self.once(("param", source.path, function[0], name),
-                         lambda: self.text(args[params.index(name)], caller, i, {}))
+        return self.reaching(name, source, function[1], at, env, [(function[0], lambda: env[name] if name in env
+                                                                  else self.passed(name, params, source, function[0]))])
+
+    def reaching(self, name, source, start, at, env, reached):
+        """Choose among the texts ``name`` can hold at ``at``: its binding's and each later assignment's."""
+        values, scope = source.values, source.metadata[at][0]
+        loops = [source.until(n, {"{"}) for n in range(start, at) if values[n] in {"loop", "while", "for"}]
+        limit = max([at, *(source.matched[body] for body in loops if body in scope)])
+        for n in range(start, limit):
+            if values[n] != name or n == at:
+                continue
+            if values[n - 1] in {";", "{", "}", "=>"} and values[n + 1] == "=" != values[n + 2]:
+                end = source.until(n + 2, {";", "}", ","})
+                if end > at == limit:
+                    continue
+                if end < at and source.encloses(n, at):
+                    reached = []
+                reached = [*reached, (n, lambda n=n, end=end: self.text(source.items(n + 2, end), source, n, env))]
+            elif not source.reads(n):
+                raise Unresolved(f"{name} may change before the call")
+        calls = [key for key in self.active if key[0] in {"fn", "walk"}]
+        n, evaluate = self.choose(reached, "value", source.path, *(n for n, _ in reached), *calls)
+        return self.once(("value", source.path, n, name), evaluate)
+
+    def bound(self, pattern, name, value, source, at, env):
+        while len(pattern) > 1 and value[0][0].value in {"if", "match"}:
+            value, _ = self.branch(value, source, value[0][1])
+            if value[0][0].value in DIVERGES:
+                raise Diverges
+        return self.text(self.project(pattern, name, value), source, at, env)
+
+    def passed(self, name, params, source, opening):
+        owner = next(source.values[n + 1] for n in range(opening, -1, -1) if source.values[n] == "fn")
+        calls = list(self.callers(source, owner, at=opening, method=params[0] == "self", arity=len(params)))
+        caller, i, args = self.choose(calls, "caller", source.path, opening)
+        return self.text(args[params.index(name)], caller, i, {})
 
     def project(self, pattern, name, value):
         if len(pattern) == 1:
@@ -756,10 +802,11 @@ def _compose(row, shapes, source, position, opening=None):
         return row | dict(reason=f"unresolved: {exc}")
     except ValueError as exc:
         return row | dict(kind="error", reason=str(exc))
-    if any(kind["kind"] != "literal" for kind in kinds):
-        return row | next(kind for kind in kinds if kind["kind"] != "literal")
-    row.pop("reason")
-    return row | dict(kind="composed", sqls=found)
+    sqls = [kind["sql"] for kind in kinds if "sql" in kind]
+    row = row | dict(kind="composed" if sqls else "unsupported_kind", sqls=sqls,
+                     reason="; ".join(sorted({kind["reason"] for kind in kinds if "sql" not in kind})),
+                     statements=[kind["statement"] for kind in kinds if "sql" not in kind])
+    return {key: value for key, value in row.items() if value}
 
 
 def sql_calls(path, view, module, exports, shapes):
