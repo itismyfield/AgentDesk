@@ -193,7 +193,9 @@ fn codex_reset_five_times(parent: Option<(u64, RuntimeHandoffKind)>) {
 #[tokio::test(start_paused = true)]
 async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
     use crate::services::claude_tui::hook_server::HookEventKind;
-    use crate::services::tui_o::writer::{rotation::RETIRE_QUIET, test_support::transition::hop_at};
+    use crate::services::tui_o::writer::{
+        rotation::RETIRE_QUIET, test_support::transition::hop_at,
+    };
 
     for parent in [None, Some((812810, RuntimeHandoffKind::CodexTui))] {
         let (harness, ids, bindings) = fixture_for_parent(1, parent);
@@ -214,18 +216,28 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
             let text = format!("reply {seq}");
             std::fs::write(&path, body(&id, &text)).unwrap();
             let new = source_id_for(&id, &path).unwrap();
-            let mut clear = hop_at(seq, "tmux", Some(&old), &new, BindingCause::Clear,
-                HookEventKind::SessionStart.as_str());
+            let mut clear = hop_at(
+                seq,
+                "tmux",
+                Some(&old),
+                &new,
+                BindingCause::Clear,
+                HookEventKind::SessionStart.as_str(),
+            );
             clear.provider = ShadowProvider::Codex;
             clear.execution_nonce = "one-execution".into();
             bindings.commit(clear);
             sources.follow(&mut writer).unwrap();
-            sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
             sources.tend(&mut writer).unwrap();
             tokio::time::advance(RETIRE_QUIET / 2).await;
             if seq == 2 {
                 append(&old.path, &body("late", "late old answer"));
-                sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+                sources
+                    .capture(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
                 sources.tend(&mut writer).unwrap();
                 assert!(!writer.store().cursor(&old).unwrap().retired);
             }
@@ -235,21 +247,35 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
             tokio::time::advance(RETIRE_QUIET).await;
             sources.tend(&mut writer).unwrap();
             previous.push(old);
-            assert!(previous.iter().all(|s| writer.store().cursor(s).unwrap().retired));
+            assert!(
+                previous
+                    .iter()
+                    .all(|s| writer.store().cursor(s).unwrap().retired)
+            );
             assert!(!writer.store().cursor(&new).unwrap().retired);
             assert_eq!(counts.lock().unwrap().last(), Some(&1));
-            assert!(!active(&health).contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}")));
+            assert!(
+                !active(&health).contains(&format!("tui_o:reader_retention_stalled:{CHANNEL}"))
+            );
             old = new;
         }
-        let mut resume = hop_at(7, "tmux", Some(&old), &initial, BindingCause::Resume,
-            HookEventKind::SessionStart.as_str());
+        let mut resume = hop_at(
+            7,
+            "tmux",
+            Some(&old),
+            &initial,
+            BindingCause::Resume,
+            HookEventKind::SessionStart.as_str(),
+        );
         resume.provider = ShadowProvider::Codex;
         resume.execution_nonce = "resumed-execution".into();
         bindings.commit(resume);
         sources.follow(&mut writer).unwrap();
         append(&initial.path, &body("resumed", "resumed answer"));
         for _ in 0..2 {
-            sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
             while let Some(item) = owed.pop_front() {
                 assert_eq!(writer.deliver(&item).await, Step::Done);
             }
@@ -257,7 +283,18 @@ async fn codex_same_execution_clears_drain_then_retire_and_reopen() {
         assert!(!writer.store().cursor(&initial).unwrap().retired);
         let mut posts = harness.port.posts();
         posts.sort();
-        assert_eq!(posts, ["late old answer", "reply 2", "reply 3", "reply 4", "reply 5", "reply 6", "resumed answer"]);
+        assert_eq!(
+            posts,
+            [
+                "late old answer",
+                "reply 2",
+                "reply 3",
+                "reply 4",
+                "reply 5",
+                "reply 6",
+                "resumed answer"
+            ]
+        );
     }
 }
 

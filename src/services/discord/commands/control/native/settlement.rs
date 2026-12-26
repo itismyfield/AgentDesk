@@ -205,7 +205,8 @@ pub(super) async fn commit_verified_clear_host(
     };
     if let Some(execution) = ended
         && let Err(error) = crate::services::codex_tui::execution_end::herdr::record_clear(
-            channel.get(), &execution,
+            channel.get(),
+            &execution,
         )
     {
         tracing::warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
