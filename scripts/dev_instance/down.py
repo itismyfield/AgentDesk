@@ -95,22 +95,13 @@ def _erase(descriptor, entries, prefix=(), root=None):
             raise InstanceError("cleanup entry changed before deletion")
 
 
-def _wait_gone(pid, deadline):
-    if type(pid) is not int or pid <= 1 or pid == os.getpid():
-        raise lifecycle.CleanupPending(None)
-    while lifecycle._pid_alive(pid):
-        if time.monotonic() >= deadline:
-            raise lifecycle.CleanupPending(None)
-        time.sleep(.02)
-
-
 def _crashed_keeper_owner(owner):
     try:
         return (owner.get('state') in {'RUNNING', 'HOLD'}
                 and str(uuid.UUID(owner['nonce'])) == owner['nonce']
                 and type(owner.get('keeper_pid')) is int and owner['keeper_pid'] > 1
                 and type(owner.get('resources')) is list
-                and sorted(child['kind'] for child in owner['resources']) in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])
+                and sorted(child['kind'] for child in owner['resources']) in (['hc', 'postgres'], ['hc', 'postgres', 'tmux'])
                 and all(type(child['pid']) is int and child['pid'] > 1 for child in owner['resources'])
                 and not lifecycle._pid_alive(owner['keeper_pid']))
     except (KeyError, TypeError, ValueError):
@@ -126,11 +117,17 @@ def _terminate_resources(root, owner, deadline):
         grace = min(5, max(.01, deadline-time.monotonic()))
         if child['kind'] == 'postgres':
             lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
-        elif child['kind'] in ('tmux', 'herdr') and lifecycle._pid_alive(child['pid']):
+        elif child['kind'] in ('tmux', 'hc') and lifecycle._pid_alive(child['pid']):
             panes = resources._descendants(child['pid'])
-            lifecycle.terminate_owned_pid(root, child['pid'], grace)
+            if child['kind'] == 'hc':
+                daemon = dict(pid=child['pid'], start_identity=owner.get('hc', {}).get('start_identity'))
+                if not Path(lifecycle._process_root(child['pid'])).is_relative_to(root):
+                    raise lifecycle.CleanupPending(None)
+                host.stop_hc(root, daemon, deadline)
+            else:
+                lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:
-                _wait_gone(pane, deadline)
+                lifecycle.wait_gone(pane, deadline)
         else:
             lifecycle.terminate_owned_pid(root, child['pid'], grace)
 
@@ -178,15 +175,15 @@ def _quiesce(manifest, owner, run, deadline):
             owner = {**owner, 'reaped':True, 'resources':[
                 {**child, 'state':'STOPPED', 'exit_confirmed':True} for child in owner['resources']]}
 
-        _wait_gone(owner.get('keeper_pid'), deadline)
+        lifecycle.wait_gone(owner.get('keeper_pid'), deadline)
         if type(owner.get('resources')) is not list:
             raise lifecycle.CleanupPending(None)
         for child in owner['resources']:
             if type(child) is not dict or (not owner.get('reaped') and type(child.get('exitcode')) is not int):
                 raise lifecycle.CleanupPending(None)
-            _wait_gone(child.get('pid'), deadline)
+            lifecycle.wait_gone(child.get('pid'), deadline)
     if run is not None:
-        _wait_gone(run.get('pid'), deadline)
+        lifecycle.wait_gone(run.get('pid'), deadline)
     return owner
 
 
@@ -206,6 +203,13 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
+        if owner and _crashed_keeper_owner(owner):
+            hc = next(child['pid'] for child in owner['resources'] if child['kind'] == 'hc')
+            if lifecycle._pid_alive(hc):
+                start = owner.get('hc', {}).get('start_identity')
+                if host.process_start(hc) != start:
+                    raise lifecycle.CleanupPending(None)
+                resources.witness_holders(root, dict(pid=hc, start_identity=start), sockets)
         manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False,
                             allow_missing_directories=True, teardown=True)
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}

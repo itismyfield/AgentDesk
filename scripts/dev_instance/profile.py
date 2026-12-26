@@ -15,7 +15,7 @@ ENV_FLAGS = {
 }
 CHANNEL_FLAGS = {"ADK_BUSY_INJECT_DISCORD_CHANNELS"}
 FEATURE_KEYS = {"env", "tui_writer", "tui_turn", "preferred_node"}
-OPTIONAL_FEATURE_KEYS = {"routines", "herdr_claude", "herdr_codex", "claude_agent", "peer_agents"}
+OPTIONAL_FEATURE_KEYS = {"routines", "claude_agent", "peer_agents"}
 
 
 class Unevaluable(InstanceError):
@@ -91,11 +91,6 @@ def validate_profile(profile):
     for key in ("tui_writer", "tui_turn", "routines", "peer_agents"):
         if key in features and type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
-    for key in ("herdr_claude", "herdr_codex"):
-        if key in features and (
-                type(features[key]) is not bool
-                or (features[key] and not (features["tui_writer"] and features["tui_turn"]))):
-            raise InstanceError(f"{key} requires a boolean in tui-live and both TUI writer and turn when enabled")
     if features["preferred_node"] != "local":
         raise InstanceError("invalid test node preference")
     return applied
