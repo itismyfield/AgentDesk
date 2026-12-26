@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
-use crate::domain::provider_error::{FailureEvidence, claude_failure};
+use crate::domain::provider_error::{FailureCause, FailureEvidence, claude_failure};
 use crate::services::codex_tui::rollout_index::summary_context;
 use crate::services::tui_o::shadow::capture::same_file;
 use crate::services::tui_o::shadow::{
@@ -297,7 +297,7 @@ impl TurnSummaryRun {
             return;
         };
         match value.pointer("/payload/type").and_then(Value::as_str) {
-            Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(false)),
+            Some("error") => turn.failure = Some(FailureEvidence::Diagnostic(FailureCause::Other)),
             Some("token_count") if turn.source == self.current_source => {
                 let payload = &value["payload"];
                 if payload["turn_id"]
@@ -372,7 +372,7 @@ impl TurnSummaryRun {
                     .as_deref()
                     .zip(id)
                     .is_some_and(|(ours, closing)| ours != closing)
-                    || error.as_ref().is_some_and(|(_, own)| {
+                    || error.as_ref().is_some_and(|(_, _, own)| {
                         !own || source.is_none() || turn.codex_source.as_ref() != source
                     })
             })
@@ -384,15 +384,17 @@ impl TurnSummaryRun {
         };
         let mut work = Vec::new();
         if version >= crate::services::tui_o::shadow::CODEX_TERMINAL_ERROR_VERSION
-            && let Some(((error, _), id)) = error.as_ref().zip(id)
+            && let Some(((error, cause, _), id)) = error.as_ref().zip(id)
         {
             let observed = timestamp(value);
-            let payload = codex_terminal_notice(&error.message, &error.code, observed, || {
-                let (source, started) = source.zip(turn.started)?;
-                let root = codex_footer_root(self.channel, source, started, &binding_origin()?)?;
-                let profile = (self.codex_profile_for_sessions)(&root)?;
-                quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
-            });
+            let payload =
+                codex_terminal_notice([&error.message, &error.code], *cause, observed, || {
+                    let (source, started) = source.zip(turn.started)?;
+                    let root =
+                        codex_footer_root(self.channel, source, started, &binding_origin()?)?;
+                    let profile = (self.codex_profile_for_sessions)(&root)?;
+                    quota::codex_exhausted_reset(&profile, observed?, self.codex_subscription_check)
+                });
             work.push(Derived::Piece(PieceWork {
                 tool_card_members: Vec::new(),
                 unit_key: UnitKey {
@@ -436,9 +438,10 @@ impl TurnSummaryRun {
         let Some(mut key) = key else {
             return work;
         };
-        let closing = (self.provider == ShadowProvider::Claude)
-            .then(|| claude_failure(value))
-            .flatten();
+        let closing = claude_failure(value).or_else(|| {
+            let cause = error.as_ref()?.1;
+            (cause == FailureCause::Connection).then_some(FailureEvidence::Recorded(cause))
+        });
         let failure = FailureEvidence::terminal(turn.failure, closing);
         let failed = error.is_some()
             || value.get("is_error") == Some(&Value::Bool(true))
