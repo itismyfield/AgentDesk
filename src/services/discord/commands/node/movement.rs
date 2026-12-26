@@ -9,20 +9,37 @@ use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
 use adk_discord::services::discord::shared_state::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
-pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {
+pub(crate) async fn family(
+    db: impl sqlx::PgExecutor<'_>,
+    provider: &str,
+    parent: u64,
+) -> Result<Vec<u64>> {
     use crate::services::session_host::surface_policy::{Relation, relation};
     ensure!(relation(parent) == Relation::NotChild);
-    let mut channels = vec![parent];
+    let mut children = std::collections::BTreeSet::new();
+    let routed = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT channel_id FROM intake_outbox WHERE provider=$1 AND channel_id<>$2
+         AND routing_plan #>> '{home_proof,policy_channel}' = $2",
+    )
+    .bind(provider)
+    .bind(parent.to_string())
+    .fetch_all(db)
+    .await?;
+    for id in routed {
+        children.insert(id.parse::<std::num::NonZeroU64>()?.get());
+    }
     if let Some(boot) = cutover::boot_snapshot() {
         for id in boot.output_channels() {
             match relation(id) {
-                Relation::Child { parent: p } if p == parent => channels.push(id),
+                Relation::Child { parent: p } if p == parent => {
+                    children.insert(id);
+                }
                 Relation::Unresolved => anyhow::bail!("unresolved thread"),
                 _ => {}
             }
         }
     }
-    Ok(channels)
+    Ok(std::iter::once(parent).chain(children).collect())
 }
 
 async fn clear(
@@ -58,11 +75,11 @@ pub(super) async fn apply(
     let shared = runtime.1;
     let parent = pick.target_channel_id.get();
     let _gate = shared.dispatch.admission_gate(parent).try_write_owned()?;
-    let channels = family(parent)?;
     let pool = shared.pg_pool.as_ref().context("PG unavailable")?;
     let provider = &pick.provider;
     ensure!(provider == shared.provider.as_str() && shared.provider != ProviderKind::Antigravity);
     let mut tx = pool.begin().await?;
+    let channels = family(&mut *tx, provider, parent).await?;
     let mut rows = Vec::new();
     for &channel in &channels {
         let id = OwnerIdentity::new(provider, &channel.to_string());
@@ -117,7 +134,7 @@ pub(super) async fn apply(
             anyhow::anyhow!("idle clear refused")
         })?;
     *cleared = true;
-    ensure!(proofs.len() == rows.len() && family(parent)? == channels);
+    ensure!(proofs.len() == rows.len() && family(&mut *tx, provider, parent).await? == channels);
     for ((id, owner), proof) in rows.iter().zip(proofs) {
         if let Some(mut host) = proof {
             let record = &mut host.execution;

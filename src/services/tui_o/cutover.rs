@@ -158,7 +158,10 @@ pub fn record_discord_channel_read(
     test_override::with_channels(|snapshot| record_read(snapshot, channel, read, false))
 }
 
-pub async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
+pub(crate) async fn record_thread_child_by_id(
+    channel: u64,
+    hinted_parent: u64,
+) -> Result<bool, String> {
     let provider = test_override::with_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {
