@@ -16,11 +16,12 @@ const BRIEF: &str = "/stages/0/run/brief";
 const GATE: &str = "/stages/1/pass/0/value";
 
 async fn setup(numeric: bool, approval: bool) -> World {
-    setup_with_writers(numeric, approval, &[]).await
+    let world = World::open().await;
+    setup_with_writers(&world, numeric, approval, &[]).await;
+    world
 }
 
-async fn setup_with_writers(numeric: bool, approval: bool, others: &[Value]) -> World {
-    let world = World::open().await;
+async fn setup_with_writers(world: &World, numeric: bool, approval: bool, others: &[Value]) {
     let writer = if !numeric && approval {
         world::thread()
     } else {
@@ -42,8 +43,7 @@ async fn setup_with_writers(numeric: bool, approval: bool, others: &[Value]) -> 
                     {"key":"yes","label":"승인","result":"pass"},{"key":"no","label":"반려","result":"fail"}]}}}));
         }
     }).await;
-    assign_to_coord(&world).await;
-    world
+    assign_to_coord(world).await;
 }
 
 async fn assign_to_coord(world: &World) {
@@ -524,7 +524,8 @@ async fn compare_brief(world: &mut World, samples: usize) -> Vec<String> {
 async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
     let mut other = headless();
     other["level"] = json!("top");
-    let mut world = setup_with_writers(false, true, &[other]).await;
+    let mut world = World::open().await;
+    setup_with_writers(&world, false, true, &[other]).await;
     for id in ["bad", "a", "b", "c", "d", "e", "f", "g", "h"] {
         world.add("code", id, id).await;
         attempt(&world, id, id, marks(true)).await;
@@ -540,9 +541,8 @@ async fn self_rule_brief_samples_one_judge_from_long_mixed_history_pg() {
     world.site.close().await;
 }
 
-#[tokio::test]
-async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
-    let mut world = setup_with_writers(false, true, &[headless()]).await;
+async fn compare_with_one_seat(mut world: World, other: Value) {
+    setup_with_writers(&world, false, true, &[other]).await;
     for (id, choice) in [("bad", "no"), ("good", "yes")] {
         world.add("code", id, id).await;
         attempt(&world, id, id, marks(true)).await;
@@ -553,6 +553,21 @@ async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
         .max_agent_runs = 1;
     assert_eq!(compare_brief(&mut world, 2).await, ["bad", "good"]);
     world.site.close().await;
+}
+
+#[tokio::test]
+async fn self_rule_brief_waits_for_a_free_seat_with_two_judges_pg() {
+    compare_with_one_seat(World::open().await, headless()).await;
+}
+
+#[tokio::test]
+async fn self_rule_brief_waits_for_a_seat_while_another_judge_is_paused_pg() {
+    let world = World::with(|source| {
+        world::also_codex(source);
+        source["projects"]["paused_providers"] = json!(["codex"]);
+    })
+    .await;
+    compare_with_one_seat(world, world::codex()).await;
 }
 
 #[tokio::test]
