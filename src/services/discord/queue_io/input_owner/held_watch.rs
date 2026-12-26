@@ -287,19 +287,16 @@ pub fn discard_for_test(drive: &Drive) {
     discard(drive, Verdict::End);
 }
 
-pub fn watch(drive: Arc<Drive>, message: u64) {
-    rewatch(drive, message, None, false);
-}
-
 pub(super) fn rewatch(
     drive: Arc<Drive>,
-    message: u64,
-    queued_generation: Option<u64>,
+    (message, queued_generation): (u64, u64),
     same_hold: bool,
 ) {
-    if let Some(watch) = watches().get_mut(&drive.channel) {
-        start_watch(drive, watch, message, queued_generation, same_hold);
-    }
+    let mut all = watches();
+    let Some(watch) = all.get_mut(&drive.channel) else {
+        return;
+    };
+    start_watch(drive, watch, message, Some(queued_generation), same_hold);
 }
 
 fn start_watch(
@@ -319,11 +316,8 @@ fn start_watch(
         && same_hold
         && watch.active()
         && watch.message == message
-        && watch
-            .queued_generation
-            .is_none_or(|active| Some(active) == queued_generation)
+        && watch.queued_generation == queued_generation
     {
-        watch.queued_generation = queued_generation;
         watch.spare = Some(probe);
         return watch.generation;
     }

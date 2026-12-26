@@ -533,14 +533,13 @@ async fn a_front_behind_an_unreadable_screen_is_handed_on_again() {
         let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
         let watched = Arc::new(std::sync::OnceLock::<std::sync::Weak<Drive>>::new());
         let from_handoff = watched.clone();
-        let message = original(channel, 0).message_id;
         let answer = move |frame: &str| {
             if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
                 sent.send(frame.to_owned()).unwrap();
                 return Completion::Submitted;
             }
             held_watch::arm(channel, Box::new(move || screen));
-            held_watch::watch(from_handoff.get().unwrap().upgrade().unwrap(), message);
+            arm_deadline(from_handoff.get().unwrap().upgrade().unwrap());
             Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
         };
         let drive = Arc::new(Drive {

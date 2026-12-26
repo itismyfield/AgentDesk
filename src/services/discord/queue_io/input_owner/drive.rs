@@ -643,7 +643,7 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
                         if slot.as_ref().and_then(|owner| owner.front()).is_some_and(
                             |(_, front)| (front.message_id, front.queued_generation) == source,
                         ) {
-                            super::held_watch::rewatch(watched, source.0, Some(source.1), repeated);
+                            super::held_watch::rewatch(watched, source, repeated);
                         }
                         Ok(())
                     })
