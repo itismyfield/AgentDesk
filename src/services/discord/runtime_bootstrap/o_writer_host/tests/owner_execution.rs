@@ -236,7 +236,7 @@ async fn owner_http_symmetric_real_rest_uses_execution_scope_without_gateway_con
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let pool = db.connect_and_migrate_with_max_connections(1).await;
     let discord = Discord::new().await;
     let mut n = 0;
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
