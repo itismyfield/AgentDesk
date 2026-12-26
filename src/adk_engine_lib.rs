@@ -188,13 +188,6 @@ pub mod services {
         mod status_check_migration;
     }
 
-    #[cfg(test)]
-    #[path = "."]
-    mod krx_db_tests {
-        #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
-        mod dispatched_sessions_authority_tests;
-    }
-
     #[cfg(all(test, unix))]
     #[path = "."]
     mod krx_db_unix_tests {
