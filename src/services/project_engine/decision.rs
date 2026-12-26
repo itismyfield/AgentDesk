@@ -69,7 +69,7 @@ impl Engine {
         .await?;
         tx.commit().await?;
         let (outcome, why) = match ending {
-            None | Some(Ending::Expired) => return Ok(()),
+            None => return Ok(()),
             Some(Ending::Chosen { key, label }) => {
                 let (workspaces, choice) = (&config.workspaces, key.unwrap_or(label));
                 let note = note.as_deref();
@@ -78,6 +78,7 @@ impl Engine {
                 return Ok(());
             }
             Some(Ending::PostFailed) => (Outcome::Errored, "결정 글을 올리지 못했습니다."),
+            Some(Ending::Expired) => (Outcome::Stopped, "결정 기한이 만료되었습니다."),
             Some(Ending::Closed) => (Outcome::Stopped, "고르지 않고 닫았습니다."),
         };
         end(&self.pool, config, run, outcome, why).await

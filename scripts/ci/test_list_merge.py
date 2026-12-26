@@ -1,5 +1,6 @@
 """Exercise the merge driver's CLI with each tracked list format."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -79,3 +80,82 @@ class ListMergeDriverTest(unittest.TestCase):
                     else:
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(inputs[1].read_bytes(), (header + expected).encode("utf-8"))
+
+
+class RegisteredLaneMergeTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]))
+        self.enterContext(patch.dict(os.environ, {
+            **{name: value for name, value in os.environ.items() if not name.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "lane", "GIT_AUTHOR_EMAIL": "lane@example.invalid",
+            "GIT_COMMITTER_NAME": "lane", "GIT_COMMITTER_EMAIL": "lane@example.invalid",
+        }, clear=True))
+        import lane_host_adapter
+        self.adapter = lane_host_adapter
+
+    def advance(self, path, base, ours, theirs, attributes=True):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        origin, tree = Path(directory) / "origin", Path(directory) / "lane"
+        git = self.adapter.git
+        subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+
+        def commit(root, content):
+            file = root / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content, encoding="utf-8")
+            git(root, "add", "--all")
+            git(root, "commit", "-m", "change")
+
+        if attributes:
+            (origin / ".gitattributes").write_bytes((ROOT / ".gitattributes").read_bytes())
+        commit(origin, base)
+        subprocess.run(["git", "clone", "-q", str(origin), str(tree)], check=True)
+        git(tree, "checkout", "-b", "lane")
+        commit(origin, theirs)
+        git(tree, "fetch", "origin")
+        (tree / path).write_text(ours, encoding="utf-8")
+        (tree / "wip.txt").write_text("unfinished\n", encoding="utf-8")
+        expected = git(origin, "rev-parse", "HEAD")
+        error = None
+        try:
+            self.adapter.advance(tree, "origin/main", expected, 7438)
+        except ValueError as refused:
+            error = str(refused)
+        self.assertEqual(git(tree, "status", "--porcelain"), "")
+        self.assertFalse((tree / ".git/MERGE_HEAD").exists())
+        self.assertEqual((tree / "wip.txt").read_text(encoding="utf-8"), "unfinished\n")
+        self.assertIn("WIP Refs #7438", git(tree, "log", "--format=%s").splitlines())
+        merged = subprocess.run(["git", "-C", str(tree), "merge-base", "--is-ancestor", expected, "HEAD"])
+        self.assertEqual(merged.returncode == 0, error is None)
+        return (tree / path).read_text(encoding="utf-8"), error
+
+    def test_unregistered_clone_keeps_independent_rows(self):
+        for path, (header, pattern) in FORMATS.items():
+            with self.subTest(path=path):
+                base, ours, theirs = (pattern.format(key=key, value="base") for key in "abc")
+                merged, error = self.advance(path, header + base, header + base + ours, header + base + theirs)
+                self.assertIsNone(error)
+                self.assertEqual(merged, header + base + ours + theirs)
+
+    def test_conflicting_edits_are_refused(self):
+        path = "scripts/ci/test-removal-justifications.txt"
+        header, pattern = FORMATS[path]
+        cases = {
+            path: [header + pattern.format(key="a", value=value) for value in ("base", "Left", "Right")],
+            "src/lib.rs": ["fn base() {}\n", "fn left() {}\n", "fn right() {}\n"],
+        }
+        for file, (base, ours, theirs) in cases.items():
+            with self.subTest(path=file):
+                content, error = self.advance(file, base, ours, theirs)
+                self.assertEqual(error, f"could not merge origin/main; conflicts: {file}")
+                self.assertEqual(content, ours)
+
+    def test_other_repository_uses_plain_merge(self):
+        path = "scripts/ci/test_wait_allowlist.txt"
+        merged, error = self.advance(path, "b\nm\na\n", "ours\nb\nm\na\n", "b\nm\na\ntheirs\n", False)
+        self.assertIsNone(error)
+        self.assertEqual(merged, "ours\nb\nm\na\ntheirs\n")
+        content, error = self.advance(path, "a\n", "a\nb\n", "a\nc\n", False)
+        self.assertEqual(error, f"could not merge origin/main; conflicts: {path}")
+        self.assertEqual(content, "a\nb\n")
