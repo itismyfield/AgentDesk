@@ -250,6 +250,7 @@ impl Case {
                 source: path.clone(),
                 file: Some((dev, ino)),
                 offset: 0,
+                prior_turn: None,
                 submitted_at: None,
             }));
         }
