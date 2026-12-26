@@ -234,6 +234,7 @@ mod agy_boot_tests {
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         let authority = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
         assert!(shared.restart.replay_restart.set(authority).is_ok());
+        shared.restart.reconcile_done.store(false, Ordering::Release);
         let fail = || Plan {
             fail: vec![Step::FileSync],
             block: None,
