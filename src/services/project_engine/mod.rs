@@ -86,7 +86,9 @@ async fn submit(
     report: &Value,
 ) -> Result<Option<String>> {
     let token = run.evidence["token"].as_str();
-    match runs::submit(pool, &config.workspaces, run.id, token, report, ACTOR).await {
+    use crate::services::git::worktree_resolver::clean_review;
+    let ws = &config.workspaces;
+    match runs::submit(pool, ws, run.id, token, report, ACTOR, clean_review).await {
         Ok(_) => Ok(None),
         Err(error) if error.cause == Cause::Database => Err(error.into()),
         Err(error) => {
