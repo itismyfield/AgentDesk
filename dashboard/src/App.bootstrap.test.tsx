@@ -23,6 +23,7 @@ vi.mock("./app/bootstrapQuery", () => ({
 }));
 
 import App from "./App";
+import { beginAuthentication } from "./api/authState";
 import { OverlayProvider } from "./components/common/overlay";
 
 async function settle() {
@@ -47,6 +48,7 @@ describe("dashboard bootstrap", () => {
     container.remove();
     bootstrapClient?.clear();
     bootstrapClient = undefined;
+    beginAuthentication(null);
     fetchDashboardBootstrap.mockReset();
     fetchBootstrapSessions.mockReset();
     fetchBootstrapStats.mockReset();
