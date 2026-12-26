@@ -1,7 +1,7 @@
 import { routineDefaults } from "../../../tests/routineDefaults";
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
-import { buildRoutineBoard, buildRoutineDistinguishers } from "./routineBoard";
+import { buildRoutineBoard } from "./routineBoard";
 import type { TFunction } from "./model";
 
 const koT: TFunction = (translations) => translations.ko;
@@ -111,29 +111,16 @@ describe("routine board", () => {
 
   it("gives each agent its own mark and tells same-purpose routines apart", () => {
     const { rows } = board([
-      routineFixture({ id: "a", name: "queue-stability-alpha", schedule: "0 9 * * *", agent_id: "personal-alpha" }),
-      routineFixture({ id: "b", name: "queue-stability-beta", schedule: "0 10 * * *", agent_id: "personal-beta" }),
+      routineFixture({ id: "a", name: "대기열 확인", schedule: "0 9 * * *", agent_id: "personal-alpha" }),
+      routineFixture({ id: "b", name: "대기열 확인", schedule: "0 10 * * *", agent_id: "personal-beta" }),
     ]);
     expect(rows.map((row) => row.agent)).toEqual(["alpha", "beta"]);
     expect(rows[0].mark).not.toBe(rows[1].mark);
-    expect(rows.map((row) => row.title.split(" · ")[0])).toEqual(["alpha", "beta"]);
+    expect(rows.map(row => [row.title, row.schedule])).toEqual([["대기열 확인", "매일 09:00"], ["대기열 확인", "매일 10:00"]]);
   });
 
-  it("extracts differing name tokens for routines that share the same purpose", () => {
-    const pair = buildRoutineDistinguishers([
-      "daily-briefing-alpha-ag",
-      "daily-briefing-beta-ag",
-    ]);
-    expect(pair.get("daily-briefing-alpha-ag")).toBe("alpha");
-    expect(pair.get("daily-briefing-beta-ag")).toBe("beta");
-
-    const partial = buildRoutineDistinguishers([
-      "sync-alpha-daily",
-      "sync-beta-daily",
-      "sync-alpha-weekly",
-    ]);
-    expect(partial.get("sync-alpha-daily")).toBe("alpha-daily");
-    expect(partial.get("sync-beta-daily")).toBe("beta");
-    expect(partial.get("sync-alpha-weekly")).toBe("weekly");
+  it("only marks the server-confirmed instant for foreign cron time zones", () => {
+    const rows = board([routineFixture({id:"r", name:"밤 확인", schedule:"0 9 * * *", schedule_timezone:"UTC", next_due_at:"2026-12-01T09:00:00Z"})]).rows;
+    expect(rows[0].days.flat().map(bar => bar.label)).toEqual(["18:00"]);
   });
 });

@@ -10,6 +10,64 @@ fn semantic_event_id(delivery_id: Option<String>) -> Result<String, String> {
     Ok(event)
 }
 
+fn routine_body(
+    action: RoutineAction,
+    mut ask: impl FnMut(&str, &str) -> Result<String, String>,
+) -> Result<serde_json::Value, String> {
+    let RoutineAction::Add {
+        script_ref,
+        schedule,
+        agent_id,
+        execution_mode,
+        name,
+        description,
+        test,
+    } = action;
+    let mut line = |flag: &str, prompt: &str, input: Option<String>| {
+        let value = match input {
+            Some(value) => value,
+            None => ask(flag, prompt)?,
+        };
+        let value = value.trim();
+        if value.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
+            || !value.chars().any(|ch| ('가'..='힣').contains(&ch))
+        {
+            return Err(format!("{flag} 값을 한국어 한 줄로 입력해 주세요."));
+        }
+        Ok(value.to_owned())
+    };
+    let name = line("--name", "한국어 이름", name)?;
+    let description = line("--description", "언제 무엇을 해 주나요?", description)?;
+    Ok(serde_json::json!({
+        "name": name,
+        "description": description,
+        "is_test": test,
+        "script_ref": script_ref,
+        "schedule": schedule,
+        "agent_id": agent_id,
+        "execution_mode": execution_mode
+    }))
+}
+
+fn add_routine(action: RoutineAction) -> Result<(), String> {
+    use std::io::{IsTerminal, Write};
+    let body = routine_body(action, |flag, prompt| {
+        if !std::io::stdin().is_terminal() {
+            return Err(format!(
+                "{flag} 옵션이 필요합니다. --name과 --description을 지정해 주세요."
+            ));
+        }
+        eprint!("{prompt} ");
+        std::io::stderr().flush().map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| e.to_string())?;
+        Ok(answer)
+    })?;
+    super::client::cmd_api("POST", "/api/routines", Some(&body.to_string()), None)
+}
+
 fn send(args: SendArgs) -> Result<(), String> {
     use crate::domain::bot_role::UtilityBotRole;
     let event = semantic_event_id(args.delivery_id)?;
@@ -65,6 +123,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Agents
         | Commands::Diag(_)
         | Commands::Config { .. }
+        | Commands::Routine { .. }
         | Commands::Api(_)
         | Commands::Doctor(_)
         | Commands::Health
@@ -353,6 +412,7 @@ pub(crate) fn execute(
             ConfigAction::Validate { path } => validate_config_file(&path),
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
+        Commands::Routine { action } => exit_for_cli(add_routine(action)),
         Commands::Api(ApiArgs {
             method,
             path,
@@ -452,6 +512,37 @@ fn build_restart_report_context(
 #[cfg(test)]
 mod exit_json_tests {
     use super::*;
+
+    #[test]
+    fn routine_add_requests_missing_korean_fields_before_post() {
+        let add = || RoutineAction::Add {
+            script_ref: "watch.js".into(),
+            schedule: None,
+            agent_id: None,
+            execution_mode: "script".into(),
+            name: None,
+            description: None,
+            test: true,
+        };
+        assert!(
+            routine_body(add(), |flag, _| Err(flag.into()))
+                .unwrap_err()
+                .contains("--name")
+        );
+        assert!(routine_body(add(), |_, _| Ok("internal".into())).is_err());
+        let body = routine_body(add(), |flag, _| {
+            Ok(if flag == "--name" {
+                " 확인 "
+            } else {
+                "실행할 때 새 글을 확인해요."
+            }
+            .into())
+        })
+        .unwrap();
+        assert_eq!(body["name"], "확인");
+        assert_eq!(body["description"], "실행할 때 새 글을 확인해요.");
+        assert_eq!(body["is_test"], true);
+    }
 
     #[test]
     fn json_cli_error_line_is_single_line_json() {

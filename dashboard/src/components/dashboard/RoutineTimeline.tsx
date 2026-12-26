@@ -137,16 +137,16 @@ export function RoutineTimeline({ board, scale, onScaleChange, selectedId, onOpe
             {lines.map((ratio) => <span key={ratio} className="absolute inset-y-0 w-px bg-[var(--line-soft)]" style={{ left: percent(ratio) }} />)}
             <span data-testid="routine-now-line" className="absolute top-8 bottom-0 z-[2] w-0.5 -translate-x-1/2 bg-[var(--accent)] opacity-70" style={{ left: nowLeft }} />
           </div>
-          <div aria-hidden className="relative flex h-8 items-center border-b border-[var(--line-soft)] text-[11px] leading-4 text-[var(--fg-muted)] tabular-nums">
+          <div aria-hidden className={cn("relative flex items-center border-b border-[var(--line-soft)] text-[11px] leading-4 text-[var(--fg-muted)] tabular-nums", day ? "h-12" : "h-8")}>
             <span className="hidden w-[var(--name)] shrink-0 pl-4 @[44rem]/timeline:block">{t({ ko: "한국 시간", en: "Korea time", ja: "韓国時間", zh: "韩国时间" })}</span>
             <span className="relative h-full min-w-0 flex-1">
               {day ? (
                 <>
-                  {HOUR_TICKS.map((hour, index) => Math.abs(hour * 60 - board.nowMin) < 100 ? null : (
-                    <span key={hour} className={cn("absolute top-1/2 -translate-y-1/2 pl-1.5", index % 2 === 1 && "hidden @[44rem]/timeline:block")} style={{ left: percent(hour / 24) }}>{clockLabel(hour * 60)}</span>
+                  {HOUR_TICKS.map((hour, index) => (
+                    <span key={hour} className={cn("absolute top-1 pl-1.5", index % 2 === 1 && "hidden @[44rem]/timeline:block")} style={{ left: percent(hour / 24) }}>{clockLabel(hour * 60)}</span>
                   ))}
                   <span
-                    className={cn("absolute top-1/2 z-[3] -translate-y-1/2 bg-[var(--bg-2)] px-1.5 font-semibold whitespace-nowrap text-[var(--accent-fg)]", nowRatio > 0.8 && "-translate-x-full")}
+                    className={cn("absolute bottom-1 z-[3] bg-[var(--bg-2)] px-1.5 font-semibold whitespace-nowrap text-[var(--accent-fg)]", nowRatio > 0.7 && "-translate-x-full")}
                     style={{ left: nowLeft }}
                   >
                     {nowLabel}
@@ -180,16 +180,20 @@ export function RoutineTimeline({ board, scale, onScaleChange, selectedId, onOpe
                       type="button"
                       data-timeline-row={row.id}
                       aria-current={selected ? "true" : undefined}
-                      aria-label={[row.title, row.agent, day ? today : row.schedule].filter(Boolean).join(", ")}
+                      aria-label={[row.title, row.description, row.agent, day ? today : row.schedule].filter(Boolean).join(", ")}
                       onClick={(event) => onOpen(row.id, event.currentTarget)}
                       style={selected ? SELECTED_ROW_STYLE : undefined}
-                      className={cn("flex w-full min-w-0 flex-col border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] @[44rem]/timeline:h-9 @[44rem]/timeline:flex-row @[44rem]/timeline:items-center", ROW_HOVER_CLASS)}
+                      className={cn("flex w-full min-w-0 flex-col border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)] @[44rem]/timeline:min-h-14 @[44rem]/timeline:flex-row @[44rem]/timeline:items-center", ROW_HOVER_CLASS)}
                     >
-                      <span className="relative z-[3] flex w-full min-w-0 items-center gap-2 bg-[var(--bg-2)] pt-2 text-[13px] leading-5 text-[var(--fg)] @[44rem]/timeline:z-auto @[44rem]/timeline:w-[var(--name)] @[44rem]/timeline:shrink-0 @[44rem]/timeline:bg-transparent @[44rem]/timeline:py-0 @[44rem]/timeline:pr-3 @[44rem]/timeline:pl-4">
+                      <span className="relative z-[3] flex w-full min-w-0 items-center gap-2 bg-[var(--bg-2)] pt-2 text-[13px] leading-5 text-[var(--fg)] @[44rem]/timeline:z-auto @[44rem]/timeline:w-[var(--name)] @[44rem]/timeline:shrink-0 @[44rem]/timeline:bg-transparent @[44rem]/timeline:py-2 @[44rem]/timeline:pr-3 @[44rem]/timeline:pl-4">
                         {row.mark ? <img src={row.mark} alt="" className="size-4 shrink-0" /> : <span className="size-4 shrink-0" />}
-                        <span className="min-w-0 truncate">{row.title}</span>
+                        <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
+                          <span>{row.title}</span>
+                          {row.description && <span className="text-xs text-[var(--fg-muted)]">{row.description}</span>}
+                          <span className="text-xs text-[var(--fg-muted)]">{[row.schedule, row.agent].filter(Boolean).join(" · ")}</span>
+                        </span>
                       </span>
-                      <span className="relative block h-8 w-full min-w-0 @[44rem]/timeline:h-full @[44rem]/timeline:flex-1">
+                      <span className="relative block h-8 w-full min-w-0 @[44rem]/timeline:flex-1">
                         {day ? <DayTrack bars={row.days[0]} /> : <WeekTrack row={row} t={t} />}
                       </span>
                     </button>

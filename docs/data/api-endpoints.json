@@ -3514,7 +3514,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
     "example": {
       "request": {
         "query": {
@@ -3524,7 +3524,9 @@
       "response": {
         "routines": [
           {
+            "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
             "id": "routine-1",
+            "is_test": false,
             "last_run": {
               "finished_at": "2026-10-31T03:00:04Z",
               "id": "run-1",
@@ -3532,7 +3534,11 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "name": "오늘 요약",
             "post_prompt": true,
+            "schedule": "0 12 * * *",
+            "schedule_timezone": "Asia/Seoul",
+            "script_description": "오늘 소식을 요약해요.",
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -3791,7 +3797,10 @@
       "request": {
         "body": {
           "agent_id": "codex",
-          "name": "Daily Summary",
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
           "script_ref": "daily-summary.js"
         }
       },
@@ -3800,15 +3809,21 @@
           "status": "skipped"
         },
         "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
           "effective_execution_mode": "thread",
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
           "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
           },
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요.",
           "script_ref": "daily-summary.js",
           "status": "enabled"
         }
@@ -3829,6 +3844,12 @@
         "location": "body",
         "required": false,
         "type": "object"
+      },
+      "description": {
+        "description": "Single line of plain text. Empty, omitted or null uses the script default.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "discord_thread_id": {
         "description": "Optional Discord log thread id, not the input target for agent actions",
@@ -3854,8 +3875,14 @@
         "required": false,
         "type": "boolean"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "Human-readable routine name; defaults to a short first line of prompt when provided",
+        "description": "Initial name used by ctx.routine.name and built-in instructions. Defaults to the script stem or a short first line of the supplied prompt.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3926,6 +3953,29 @@
   {
     "category": "routines",
     "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec.",
+    "example": {
+      "request": {
+        "body": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요."
+        },
+        "path": {
+          "id": "routine-1"
+        }
+      },
+      "response": {
+        "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요."
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
     "method": "PATCH",
     "params": {
       "agent_id": {
@@ -3939,6 +3989,12 @@
         "location": "body",
         "required": false,
         "type": "object|null"
+      },
+      "description": {
+        "description": "Single line of plain text. Empty or null uses the script default. Omit to leave unchanged.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "discord_thread_id": {
         "description": "Discord log thread id or null to clear it; agent input target is controlled by execution_mode",
@@ -3958,8 +4014,14 @@
         "required": true,
         "type": "string"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "New routine name",
+        "description": "Change the display name only. Blank, null or multiline names return 422.",
         "location": "body",
         "required": false,
         "type": "string"

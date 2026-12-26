@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import type { TFunction } from "./model";
 import {
-  describeRoutinePurpose,
+  routineDisplay, skipReason,
   describeRoutineSchedule,
   formatRelative,
   formatScheduleAbsolute,
@@ -73,9 +73,9 @@ describe("routine schedule labels", () => {
 
 it("labels queued channel input without mistaking it for a delivered turn", () => {
   const run = { ...lastRun("channel", "succeeded", 0), action: "agent" };
-  expect(runSummaryLabel(run, koT)).toBe("최근 성공");
-  expect(runSummaryLabel({ ...run, result_json: { reason: "input_enqueued" } }, koT)).toBe("입력 적재됨");
-  expect(runSummaryLabel({ ...run, status: "failed", result_json: { reason: "input_enqueued" } }, koT)).toBe("최근 실패");
+  expect(runSummaryLabel(run, koT)).toBe("완료");
+  expect(runSummaryLabel({ ...run, result_json: { reason: "input_enqueued" } }, koT)).toBe("보냄");
+  expect(runSummaryLabel({ ...run, status: "failed", result_json: { reason: "input_enqueued" } }, koT)).toBe("실패");
 });
 
 describe("routine helpers", () => {
@@ -152,18 +152,37 @@ describe("routine helpers", () => {
     expect(describeRoutineSchedule(null, "en")).toBe("Manual run");
   });
 
-  it("summarizes routine purpose from known routine families", () => {
-    expect(
-      describeRoutinePurpose(
-        routineFixture({
-          id: "janitor",
-          name: "harness-worktree-janitor",
-          script_ref: "local-worktree-gc.js",
-        }),
-        koT,
-      ),
-    ).toContain("worktree");
-    expect(describeRoutinePurpose(routineFixture({ id: "kids", name: "kidsnote-daily", agent_id: "personal-alpha" }), koT)).toBe("kidsnote daily");
+  it("prefers Korean display text and never guesses from script names", () => {
+    const row = routineFixture({ id: "janitor", name: "저장소 정리", script_ref: "팀/정리.js", description: "매일 오래된 파일을 정리해요.", script_description: "임시 파일을 지워요." });
+    expect(routineDisplay(row, koT)).toEqual({ title: "저장소 정리", description: row.description });
+    expect(routineDisplay({ ...row, name: "정리" }, koT).title).toBe(row.script_description);
+    expect(routineDisplay({ ...row, name: "internal", description: null }, koT)).toEqual({ title: row.script_description, description: "" });
+    expect(routineDisplay({ ...row, name: "", script_description: null }, koT).title).toBe(row.description);
+    expect(routineDisplay(undefined, koT)).toEqual({ title: "이름을 정하지 않은 루틴", description: "설명을 입력해 주세요" });
+  });
+
+  it("keeps a missing historical reason separate from the latest skip", () => {
+    const run = lastRun("daily", "skipped", 0);
+    const row = routineFixture({ id: "daily", name: "확인", last_run: run, last_result: "already_triggered_today" });
+    expect(skipReason(run, row, koT)).toBe("오늘은 이미 실행했어요");
+    expect(skipReason({ ...run, id: "past" }, row, koT)).toBe("기록된 사유를 확인할 수 없어요");
+    expect(skipReason({ ...run, result_json: { reason: "before_daily_slot" } }, row, koT)).toContain("아직");
+  });
+
+  it.each([
+    ["20 * * * *", "매시 20분"], ["0 * * * *", "매시 정각"], ["0 15 * * 1-5", "평일 15:00"],
+    ["31 6 * * *", "매일 06:31"], ["50 */3 * * *", "3시간마다 50분"], ["*/15 * * * *", "15분마다"],
+    ["every 30 seconds", "30초마다"], ["@every 5s", "5초마다"], ["0,20 12-20 * * *", "예약 실행"],
+    ["*/17 * * * *", "예약 실행"], [null, "정기 예약 없음"],
+  ])("describes %s without showing cron", (value, expected) => {
+    expect(describeRoutineSchedule(value, "ko")).toBe(expected);
+  });
+
+  it.each([
+    ["skipped", "건너뜀"], ["interrupted", "중단"], ["error", "실패"], ["running", "실행 중"],
+    ["paused", "일시정지"], ["unknown", "상태 확인 중"], [undefined, "아직 실행 전"],
+  ])("shows a Korean result for %s", (status, label) => {
+    expect(runSummaryLabel({ status }, koT)).toBe(label);
   });
 
   it("keeps paused and detached routines neutral and running ones blue", () => {
