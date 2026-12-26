@@ -1,5 +1,5 @@
 use clap::{Args, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) const ADOPT_ROUTE: &str = "/api/sessions/adopt-external";
 
