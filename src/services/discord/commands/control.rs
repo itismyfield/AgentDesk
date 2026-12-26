@@ -739,7 +739,7 @@ async fn clear_idle(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedRecord, HostedState,
     };
-    use crate::services::turn_orchestrator::native_settlement::ClearHostResult;
+    use crate::services::herdr_launch::runtime_marker::{Release, release};
     use adk_discord::services::discord::turn_finalizer::active_supply::canonical_host;
     use clear_audit::ClearAudit;
     use serenity::ChannelId;
@@ -812,16 +812,14 @@ async fn clear_idle(
         if !report.confirmed() || !report.conversation_reset {
             return Err(true);
         }
-        ended.push(match (progress.host_result(), &progress.fence().host) {
-            (Some(ClearHostResult::ExactEnd(exact)), Some(host)) if exact.as_ref() == host => {
-                crate::services::herdr_launch::runtime_marker::release(&host.execution)
-                    .await
-                    .map_err(|_| true)?;
-                Some(host.clone())
-            }
-            (Some(ClearHostResult::VerifiedAbsent), None) => None,
-            _ => return Err(true),
-        });
+        let host = adk_discord::services::discord::native_owners::ended_host(&progress)
+            .map_err(|_| true)?;
+        if let Some(host) = &host {
+            release(&host.execution, Release::Detaching)
+                .await
+                .map_err(|_| true)?;
+        }
+        ended.push(host);
     }
     Ok(ended)
 }
