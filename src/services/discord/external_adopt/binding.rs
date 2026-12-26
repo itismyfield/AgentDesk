@@ -206,13 +206,12 @@ pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &P
 
 async fn answering(provider: &ProviderKind, id: u64, session: &str) -> Result<bool, String> {
     use crate::services::tui_o::writer::physical_end;
-    let (provider, session) = (provider.clone(), session.to_owned());
-    let read = move || {
-        let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
-        physical_end::bound(&provider, id, &session)?
-            .map_or(Ok(false), |bound| bound.answering(&root))
+    let Some(bound) = physical_end::bound(provider, id, session)? else {
+        return Ok(false);
     };
-    blocking(read).await.map_err(|error| error.detail)?
+    let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
+    let read = blocking(move || bound.answering(&root));
+    read.await.map_err(|error| error.detail)?
 }
 
 async fn finish(

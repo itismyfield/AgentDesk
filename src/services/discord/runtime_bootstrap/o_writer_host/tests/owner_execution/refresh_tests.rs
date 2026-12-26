@@ -940,11 +940,17 @@ mod bind_window {
 
     #[tokio::test]
     async fn a_released_window_can_be_bound_again_and_a_managed_one_cannot_pg() {
+        if !cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::a_released_window_can_be_bound_again_and_a_managed_one_cannot_pg"
+        )) {
+            return;
+        }
         use crate::db::dispatched_sessions::hosted_execution::{external, test_support};
         use crate::services::discord::external_adopt::{self, AdoptRequest, binding};
         use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
         let root = crate::config::TestRuntimeRootGuard::new();
-        let _hosts = crate::config::session_hosts::force_for_test(Some("mac-a"), &[]);
+        crate::config::session_hosts::install_for_test(Some("mac-a"), &[]);
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let (parent, thread) = (73_369_711_u64, 733_697_120_000_001_u64);
