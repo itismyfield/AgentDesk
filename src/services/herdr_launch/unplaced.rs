@@ -396,7 +396,7 @@ pub(crate) fn resolve_for_turn(
 ) -> Result<Resolution, String> {
     let held = |why: &str| {
         format!(
-            "herdr turn: pending execution {} has no recorded pane and is held: {why}",
+            "hosted turn: pending execution {} has no recorded pane and is held: {why}",
             target.nonce
         )
     };

@@ -23,11 +23,11 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::domain::host_observation::EffortResume;
 use crate::domain::retry_wait::RetryCause;
 use crate::services::agent_protocol::StreamMessage;
-use crate::services::claude::herdr_turn::first_input::{
-    Notice, Written, before_payload, ready_write, run_input, watch_retry,
+use crate::services::claude::hosted_turn::first_input::{
+    Written, before_payload, ready_write, run_input, watch_retry,
 };
-use crate::services::claude::herdr_turn::{
-    Attached, HerdrTurn, HerdrTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
+use crate::services::claude::hosted_turn::{
+    Attached, HostedTurn, HostedTurnPorts, Seat, attach, bound_source, dispatch, handoff, load,
     not_held, prompt_recorded, retry_probe, start_logged,
 };
 use crate::services::claude_tui::composer_lock::with_composer_mutation_lock;
@@ -37,8 +37,8 @@ use crate::services::claude_tui::host_input::{
 };
 use crate::services::claude_tui::input::{EffectPhase, PreparationHold};
 use crate::services::claude_tui::owner_input::{Lineage, first_key_held};
-use crate::services::codex::herdr_turn::{
-    self as codex_turn, CodexHerdrPorts, CodexHerdrTurn, CodexSeat, hook_logged, prompt_logged,
+use crate::services::codex::hosted_turn::{
+    self as codex_turn, CodexHostedPorts, CodexHostedTurn, CodexSeat, hook_logged, prompt_logged,
     verified_start,
 };
 use crate::services::codex_tui::input::{TuiInputAction, submission::plan_text};
@@ -54,16 +54,16 @@ use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub fn claude(
-    turn: HerdrTurn<'_>,
+    turn: HostedTurn<'_>,
     kind: HostKind,
     child: Option<ChildLaunchPlan>,
-    ports: &dyn HerdrTurnPorts,
+    ports: &dyn HostedTurnPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
-    let source = |turn: &HerdrTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
-        let launch = |turn: &HerdrTurn<'_>, child, lineage| {
+    let source = |turn: &HostedTurn<'_>, runtime: &Handle, child: Option<ChildLaunchPlan>| {
+        let launch = |turn: &HostedTurn<'_>, child, lineage| {
             let (child, start) = (
                 turn.launch_child(child)?,
                 place.starter(turn.model, turn.effort)?,
@@ -77,7 +77,7 @@ pub fn claude(
         let after = |lineage| {
             let row = place.row(record)?;
             let child = turn.plan_child(Some(&row), row.session_key())?;
-            let turn = HerdrTurn {
+            let turn = HostedTurn {
                 row: Some(&row.record),
                 ..turn.clone()
             };
@@ -113,36 +113,37 @@ pub fn claude(
 }
 
 pub fn codex(
-    turn: CodexHerdrTurn<'_>,
+    turn: CodexHostedTurn<'_>,
     kind: HostKind,
     child: Option<ChildLaunchPlan>,
-    ports: &dyn CodexHerdrPorts,
+    ports: &dyn CodexHostedPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     let (owner, endpoint) = (turn.owner.clone(), turn.endpoint.clone());
     let place = Place::new(turn.pool, (turn.channel_id, &owner), (kind, &endpoint))?;
     place.running(turn.row)?;
-    let pending = |turn: &CodexHerdrTurn<'_>, record: &HostedExecution, _: codex_turn::Kept<'_>| {
-        let Some(core) = place.earlier(record)? else {
-            return Ok(false);
-        };
-        let nonce = &record.execution_nonce;
-        if hook_logged(turn.channel_id, &owner.logical_key, nonce)? {
-            let (source, _) = verified_start(turn.channel_id, &owner.logical_key, nonce)?;
-            let bound = ports.attach(&owner, record, &source, &|| core.confirmed())?;
-            return Err(format!(
-                "codex execution {nonce} already took a prompt; bound now: {bound}"
-            ));
-        }
-        if matches!(core.host().observe_status(core.session()),
+    let pending =
+        |turn: &CodexHostedTurn<'_>, record: &HostedExecution, _: codex_turn::Kept<'_>| {
+            let Some(core) = place.earlier(record)? else {
+                return Ok(false);
+            };
+            let nonce = &record.execution_nonce;
+            if hook_logged(turn.channel_id, &owner.logical_key, nonce)? {
+                let (source, _) = verified_start(turn.channel_id, &owner.logical_key, nonce)?;
+                let bound = ports.attach(&owner, record, &source, &|| core.confirmed())?;
+                return Err(format!(
+                    "codex execution {nonce} already took a prompt; bound now: {bound}"
+                ));
+            }
+            if matches!(core.host().observe_status(core.session()),
             HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
-        {
-            return Err(format!("codex execution {nonce} works but sent no hook"));
-        }
-        core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
-        place.retire(record)?;
-        Ok(false)
-    };
+            {
+                return Err(format!("codex execution {nonce} works but sent no hook"));
+            }
+            core.close().map_err(|why| format!("{nonce}: {why:?}"))?;
+            place.retire(record)?;
+            Ok(false)
+        };
     let launcher = || place.starter(None, None);
     let still = registry::input_waits_for_still_screen(kind);
     let ran = codex_turn::execute_on::<CoreExecution>(
@@ -249,7 +250,7 @@ impl<'a> Place<'a> {
 
     fn retired_for_settings(
         &self,
-        turn: &HerdrTurn<'_>,
+        turn: &HostedTurn<'_>,
         record: &HostedExecution,
     ) -> Result<bool, String> {
         let nonce = &record.execution_nonce;
@@ -516,7 +517,6 @@ impl Seat for CoreExecution {
         (attached, first): (Attached<Self>, bool),
         prompt: &str,
         sender: &Sender<StreamMessage>,
-        _: Option<&Notice>,
     ) -> Written<Self> {
         let lost = RefCell::new(None);
         let ran = run_input(
@@ -527,7 +527,7 @@ impl Seat for CoreExecution {
                 let core = &attached.target;
                 if !first {
                     let run = ready_write(logical, attached, cancel, || typed(core.submit(prompt)));
-                    let _ = crate::services::claude::herdr_turn::composer::take_touched();
+                    let _ = crate::services::claude::hosted_turn::composer::take_touched();
                     return run;
                 }
                 let recorded = || {

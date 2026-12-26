@@ -1032,17 +1032,13 @@ async fn released_by_its_writer(shared: &Arc<SharedData>, channel: ChannelId) {
 
 struct NextCodexLaunch(Option<crate::domain::host_observation::EffortResume>);
 
-impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
-    fn launch_host(&self) -> Option<Arc<dyn crate::services::herdr_launch::HerdrLaunchHost>> {
-        None
-    }
-
+impl crate::services::codex::hosted_turn::CodexHostedPorts for NextCodexLaunch {
     fn attach(
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         _: &crate::services::tui_prompt_dedupe::binding_events::SourceId,
-        _: crate::services::claude::herdr_turn::Confirmed<'_>,
+        _: crate::services::claude::hosted_turn::Confirmed<'_>,
     ) -> Result<bool, String> {
         Err("no attach".into())
     }
@@ -1051,7 +1047,7 @@ impl crate::services::codex::herdr_turn::CodexHerdrPorts for NextCodexLaunch {
         &self,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         _: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-        _: crate::services::claude::herdr_turn::Confirmed<'_>,
+        _: crate::services::claude::hosted_turn::Confirmed<'_>,
     ) -> Result<(), String> {
         Err("no bound".into())
     }
@@ -1147,9 +1143,9 @@ async fn a_codex_pane_closed_mid_turn_resumes_its_thread_for_the_next_message_pg
 async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve_at};
     use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
-    use crate::services::codex::herdr_turn::{CodexHerdrTurn, launch_of_for_test};
+    use crate::services::codex::hosted_turn::{CodexHostedTurn, launch_of_for_test};
     use crate::services::discord::{
-        commands::effort_restart::intent::herdr_resume,
+        commands::effort_restart::intent::hosted_resume,
         turn_finalizer::{active_supply::canonical_host, native_prepare::fixtures::activate},
     };
     use serde_json::json;
@@ -1241,10 +1237,10 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     let notices = exit_notices(&pool, channel).await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("공급자 프로세스가 종료되어"));
-    let next = NextCodexLaunch(herdr_resume(&shared, turn.channel_id).await.unwrap());
+    let next = NextCodexLaunch(hosted_resume(&shared, turn.channel_id).await.unwrap());
     let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(
-        &CodexHerdrTurn {
+        &CodexHostedTurn {
             session_id: None,
             pool: &pool,
             owner: record.owner.clone(),

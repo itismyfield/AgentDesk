@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use super::StreamingTurn;
-use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
+use crate::services::claude::hosted_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
 use crate::services::claude_tui::{busy_inject, owner_input as scope};
@@ -16,7 +16,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
     Drive, Front, FrontClaim, Handoff, Settled as Owed, claim_turn,
 };
 use crate::services::discord::queue_io::input_owner::effect::{
-    self, BusyClaude, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
+    self, BusyClaude, BusyCodex, Clock, CodexInput, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
 use crate::services::discord::queue_io::input_owner::refusal::{
@@ -1257,7 +1257,7 @@ pub(super) fn execute_owned(
             )
         },
     );
-    let as_restart = crate::services::codex::herdr_turn::restart_intent::scope;
+    let as_restart = crate::services::codex::hosted_turn::restart_intent::scope;
     match registered {
         Ok(mut owner) => as_restart(restart, || {
             owner.native = native_input::for_front(&turn, &claim, true);
@@ -1573,9 +1573,9 @@ fn run(
                 text: turn.prompt.into(),
             };
             let Some((target, writer)) = r.pane else {
-                return Err(Failure::before_key("owner Herdr input without a pane"));
+                return Err(Failure::before_key("owner input without a pane"));
             };
-            let leaf = BusyCodexHerdr {
+            let leaf = BusyCodex {
                 target,
                 writer,
                 input,

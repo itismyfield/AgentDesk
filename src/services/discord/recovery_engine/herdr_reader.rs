@@ -212,16 +212,15 @@ fn reconnect_pass(
 ) {
     let codex = *provider == ProviderKind::Codex;
     let hosts = registry::local_hosts(
-        !codex || crate::services::turn_host::herdr_turn_switched_on_for(provider),
+        !codex || crate::services::turn_host::hosted_turn_switched_on_for(provider),
     );
     if hosts.is_empty() {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
     PASSES.with(|passes| passes.set(passes.get() + 1));
-    let holds = crate::services::claude::herdr_turn::input_holds().map(|holds| holds.len());
+    let holds = crate::services::claude::hosted_turn::input_holds().map(|holds| holds.len());
     with_pass(store, |pass| pass.holds = Some(holds));
-    crate::services::claude::herdr_turn::warn_long_in_flight_holds();
     let (Some(pool), Some(node), Ok(runtime)) = (
         shared.pg_pool.as_ref(),
         crate::config::session_hosts::local_node(),
@@ -480,7 +479,7 @@ fn resolve_unplaced_rows(
         {
             continue;
         }
-        let Some(host) = crate::services::claude::herdr_turn::boot_launch_host() else {
+        let Some(host) = crate::services::claude::hosted_turn::boot_launch_host() else {
             return false;
         };
         let channel = crate::services::discord::ChannelId::new(channel);
@@ -532,7 +531,7 @@ pub fn reconnect_unless_pending(
     row: &HostedObservation,
 ) -> (Reconnect, Option<RootReplacedCandidate>) {
     if record.state == HostedState::Pending {
-        use crate::services::claude::herdr_turn::load;
+        use crate::services::claude::hosted_turn::load;
         use crate::services::tui_prompt_dedupe as dedupe;
         let logical = &record.owner.logical_key;
         if record.owner.provider == "codex"
@@ -654,7 +653,8 @@ pub(in crate::services::discord) fn admission(
     let cleared = crate::services::session_host::with_tmux_source_authority(logical, |_| {
         herdr_listing(logical).is_some_and(|(current, yes)| yes && current == *nonce)
             && !crate::services::session_host::execution_closing(nonce)
-            && crate::services::claude::herdr_turn::awaited_clear(channel, logical, nonce).is_some()
+            && crate::services::claude::hosted_turn::awaited_clear(channel, logical, nonce)
+                .is_some()
     });
     drop(listed);
     cleared.then_some(Reconnect::AwaitingOwnClear)

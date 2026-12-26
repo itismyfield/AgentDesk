@@ -3,7 +3,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::services::codex_tui::signal::{CodexPane, awaits_answer};
-use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrNotSent {
@@ -162,7 +162,7 @@ impl CodexStopTurnIdentity {
 
     pub(super) fn is_own(
         &self,
-        start: &HerdrTurnStart,
+        start: &HostedTurnStart,
         seen: Option<&str>,
     ) -> Result<(), HerdrNotSent> {
         use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;

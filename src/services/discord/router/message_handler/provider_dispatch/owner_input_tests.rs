@@ -24,9 +24,9 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     use crate::services::discord::queue_io::input_owner::ingress::Hold;
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::{
-        cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
+        cancel_token_claude_interrupt::HerdrSubmission, hosted_before_start,
     };
-    use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_host::HostedTurnPlan;
     use crate::services::turn_orchestrator::pending_queue_file_path;
 
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -42,7 +42,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
     let entered = runtime.enter();
     let provider = ProviderKind::Claude;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    let host = TurnHost::Hosted(Box::new(HerdrTurnPlan {
+    let host = TurnHost::Hosted(Box::new(HostedTurnPlan {
         host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: "fixture".into(),
@@ -146,7 +146,7 @@ fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement()
                     Some("fixture.sock#pane".into()),
                     submit,
                 );
-                assert!(herdr_before_start::ended_untouched(&turn.cancel));
+                assert!(hosted_before_start::ended_untouched(&turn.cancel));
                 assert_eq!(
                     answer.try_recv(),
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty)

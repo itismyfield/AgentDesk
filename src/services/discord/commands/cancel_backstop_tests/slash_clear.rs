@@ -103,7 +103,7 @@ fn current_thread() -> tokio::runtime::Runtime {
 }
 
 #[test]
-fn actual_slash_clear_commits_herdr_resume_fence_pg() {
+fn actual_slash_clear_commits_hosted_resume_fence_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = ChannelId::new(discord_mock::CHANNEL_ID);
     let _hosts = crate::config::session_hosts::force_for_test(

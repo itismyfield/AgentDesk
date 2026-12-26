@@ -74,7 +74,7 @@ async fn checked_before_fresh(
 
 #[cfg(unix)]
 pub fn release(nonce: &str) -> RetiredHoldOutcome {
-    let (path, _) = match crate::services::claude::herdr_turn::unlink_hold(nonce) {
+    let (path, _) = match crate::services::claude::hosted_turn::unlink_hold(nonce) {
         Ok(unlinked) => unlinked,
         Err(error) => return RetiredHoldOutcome::Failed(error),
     };

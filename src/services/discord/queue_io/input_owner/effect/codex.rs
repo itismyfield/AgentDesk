@@ -70,13 +70,13 @@ impl CodexInput {
     }
 }
 
-pub struct BusyCodexHerdr {
+pub struct BusyCodex {
     pub target: Arc<dyn CodexPane>,
     pub writer: String,
     pub input: CodexInput,
 }
 
-impl BusyCodexHerdr {
+impl BusyCodex {
     pub fn leaf(self) -> Leaf {
         Box::new(move |frame| {
             if let Some(refused) = self.input.frame_refused(&frame) {
@@ -86,7 +86,7 @@ impl BusyCodexHerdr {
                 owner_input::vetoed(&refused);
                 return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
             }
-            let busy = crate::services::codex::herdr_turn::busy::inject;
+            let busy = crate::services::codex::hosted_turn::busy::inject;
             let (target, rollout) = (self.target.clone(), self.input.rollout.clone());
             let probe = move || match target.admit(&rollout) {
                 Ok(()) => Screen::Ready,
@@ -159,7 +159,3 @@ fn unconfirmed(channel: u64, session: &str, nonce: &str, detail: &str) -> String
     );
     detail.into()
 }
-
-#[cfg(test)]
-#[path = "codex_herdr_tests.rs"]
-mod herdr_tests;

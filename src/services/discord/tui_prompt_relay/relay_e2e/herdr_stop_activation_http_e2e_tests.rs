@@ -180,7 +180,7 @@ async fn scenario(rig: herdr::P11TerminationRig) {
     let _switches = rig
         .bind(&pool, &shared.token_hash, &session_key, bound)
         .await;
-    crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
+    crate::services::claude::hosted_turn::release_hold(herdr::EXECUTION);
     let mut config = (*crate::config_live_reload::current().unwrap()).clone();
     config.runtime.session_cancel_enabled = Some(true);
     config.runtime.queue_owner_pre_key_hold_enabled = Some(true);

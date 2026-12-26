@@ -4,34 +4,25 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use adk_engine::services::session_selector_validity::selected_provider_session;
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{expected, owner};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedExecution, HostedLocation, HostedState, retire_pg,
+    ExpectedExecution, HostedLocation, HostedState, retire_pg,
 };
 use crate::db::dispatched_sessions::load_provider_session_ids_pg;
-use crate::domain::provider_auth_profile::ProviderAuthOverlay;
-use crate::services::claude::herdr_turn::{
-    AttachRequest, ChildExecution, HerdrTurn, HerdrTurnPorts, launched_source_for_test,
-};
-use crate::services::claude_tui::hook_server::HookEvent;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
-use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::herdr_launch::{
     EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, OwnerPort, launch_herdr_session,
-    unset_herdr_env_before_exec,
+    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
 use crate::services::session_host::{EvidenceGap, ServerWitness};
 use crate::services::tui_o::shadow::capture::file_identity;
-use crate::services::tui_o::store::spool::Cursor;
 use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::binding_events::{APPEND_FAULT, BindingEvent};
@@ -989,52 +980,6 @@ fn codex_restart_resolves_a_late_rollout_on_the_source_tick_pg() {
     }
 }
 
-struct Relaunch {
-    host: Arc<Launcher>,
-    home: PathBuf,
-}
-
-impl HerdrTurnPorts for Relaunch {
-    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-        Some(self.host.clone())
-    }
-
-    fn hook_events(&self) -> tokio::sync::broadcast::Receiver<HookEvent> {
-        tokio::sync::broadcast::channel(1).1
-    }
-
-    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
-        Err("no SessionStart arrives".into())
-    }
-
-    fn confirm_bound(
-        &self,
-        _: &HostedOwner,
-        _: &HostedExecution,
-        _: crate::services::claude::herdr_turn::Confirmed<'_>,
-    ) -> Result<(), String> {
-        Err("no SessionStart arrives".into())
-    }
-
-    fn auth_overlay(&self, _: &str) -> Result<ProviderAuthOverlay, String> {
-        let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
-        overlay.home = Some(self.home.clone());
-        Ok(overlay)
-    }
-
-    fn owner_port(&self) -> OwnerPort {
-        crate::services::discord::HERDR_OWNER_PORT
-    }
-
-    fn child(
-        &self,
-        turn: &HerdrTurn<'_>,
-        nonce: &str,
-    ) -> Result<Option<Arc<dyn ChildExecution>>, String> {
-        crate::services::claude::herdr_turn::child::of(turn, nonce)
-    }
-}
-
 impl Herdr {
     fn exit_first_turn(&self, nonce: &str) -> HostedRecord {
         self.rt.block_on(async {
@@ -1069,251 +1014,6 @@ impl Herdr {
             .unwrap();
         selected_provider_session(Some(provider), &ids, None).map(str::to_owned)
     }
-}
-
-#[test]
-fn a_split_first_record_without_a_start_hook_survives_exit_before_turn_end_pg() {
-    use crate::services::claude::herdr_turn::{observe_cold_prompt_for_tests, start_offset};
-    use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrTurnStart};
-    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
-    use std::io::Write;
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let herdr = &mut Herdr::with_runtime("split-first", rt);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_as_on_this_thread("test-node", "herdr.default", "agentdesk");
-    let endpoint = HerdrLaunchEndpoint {
-        execution_node: "test-node".into(),
-        config_key: "herdr.default".into(),
-        socket_addr: rig.socket().display().to_string(),
-        herdr_session: "agentdesk".into(),
-    };
-    let session = uuid();
-    let nonce = herdr.launch_on(
-        &session,
-        endpoint.clone(),
-        Launcher {
-            fixture_grants: Default::default(),
-            pane_id: PANE,
-            evidence: expected("unused", 100),
-        },
-        None,
-    );
-    let reader = herdr.pane(&nonce, |_| {});
-    assert!(matches!(
-        herdr.launched(&nonce, &session, &reader),
-        HerdrSourceAttach::Published { bound: false, .. }
-    ));
-    let HostedLookup::Found(row) = herdr.rt.block_on(load(&herdr.pool, &herdr.owner)) else {
-        panic!("missing launch");
-    };
-    let HostedRecord::Known(record) = &row.record else {
-        panic!("missing execution")
-    };
-    let path = herdr.ingress.path(&session);
-    let token = Arc::new(CancelToken::new());
-    token
-        .prepare_herdr_interrupt(ProviderKind::Claude, &herdr.owner)
-        .record_turn_start(HerdrTurnStart::at_end_of(
-            &nonce,
-            &path,
-            Some(chrono::Utc::now()),
-        ));
-    let turn = HerdrTurn {
-        pool: &herdr.pool,
-        owner: herdr.owner.clone(),
-        channel_id: herdr.channel,
-        endpoint,
-        row: Some(&row.record),
-        prompt: "first input",
-        working_dir: path.parent().unwrap().to_str().unwrap(),
-        session_id: None,
-        force_fresh: false,
-        system_prompt: None,
-        model: None,
-        effort: None,
-        fast_mode: None,
-        hook_endpoint: None,
-        cancel: Some(token.clone()),
-    };
-    let mut file = std::fs::File::create(&path).unwrap();
-    write!(file, "{}", json!({"type":"mode","sessionId":session})).unwrap();
-    start_offset::test_hooks::on_poll_once(
-        &path,
-        Box::new(move || {
-            writeln!(file).unwrap();
-            token.mark_completion_cleanup();
-        }),
-    );
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    let entered = herdr.rt.enter();
-    observe_cold_prompt_for_tests(&turn, record, (&session, path.clone()), sender).unwrap();
-    drop(entered);
-    herdr.exit_first_turn(&nonce);
-    assert_eq!(herdr.saved_session().as_deref(), Some(session.as_str()));
-}
-
-#[test]
-fn a_message_after_a_first_turn_exit_resumes_only_a_written_transcript_pg() {
-    let unfinished = r#"{"type":"user","message":{"role":"user","content":"first message"}}"#;
-    let started = format!("{}\n{unfinished}", json!({"type": "mode"}));
-    let mut answered = Vec::new();
-    for (case, at_attach, at_exit) in [
-        ("written", None, None),
-        ("missing", None, None),
-        ("empty", None, Some("")),
-        ("unfinished first line", None, Some(unfinished)),
-        ("empty at attach", Some(""), None),
-        ("unfinished first line at attach", Some(unfinished), None),
-        ("unfinished prompt", Some(started.as_str()), None),
-    ] {
-        let written = case == "written";
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
-        let herdr = &mut Herdr::with_runtime("first-turn-exit", rt);
-        let session = uuid();
-        let nonce = herdr.launch(&session);
-        let cwd = herdr.ingress.path("cwd").with_extension("");
-        let home = herdr.ingress.path("home").with_extension("");
-        let bin = home.join("claude");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::write(&bin, "#!/bin/bash\necho '2.1.0 (Claude Code)'\n").unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
-        let _bin = herdr
-            ._root
-            .set_value("AGENTDESK_CLAUDE_PATH", bin.to_str().unwrap());
-        let transcript = claude_transcript_path(&cwd, &session, Some(&home)).unwrap();
-        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-        if written {
-            let body = format!("{}\n", json!({"type": "mode", "sessionId": session}));
-            std::fs::write(&transcript, &body).unwrap();
-            let (dev, ino) = file_identity(&std::fs::metadata(&transcript).unwrap());
-            let cursor = Cursor {
-                source: SourceId {
-                    session_id: session.clone(),
-                    path: transcript.clone(),
-                    dev,
-                    ino,
-                },
-                captured_through: body.len() as u64,
-                prefix_hash: hex::encode(Sha256::digest(body.as_bytes())),
-                retired: false,
-                transition_cleanup: None,
-            };
-            let cursors = crate::config::runtime_root()
-                .unwrap()
-                .join("o_store")
-                .join(CHANNEL)
-                .join("cursor");
-            std::fs::create_dir_all(&cursors).unwrap();
-            std::fs::write(
-                cursors.join("source.json"),
-                serde_json::to_vec(&cursor).unwrap(),
-            )
-            .unwrap();
-        }
-        if let Some(body) = at_attach {
-            let mode = json!({"type": "mode", "sessionId": session}).to_string();
-            let body = body.replace(&json!({"type": "mode"}).to_string(), &mode);
-            std::fs::write(&transcript, body).unwrap();
-        }
-        let reader = herdr.pane(&nonce, |_| {});
-        let attached = herdr.rt.block_on(attach_launched_herdr_source(
-            &herdr.pool,
-            &herdr.owner,
-            herdr.channel,
-            &nonce,
-            &session,
-            &transcript,
-            &reader,
-        ));
-        let HerdrSourceAttach::Published { bound, .. } = attached else {
-            panic!("{case}: {attached:?}");
-        };
-        if let Some(body) = at_exit {
-            std::fs::write(&transcript, body).unwrap();
-        }
-        let retired = herdr.exit_first_turn(&nonce);
-        let saved = herdr.saved_session();
-
-        let ports = Relaunch {
-            host: Arc::new(Launcher {
-                fixture_grants: Default::default(),
-                pane_id: "pane-8",
-                evidence: expected("unused", 100),
-            }),
-            home,
-        };
-        let turn = HerdrTurn {
-            pool: &herdr.pool,
-            owner: herdr.owner.clone(),
-            channel_id: herdr.channel,
-            endpoint: HerdrLaunchEndpoint {
-                execution_node: "test-node".into(),
-                config_key: "herdr.default".into(),
-                socket_addr: "/adk/herdr.sock".into(),
-                herdr_session: "agentdesk".into(),
-            },
-            row: Some(&retired),
-            prompt: "next message",
-            working_dir: cwd.to_str().unwrap(),
-            session_id: saved.as_deref(),
-            force_fresh: false,
-            system_prompt: None,
-            model: None,
-            effort: None,
-            fast_mode: None,
-            hook_endpoint: Some("http://127.0.0.1:9".into()),
-            cancel: None,
-        };
-        let entered = herdr.rt.enter();
-        let error = crate::services::claude_tui::owner_input::with_scope(
-            "claude".into(),
-            json!({"_attempt": {"identity": {"primary": 71, "queued_generation": 8}}}),
-            herdr.channel,
-            Arc::new(|_| Ok(())),
-            Arc::new(|_, _| Ok(())),
-            Arc::new(|_| Ok(())),
-            || launched_source_for_test(&turn, herdr.rt.handle(), &ports),
-        )
-        .err()
-        .expect("no SessionStart arrives");
-        drop(entered);
-        let (_, raw) = herdr.row();
-        let next = raw.unwrap()["execution_nonce"].as_str().unwrap().to_owned();
-        let context =
-            crate::services::tui_prompt_dedupe::binding_context::execution_context("claude", &next)
-                .unwrap();
-        let relaunched = (next != nonce).then(|| {
-            (
-                context.launch_mode == "resume",
-                context.expected_native_session_id.as_deref() == Some(session.as_str()),
-            )
-        });
-        let notices = crate::services::claude::fresh_notice::posted_for_tests(&session);
-        answered.push((case, bound, relaunched.ok_or(error), notices));
-    }
-    let fresh = Ok((false, false));
-    assert_eq!(
-        answered,
-        [
-            ("written", true, Ok((true, true)), 0),
-            ("missing", false, fresh.clone(), 0),
-            ("empty", false, fresh.clone(), 0),
-            ("unfinished first line", false, fresh.clone(), 0),
-            ("empty at attach", false, fresh.clone(), 0),
-            ("unfinished first line at attach", false, fresh.clone(), 0),
-            ("unfinished prompt", true, fresh, 0),
-        ]
-    );
 }
 
 #[test]

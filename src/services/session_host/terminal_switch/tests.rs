@@ -9,7 +9,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::clear_retired_selector_pg;
 use crate::domain::provider::naming::build_hosted_session_name;
-use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
+use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::runtime_store::channel_prefs::end_terminal_move;
 
 const PROVIDERS: [ProviderKind; 2] = [ProviderKind::Claude, ProviderKind::Codex];

@@ -23,7 +23,7 @@ pub fn tui_structurally_idle(_: &ProviderKind, token: &Arc<CancelToken>) -> Opti
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) mod herdr_turn_end;
+pub(in crate::services::discord) mod hosted_turn_end;
 
 #[cfg(test)]
 mod krx_discord_dl_tests;

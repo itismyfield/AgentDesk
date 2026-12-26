@@ -803,7 +803,7 @@ impl ExpiryTurn {
         match record.state {
             HostedState::Retired => {
                 if !matches!(
-                    crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                    crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
                     Ok(false)
                 ) {
                     return Err("expired_herdr_retirement_held");
@@ -855,7 +855,7 @@ impl ExpiryTurn {
             let retired = registry::retire_proven(pool, row, record, &proof)
                 .await
                 .map_err(|_| "expired_herdr_retirement_changed")?;
-            if retired.hold != crate::services::claude::herdr_turn::HoldRelease::Released {
+            if retired.hold != crate::services::claude::hosted_turn::HoldRelease::Released {
                 return Err("expired_herdr_retirement_held");
             }
             crate::services::tui_prompt_dedupe::withhold_herdr_execution(
@@ -932,7 +932,7 @@ impl ExpiryTurn {
         }
         let holds = async {
             matches!(
-                crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
                 Ok(false)
             ) && self.unoccupied(pool, row).await
                 && self

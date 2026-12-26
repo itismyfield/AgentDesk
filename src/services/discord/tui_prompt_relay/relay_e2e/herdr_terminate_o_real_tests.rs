@@ -71,7 +71,7 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
             "unread tail: {cursor:?}"
         );
 
-        crate::services::claude::herdr_turn::hold(&target.nonce).unwrap();
+        crate::services::claude::hosted_turn::hold(&target.nonce).unwrap();
         let token = test_turn::start(&shared, channel, 51, "turn-x1").await;
         let (s1_before, s2_before) = (s1.panes(), s2.panes());
         print_panes(&s1, "before", &s1_before);
@@ -157,7 +157,7 @@ fn a_p11_m2_last_pane_close_and_exact_retire() {
             (record.state, record.execution_nonce.as_str()),
             (HostedState::Retired, target.nonce.as_str())
         );
-        let holds = crate::services::claude::herdr_turn::input_holds().unwrap();
+        let holds = crate::services::claude::hosted_turn::input_holds().unwrap();
         assert!(holds.iter().all(|(nonce, _)| *nonce != target.nonce));
         let active = test_turn::active(&shared, channel).await;
         assert!(active.is_none_or(|now| !Arc::ptr_eq(&now, &token)));

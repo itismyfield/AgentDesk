@@ -9,7 +9,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedLookup, HostedObservation, HostedOwner, HostedRecord, HostedState,
     bind_published_source_pg,
 };
-use crate::services::claude::herdr_turn::load;
+use crate::services::claude::hosted_turn::load;
 use crate::services::session_host::{ServerWitness, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_claude_pane_under_source_authority,
@@ -102,7 +102,7 @@ fn nonce_baseline(channel: u64, logical: &str, nonce: &str) -> Option<SourceId> 
 }
 
 fn awaits_own_clear(channel: u64, logical: &str, nonce: &str) -> bool {
-    crate::services::claude::herdr_turn::awaited_clear(channel, logical, nonce).is_some()
+    crate::services::claude::hosted_turn::awaited_clear(channel, logical, nonce).is_some()
 }
 
 fn live_is(live: &TuiRuntimeBinding, source: &SourceId) -> bool {

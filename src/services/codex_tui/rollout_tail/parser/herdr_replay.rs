@@ -17,7 +17,7 @@ pub struct ReplayedTerminal {
 }
 
 impl super::RolloutRecordDecoder {
-    pub fn replay_herdr_turn(
+    pub fn replay_hosted_turn(
         file: &mut std::fs::File,
         start: u64,
         len: u64,

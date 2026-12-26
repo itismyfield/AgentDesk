@@ -348,7 +348,7 @@ async fn unplaced(
     let lease =
         crate::services::discord::session_transition::UnplacedLease::try_acquire(shared, channel)
             .map_err(|_| "transition busy")?;
-    let host = crate::services::claude::herdr_turn::boot_launch_host().ok_or("no launch host")?;
+    let host = crate::services::claude::hosted_turn::boot_launch_host().ok_or("no launch host")?;
     let target = Unplaced {
         pool,
         owner: &record.owner,
@@ -429,7 +429,7 @@ pub async fn holds_input(
 ) -> Option<()> {
     if !matches!(provider, ProviderKind::Claude)
         && !(matches!(provider, ProviderKind::Codex)
-            && crate::services::turn_host::herdr_turn_switched_on_for(provider))
+            && crate::services::turn_host::hosted_turn_switched_on_for(provider))
     {
         return None;
     }

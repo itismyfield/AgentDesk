@@ -298,7 +298,7 @@ pub fn fake_provider(root: &Path, provider: &str) -> PathBuf {
 #[test]
 fn test_instance_claude_herdr_launch_and_resume_execute_declared_environment() {
     use crate::config::TestEnvVarGuard as Guard;
-    use crate::services::claude::herdr_turn::prepare_herdr_for_login_test;
+    use crate::services::claude::hosted_turn::prepare_herdr_for_login_test;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
     with_instance(

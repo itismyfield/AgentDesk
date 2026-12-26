@@ -3,7 +3,7 @@ use super::*;
 use crate::config::session_hosts::force_config_for_test;
 use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
-use crate::services::claude::herdr_turn::boot_launch_host;
+use crate::services::claude::hosted_turn::boot_launch_host;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::herdr_for_test::{
     launch_host::SocketHerdrLaunchHost, transport::HerdrSocketConfig,

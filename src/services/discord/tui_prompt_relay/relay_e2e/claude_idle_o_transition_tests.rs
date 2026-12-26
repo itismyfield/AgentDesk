@@ -139,7 +139,7 @@ fn visible_thinking_realtime_idle_and_rewind_recovery_post_once() {
             "idle body order"
         );
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut idle = crate::services::claude::herdr_turn::HerdrTurnLines::default();
+        let mut idle = crate::services::claude::hosted_turn::HostedTurnLines::default();
         for line in tail.lines() {
             assert!(idle.process_for_test(line, &tx));
         }

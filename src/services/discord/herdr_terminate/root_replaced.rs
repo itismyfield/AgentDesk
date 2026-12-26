@@ -274,7 +274,7 @@ pub async fn recover_retired(
                 .is_some_and(|old| old.row == *row && old.result == Recovery::Retired)
         })
         && matches!(
-            crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+            crate::services::claude::hosted_turn::input_held(&record.execution_nonce),
             Ok(false)
         )
     {

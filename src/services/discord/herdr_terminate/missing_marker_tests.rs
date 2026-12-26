@@ -72,7 +72,7 @@ fn mm_orphan_retires_with_another_live_provider_pg() {
         )),
         vec![test_queue::ORIGINAL]
     );
-    assert!(!crate::services::claude::herdr_turn::input_held(&case.execution.nonce).unwrap());
+    assert!(!crate::services::claude::hosted_turn::input_held(&case.execution.nonce).unwrap());
 }
 
 #[test]

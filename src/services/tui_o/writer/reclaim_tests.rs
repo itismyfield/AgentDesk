@@ -320,7 +320,7 @@ async fn o_passes_a_pending_its_successor_overwrote_and_binds_the_resolved_one()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_herdr_resume_passes_the_unwritten_fork_and_posts_once() {
+async fn a_hosted_resume_passes_the_unwritten_fork_and_posts_once() {
     for start in [Resume::Registration, Resume::Hook, Resume::AfterReboot] {
         resume_after_unwritten_fork(start).await;
     }

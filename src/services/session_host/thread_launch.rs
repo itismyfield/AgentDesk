@@ -22,7 +22,7 @@ pub enum HerdrLaunchKind {
 }
 
 #[derive(Debug)]
-pub struct HerdrTurnPlan {
+pub struct HostedTurnPlan {
     pub host: HostKind,
     pub endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint,
     pub row: Option<HostedObservation>,
@@ -192,7 +192,7 @@ fn fresh_predecessor(row: Option<&HostedObservation>) -> bool {
 }
 
 #[cfg(unix)]
-impl HerdrTurnPlan {
+impl HostedTurnPlan {
     pub fn child_fresh(&self, channel: u64) -> bool {
         fresh_predecessor(self.row.as_ref())
             && matches!(

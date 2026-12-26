@@ -2715,7 +2715,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 if line.contains("another turn's durable inflight row holds") {
                     refused.get_or_insert(at);
                 }
-                if line.contains("herdr busy entry decision")
+                if line.contains("busy entry decision")
                     || line.contains("owner front not delivered")
                 {
                     first_hold.get_or_insert(line);

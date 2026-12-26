@@ -2,7 +2,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedRecord, HostedState,
 };
-use crate::services::claude::herdr_turn::HoldRelease;
+use crate::services::claude::hosted_turn::HoldRelease;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::herdr_launch::retire::{self, RetireRefusal};
 use crate::services::session_host::{PaneReading, registry};
@@ -125,7 +125,7 @@ pub(in crate::services::discord) async fn recover(
 
 fn owner_differs(
     record: &HostedExecution,
-    plan: &crate::services::turn_host::HerdrTurnPlan,
+    plan: &crate::services::turn_host::HostedTurnPlan,
     (provider, token_hash, channel, logical): (&ProviderKind, &str, ChannelId, &str),
     (root, node): (&std::path::Path, &str),
 ) -> bool {

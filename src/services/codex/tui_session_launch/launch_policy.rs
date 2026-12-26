@@ -116,13 +116,13 @@ fn validate_herdr_launch_args(
         .resume_session_id
         .as_deref()
         .filter(|id| exact_codex_resume_id(id))
-        .ok_or("codex herdr resume: no exact session selector")?;
+        .ok_or("codex hosted resume: no exact session selector")?;
     if context.provider != "codex"
         || context.launch_mode != "resume"
         || context.expected_native_session_id.as_deref() != Some(session)
         || start.operation.trim().is_empty()
     {
-        return Err("codex herdr resume: restart identity differs".into());
+        return Err("codex hosted resume: restart identity differs".into());
     }
     start.validate(
         &crate::services::tui_prompt_dedupe::binding_events::SourceId {
@@ -133,13 +133,13 @@ fn validate_herdr_launch_args(
         },
     )?;
     if !args.is_empty() {
-        validate_herdr_resume_argv(args, session)?;
+        validate_hosted_resume_argv(args, session)?;
     }
     Ok(())
 }
 
 #[cfg(unix)]
-fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), String> {
+fn validate_hosted_resume_argv(args: &[String], session: &str) -> Result<(), String> {
     let mut arguments = args.iter();
     let mut command = false;
     let mut selector = None;
@@ -148,7 +148,7 @@ fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), Stri
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
             | "--profile" | "--enable" | "--disable" => {
                 if arguments.next().is_none() {
-                    return Err("codex herdr resume: option value is missing".into());
+                    return Err("codex hosted resume: option value is missing".into());
                 }
             }
             "--no-daemon"
@@ -158,11 +158,11 @@ fn validate_herdr_resume_argv(args: &[String], session: &str) -> Result<(), Stri
             value if !value.starts_with('-') && command && selector.is_none() => {
                 selector = Some(value);
             }
-            _ => return Err("codex herdr resume: unexpected command or argument".into()),
+            _ => return Err("codex hosted resume: unexpected command or argument".into()),
         }
     }
     if !command || selector != Some(session) {
-        return Err("codex herdr resume: rendered session selector differs".into());
+        return Err("codex hosted resume: rendered session selector differs".into());
     }
     Ok(())
 }
@@ -212,7 +212,7 @@ pub fn prepare_codex_herdr_launch(
     args.insert(0, "--no-daemon".to_string());
     let mut overrides = prepare_codex_tui_hook_overrides(logical, None);
     if overrides.is_empty() {
-        return Err("codex herdr launch: no hook overrides".into());
+        return Err("codex hosted launch: no hook overrides".into());
     }
     overrides.push(r#"tui.terminal_title=["activity","project-name"]"#.into());
     append_codex_config_overrides(&mut args, overrides);
@@ -225,7 +225,7 @@ pub fn prepare_codex_herdr_launch(
         .map_err(|error| format!("Failed to write Codex Herdr launch script: {error}"))?;
     let cwd = launch_options.cwd.as_deref().map(PathBuf::from);
     Ok(HerdrLaunchCommand {
-        cwd: cwd.ok_or("codex herdr launch: no working directory")?,
+        cwd: cwd.ok_or("codex hosted launch: no working directory")?,
         command: format!("bash {}", shell_escape(&path)),
     }
     .with_exit_status(&prepared.path))
@@ -244,14 +244,14 @@ pub fn validate_herdr_fresh_argv(
             "-c" | "--config" | "-m" | "--model" | "--sandbox" | "-C" | "--cd" | "--add-dir"
             | "--profile" | "--enable" | "--disable" => {
                 if arguments.next().is_none() {
-                    return Err("codex herdr launch: option value is missing".into());
+                    return Err("codex hosted launch: option value is missing".into());
                 }
             }
             "--no-daemon"
             | "--dangerously-bypass-hook-trust"
             | "--dangerously-bypass-approvals-and-sandbox" => {}
             value if value.starts_with('-') => {
-                return Err("codex herdr launch: unknown fresh option".into());
+                return Err("codex hosted launch: unknown fresh option".into());
             }
             value => {
                 command = Some(value);
@@ -261,7 +261,7 @@ pub fn validate_herdr_fresh_argv(
     }
     if mode != "fresh" || resume.is_some() || command == Some("resume") {
         return Err(
-            "codex herdr launch: fresh mode and no resume session or resume argv are required"
+            "codex hosted launch: fresh mode and no resume session or resume argv are required"
                 .into(),
         );
     }

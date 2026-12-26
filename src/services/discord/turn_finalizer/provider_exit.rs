@@ -4,8 +4,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
-use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
-use crate::services::codex::herdr_turn::restart_intent;
+use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
+use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::discord::herdr_terminate::{ended_as, retire_confirmed};
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::discord::queue_io::{resume_intent, retained_notice};

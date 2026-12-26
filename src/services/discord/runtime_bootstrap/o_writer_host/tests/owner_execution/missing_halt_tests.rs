@@ -963,7 +963,7 @@ async fn scenario(role: &str, wake: Wake) {
                     panic!("the exact unplaced retired launch must reach the Herdr retry");
                 };
                 let row = plan.row.unwrap();
-                let witness = crate::services::claude::herdr_turn::handoff::missing_relaunch_binding_for_test(
+                let witness = crate::services::claude::hosted_turn::handoff::missing_relaunch_binding_for_test(
                     channel, &pane, &row.record,
                 ).unwrap().unwrap();
                 assert_eq!(previous.last(), Some(&witness));
@@ -1026,7 +1026,7 @@ async fn scenario(role: &str, wake: Wake) {
                     panic!("the exact Retired Pending must reach the Herdr launch");
                 };
                 let row = plan.row.unwrap();
-                let witness = crate::services::claude::herdr_turn::handoff::missing_relaunch_binding_for_test(
+                let witness = crate::services::claude::hosted_turn::handoff::missing_relaunch_binding_for_test(
                     channel, &pane, &row.record,
                 )
                 .unwrap()

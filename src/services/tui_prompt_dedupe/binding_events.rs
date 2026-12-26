@@ -11,7 +11,7 @@ use tokio::sync::watch;
 
 use super::TuiRuntimeBinding;
 use super::binding_context::{SpawnNonceMarker, launch_mode, observe_spawn_nonce_marker};
-mod herdr_resume;
+mod hosted_resume;
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::source_verify::{
@@ -19,9 +19,9 @@ use crate::services::claude_tui::source_verify::{
 };
 pub use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::{Fingerprint, file_identity, stat};
-pub(crate) use herdr_resume::herdr_launch;
-use herdr_resume::resumes_under_new_execution;
-pub use herdr_resume::{latest_logged_read, start_log_read};
+pub(crate) use hosted_resume::herdr_launch;
+use hosted_resume::resumes_under_new_execution;
+pub use hosted_resume::{latest_logged_read, start_log_read};
 pub const BINDING_EVENTS_DIR: &str = "binding_events";
 pub mod claude_fold;
 #[cfg(unix)]

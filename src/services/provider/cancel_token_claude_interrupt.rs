@@ -15,11 +15,11 @@ pub enum HerdrSubmission {
 
 pub struct HerdrInterruptState {
     pub owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    pub submission: Mutex<super::herdr_before_start::HerdrInputState>,
+    pub submission: Mutex<super::hosted_before_start::HerdrInputState>,
     pub user_stop: AtomicBool,
     pub stop_sent: std::sync::OnceLock<std::time::Instant>,
     pub unanswered_stop: std::sync::OnceLock<(u64, u64)>,
-    pub turn_start: std::sync::OnceLock<HerdrTurnStart>,
+    pub turn_start: std::sync::OnceLock<HostedTurnStart>,
     pub(crate) own_start: Mutex<OwnStart>,
 }
 
@@ -35,7 +35,7 @@ pub(crate) enum OwnStart {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct HerdrTurnStart {
+pub struct HostedTurnStart {
     pub execution_nonce: String,
     pub source: std::path::PathBuf,
     pub file: Option<(u64, u64)>,
@@ -45,7 +45,7 @@ pub struct HerdrTurnStart {
 }
 
 impl HerdrInterruptState {
-    pub fn record_turn_start(&self, start: HerdrTurnStart) -> bool {
+    pub fn record_turn_start(&self, start: HostedTurnStart) -> bool {
         match self.turn_start.set(start) {
             Ok(()) => true,
             Err(start) => self.turn_start.get() == Some(&start),
@@ -120,7 +120,7 @@ impl HerdrInterruptState {
     }
 }
 
-impl HerdrTurnStart {
+impl HostedTurnStart {
     pub fn at_end_of(
         execution_nonce: &str,
         source: &std::path::Path,
@@ -284,7 +284,7 @@ impl CancelToken {
         }
         let state = Arc::new(HerdrInterruptState {
             owner: owner.clone(),
-            submission: Mutex::new(super::herdr_before_start::HerdrInputState::default()),
+            submission: Mutex::new(super::hosted_before_start::HerdrInputState::default()),
             user_stop: AtomicBool::new(false),
             stop_sent: std::sync::OnceLock::new(),
             unanswered_stop: std::sync::OnceLock::new(),

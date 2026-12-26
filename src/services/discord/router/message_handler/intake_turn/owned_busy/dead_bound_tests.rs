@@ -3,12 +3,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLocation, HostedObservation, HostedOwner, SourceRef,
 };
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::turn_host::HerdrTurnPlan;
+use crate::services::turn_host::HostedTurnPlan;
 
 const NODE: &str = "mac-mini";
 const SOCKET: &str = "/tmp/i8422-herdr.sock";
 
-fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecution) {
+fn plan_and_record(provider: &str, channel: u64) -> (HostedTurnPlan, HostedExecution) {
     let owner = HostedOwner {
         provider: provider.into(),
         discord_token_hash: "fixture".into(),
@@ -44,7 +44,7 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
         },
         owner,
     };
-    let plan = HerdrTurnPlan {
+    let plan = HostedTurnPlan {
         host: crate::services::session_host::HostKind::Herdr,
         endpoint: HerdrLaunchEndpoint {
             execution_node: NODE.into(),

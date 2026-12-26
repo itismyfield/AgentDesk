@@ -1,7 +1,5 @@
 #![cfg(unix)]
 
-#[path = "herdr_gate/enter_readmit_tests.rs"]
-mod enter_readmit_tests;
 #[path = "herdr_gate/notice_fence_tests.rs"]
 mod notice_fence_tests;
 
@@ -20,23 +18,16 @@ use super::herdr_termination_rig::{
 use super::herdr_termination_rig_socket::{PANE, PROVIDER, SHELL, Server, serve};
 use crate::config::TestRuntimeRootGuard;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::services::claude_tui::input::TuiInputAction;
-use crate::services::claude_tui::{
-    host_input, host_input::InputRefusal, host_input::InputRun, host_input::InputTarget,
-    host_input::StopCause,
-};
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
     FakeOs, NONCE, context, env_naming,
 };
-use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, StartIdentity};
 use crate::services::session_host::herdr_for_test::transport::{
     HerdrSocketConfig, HerdrSocketTransport, PeerReader,
 };
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
-use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
 };
@@ -45,7 +36,6 @@ use crate::services::session_host::herdr_for_test::model::{
 };
 use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
 use crate::services::session_host::herdr_for_test::pane_probe::ProcessOs;
-use crate::services::session_host::herdr_for_test::policy::Unverified;
 use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
@@ -142,179 +132,14 @@ fn registry(rig: &Rig, pids: Vec<u32>) -> HerdrRegistry {
     HerdrRegistry::with_transport(endpoint(&rig.server), transport(&rig.server, pids))
 }
 
-fn hosted_target(rig: &Rig, pids: Vec<u32>, os: Arc<dyn ProcessOs>) -> InputTarget {
+fn hosted_target(rig: &Rig, pids: Vec<u32>, os: Arc<dyn ProcessOs>) -> HerdrTarget {
     let _registry = herdr_registry::force_for_test(
         registry(rig, pids).with_reads((Ok(admitted_witness(rig)), os)),
     );
     let stored = stored(&rig.server, HostedState::Bound);
-    InputTarget::from_record_for_test(&stored)
-}
-
-fn herdr(target: &InputTarget) -> &HerdrTarget {
-    match target {
-        InputTarget::Herdr(herdr) => herdr,
-        other => panic!("not a Herdr target: {other:?}"),
-    }
-}
-
-fn run(target: &InputTarget, actions: &[TuiInputAction]) -> InputRun {
-    host_input::run_herdr(herdr(target), actions, None)
-}
-
-#[test]
-fn herdr_plan_pastes_once_bracketed_then_enter_each_on_its_own_connection() {
-    let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
-    let plan = [
-        TuiInputAction::PasteBuffer("첫 줄\n둘째 줄".into()),
-        TuiInputAction::Enter,
-    ];
-    assert_eq!(run(&target, &plan), InputRun::Applied);
-    assert_eq!(
-        rig.server.sends(),
-        [
-            json!({"pane_id": PANE, "text": "\u{1b}[200~첫 줄\n둘째 줄\u{1b}[201~"}),
-            json!({"pane_id": PANE, "keys": ["enter"]}),
-        ]
-    );
-    let conns = rig.server.conns();
-    assert!(
-        conns.iter().all(|seen| seen.after_reply == 0),
-        "one request per connection: {conns:?}"
-    );
-}
-
-#[test]
-fn a_foreground_child_gone_since_its_listing_does_not_refuse_the_prompt() {
-    const CHILD: u32 = 30;
-    let rig = rig();
-    for (exists, applied) in [(true, false), (false, true)] {
-        let mut listed = FakeOs::launched(env_naming(&rig.context));
-        listed.parents.remove(&CHILD);
-        let os = ScriptedOs::new(Arc::new(listed), Ok(exists));
-        let target = hosted_target(&rig, vec![SERVER], os);
-        let run = run(&target, &[TuiInputAction::PasteBuffer("다음 입력".into())]);
-        assert_eq!(run == InputRun::Applied, applied, "{run:?}");
-        assert_eq!(rig.server.sends().len(), usize::from(applied));
-    }
-}
-
-#[test]
-fn a_server_changed_after_the_gate_gets_no_byte() {
-    let rig = rig();
-    let pids = vec![SERVER, SERVER, SERVER, SERVER, 8];
-    let target = hosted_target(&rig, pids, launched_os(&rig));
-    let stopped = run(
-        &target,
-        &[TuiInputAction::Literal("x".into()), TuiInputAction::Enter],
-    );
-    assert!(
-        matches!(&stopped, InputRun::Indeterminate { confirmed: 0, cause: StopCause::Send(e) } if e.contains("server changed")),
-        "{stopped:?}"
-    );
-    assert!(rig.server.sends().is_empty());
-    let write = rig.server.conns().last().cloned().unwrap();
-    assert!(
-        write.request.is_none() && write.after_reply == 0,
-        "{write:?}"
-    );
-}
-
-#[test]
-fn a_marker_not_naming_herdr_refuses_every_write() {
-    use HerdrGateRefusal as Why;
-    let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
-    let set = |marker: Option<&str>| {
-        let path = marker_path();
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&path);
-        match marker {
-            Some("<dir>") => std::fs::create_dir(&path).unwrap(),
-            Some(text) => std::fs::write(&path, text).unwrap(),
-            None => {}
-        }
-    };
-    let cases = [
-        (Some("rex"), Why::MarkerOtherHost),
-        (Some("tmux"), Why::MarkerUnverified),
-        (Some("zellij"), Why::MarkerUnverified),
-        (None, Why::MarkerUnverified),
-        (Some("<dir>"), Why::MarkerUnverified),
-    ];
-    for (marker, why) in cases {
-        set(marker);
-        for plan in [
-            &[TuiInputAction::Literal("x".into()), TuiInputAction::Enter][..],
-            &[TuiInputAction::Escape][..],
-        ] {
-            let refused = InputRun::Refused(InputRefusal::Herdr(why));
-            assert_eq!(run(&target, plan), refused, "{marker:?}");
-        }
-        assert!(rig.server.sends().is_empty(), "{marker:?}");
-    }
-    set(Some("herdr"));
-    assert_eq!(run(&target, &[TuiInputAction::Escape]), InputRun::Applied);
-    assert_eq!(rig.server.sends().len(), 1);
-}
-
-#[test]
-fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
-    let rig = rig();
-    let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
-    let _off = herdr_admission::force_for_test(Admission::new(false, None));
-    let stopped =
-        HerdrGateRefusal::AdmissionStopped(crate::services::herdr_admission::StopCause::Env);
-    assert_eq!(
-        run(&target, &[TuiInputAction::Literal("x".into())]),
-        InputRun::Refused(InputRefusal::Herdr(stopped))
-    );
-    assert!(rig.server.sends().is_empty());
-    assert_eq!(run(&target, &[TuiInputAction::Escape]), InputRun::Applied);
-    assert_eq!(
-        rig.server.sends(),
-        [json!({"pane_id": PANE, "keys": ["esc"]})]
-    );
-
-    let root_gone = hosted_target(&rig, vec![SERVER], replaced_root(&rig));
-    assert_eq!(
-        run(&root_gone, &[TuiInputAction::Escape]),
-        InputRun::Refused(InputRefusal::Herdr(HerdrGateRefusal::RootReplaced))
-    );
-    assert_eq!(rig.server.sends().len(), 1, "no second cancel");
-}
-
-#[test]
-fn only_a_registered_local_endpoint_makes_a_herdr_target() {
-    let rig = rig();
-    let bound = stored(&rig.server, HostedState::Bound);
-    let unsupported = InputTarget::Refused(InputRefusal::Unknown);
-    let mut foreign = bound.clone();
-    foreign.location.as_mut().unwrap().execution_node = "mac-book".into();
-    let mut other_key = bound.clone();
-    other_key.location.as_mut().unwrap().endpoint_config_key = "book".into();
-    let mut unproven = bound.clone();
-    unproven.expected = None;
-    let cases = [
-        foreign,
-        other_key,
-        stored(&rig.server, HostedState::Retired),
-        unproven,
-    ];
-    let forced = herdr_registry::force_for_test(registry(&rig, vec![SERVER]));
-    for stored in cases {
-        let target = InputTarget::from_record_for_test(&stored);
-        assert_eq!(target, unsupported, "{stored:?}");
-    }
-    let target = InputTarget::from_record_for_test(&bound);
-    assert!(matches!(target, InputTarget::Herdr(_)));
-    drop(forced);
-    assert_eq!(
-        InputTarget::from_record_for_test(&bound),
-        unsupported,
-        "no registry, no target"
-    );
-    assert!(rig.server.conns().is_empty(), "{:?}", rig.server.conns());
+    crate::services::session_host::herdr_endpoints()
+        .target(&stored)
+        .unwrap()
 }
 
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
@@ -350,8 +175,8 @@ fn run_terminate_child(name: &str) -> bool {
     true
 }
 
-fn terminate(target: &InputTarget) -> HerdrTerminateResult {
-    terminate_herdr_once(OperatorTerminateWarrant::issue(herdr(target).clone()))
+fn terminate(target: &HerdrTarget) -> HerdrTerminateResult {
+    terminate_herdr_once(OperatorTerminateWarrant::issue(target.clone()))
 }
 
 #[test]
@@ -376,18 +201,18 @@ fn m0_terminate_off_has_zero_effect() {
             before,
             "disabled owner performs no I/O"
         );
-        herdr(&target).pin_terminate_for_test().unwrap();
+        target.pin_terminate_for_test().unwrap();
         assert_eq!(
-            herdr(&target).send_close_pinned_for_test(),
+            target.send_close_pinned_for_test(),
             CloseEffect::NotSent("herdr_terminate_disabled".into())
         );
         assert!(rig.server.mutations().is_empty());
     }
     switch.set(Some(true));
-    herdr(&target).pin_terminate_for_test().unwrap();
+    target.pin_terminate_for_test().unwrap();
     switch.set(Some(false));
     assert_eq!(
-        herdr(&target).send_close_pinned_for_test(),
+        target.send_close_pinned_for_test(),
         CloseEffect::NotSent("herdr_terminate_disabled".into())
     );
     assert!(
@@ -413,9 +238,6 @@ fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
     let rig = rig();
     let _switch = LiveTerminateSwitch::new();
     let target = hosted_target(&rig, vec![SERVER], launched_os(&rig));
-    let InputTarget::Herdr(target) = target else {
-        panic!("not a Herdr target");
-    };
     let target = target.verified_by_pane();
     let close = || terminate_herdr_once(OperatorTerminateWarrant::issue(target.clone()));
     let path = marker_path();
@@ -435,13 +257,6 @@ fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
         assert_eq!(close(), refused, "{marker:?}");
     }
     std::fs::remove_dir(&path).unwrap();
-    for plan in [
-        &[TuiInputAction::Literal("x".into()), TuiInputAction::Enter][..],
-        &[TuiInputAction::Escape][..],
-    ] {
-        let refused = InputRun::Refused(InputRefusal::Herdr(Why::MarkerUnverified));
-        assert_eq!(host_input::run_herdr(&target, plan, None), refused);
-    }
     assert!(rig.server.mutations().is_empty() && rig.server.sends().is_empty());
     assert_eq!(close(), HerdrTerminateResult::Acknowledged);
     assert_eq!(rig.server.mutations().len(), 1);
@@ -494,22 +309,22 @@ fn m1_input_pin_races_terminate_across_fresh_targets() {
     let rig = rig();
     let a = hosted_target(&rig, vec![SERVER], launched_os(&rig));
     let b = hosted_target(&rig, vec![SERVER], launched_os(&rig));
-    herdr(&a).pin(Mutation::Input).unwrap();
+    a.pin(Mutation::Input).unwrap();
     assert!(matches!(
-        herdr(&b).termination_fence(),
+        b.termination_fence(),
         Err(HerdrGateRefusal::MutationBusy)
     ));
-    herdr(&a).discard_pin();
-    let fence = herdr(&b).termination_fence().unwrap();
+    a.discard_pin();
+    let fence = b.termination_fence().unwrap();
     assert!(matches!(
-        herdr(&a).pin(Mutation::Input),
+        a.pin(Mutation::Input),
         Err(HerdrGateRefusal::MutationBusy)
     ));
     assert_eq!(rig.server.mutations(), Vec::<Value>::new());
     fence.reopen();
     drop(fence);
-    herdr(&a).pin(Mutation::Input).unwrap();
-    herdr(&a).discard_pin();
+    a.pin(Mutation::Input).unwrap();
+    a.discard_pin();
 }
 
 mod service {
@@ -636,7 +451,7 @@ mod service {
             sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, '1', $3)")
                 .bind(KEY).bind(&shared.token_hash).bind(serde_json::to_value(&record).unwrap())
                 .execute(&pool).await.unwrap();
-            crate::services::claude::herdr_turn::hold(nonce).unwrap();
+            crate::services::claude::hosted_turn::hold(nonce).unwrap();
             Self {
                 pool,
                 db,

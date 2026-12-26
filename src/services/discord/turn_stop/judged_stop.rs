@@ -221,7 +221,7 @@ pub async fn begin_slash_stop(
 ) -> (CommandStop, Option<Arc<CancelToken>>) {
     let judgement = ChannelStop::judge(shared, provider, channel, None).await;
     #[cfg(unix)]
-    let cancelled_herdr = herdr_turn(&judgement)
+    let cancelled_herdr = hosted_turn(&judgement)
         .filter(|token| token.cancelled.load(Ordering::Acquire))
         .cloned();
     #[cfg(not(unix))]
@@ -281,7 +281,7 @@ impl ChannelStop {
     ) -> Option<CommandStop> {
         let judgement = Self::judge(shared, provider, channel, None).await;
         #[cfg(unix)]
-        if let Some(token) = herdr_turn(&judgement) {
+        if let Some(token) = hosted_turn(&judgement) {
             #[cfg(any(test, feature = "test-support"))]
             super::judged_stop_test_support::after_herdr_judge().await;
             let stop = super::codex_stop_delivery::herdr_command_stop;
@@ -362,7 +362,7 @@ async fn begin_judged_stop(
     }
     #[cfg(unix)]
     if let Some(reason) = reason
-        && let Some(token) = herdr_turn(&judgement)
+        && let Some(token) = hosted_turn(&judgement)
     {
         let stop = super::codex_stop_delivery::herdr_command_stop;
         return herdr_answer(stop(shared, provider, channel, token, reason).await);
@@ -422,7 +422,7 @@ fn herdr_answer(stop: Option<super::codex_stop_delivery::HerdrStop>) -> CommandS
 }
 
 #[cfg(unix)]
-fn herdr_turn(judgement: &ChannelJudgement) -> Option<&Arc<CancelToken>> {
+fn hosted_turn(judgement: &ChannelJudgement) -> Option<&Arc<CancelToken>> {
     use crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available;
     if !herdr_stop_settlement_available() {
         return None;

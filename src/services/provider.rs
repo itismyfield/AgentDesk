@@ -6,7 +6,7 @@ pub mod cancel_token_claude_interrupt;
 pub mod cancel_token_cleanup;
 mod cancel_watchdog;
 pub(crate) mod channel_rules;
-pub mod herdr_before_start;
+pub mod hosted_before_start;
 pub mod native_stop;
 mod output_reader;
 mod registry;

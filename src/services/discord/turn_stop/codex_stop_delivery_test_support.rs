@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::discord::SharedData;
 use crate::services::provider::cancel_token_claude_interrupt::{
-    HERDR_CANCEL_OVERRIDE, HerdrSubmission, HerdrTurnStart,
+    HERDR_CANCEL_OVERRIDE, HerdrSubmission, HostedTurnStart,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
@@ -246,7 +246,7 @@ impl Case {
         let observation = token.prepare_herdr_interrupt(provider.clone(), &owner);
         observation.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
         if provider == ProviderKind::Codex {
-            assert!(observation.record_turn_start(HerdrTurnStart {
+            assert!(observation.record_turn_start(HostedTurnStart {
                 execution_nonce: record.execution_nonce.clone(),
                 source: path.clone(),
                 file: Some((dev, ino)),

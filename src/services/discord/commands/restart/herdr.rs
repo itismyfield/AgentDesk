@@ -11,7 +11,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedState,
     resume_plan::{self, OperatorSource, OperatorTarget},
 };
-use crate::services::codex::herdr_turn::restart_intent::moved_conversation;
+use crate::services::codex::hosted_turn::restart_intent::moved_conversation;
 use crate::services::discord::external_adopt::EXTERNAL_OWNED_NOTICE;
 use crate::services::discord::health::health_port::{
     HostedResumeError, HostedResumeRequest, HostedResumeResult,
@@ -732,10 +732,10 @@ fn find_resume_target(
     .map_err(HostedResumeError::Filesystem)?;
     let root = match provider {
         ProviderKind::Claude => {
-            crate::services::claude::herdr_turn::handoff::operator_claude_root(&overlay)
+            crate::services::claude::hosted_turn::handoff::operator_claude_root(&overlay)
         }
         ProviderKind::Codex => {
-            crate::services::codex::herdr_turn::restart_intent::operator_codex_root(&overlay)
+            crate::services::codex::hosted_turn::restart_intent::operator_codex_root(&overlay)
         }
         _ => None,
     }
@@ -897,7 +897,7 @@ fn verify_worktree(
 fn verify_resume_target(target: &OperatorTarget) -> Result<(), HostedResumeError> {
     let observed = match target.owner.provider.as_str() {
         "claude" => {
-            crate::services::claude::herdr_turn::handoff::operator_claude_source(target).map(drop)
+            crate::services::claude::hosted_turn::handoff::operator_claude_source(target).map(drop)
         }
         "codex" => crate::services::herdr_launch::operator_codex_start(target).map(drop),
         _ => return Err(resume_refusal()),

@@ -147,7 +147,7 @@ fn reboot(ingress: &Ingress, dev: u64) -> DateTime<Utc> {
 }
 
 #[test]
-fn a_herdr_resume_after_a_reboot_renumbered_the_pinned_transcript_is_logged_and_answered() {
+fn a_hosted_resume_after_a_reboot_renumbered_the_pinned_transcript_is_logged_and_answered() {
     let pane = Reboot::bound();
     let boot = pane.renumber();
     let _boot = boot_time_for_tests(Some(boot));

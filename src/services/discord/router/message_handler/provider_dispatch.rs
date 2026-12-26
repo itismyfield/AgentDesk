@@ -2,7 +2,7 @@ use std::sync::{Arc, mpsc::Sender};
 
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
+use crate::services::turn_host::{HerdrRefusal, HostedTurnPlan, TurnHost};
 
 #[cfg(unix)]
 mod owner_input;
@@ -160,7 +160,7 @@ fn execute_inner(
                 owner.front().clone(),
                 owner.claim().number(),
             );
-            return herdr::with_claimed_original(channel, claim, || {
+            return hosted::with_claimed_original(channel, claim, || {
                 owner_input::execute_owned(turn, sender, owner)
             });
         }
@@ -201,17 +201,17 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::Refused(refusal) => return Err(refusal.to_string()),
         TurnHost::Hosted(plan) => plan,
     };
-    herdr_turn(&turn, plan, sender)
+    hosted_turn(&turn, plan, sender)
 }
 
-fn herdr_turn(
+fn hosted_turn(
     turn: &StreamingTurn<'_>,
-    plan: &HerdrTurnPlan,
+    plan: &HostedTurnPlan,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
     #[cfg(unix)]
     if plan.switched_on(turn.provider) {
-        return herdr::execute(turn, plan, sender);
+        return hosted::execute(turn, plan, sender);
     }
     let refusal = HerdrRefusal::ExecutorNotWired;
     tracing::warn!(endpoint = %plan.endpoint.config_key, bootstrap = plan.bootstrap, "{refusal}");
@@ -219,7 +219,7 @@ fn herdr_turn(
 }
 
 #[cfg(unix)]
-mod herdr {
+mod hosted {
     use std::sync::{Arc, mpsc::Sender};
 
     use sqlx::PgPool;
@@ -231,25 +231,25 @@ mod herdr {
     };
     use crate::domain::host_observation::EffortResume;
     use crate::services::agent_protocol::StreamMessage;
-    use crate::services::claude::herdr_turn::{
-        self, AttachRequest, Confirmed, HerdrTurn, HerdrTurnPorts,
+    use crate::services::claude::hosted_turn::{
+        AttachRequest, Confirmed, HostedTurn, HostedTurnPorts,
     };
     use crate::services::claude_tui::hook_server::{HookEvent, subscribe_hook_events};
-    use crate::services::codex::herdr_turn::{CodexHerdrPorts, CodexHerdrTurn};
+    use crate::services::codex::hosted_turn::{CodexHostedPorts, CodexHostedTurn};
     use crate::services::discord::commands::effort_restart::intent;
     use crate::services::discord::recovery_engine::host_reconcile::reconcile_hosted_session_pg;
     use crate::services::discord::session_transition::UnplacedLease;
     use crate::services::discord::tui_prompt_relay::herdr_source::{
         HerdrSourceAttach, attach_launched_codex_herdr_source, attach_launched_herdr_source,
     };
-    use crate::services::herdr_launch::{HerdrLaunchHost, OwnerPort};
+    use crate::services::herdr_launch::OwnerPort;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::{
         HerdrEndpointId, HerdrExecutionReader, HerdrPaneEvidence, HerdrPaneReading,
         hosted_turn_launch,
     };
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
-    use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_host::HostedTurnPlan;
     use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
     pub(super) fn with_claimed_original<R>(
@@ -276,22 +276,22 @@ mod herdr {
                 Ok((item.message_id, item.queued_generation))
             }))
         };
-        HerdrTurn::with_claimed_child_original(channel, original, run)
+        HostedTurn::with_claimed_child_original(channel, original, run)
     }
 
     pub(super) fn execute(
         turn: &StreamingTurn<'_>,
-        plan: &HerdrTurnPlan,
+        plan: &HostedTurnPlan,
         sender: Sender<StreamMessage>,
     ) -> Result<(), String> {
-        let pool = turn.pool.ok_or("herdr turn: no database")?;
+        let pool = turn.pool.ok_or("hosted turn: no database")?;
         let ports = BootPorts {
             pool,
             channel_id: turn.channel_id,
             shared: turn.shared,
         };
         if *turn.provider == ProviderKind::Codex {
-            let codex = CodexHerdrTurn {
+            let codex = CodexHostedTurn {
                 session_id: turn.session_id.filter(|_| !turn.force_fresh),
                 pool,
                 owner: owner(turn.provider, turn.channel_id)?,
@@ -316,29 +316,29 @@ mod herdr {
             let child = plan.endpoint.codex_child(&codex.owner, thread, row)?;
             return hosted_turn_launch::codex(codex, plan.host, child, &ports, sender);
         }
-        let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
-        execute_claude(herdr, plan, &ports, sender)
+        let hosted = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
+        execute_claude(hosted, plan, &ports, sender)
     }
 
     pub(super) fn execute_claude(
-        herdr: HerdrTurn<'_>,
-        plan: &HerdrTurnPlan,
-        ports: &dyn HerdrTurnPorts,
+        hosted: HostedTurn<'_>,
+        plan: &HostedTurnPlan,
+        ports: &dyn HostedTurnPorts,
         sender: Sender<StreamMessage>,
     ) -> Result<(), String> {
-        let key = crate::services::platform::active_provider_context(&herdr.owner.provider)
+        let key = crate::services::platform::active_provider_context(&hosted.owner.provider)
             .and_then(|context| context.session_key);
-        let child = herdr.plan_child(plan.row.as_ref(), key.as_deref())?;
-        hosted_turn_launch::claude(herdr, plan.host, child, ports, sender)
+        let child = hosted.plan_child(plan.row.as_ref(), key.as_deref())?;
+        hosted_turn_launch::claude(hosted, plan.host, child, ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(
         turn: &StreamingTurn<'a>,
-        plan: &'a HerdrTurnPlan,
+        plan: &'a HostedTurnPlan,
         pool: &'a PgPool,
         row_owner: HostedOwner,
-    ) -> HerdrTurn<'a> {
-        HerdrTurn {
+    ) -> HostedTurn<'a> {
+        HostedTurn {
             pool,
             owner: row_owner,
             channel_id: turn.channel_id,
@@ -366,7 +366,7 @@ mod herdr {
         let Some((token_hash, logical_key)) =
             identity.and_then(|identity| Some((identity.token_hash?, identity.tmux_name)))
         else {
-            return Err(format!("herdr turn: no namespaced session key ({key:?})"));
+            return Err(format!("hosted turn: no namespaced session key ({key:?})"));
         };
         let node = crate::config::session_hosts::local_node();
         let root = crate::config::runtime_root().map(|root| root.display().to_string());
@@ -375,8 +375,8 @@ mod herdr {
             discord_token_hash: token_hash,
             channel_id: channel_id.to_string(),
             logical_key,
-            owner_node: node.ok_or("herdr turn: no cluster.instance_id")?,
-            runtime_root: root.ok_or("herdr turn: no runtime root")?,
+            owner_node: node.ok_or("hosted turn: no cluster.instance_id")?,
+            runtime_root: root.ok_or("hosted turn: no runtime root")?,
         })
     }
 
@@ -386,11 +386,7 @@ mod herdr {
         pub(super) shared: Option<&'a Arc<crate::services::discord::SharedData>>,
     }
 
-    impl CodexHerdrPorts for BootPorts<'_> {
-        fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-            herdr_turn::boot_launch_host()
-        }
-
+    impl CodexHostedPorts for BootPorts<'_> {
         fn attach(
             &self,
             owner: &HostedOwner,
@@ -409,7 +405,7 @@ mod herdr {
             ));
             match attached {
                 HerdrSourceAttach::Published { bound, .. } => Ok(bound),
-                other => Err(format!("herdr turn: codex source not attached: {other:?}")),
+                other => Err(format!("hosted turn: codex source not attached: {other:?}")),
             }
         }
 
@@ -420,10 +416,6 @@ mod herdr {
             confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
             self.confirmed(owner, record, confirmed)
-        }
-
-        fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
-            Some(self.input_hold_notice("codex"))
         }
 
         fn save_settings_resume(
@@ -449,7 +441,7 @@ mod herdr {
                 return Ok(None);
             };
             let channel = poise::serenity_prelude::ChannelId::new(self.channel_id);
-            Handle::current().block_on(intent::herdr_resume(shared, channel))
+            Handle::current().block_on(intent::hosted_resume(shared, channel))
         }
 
         fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
@@ -461,18 +453,14 @@ mod herdr {
         }
     }
 
-    impl HerdrTurnPorts for BootPorts<'_> {
+    impl HostedTurnPorts for BootPorts<'_> {
         fn child(
             &self,
-            turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+            turn: &crate::services::claude::hosted_turn::HostedTurn<'_>,
             nonce: &str,
-        ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+        ) -> Result<Option<Arc<dyn crate::services::claude::hosted_turn::ChildExecution>>, String>
         {
-            crate::services::claude::herdr_turn::child::of(turn, nonce)
-        }
-
-        fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-            herdr_turn::boot_launch_host()
+            crate::services::claude::hosted_turn::child::of(turn, nonce)
         }
 
         fn hook_events(&self) -> tokio::sync::broadcast::Receiver<HookEvent> {
@@ -492,7 +480,7 @@ mod herdr {
             ));
             match attached {
                 HerdrSourceAttach::Published { bound, .. } => Ok(bound),
-                other => Err(format!("herdr turn: source not attached: {other:?}")),
+                other => Err(format!("hosted turn: source not attached: {other:?}")),
             }
         }
 
@@ -503,10 +491,6 @@ mod herdr {
             confirmed: Confirmed<'_>,
         ) -> Result<(), String> {
             self.confirmed(owner, record, confirmed)
-        }
-
-        fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {
-            self.lease()
         }
 
         fn owner_port(&self) -> OwnerPort {
@@ -523,21 +507,9 @@ mod herdr {
                 );
             }
         }
-
-        fn hold_notice(&self) -> Option<Arc<herdr_turn::HoldNotice>> {
-            Some(self.input_hold_notice("claude"))
-        }
     }
 
     impl BootPorts<'_> {
-        fn input_hold_notice(&self, provider: &'static str) -> Arc<herdr_turn::HoldNotice> {
-            let (pool, channel, runtime) = (self.pool.clone(), self.channel_id, Handle::current());
-            let post = crate::services::discord::queue_io::retained_notice::input_hold;
-            Arc::new(move |nonce: &str, hold: &str| {
-                runtime.block_on(post(&pool, provider, channel, (nonce, hold)))
-            })
-        }
-
         fn lease(&self) -> Result<UnplacedLease, String> {
             let shared = self.shared.ok_or("no channel lease")?;
             let channel = crate::services::discord::ChannelId::new(self.channel_id);
@@ -566,7 +538,7 @@ mod herdr {
                 return Ok(());
             }
             Err(format!(
-                "herdr turn: bound execution not confirmed: {verdict:?}"
+                "hosted turn: bound execution not confirmed: {verdict:?}"
             ))
         }
     }
@@ -581,7 +553,7 @@ mod herdr {
     impl<'a> GateReader<'a> {
         fn of(record: &'a HostedExecution, confirmed: Confirmed<'a>) -> Result<Self, String> {
             let (Some(location), Some(expected)) = (&record.location, &record.expected) else {
-                return Err("herdr turn: the execution has no launch evidence".into());
+                return Err("hosted turn: the execution has no launch evidence".into());
             };
             let evidence = HerdrPaneEvidence {
                 binding_nonce: Some(expected.binding_nonce.clone()),
@@ -612,10 +584,6 @@ mod herdr {
     }
 }
 
-#[cfg(test)]
-#[path = "provider_dispatch_herdr_tests.rs"]
-pub(crate) mod herdr_tests;
-
-#[cfg(test)]
-#[path = "provider_dispatch_codex_herdr_tests.rs"]
-mod codex_herdr_tests;
+#[cfg(all(test, unix))]
+#[path = "provider_dispatch_reconnect_tests.rs"]
+mod reconnect_tests;

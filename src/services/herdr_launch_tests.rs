@@ -854,7 +854,7 @@ fn herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_
 
 #[cfg(unix)]
 #[test]
-fn a_late_reserved_channel_is_not_o_owned_for_a_herdr_turn() {
+fn a_late_reserved_channel_is_not_o_owned_for_a_hosted_turn() {
     use crate::services::tui_o::channel_policy::{self, BootChannels};
     use crate::services::tui_o::cutover::{self, test_override};
     const LATE: u64 = 9_300_000_000_000_201;

@@ -6,7 +6,7 @@ use super::super::rotation::bound_source;
 use super::super::{ProducerObservation, ProducerPresence};
 use super::*;
 #[cfg(unix)]
-use crate::services::claude::herdr_turn::handoff::MissingWriterAdmission;
+use crate::services::claude::hosted_turn::handoff::MissingWriterAdmission;
 use crate::services::tui_o::cutover::claude_thread::hook_verified;
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 use crate::services::tui_o::store::{StoreError, spool::source_key};

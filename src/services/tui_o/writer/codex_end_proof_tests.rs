@@ -256,7 +256,7 @@ async fn exercise_herdr_codex_clear(
     use crate::services::claude_tui::hook_server::{
         adoption_retry::DurableKind, observation_ingress::IngressOutcome,
     };
-    use crate::services::codex::herdr_turn::restart_intent::live_source;
+    use crate::services::codex::hosted_turn::restart_intent::live_source;
     use crate::services::codex_tui::execution_end::{attempt, herdr};
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::tui_o::store::fault::{self, Step};

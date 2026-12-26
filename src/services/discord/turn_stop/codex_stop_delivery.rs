@@ -655,7 +655,7 @@ async fn interrupt_herdr_on_row(
     if !herdr_marked(&owner.logical_key) {
         return HerdrDelivery::NotSent(Pending);
     }
-    let HostedLookup::Found(found) = crate::services::claude::herdr_turn::load(pool, owner).await
+    let HostedLookup::Found(found) = crate::services::claude::hosted_turn::load(pool, owner).await
     else {
         return HerdrDelivery::NotSent(Pending);
     };
@@ -720,7 +720,7 @@ fn sent_to_claude(
     logical: &str,
     transcript: &str,
 ) {
-    use crate::services::claude::herdr_stop_restored::spawn;
+    use crate::services::claude::hosted_stop_restored::spawn;
     let _ = state.stop_sent.set(std::time::Instant::now());
     if let Some(submitted_at) = state.turn_start.get().and_then(|start| start.submitted_at) {
         let (logical, transcript) = (logical.to_owned(), transcript.to_owned());

@@ -19,7 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
     HostedRecord, HostedState,
 };
-use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
@@ -583,7 +583,7 @@ pub async fn require_resume_idle(
     }
     let nonce = nonce.to_owned();
     match tokio::task::spawn_blocking(move || {
-        crate::services::claude::herdr_turn::not_held(&nonce).is_ok()
+        crate::services::claude::hosted_turn::not_held(&nonce).is_ok()
     })
     .await
     {

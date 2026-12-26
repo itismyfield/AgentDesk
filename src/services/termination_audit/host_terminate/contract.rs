@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use super::herdr_terminate::{ExpiredBound, HerdrCloseProof, PlacedRecoveryWarrant};
 #[cfg(unix)]
-use crate::services::codex::herdr_turn::ChangedOptions;
+use crate::services::codex::hosted_turn::ChangedOptions;
 
 #[cfg(unix)]
 pub enum RetireFailure {

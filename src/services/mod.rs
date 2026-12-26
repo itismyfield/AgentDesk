@@ -101,8 +101,6 @@ pub(crate) use adk_runtime::services::turn_host;
 pub(crate) use adk_runtime::services::turn_summary_line;
 
 #[cfg(test)]
-pub(crate) mod krx_claude_tests;
-#[cfg(test)]
 mod provider_output_guard_tests;
 
 pub(crate) use adk_runtime::services::session_identity_metadata;

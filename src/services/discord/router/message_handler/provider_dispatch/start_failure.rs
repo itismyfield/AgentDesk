@@ -2,7 +2,7 @@ use super::super::turn_lifecycle::token_released;
 use super::owner_input::OwnerTurn;
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::claude::herdr_turn::retry_probe::{CauseRead, RetryObservation};
+use crate::services::claude::hosted_turn::retry_probe::{CauseRead, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::input_owner::drive::{Front, FrontClaim};
 use crate::services::discord::queue_io::input_owner::held_watch;
@@ -232,7 +232,7 @@ impl Failure {
             let front = front.clone();
             let unsent = result.as_ref().is_err_and(|error| error.proof().no_key());
             let rewinding = unsent
-                && crate::services::provider::herdr_before_start::awaits_unsent_rewind(&token);
+                && crate::services::provider::hosted_before_start::awaits_unsent_rewind(&token);
             let before_input = result.is_err()
                 && (rewinding
                     || tokio::runtime::Handle::current()
@@ -340,7 +340,7 @@ impl Failure {
         let pre_key_hold =
             crate::services::claude_tui::owner_input::pre_key_hold_enabled(turn.channel_id);
         let Err(error) = result else { return Ok(()) };
-        let bound = crate::services::claude::herdr_turn::take_owner_bound_failure();
+        let bound = crate::services::claude::hosted_turn::take_owner_bound_failure();
         let cancelled = turn
             .cancel
             .cancelled
@@ -374,7 +374,7 @@ impl Failure {
             let cleanup =
                 turn.cancel.is_completion_cleanup() && turn.cancel.cancel_source_kind().is_none();
             if unsent && !before_key && (!cancelled || cleanup) {
-                crate::services::provider::herdr_before_start::ended_untouched_without_stop(
+                crate::services::provider::hosted_before_start::ended_untouched_without_stop(
                     &turn.cancel,
                 );
             }
@@ -470,7 +470,7 @@ pub(super) fn run(
     if failure.is_none() {
         return super::execute_inner(turn, sender, owner).map_err(String::from);
     }
-    crate::services::claude::herdr_turn::take_owner_bound_failure();
+    crate::services::claude::hosted_turn::take_owner_bound_failure();
     let context = turn.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         super::execute_inner(turn, sender, owner)

@@ -41,7 +41,7 @@ pub(in crate::services::discord) async fn cancel(
         .await
 }
 
-pub(in crate::services::discord) async fn herdr_resume(
+pub(in crate::services::discord) async fn hosted_resume(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<Option<EffortResume>, String> {

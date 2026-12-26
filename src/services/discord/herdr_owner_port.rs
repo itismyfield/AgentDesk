@@ -42,7 +42,7 @@ fn retire_bound<'a>(
             && proof.row() != row
         {
             return Err(Refused(
-                "codex herdr replacement: observation changed".into(),
+                "codex hosted replacement: observation changed".into(),
             ));
         }
         let record = match &row.record {
@@ -51,7 +51,7 @@ fn retire_bound<'a>(
         };
         guard_child_close(pool, row).await.map_err(Refused)?;
         let holds = async {
-            let current = crate::services::claude::herdr_turn::load(pool, &record.owner).await;
+            let current = crate::services::claude::hosted_turn::load(pool, &record.owner).await;
             matches!(current, HostedLookup::Found(current) if &current == row)
         };
         let _fence = close_execution(record, holds, authority)
@@ -86,7 +86,7 @@ pub(super) type BootOwner = (
 
 #[cfg(unix)]
 pub(super) fn agy_boot_host() -> Result<BootOwner, String> {
-    crate::services::claude::herdr_turn::boot_launch_host()
+    crate::services::claude::hosted_turn::boot_launch_host()
         .map(|host| (HERDR_OWNER_PORT, host))
         .ok_or_else(|| "agy Pending host unavailable".into())
 }

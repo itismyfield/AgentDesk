@@ -880,13 +880,14 @@ mod login_admission_tests {
         HostedExecution, HostedOwner, HostedRecord, HostedState,
     };
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
-    use crate::services::claude::herdr_turn::dispatch::execute;
-    use crate::services::claude::herdr_turn::*;
+    use crate::services::claude::hosted_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
-    use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, SESSION,
-    };
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::session_host::hosted_turn_launch;
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+    const NODE: &str = "test-node";
+    const KEY: &str = "core";
+    const SESSION: &str = "agentdesk";
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     use std::sync::Arc;
     use tokio::sync::broadcast;
@@ -911,22 +912,18 @@ mod login_admission_tests {
         let home = root.ancestors().nth(4).unwrap();
         environment::set_metadata_program_for_tests(home.join("metadata-probe"));
         struct Ports(std::sync::atomic::AtomicUsize);
-        impl HerdrTurnPorts for Ports {
+        impl HostedTurnPorts for Ports {
             fn child(
                 &self,
-                turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+                turn: &crate::services::claude::hosted_turn::HostedTurn<'_>,
                 nonce: &str,
-            ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String>
+            ) -> Result<Option<Arc<dyn crate::services::claude::hosted_turn::ChildExecution>>, String>
             {
-                crate::services::claude::herdr_turn::child::of(turn, nonce)
+                crate::services::claude::hosted_turn::child::of(turn, nonce)
             }
 
             fn owner_port(&self) -> crate::services::herdr_launch::OwnerPort {
                 crate::services::discord::HERDR_OWNER_PORT
-            }
-            fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                None
             }
             fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
                 panic!("no launch host")
@@ -938,15 +935,14 @@ mod login_admission_tests {
                 &self,
                 _: &HostedOwner,
                 _: &HostedExecution,
-                _: crate::services::claude::herdr_turn::Confirmed<'_>,
+                _: crate::services::claude::hosted_turn::Confirmed<'_>,
             ) -> Result<(), String> {
                 self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Err("fixture bound".into())
             }
         }
         let ports = Ports(std::sync::atomic::AtomicUsize::new(0));
-        let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
+        let rig = FakeCore::start(HostKind::HerdrCore);
         let nonce = "00112233445566778899aabbccddee01";
         let logical = format!("{}-login", instance.tmux.prefix);
         let owner = HostedOwner {
@@ -965,14 +961,18 @@ mod login_admission_tests {
             execution_nonce: nonce.into(),
             owner: owner.clone(),
             location: Some(HostedLocation {
-                host: "herdr".into(),
+                host: "herdr_core".into(),
                 execution_node: NODE.into(),
                 endpoint_config_key: KEY.into(),
                 socket_addr: rig.socket().display().to_string(),
                 named_session: SESSION.into(),
-                pane_id: PANE.into(),
+                pane_id: logical.clone(),
             }),
-            expected: Some(rig.expected(nonce)),
+            expected: Some(
+                crate::db::dispatched_sessions::hosted_execution::test_support::expected(
+                    nonce, 100,
+                ),
+            ),
             source_ref: SourceRef {
                 runtime_root: root.display().to_string(),
                 channel: "1".into(),
@@ -991,6 +991,7 @@ mod login_admission_tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://unused@127.0.0.1:1/unused")
             .unwrap();
+        runtime.block_on(pool.close());
         let endpoint = HerdrLaunchEndpoint {
             execution_node: NODE.into(),
             config_key: KEY.into(),
@@ -1006,7 +1007,7 @@ mod login_admission_tests {
                         ..record.clone()
                     }))
                 });
-                let turn = HerdrTurn {
+                let turn = HostedTurn {
                     pool: &pool,
                     owner: owner.clone(),
                     channel_id: 1,
@@ -1025,14 +1026,15 @@ mod login_admission_tests {
                 };
                 let before = ports.0.load(std::sync::atomic::Ordering::SeqCst);
                 let (tx, _) = std::sync::mpsc::channel();
-                let result = execute(turn, &ports, tx);
+                let result =
+                    hosted_turn_launch::claude(turn, HostKind::HerdrCore, None, &ports, tx);
                 if slot != "3" {
                     assert_eq!(
                         result.unwrap_err(),
                         "test instance Claude login admission refused"
                     );
                     assert_eq!(ports.0.load(std::sync::atomic::Ordering::SeqCst), before);
-                    assert!(rig.sends().is_empty());
+                    assert!(rig.world().calls.is_empty());
                 } else {
                     assert_ne!(
                         result.err().as_deref(),
@@ -1043,7 +1045,7 @@ mod login_admission_tests {
         }
         std::fs::write(home.join("active-slot"), "3").unwrap();
         std::fs::write(home.join("metadata-probe"), "#!/bin/sh\nexit 1\n").unwrap();
-        let turn = HerdrTurn {
+        let turn = HostedTurn {
             pool: &pool,
             owner,
             channel_id: 1,
@@ -1062,10 +1064,10 @@ mod login_admission_tests {
         };
         let (tx, _) = std::sync::mpsc::channel();
         assert_eq!(
-            execute(turn, &ports, tx).unwrap_err(),
+            hosted_turn_launch::claude(turn, HostKind::HerdrCore, None, &ports, tx).unwrap_err(),
             "test instance Claude login admission refused"
         );
-        assert!(rig.sends().is_empty());
+        assert!(rig.world().calls.is_empty());
     }
     #[test]
     fn slot_recheck_protects_created_existing_pending_first_input() {

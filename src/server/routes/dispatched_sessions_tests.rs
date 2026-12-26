@@ -895,7 +895,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             binding_context::PreparedIncarnation::create(launch).unwrap();
             std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), NONCE).unwrap();
             std::fs::write(session_host::session_temp_path(logical, "generation"), "1").unwrap();
-            crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+            crate::services::claude::hosted_turn::hold(NONCE).unwrap();
             let path = if codex {
                 projects.join("2026/01/01").join(format!("rollout-{SID}.jsonl"))
             } else {
@@ -1005,7 +1005,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     let replacement = binding_context::PreparedIncarnation::create(launch).unwrap();
                     rig.provider_seen_without_children(&replacement.path);
                     std::fs::write(session_host::session_temp_path(logical, "spawn_nonce"), next).unwrap();
-                    crate::services::claude::herdr_turn::hold(next).unwrap();
+                    crate::services::claude::hosted_turn::hold(next).unwrap();
                     let rebound = idle_bound_execution(&rig, &owner, next);
                     sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE id = $1")
                         .bind(id).bind(wire(&rebound)).execute(&pool).await.unwrap();

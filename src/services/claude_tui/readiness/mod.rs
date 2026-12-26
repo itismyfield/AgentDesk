@@ -374,7 +374,7 @@ fn evidence(
     }
     let stopped = native_idle
         && blocked.is_none()
-        && crate::services::claude::herdr_unanswered_stop::settled_end(&source.path)
+        && crate::services::claude::hosted_unanswered_stop::settled_end(&source.path)
             .is_some_and(|end| entry.pending.is_none_or(|(floor, _)| floor < end));
     let settled = stopped
         || (native_idle

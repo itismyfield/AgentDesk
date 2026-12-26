@@ -92,8 +92,8 @@ pub(crate) fn prepare_claude_herdr_launch(
     match context.launch_mode.as_str() {
         "fresh" => {}
         "resume" if context.expected_native_session_id.as_deref() == Some(resolved_session_id) => {}
-        "resume" => return Err("claude herdr launch: the resume names another session".into()),
-        mode => return Err(format!("claude herdr launch: unknown launch mode {mode}")),
+        "resume" => return Err("claude hosted launch: the resume names another session".into()),
+        mode => return Err(format!("claude hosted launch: unknown launch mode {mode}")),
     }
     let exe =
         std::env::current_exe().map_err(|e| format!("Failed to get executable path: {}", e))?;

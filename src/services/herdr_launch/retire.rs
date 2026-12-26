@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedExecution, HostedObservation, HostedOwner, HostedState, retire_pg,
 };
-use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::claude::hosted_turn::{HoldRelease, release_hold};
 use crate::services::session_host::{PaneProvider, PaneReading};
 
 #[derive(Clone, Copy, PartialEq, Eq)]

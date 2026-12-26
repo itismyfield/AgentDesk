@@ -8,7 +8,7 @@ mod codex_resume;
 pub use codex_resume::operator_codex_start;
 
 #[cfg(unix)]
-pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::operator_resume_records;
+pub use crate::services::tui_prompt_dedupe::binding_context::hosted_resume::operator_resume_records;
 mod owner_port;
 mod placement;
 pub mod policy;
@@ -933,9 +933,14 @@ pub(crate) async fn retire_unsent(
 ) -> HerdrLaunchError {
     let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false, None).await;
     if retired != Ok(HostedCasOutcome::Written) {
-        tracing::warn!(nonce, ?retired, ?error, "herdr launch: unsent Pending kept");
+        tracing::warn!(
+            nonce,
+            ?retired,
+            ?error,
+            "hosted launch: unsent Pending kept"
+        );
     } else if let Err(why) = runtime_marker::clear(owner, nonce).await {
-        tracing::warn!(nonce, %why, "herdr launch: unsent retire kept its runtime hint");
+        tracing::warn!(nonce, %why, "hosted launch: unsent retire kept its runtime hint");
     }
     error
 }

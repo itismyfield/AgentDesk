@@ -23,21 +23,21 @@ use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::claude::herdr_turn::{AttachRequest, ChildExecution, Confirmed, child};
+use crate::services::claude::hosted_turn::{AttachRequest, ChildExecution, Confirmed, child};
 use crate::services::claude_tui::hook_server::{
     self, HookEndpointGuard, HookEvent, HookEventKind, observation_ingress,
 };
 use crate::services::claude_tui::owner_input::{CreatedSubmit, install_launch};
 use crate::services::claude_tui::readiness;
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-use crate::services::codex::herdr_turn::restart_intent;
+use crate::services::codex::hosted_turn::restart_intent;
 use crate::services::discord::runtime_store::channel_prefs::terminals;
 use crate::services::discord::session_transition::{
     SessionTransitionHost, SessionTransitionLocks, UnplacedLease,
 };
 use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_test};
 use crate::services::herdr_launch::{
-    HerdrLaunchHost, OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
+    OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
 };
 use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
@@ -58,7 +58,9 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     self as events, BindingTarget, HookSignal, SourceId,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe};
-use crate::services::turn_host::{ExecutionMode, HerdrTurnPlan, TurnHost, for_observation_in_mode};
+use crate::services::turn_host::{
+    ExecutionMode, HostedTurnPlan, TurnHost, for_observation_in_mode,
+};
 use crate::test_support::wait::WAIT_CAP;
 
 pub const NODE: &str = "test-node";
@@ -337,7 +339,7 @@ impl Rig {
             TurnHost::Refused(refusal) => return Err(refusal.to_string()),
             other => panic!("{other:?}"),
         };
-        let HerdrTurnPlan {
+        let HostedTurnPlan {
             host: kind,
             endpoint,
             row: observed,
@@ -360,7 +362,7 @@ impl Rig {
         let (sender, received) = mpsc::channel();
         let (pool, owner, channel_id) = (&self.pool, self.owner.clone(), self.channel);
         let working_dir = self.home.to_str().unwrap();
-        let claude_turn = HerdrTurn {
+        let claude_turn = HostedTurn {
             pool,
             owner: owner.clone(),
             channel_id,
@@ -377,7 +379,7 @@ impl Rig {
             hook_endpoint: Some("http://127.0.0.1:9".into()),
             cancel: Some(Arc::clone(&cancel)),
         };
-        let codex_turn = CodexHerdrTurn {
+        let codex_turn = CodexHostedTurn {
             session_id,
             pool,
             owner,
@@ -634,11 +636,7 @@ impl SessionTransitionHost for Rig {
     }
 }
 
-impl HerdrTurnPorts for Rig {
-    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-        panic!("a session core's turn asks Herdr for nothing")
-    }
-
+impl HostedTurnPorts for Rig {
     fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
         self.hooks.subscribe()
     }
@@ -677,7 +675,7 @@ impl HerdrTurnPorts for Rig {
 
     fn child(
         &self,
-        turn: &HerdrTurn<'_>,
+        turn: &HostedTurn<'_>,
         nonce: &str,
     ) -> Result<Option<Arc<dyn ChildExecution>>, String> {
         match execution_context("claude", nonce)?.launch_mode.as_str() {
@@ -687,11 +685,7 @@ impl HerdrTurnPorts for Rig {
     }
 }
 
-impl CodexHerdrPorts for Rig {
-    fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-        panic!("a session core's turn asks Herdr for nothing")
-    }
-
+impl CodexHostedPorts for Rig {
     fn attach(
         &self,
         owner: &HostedOwner,
@@ -713,7 +707,7 @@ impl CodexHerdrPorts for Rig {
         record: &HostedExecution,
         confirmed: Confirmed<'_>,
     ) -> Result<(), String> {
-        HerdrTurnPorts::confirm_bound(self, owner, record, confirmed)
+        HostedTurnPorts::confirm_bound(self, owner, record, confirmed)
     }
 
     fn unplaced_lease(&self, _: &HostedOwner) -> Result<UnplacedLease, String> {

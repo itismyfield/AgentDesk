@@ -189,7 +189,7 @@ fn a_herdr_codex_turn_ends_only_on_its_own_rollout_terminal() {
 
 #[test]
 fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_replay() {
-    use crate::services::codex::herdr_turn::capture_codex_start;
+    use crate::services::codex::hosted_turn::capture_codex_start;
     use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
 
     let root = tempfile::tempdir().unwrap();
@@ -239,7 +239,7 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
         );
         let end = std::fs::metadata(&path).unwrap().len();
         let (result, frames) = read_rollout_from(&path, start.offset, &token, |_, _| accepted);
-        let replay = super::RolloutRecordDecoder::replay_herdr_turn(
+        let replay = super::RolloutRecordDecoder::replay_hosted_turn(
             &mut std::fs::File::open(&path).unwrap(),
             start.offset,
             end,
@@ -399,7 +399,7 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
         let (read, frames) = read_rollout(&path, &token, |_, _| true);
         assert_eq!(read, ReadOutputResult::Completed { offset: end });
         assert_eq!(terminal_proof(&frames), (completed, end, body, error));
-        let span = super::RolloutRecordDecoder::replay_herdr_turn(
+        let span = super::RolloutRecordDecoder::replay_hosted_turn(
             &mut std::fs::File::open(&path).unwrap(),
             0,
             all.len() as u64,
@@ -440,7 +440,7 @@ fn task_complete_error_stops_at_its_own_record_in_live_tail_and_herdr_replay() {
         [StreamMessage::CodexTuiTerminalDone { complete_record_end, result, .. }]
             if *complete_record_end == end && result.is_empty()
     ));
-    let replay = RolloutRecordDecoder::replay_herdr_turn(
+    let replay = RolloutRecordDecoder::replay_hosted_turn(
         &mut file.reopen().unwrap(),
         0,
         fixture.len() as u64,

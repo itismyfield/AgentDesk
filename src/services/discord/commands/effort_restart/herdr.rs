@@ -17,7 +17,7 @@ pub(in crate::services::discord) enum Restart {
 
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::domain::provider::ProviderKind;
-use crate::services::codex::herdr_turn::restart_intent::live_source;
+use crate::services::codex::hosted_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::http_force::{
     Released, terminate_for_http_with_transition,

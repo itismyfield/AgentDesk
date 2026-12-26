@@ -45,7 +45,7 @@ pub(crate) fn record_preparation_watch(probe: PreparationWatch) {
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
     }
 }
-pub(crate) fn herdr_input_closed() {
+pub(crate) fn hosted_input_closed() {
     if let Some(scope) = current() {
         scope.herdr_stop.store(true, Ordering::SeqCst);
     }
@@ -545,7 +545,7 @@ pub(crate) fn run_owned_hook<T: Send + 'static>(
         .ok_or_else(|| missing.to_string())
 }
 #[cfg(unix)]
-pub(crate) fn run_herdr_hook<T: Send + 'static>(
+pub(crate) fn run_hosted_hook<T: Send + 'static>(
     hook: LaunchHook,
     lineage: Lineage,
     target: serde_json::Value,
@@ -559,7 +559,7 @@ pub(crate) fn run_herdr_hook<T: Send + 'static>(
         target,
         source,
         Some(fence),
-        "herdr turn: the owner submitted without a ticket",
+        "hosted turn: the owner submitted without a ticket",
         move |frame, ticket| {
             *ticket = Some(effect(frame)?);
             Ok(())

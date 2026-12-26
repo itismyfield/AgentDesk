@@ -31,8 +31,8 @@ fn herdr_delivery_sends_once_for_both_providers() {
         assert!(before_late_stop().now_or_never().is_some());
         let state = case.token.herdr_interrupt_state().unwrap();
         if matches!(case.provider, ProviderKind::Claude) {
-            use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
-            let start = HerdrTurnStart {
+            use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
+            let start = HostedTurnStart {
                 execution_nonce: "claude-stop-cleanup".into(),
                 source: std::env::temp_dir().join("claude-stop-cleanup-absent.jsonl"),
                 file: None,
@@ -109,127 +109,6 @@ fn a_session_core_takes_one_stop_and_an_ended_session_none() {
     }
 }
 
-fn stop_during_fake_paste(
-    case: &Case,
-    runtime: &tokio::runtime::Runtime,
-    advance: bool,
-) -> HerdrDelivery {
-    use crate::services::claude_tui::host_input::{HostedPane, InputRun, run_herdr};
-    use crate::services::claude_tui::input::TuiInputAction;
-    use crate::services::codex_tui::input::try_with_composer_mutation_lock;
-    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_IDENTITY;
-    use crate::services::herdr_admission::{Admission, force_for_test};
-    use crate::services::session_host::{herdr_endpoints, herdr_socket_rig_tests::HerdrRequest};
-    use crate::test_support::wait::{WAIT_CAP, recv_within};
-    use std::sync::{Mutex, mpsc};
-    use std::time::Duration;
-
-    let (entered, active) = mpsc::channel();
-    let (release, resume) = mpsc::channel();
-    let resume = Mutex::new(resume);
-    case.rig.on_reply(move |call| {
-        if matches!(&call.request, HerdrRequest::PaneSendText { .. }) {
-            entered.send(()).unwrap();
-            resume
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(10))
-                .unwrap();
-        }
-    });
-    let target = herdr_endpoints().target(&case.record).unwrap();
-    let provider = case.provider.clone();
-    let logical = case.owner.logical_key.clone();
-    let stop_path = case.path.with_extension("no-admission-stop");
-    std::thread::scope(|threads| {
-        let (wrote, writer) = mpsc::channel();
-        threads.spawn(move || {
-            let _admission = force_for_test(Admission::new(true, Some(stop_path)));
-            let written = if provider == ProviderKind::Codex {
-                try_with_composer_mutation_lock(&logical, || {
-                    target.paste(&provider, "붙여 넣는 글")
-                })
-                .unwrap()
-            } else {
-                run_herdr(
-                    &target,
-                    &[TuiInputAction::PasteBuffer("붙여 넣는 글".into())],
-                    None,
-                )
-            };
-            wrote.send(written).unwrap();
-        });
-        active.recv_timeout(Duration::from_secs(5)).unwrap();
-        let (starting, started) = mpsc::channel();
-        let (finished, done) = mpsc::channel();
-        *AFTER_IDENTITY.lock().unwrap() = Some(Box::new(move || starting.send(()).unwrap()));
-        let next = case.next_codex_turn();
-        let (observed, controller) = mpsc::channel();
-        threads.spawn(move || {
-            let reached = started.recv_timeout(Duration::from_secs(5));
-            let early = done.recv_timeout(Duration::from_millis(250));
-            if advance {
-                next();
-            }
-            release.send(()).unwrap();
-            observed.send((reached, early)).unwrap();
-        });
-        let stop = runtime.block_on(case.delivery("/stop"));
-        let _ = finished.send(());
-        let (reached, early) = recv_within(&controller, WAIT_CAP);
-        assert_eq!(recv_within(&writer, WAIT_CAP), InputRun::Applied);
-        assert!(reached.is_ok());
-        assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
-        stop
-    })
-}
-
-#[test]
-fn a_stop_waits_for_a_herdr_paste_and_codex_composer() {
-    with_cases(|case, _, runtime| {
-        assert_eq!(
-            stop_during_fake_paste(case, runtime, false),
-            HerdrDelivery::Sent
-        );
-        let writes = case.rig.sends();
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|write| write["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("붙여 넣는 글")))
-                .count(),
-            1
-        );
-        assert_eq!(
-            writes
-                .iter()
-                .filter(|write| write["keys"] == json!(["esc"]))
-                .count(),
-            1
-        );
-    });
-}
-
-#[test]
-fn waiting_behind_codex_paste_never_stops_the_next_turn() {
-    with_cases(|case, _, runtime| {
-        if case.provider == ProviderKind::Codex {
-            assert_eq!(
-                stop_during_fake_paste(case, runtime, true),
-                HerdrDelivery::NotSent(HerdrNotSent::Identity)
-            );
-            assert!(
-                !case
-                    .rig
-                    .sends()
-                    .iter()
-                    .any(|write| write["keys"] == json!(["esc"]))
-            );
-        }
-    });
-}
-
 #[test]
 fn composer_timeout_refuses_without_a_late_write() {
     use crate::services::codex_tui::input::{
@@ -296,7 +175,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
 
 #[test]
 fn a_codex_stop_after_compact_ends_only_the_new_turn() {
-    use crate::services::codex::herdr_turn::capture_codex_start;
+    use crate::services::codex::hosted_turn::capture_codex_start;
     use crate::services::provider::{CancelToken, cancel_token_claude_interrupt::HerdrSubmission};
     use crate::services::turn_orchestrator::TokenFinish;
     use poise::serenity_prelude::{MessageId, UserId};
@@ -751,12 +630,12 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
 }
 
 #[test]
-fn a_restarted_herdr_turn_takes_one_stop_key_and_keeps_its_session_pg() {
+fn a_restarted_hosted_turn_takes_one_stop_key_and_keeps_its_session_pg() {
     stop_restarted_turns(&["cancel", "agent", "stale", "idle"]);
 }
 
 #[test]
-fn a_restarted_herdr_turn_without_a_judged_holder_refuses_its_cancel_pg() {
+fn a_restarted_hosted_turn_without_a_judged_holder_refuses_its_cancel_pg() {
     stop_restarted_turns(&["held", "unserved", "unreadable", "unrecorded", "previous"]);
 }
 

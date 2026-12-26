@@ -1522,8 +1522,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         ).await;
         assert!(matches!(blocked, Err(crate::services::session_resume::ResumeRebindError::ActiveTurn)));
         assert_eq!(node.effects(&rig).await.closes(), 0);
-        let held = crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
-        assert!(matches!(held, crate::services::claude::herdr_turn::HoldRelease::Released));
+        let held = crate::services::claude::hosted_turn::release_hold(herdr::EXECUTION);
+        assert!(matches!(held, crate::services::claude::hosted_turn::HoldRelease::Released));
         install_owner(&node).await;
         let current = root.path().join("lane-20261214-102001");
         let prior = root.path().join("lane-20261214-101959");
@@ -1651,7 +1651,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         ).unwrap();
         assert_eq!(launched_overlay.profile_id, pin.target.profile);
         assert_eq!(
-            crate::services::claude::herdr_turn::handoff::operator_claude_root(&launched_overlay),
+            crate::services::claude::hosted_turn::handoff::operator_claude_root(&launched_overlay),
             Some(pin.target.provider_root.clone()),
         );
         assert_eq!(
@@ -1728,7 +1728,7 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
     runtime.block_on(async {
         let provider = ProviderKind::Antigravity;
         let node = Node::bind_for(&rig, Some(herdr::HostedState::Bound), None, &provider).await;
-        crate::services::claude::herdr_turn::release_hold(herdr::EXECUTION);
+        crate::services::claude::hosted_turn::release_hold(herdr::EXECUTION);
         let state = herdr::HostedState::Bound;
         let mut record = rig.record_as((&node.shared.token_hash, &node.key), state, provider.as_str());
         let own = root.path().join("own");
@@ -1912,9 +1912,9 @@ fn resume_agy_channel(test: &str, unhosted: bool) {
 }
 
 #[test]
-fn restart_closes_a_rowless_active_herdr_turn_pg() {
+fn restart_closes_a_rowless_active_hosted_turn_pg() {
     let Some((rig, runtime)) =
-        rig_child("restart_channel_tests::restart_closes_a_rowless_active_herdr_turn_pg")
+        rig_child("restart_channel_tests::restart_closes_a_rowless_active_hosted_turn_pg")
     else {
         return;
     };

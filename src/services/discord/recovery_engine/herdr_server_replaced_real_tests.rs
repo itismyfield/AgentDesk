@@ -163,7 +163,7 @@ fn boot() -> SystemTime {
 async fn t7638_the_owner_retires_a_bound_row_only_with_startup_proof() {
     let mut real = Real::new().await;
     real.fx.insert(before_boot).await;
-    crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+    crate::services::claude::hosted_turn::hold(NONCE).unwrap();
     real.serve().await;
     std::fs::write(real.home.home.join(".config/herdr/config.toml"), FALSE).unwrap();
     let unproved = real.recover().await;
@@ -325,7 +325,7 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
         .await
         .unwrap();
     real.context(boot() - Duration::from_secs(3600));
-    crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+    crate::services::claude::hosted_turn::hold(NONCE).unwrap();
     real.serve().await;
     let channel = ChannelId::new(CHANNEL);
     let home = crate::services::discord::org_schema::predicted_launch_home(

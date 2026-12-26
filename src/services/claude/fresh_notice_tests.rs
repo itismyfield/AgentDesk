@@ -3,7 +3,7 @@ use super::posted_for_tests;
 const CHANNEL: u64 = 9_000_000_006_483;
 
 #[tokio::test]
-async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
+async fn hosted_resume_notice_respects_the_supplied_pool_pg() {
     use super::{Lost, forget_for_tests};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

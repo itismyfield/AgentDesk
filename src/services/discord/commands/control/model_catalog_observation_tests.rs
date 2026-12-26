@@ -50,7 +50,7 @@ fn apply(
         file.metadata().unwrap().len(),
         SourceFileIdentity::from_open_file(&file),
     );
-    if let Some(answer) = crate::services::claude::herdr_turn::first_model_answer_for_test(
+    if let Some(answer) = crate::services::claude::hosted_turn::first_model_answer_for_test(
         &transcript,
         SESSION,
         witness,

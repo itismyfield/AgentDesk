@@ -2,8 +2,8 @@ use super::*;
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 #[cfg(all(test, unix))]
-#[path = "codex_hook/herdr_resume_tests.rs"]
-mod herdr_resume_tests;
+#[path = "codex_hook/hosted_resume_tests.rs"]
+mod hosted_resume_tests;
 
 pub fn register_launched_tmux_runtime_binding(tmux_session_name: &str, binding: TuiRuntimeBinding) {
     with_tmux_source_authority(tmux_session_name, |authority| {
@@ -216,7 +216,7 @@ pub fn codex_delivery_start(
         Some(later @ 1..) => Ok((0, Some(bound[later].1))),
         None if !bound.is_empty() => Err("Codex source is not bound to its execution".into()),
         _ => Ok((
-            binding_context::herdr_resume::start_offset(&context, &source)?,
+            binding_context::hosted_resume::start_offset(&context, &source)?,
             None,
         )),
     }
@@ -335,7 +335,7 @@ fn observe_codex_hook_under_source_authority(
             if first_source.is_some_and(|first| first != &source) {
                 return Ok(0);
             }
-            binding_context::herdr_resume::start_offset(context, &source)
+            binding_context::hosted_resume::start_offset(context, &source)
         })();
         #[cfg(not(unix))]
         let offset: Result<u64, String> = Err("Codex Herdr resume needs file identity".into());

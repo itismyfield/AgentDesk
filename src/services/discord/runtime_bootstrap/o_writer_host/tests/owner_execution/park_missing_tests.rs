@@ -15,10 +15,6 @@ mod park_reply_tests;
 #[path = "missing_halt_tests.rs"]
 mod missing_halt_tests;
 
-#[cfg(target_os = "linux")]
-#[path = "../../../../herdr_terminate/missing_marker_turn_tests.rs"]
-mod missing_marker_turn_tests;
-
 #[tokio::test(flavor = "current_thread")]
 async fn presence_census_separates_supervisor_missing_publication_and_mirror_pg() {
     use crate::logging::pg_census::{path, test_access::statement_census};

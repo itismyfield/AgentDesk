@@ -102,7 +102,7 @@ pub(super) fn stored(server: &Server, state: HostedState) -> HostedExecution {
 }
 
 pub(super) fn input_hold_active(nonce: &str) -> bool {
-    crate::services::claude::herdr_turn::input_holds()
+    crate::services::claude::hosted_turn::input_holds()
         .unwrap()
         .iter()
         .any(|(held, _)| held == nonce)
@@ -373,7 +373,7 @@ impl P11TerminationRig {
             .bind(serde_json::to_value(&record).unwrap()).bind(provider)
             .execute(pool).await.unwrap();
         if held {
-            crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+            crate::services::claude::hosted_turn::hold(NONCE).unwrap();
         }
         let switches = LiveSwitches(LiveTerminateSwitch::new());
         switches.set_terminate(Some(true));
@@ -408,7 +408,7 @@ impl P11TerminationRig {
             .bind(serde_json::to_value(&record).unwrap())
             .execute(pool).await.unwrap();
         if state != HostedState::Retired {
-            crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+            crate::services::claude::hosted_turn::hold(NONCE).unwrap();
         }
         let switches = LiveSwitches(LiveTerminateSwitch::new());
         let mut config = switches.0.0.clone();

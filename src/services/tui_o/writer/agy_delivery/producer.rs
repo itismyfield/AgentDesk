@@ -409,7 +409,7 @@ pub async fn prepare_recorded(
         .ok_or("agy recorded owner is unavailable")?;
     let endpoint = turn_host::recorded_endpoint(channel, logical_channel)
         .ok_or("agy recorded endpoint is not local")?;
-    let host = crate::services::claude::herdr_turn::boot_launch_host()
+    let host = crate::services::claude::hosted_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
     let mut current = available(pool, &owner, &endpoint, host.clone(), admission, None).await?;

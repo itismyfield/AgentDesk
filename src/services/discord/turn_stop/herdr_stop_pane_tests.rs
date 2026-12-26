@@ -91,7 +91,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
     use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::install_release_pause;
     use crate::services::discord::{self, mailbox_finish::MailboxLookup};
     use crate::services::provider::CancelToken;
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
     use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
     use crate::services::turn_orchestrator::{Intervention, InterventionMode, TokenFinish};
     use crate::test_support::wait::await_within;
@@ -158,7 +158,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 discord::increment_global_active(shared, "cancelled Herdr fixture");
                 if *provider == Claude {
                     let at = chrono::Utc::now();
-                    let start = HerdrTurnStart::at_end_of(
+                    let start = HostedTurnStart::at_end_of(
                         &case.record.execution_nonce,
                         &case.path,
                         Some(at),
@@ -424,7 +424,7 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
     use crate::services::claude_tui::hook_server::HookEventKind::{
         PostToolUse, PreToolUse, Stop, UserPromptSubmit,
     };
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
     use serde_json::Value;
 
     let captured: Value = serde_json::from_str(include_str!(
@@ -496,7 +496,7 @@ fn herdr_stop_interrupts_the_submitted_claude_stream_with_an_empty_composer() {
                 runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n))
             };
             let session = &case.owner.logical_key;
-            let start = HerdrTurnStart::at_end_of(
+            let start = HostedTurnStart::at_end_of(
                 &case.record.execution_nonce,
                 &case.path,
                 Some(chrono::Utc::now()),
@@ -887,7 +887,7 @@ fn herdr_text_stop_rejects_finished_or_unwitnessed_foreground() {
 }
 
 #[test]
-fn a_finished_herdr_turn_answers_a_stop_once_a_passing_transition_ends() {
+fn a_finished_hosted_turn_answers_a_stop_once_a_passing_transition_ends() {
     use crate::services::session_host::herdr_socket_rig_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
 

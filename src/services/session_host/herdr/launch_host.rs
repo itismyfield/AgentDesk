@@ -828,7 +828,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         };
         let read = || self.read_processes(transport, &location.pane_id);
         let probed = pane_probe::probe(&read, self.os.as_ref(), &request);
-        tracing::info!(pane = %location.pane_id, ?probed, "herdr launch evidence");
+        tracing::info!(pane = %location.pane_id, ?probed, "hosted launch evidence");
         probed
     }
 

@@ -12,7 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HERDR_HOST, HostedExecution, HostedLocation, HostedOwner, HostedRecord, HostedState, LIVE,
     SourceRef, list_local_rows_pg, retire_pg,
 };
-use crate::services::claude::herdr_turn::HoldRelease;
+use crate::services::claude::hosted_turn::HoldRelease;
 use crate::services::session_host::PaneReading;
 use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,

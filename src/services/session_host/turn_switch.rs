@@ -6,9 +6,9 @@ thread_local! {
     static FORCED_CODEX_SWITCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
+pub fn hosted_turn_switched_on_for(provider: &ProviderKind) -> bool {
     match provider {
-        ProviderKind::Claude => herdr_turn_switched_on(),
+        ProviderKind::Claude => hosted_turn_switched_on(),
         ProviderKind::Codex => {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(forced) = FORCED_CODEX_SWITCH.with(std::cell::Cell::get) {
@@ -23,7 +23,7 @@ pub fn herdr_turn_switched_on_for(provider: &ProviderKind) -> bool {
     }
 }
 
-pub fn herdr_turn_switched_on() -> bool {
+pub fn hosted_turn_switched_on() -> bool {
     #[cfg(any(test, feature = "test-support"))]
     if let Some(forced) = FORCED_SWITCH.with(std::cell::Cell::get) {
         return forced;

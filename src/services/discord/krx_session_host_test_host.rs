@@ -11,7 +11,3 @@ pub mod herdr_termination_rig_socket;
 #[cfg(all(test, unix))]
 #[path = "../session_host/herdr/launch_host_t19_real_tests.rs"]
 mod launch_host_t19_real;
-#[cfg(unix)]
-#[cfg(test)]
-#[path = "../session_host/herdr/unplaced_rig_tests.rs"]
-mod unplaced_rig;

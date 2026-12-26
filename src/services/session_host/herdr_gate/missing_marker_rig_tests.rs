@@ -181,7 +181,7 @@ impl Case {
     }
     pub(crate) fn lose_marker(&self) {
         std::fs::remove_file(self.marker()).unwrap();
-        crate::services::claude::herdr_turn::hold(&self.execution.nonce).unwrap();
+        crate::services::claude::hosted_turn::hold(&self.execution.nonce).unwrap();
         dedupe::release_herdr_execution(LOGICAL, &self.execution.nonce);
     }
     pub(crate) fn signal(&self, signal: i32) {
@@ -255,7 +255,7 @@ impl Case {
         assert_eq!(CAS_ATTEMPTS.with(std::cell::Cell::get), 0);
         assert_eq!(
             std::fs::read(
-                crate::services::claude::herdr_turn::hold_path(&self.execution.nonce).unwrap()
+                crate::services::claude::hosted_turn::hold_path(&self.execution.nonce).unwrap()
             )
             .unwrap(),
             hold
@@ -263,7 +263,7 @@ impl Case {
     }
     pub(crate) fn hold_bytes(&self) -> Vec<u8> {
         std::fs::read(
-            crate::services::claude::herdr_turn::hold_path(&self.execution.nonce).unwrap(),
+            crate::services::claude::hosted_turn::hold_path(&self.execution.nonce).unwrap(),
         )
         .unwrap()
     }

@@ -15,7 +15,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::registry;
 use crate::services::session_host::thread_host;
-pub use crate::services::session_host::thread_launch::HerdrTurnPlan;
+pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
@@ -24,7 +24,7 @@ pub use crate::services::session_host::turn_switch::*;
 #[derive(Debug)]
 pub enum TurnHost {
     NonTerminal,
-    Hosted(Box<HerdrTurnPlan>),
+    Hosted(Box<HostedTurnPlan>),
     Refused(HerdrRefusal),
 }
 
@@ -60,7 +60,7 @@ impl ExecutionMode {
     }
 }
 
-impl HerdrTurnPlan {
+impl HostedTurnPlan {
     pub fn switched_on(&self, provider: &ProviderKind) -> bool {
         registry::takes_turns(self.host, provider)
     }
@@ -295,7 +295,7 @@ pub async fn session_start_is_cold(
 }
 
 #[cfg(unix)]
-async fn herdr_session_start_is_cold(plan: &HerdrTurnPlan, owner: Option<&HostedOwner>) -> bool {
+async fn herdr_session_start_is_cold(plan: &HostedTurnPlan, owner: Option<&HostedOwner>) -> bool {
     use crate::services::session_host::{HostRecovery, recover};
 
     let record = match plan.row.as_ref().map(|row| &row.record) {
@@ -535,7 +535,7 @@ async fn configured_plan(
     session_key: Option<&str>,
     (endpoint, execution): (ChannelEndpoint, bool),
     observed: Option<RowRead>,
-) -> Result<HerdrTurnPlan, HerdrRefusal> {
+) -> Result<HostedTurnPlan, HerdrRefusal> {
     let kind = match provider {
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         ProviderKind::Codex if !execution || registry::takes_turns(endpoint.host, provider) => {
@@ -579,7 +579,7 @@ async fn configured_plan(
     } else {
         false
     };
-    Ok(HerdrTurnPlan {
+    Ok(HostedTurnPlan {
         host: endpoint.host,
         endpoint: launch_endpoint(endpoint),
         row,
@@ -624,7 +624,7 @@ async fn recorded_turn(
             return held("owner");
         }
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
-        Ok(HerdrTurnPlan {
+        Ok(HostedTurnPlan {
             host,
             endpoint,
             row,
@@ -639,7 +639,7 @@ async fn recorded_turn(
 
 #[cfg(unix)]
 fn first_child_launch(channel: u64, row: Option<&HostedObservation>) -> bool {
-    use crate::services::claude::herdr_turn::unsent_child;
+    use crate::services::claude::hosted_turn::unsent_child;
     use crate::services::herdr_launch::ChildLaunchPermit;
     let thread_host::PolicyHost::Hosted {
         via_parent: Some(parent),
@@ -672,7 +672,7 @@ pub fn claude_missing_eligible(
     row: Option<&HostedObservation>,
     endpoint: &ChannelEndpoint,
 ) -> bool {
-    use crate::services::claude::herdr_turn::handoff;
+    use crate::services::claude::hosted_turn::handoff;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return false;
     };
@@ -753,7 +753,7 @@ pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
 
 #[cfg(unix)]
 fn hold_released(nonce: &str) -> bool {
-    crate::services::claude::herdr_turn::input_held(nonce) == Ok(false)
+    crate::services::claude::hosted_turn::input_held(nonce) == Ok(false)
 }
 
 #[cfg(not(unix))]
@@ -764,7 +764,7 @@ fn hold_released(_nonce: &str) -> bool {
 pub fn bootstrap_watched(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Codex
         && crate::services::herdr_launch::herdr_canary(channel)
-        && herdr_turn_switched_on_for(provider)
+        && hosted_turn_switched_on_for(provider)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

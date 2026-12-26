@@ -30,10 +30,10 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
         HostedObservation, HostedState, test_support,
     };
     use crate::services::turn_host::{
-        HerdrRefusal, HerdrTurnPlan, TurnHost, permits_cold_dispatch,
+        HerdrRefusal, HostedTurnPlan, TurnHost, permits_cold_dispatch,
     };
     let plan = |row| {
-        TurnHost::Hosted(Box::new(HerdrTurnPlan {
+        TurnHost::Hosted(Box::new(HostedTurnPlan {
             host: crate::services::session_host::HostKind::Herdr,
             endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
                 execution_node: "fixture-node".into(),

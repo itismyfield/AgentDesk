@@ -81,7 +81,7 @@ impl CloseAuthority {
                 use crate::services::provider::ProviderKind;
                 !proof.cancelled()
                     && (proof.pane().is_none()
-                        || crate::services::turn_host::herdr_turn_switched_on_for(
+                        || crate::services::turn_host::hosted_turn_switched_on_for(
                             &ProviderKind::Codex,
                         ))
                     && crate::services::herdr_admission::check().is_ok()
@@ -96,7 +96,7 @@ impl CloseAuthority {
                 };
                 Self::expiry_enabled()
                     && (proof.target.is_none()
-                        || crate::services::turn_host::herdr_turn_switched_on_for(&provider))
+                        || crate::services::turn_host::hosted_turn_switched_on_for(&provider))
             }
         }
     }

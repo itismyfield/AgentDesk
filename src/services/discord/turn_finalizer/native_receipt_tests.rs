@@ -1859,11 +1859,11 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     writeln!(transcript, "{ending}").unwrap();
     if refused {
         use crate::services::agent_protocol::NativeTerminalKind;
-        use crate::services::claude::herdr_turn::replay_herdr_turn;
+        use crate::services::claude::hosted_turn::replay_hosted_turn;
         let mut file = File::open(&source.transcript).unwrap();
         let len = file.metadata().unwrap().len();
         assert_eq!(
-            replay_herdr_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
+            replay_hosted_turn(&mut file, submitted, len).map(|(start, kind, _)| (start, kind)),
             Some((source.offset, NativeTerminalKind::Aborted))
         );
     }

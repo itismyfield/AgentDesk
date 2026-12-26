@@ -118,7 +118,7 @@ mod node {
         HERDR_HOST, HostedExecution, HostedObservation, HostedRecord, HostedState, LIVE,
         ProcessStamp, list_local_rows_pg,
     };
-    use crate::services::claude::herdr_turn::{HoldRelease, input_holds, release_hold};
+    use crate::services::claude::hosted_turn::{HoldRelease, input_holds, release_hold};
     use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
 
     use crate::services::herdr_launch::retire::{RetireRefusal, Retired, Scope};
@@ -275,7 +275,7 @@ mod node {
         let mut holds = input_holds()?;
         let mut take_hold = |nonce: &str| {
             let held = holds.iter().position(|(held, _)| held == nonce);
-            let record = crate::services::claude::herdr_turn::hold_record::summary(nonce);
+            let record = crate::services::claude::hosted_turn::hold_record::summary(nonce);
             held.map(|at| {
                 let mut hold = json!({"recorded_at": holds.remove(at).1});
                 if let Some(record) = record {
