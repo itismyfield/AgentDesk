@@ -161,7 +161,8 @@ impl PrimaryBot<'_> {
             }
         }
         let chosen = (self.engine, fresh.as_slice());
-        if configure_onboarding_core(&mut config, self.provider, chosen, onboarding_core).is_none() {
+        if configure_onboarding_core(&mut config, self.provider, chosen, onboarding_core).is_none()
+        {
             eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
         }
         let rendered = crate::config::render_config_for_path(&path, &config)

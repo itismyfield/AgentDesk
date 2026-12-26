@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, McpMemoryConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig};
+use crate::config::{
+    Config, McpMemoryConfig, McpServerAuthConfig, McpServerAuthType, McpServerConfig,
+};
 use crate::services::memory::MementoBackend;
 
 use super::init::{load_onboarding_config, onboarding_config_path};
@@ -57,13 +59,19 @@ pub async fn status() -> OnboardingMemoryResponse {
         Some((url, key)) => MementoBackend::verify_connection(&url, &key).await,
         None => Err(String::new()),
     };
-    OnboardingMemoryResponse { connected: checked.is_ok(), error: None, first_message: None }
+    OnboardingMemoryResponse {
+        connected: checked.is_ok(),
+        error: None,
+        first_message: None,
+    }
 }
 
 pub async fn choose(body: MemoryBody) -> OnboardingMemoryResponse {
     let chosen = apply(body).await;
     OnboardingMemoryResponse {
-        connected: chosen.as_ref().is_ok_and(|choice| *choice == MemoryChoice::Connect),
+        connected: chosen
+            .as_ref()
+            .is_ok_and(|choice| *choice == MemoryChoice::Connect),
         first_message: (chosen == Ok(MemoryChoice::Agent)).then_some(AGENT_INSTALL_PROMPT),
         error: chosen.err(),
     }
@@ -79,15 +87,25 @@ async fn apply(body: MemoryBody) -> Result<MemoryChoice, String> {
         let (url, key) = (body.url.unwrap_or_default(), body.key.unwrap_or_default());
         MementoBackend::verify_connection(&url, &key).await?;
         super::write_credential_token(&root, ACCESS_KEY_NAME, Some(&key))?;
-        let name = SERVER_NAMES.into_iter().find(|name| config.mcp_servers.contains_key(*name));
+        let name = SERVER_NAMES
+            .into_iter()
+            .find(|name| config.mcp_servers.contains_key(*name));
         let auth = McpServerAuthConfig {
             auth_type: McpServerAuthType::Bearer,
             token_env_var: Some(ACCESS_KEY_NAME.into()),
         };
-        let server = McpServerConfig { url: url.trim().into(), auth: Some(auth) };
-        config.mcp_servers.insert(name.unwrap_or(SERVER_NAMES[0]).into(), server);
+        let server = McpServerConfig {
+            url: url.trim().into(),
+            auth: Some(auth),
+        };
+        config
+            .mcp_servers
+            .insert(name.unwrap_or(SERVER_NAMES[0]).into(), server);
         memory.backend = "memento".into();
-        memory.mcp = McpMemoryConfig { endpoint: url.trim().into(), access_key_env: ACCESS_KEY_NAME.into() };
+        memory.mcp = McpMemoryConfig {
+            endpoint: url.trim().into(),
+            access_key_env: ACCESS_KEY_NAME.into(),
+        };
     }
     config.memory = Some(memory);
     crate::config::save_to_path(&path, &config).map_err(|error| format!("{error:#}"))?;

@@ -133,7 +133,12 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
 }
 
 fn prompt_secret(msg: &str) -> String {
-    let stty = |arg| std::process::Command::new("stty").arg(arg).stdin(std::process::Stdio::inherit()).status();
+    let stty = |arg| {
+        std::process::Command::new("stty")
+            .arg(arg)
+            .stdin(std::process::Stdio::inherit())
+            .status()
+    };
     let _ = stty("-echo");
     let value = prompt_line(msg);
     let _ = stty("echo");
@@ -164,28 +169,45 @@ fn choose_engine() -> Option<HostKind> {
             }
             loop {
                 let picked = prompt_line_default("  기본 엔진 (hc 또는 rex)", selected);
-                let usable = status.engines.iter().find(|e| e.engine == picked && e.state == "usable");
+                let usable = status
+                    .engines
+                    .iter()
+                    .find(|e| e.engine == picked && e.state == "usable");
                 if let Some(engine) = usable {
                     return HostKind::from_label(engine.engine);
                 }
             }
         }
-        if status.engines.iter().any(|engine| engine.state == "unanswered") {
+        if status
+            .engines
+            .iter()
+            .any(|engine| engine.state == "unanswered")
+        {
             if prompt_yes_no("  다시 확인할까요?", true) {
                 continue;
             }
             return None;
         }
-        let mut options: Vec<_> = status.engines.iter().map(|e| format!("{}: {}", e.engine, e.note)).collect();
+        let mut options: Vec<_> = status
+            .engines
+            .iter()
+            .map(|e| format!("{}: {}", e.engine, e.note))
+            .collect();
         options.push("건너뛰기".into());
         let options: Vec<_> = options.iter().map(String::as_str).collect();
-        let engine = status.engines.get(prompt_select("설치할 엔진을 고르세요:", &options))?;
+        let engine = status
+            .engines
+            .get(prompt_select("설치할 엔진을 고르세요:", &options))?;
         if let Some(command) = engine.install_command {
             println!("  공식 설치 명령: {command}");
             if !prompt_yes_no("  이 명령을 실행할까요?", false) {
                 return None;
             }
-            if let Some(error) = install(&InstallEngineBody { engine: engine.engine.into() }).error {
+            if let Some(error) = install(&InstallEngineBody {
+                engine: engine.engine.into(),
+            })
+            .error
+            {
                 println!("  설치하지 못했어요: {error}\n  직접 실행: {command}");
             }
         } else if let Some(page) = engine.install_page {
@@ -202,12 +224,22 @@ fn choose_memory(rt: &tokio::runtime::Runtime) {
         println!("  이미 연결돼 있어요.");
         return;
     }
-    let options = ["있는 서버에 연결 (주소와 키)", "방금 만든 에이전트에게 설치 맡기기", "건너뛰기 (지금처럼 파일에 기억)"];
+    let options = [
+        "있는 서버에 연결 (주소와 키)",
+        "방금 만든 에이전트에게 설치 맡기기",
+        "건너뛰기 (지금처럼 파일에 기억)",
+    ];
     loop {
-        let choice = [MemoryChoice::Connect, MemoryChoice::Agent, MemoryChoice::Skip]
-            [prompt_select("  어떻게 할까요?", &options)];
+        let choice = [
+            MemoryChoice::Connect,
+            MemoryChoice::Agent,
+            MemoryChoice::Skip,
+        ][prompt_select("  어떻게 할까요?", &options)];
         let (url, key) = match choice {
-            MemoryChoice::Connect => (Some(prompt_line("  서버 주소: ")), Some(prompt_secret("  접속 키: "))),
+            MemoryChoice::Connect => (
+                Some(prompt_line("  서버 주소: ")),
+                Some(prompt_secret("  접속 키: ")),
+            ),
             _ => (None, None),
         };
         let reply = rt.block_on(choose(MemoryBody { choice, url, key }));
@@ -795,7 +827,9 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     if let Some(readiness) = cli_init_provider_readiness_line(provider) {
         println!("  {readiness}");
     }
-    let engine = matches!(provider, "claude" | "codex").then(choose_engine).flatten();
+    let engine = matches!(provider, "claude" | "codex")
+        .then(choose_engine)
+        .flatten();
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =

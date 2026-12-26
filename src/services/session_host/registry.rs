@@ -333,7 +333,9 @@ pub fn onboarding_core(choice: Option<HostKind>) -> Option<(HostKind, PathBuf)> 
     if !cfg!(unix) {
         return None;
     }
-    let chosen = HOSTS.iter().filter(|host| choice.is_none_or(|kind| kind == host.kind));
+    let chosen = HOSTS
+        .iter()
+        .filter(|host| choice.is_none_or(|kind| kind == host.kind));
     let mut installed = chosen.filter_map(|host| {
         let socket = (host.default_socket?)().filter(|path| path.is_absolute());
         let path = socket.as_deref().unwrap_or(Path::new(""));

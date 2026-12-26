@@ -79,11 +79,15 @@ pub fn configure_onboarding_core(
     let (kind, socket_path) = installed_core(choice)?;
     if let Some(old) = assigned.default.as_ref() {
         let kept = assigned.unassigned_tui_channels(&effective).into_iter();
-        let kept = kept.filter(|id| !fresh.contains(id)).map(|id| (id.to_string(), old.key.clone()));
+        let kept = kept
+            .filter(|id| !fresh.contains(id))
+            .map(|id| (id.to_string(), old.key.clone()));
         let hosts = &mut config.session_hosts;
         let (channels, default) = match old.host {
             HostKind::Herdr => (&mut hosts.herdr.channels, &mut hosts.herdr.default_endpoint),
-            host => hosts.core_mut(host).map(|core| (&mut core.channels, &mut core.default_endpoint))?,
+            host => hosts
+                .core_mut(host)
+                .map(|core| (&mut core.channels, &mut core.default_endpoint))?,
         };
         channels.extend(kept);
         *default = None;
@@ -112,7 +116,12 @@ pub fn configure_onboarding_core(
 }
 
 pub fn onboarding_default(config: &Config) -> Option<HostKind> {
-    Some(configured_assignments(&config.session_hosts).ok()?.default?.host)
+    Some(
+        configured_assignments(&config.session_hosts)
+            .ok()?
+            .default?
+            .host,
+    )
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {

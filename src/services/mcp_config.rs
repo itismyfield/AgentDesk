@@ -72,7 +72,9 @@ pub fn sync_codex_mcp_servers(config: &Config) -> Result<(), String> {
             state_file: CODEX_SYNC_STATE_FILE,
             remove: &["mcp", "remove"],
             add: |server| {
-                let mut args = ["mcp", "add", &server.name, "--url", &server.url].map(String::from).to_vec();
+                let mut args = ["mcp", "add", &server.name, "--url", &server.url]
+                    .map(String::from)
+                    .to_vec();
                 if let Some(token_env_var) = server
                     .bearer_token_env_var
                     .as_deref()
@@ -98,8 +100,15 @@ pub fn sync_claude_mcp_servers(config: &Config) -> Result<(), String> {
                 let fixed = ["mcp", "add", "--transport", "http", "--scope", "user"];
                 let mut args = fixed.map(String::from).to_vec();
                 args.extend([server.name.clone(), server.url.clone()]);
-                let key = server.bearer_token_env_var.as_deref().and_then(crate::credential::read_secret);
-                args.extend(key.into_iter().flat_map(|key| ["--header".into(), format!("Authorization: Bearer {key}")]));
+                let key = server
+                    .bearer_token_env_var
+                    .as_deref()
+                    .and_then(crate::credential::read_secret);
+                args.extend(
+                    key.into_iter().flat_map(|key| {
+                        ["--header".into(), format!("Authorization: Bearer {key}")]
+                    }),
+                );
                 args
             },
         },
@@ -129,7 +138,13 @@ fn sync_cli_mcp_servers(config: &Config, cli: &CliSync) -> Result<(), String> {
         }
     };
     let remove = |name: &str| {
-        let args: Vec<String> = cli.remove.iter().copied().chain([name]).map(String::from).collect();
+        let args: Vec<String> = cli
+            .remove
+            .iter()
+            .copied()
+            .chain([name])
+            .map(String::from)
+            .collect();
         run_codex_command_vec(&bin, &args)
     };
 
@@ -300,13 +315,15 @@ fn run_codex_command_vec(codex_bin: &str, args: &[String]) -> Result<(), String>
 
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Err(crate::utils::redact::redact_known_secrets(&if !stderr.is_empty() {
-        stderr
-    } else if !stdout.is_empty() {
-        stdout
-    } else {
-        format!("`{codex_bin}` exited with code {:?}", output.status.code())
-    }))
+    Err(crate::utils::redact::redact_known_secrets(
+        &if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("`{codex_bin}` exited with code {:?}", output.status.code())
+        },
+    ))
 }
 
 #[cfg(test)]

@@ -210,15 +210,19 @@ impl MementoBackend {
         };
         let backend = Self::new(ResolvedMemorySettings::default());
         let session = backend.initialize_session(&config).await?;
-        let response = (backend.mcp_request(&config).header("MCP-Session-Id", session))
-            .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
-            .send()
-            .await
-            .map_err(|err| format!("memento tools/list request failed: {err}"))?;
+        let response = (backend
+            .mcp_request(&config)
+            .header("MCP-Session-Id", session))
+        .json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}))
+        .send()
+        .await
+        .map_err(|err| format!("memento tools/list request failed: {err}"))?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let tools = serde_json::from_str::<Value>(&text).ok();
-        let tools = tools.as_ref().and_then(|body| body.pointer("/result/tools")?.as_array());
+        let tools = tools
+            .as_ref()
+            .and_then(|body| body.pointer("/result/tools")?.as_array());
         if status.is_success() && tools.is_some_and(|tools| !tools.is_empty()) {
             return Ok(());
         }

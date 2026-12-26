@@ -1548,7 +1548,10 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
-    let fresh: Vec<u64> = resolved_channels.iter().filter_map(|m| m.channel_id.parse().ok()).collect();
+    let fresh: Vec<u64> = resolved_channels
+        .iter()
+        .filter_map(|m| m.channel_id.parse().ok())
+        .collect();
     let engine = body.engine.as_deref().and_then(HostKind::from_label);
     let _ = crate::config::session_hosts::configure_onboarding_core(
         &mut config,

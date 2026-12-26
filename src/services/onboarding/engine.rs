@@ -35,12 +35,17 @@ pub struct OnboardingEngineInstallResponse {
 }
 
 pub fn engine_status() -> OnboardingEnginesResponse {
-    let saved = crate::config::runtime_root()
-        .and_then(|root| super::init::load_onboarding_config(&super::init::onboarding_config_path(&root)).ok());
-    let current = saved.as_ref().and_then(crate::config::session_hosts::onboarding_default);
+    let saved = crate::config::runtime_root().and_then(|root| {
+        super::init::load_onboarding_config(&super::init::onboarding_config_path(&root)).ok()
+    });
+    let current = saved
+        .as_ref()
+        .and_then(crate::config::session_hosts::onboarding_default);
     let found = registry::onboarding_engines();
     let selected = registry::preselected_engine(&found, current).map(HostKind::label);
-    let usable = found.iter().filter(|engine| engine.1 == CoreEngineUsability::Usable);
+    let usable = found
+        .iter()
+        .filter(|engine| engine.1 == CoreEngineUsability::Usable);
     let ask = usable.count() > 1;
     let engines = found
         .into_iter()
@@ -54,15 +59,29 @@ pub fn engine_status() -> OnboardingEnginesResponse {
                 EngineInstall::Run(command) => (Some(command), None),
                 EngineInstall::Open(page) => (None, Some(page)),
             };
-            OnboardingEngine { engine: kind.label(), note, state, error, install_command, install_page }
+            OnboardingEngine {
+                engine: kind.label(),
+                note,
+                state,
+                error,
+                install_command,
+                install_page,
+            }
         })
         .collect();
-    OnboardingEnginesResponse { engines, selected, ask }
+    OnboardingEnginesResponse {
+        engines,
+        selected,
+        ask,
+    }
 }
 
 pub fn install(body: &InstallEngineBody) -> OnboardingEngineInstallResponse {
     let installed = HostKind::from_label(&body.engine)
         .ok_or_else(|| format!("unknown engine {:?}", body.engine))
         .and_then(registry::install_engine);
-    OnboardingEngineInstallResponse { ok: installed.is_ok(), error: installed.err() }
+    OnboardingEngineInstallResponse {
+        ok: installed.is_ok(),
+        error: installed.err(),
+    }
 }
