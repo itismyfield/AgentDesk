@@ -1167,6 +1167,19 @@ mod pg_less_contracts {
     }
 
     #[tokio::test]
+    async fn retired_read_only_routes_return_not_found() {
+        let app = pg_less();
+        for path in [
+            "/api/projects/example/shadow",
+            "/api/workspaces/example/tools",
+            "/api/routines/runs/search?q=example",
+        ] {
+            let (status, _) = call(&app.router, "GET", path, "").await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[tokio::test]
     async fn health_detail_counts_only_matched_route_templates() {
         let app = pg_less();
         let detail = "/api/health/detail";

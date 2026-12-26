@@ -238,6 +238,26 @@ else
     fail "source provenance did not stay with the installed source"
 fi
 
+if (
+    setup_root route-calls
+    mkdir -p "$ADK_REL/logs"
+    for fn in campaign_ledger_detail snapshot_route_calls; do
+        eval "$(extract_function "$fn" "$DEPLOY_SH")"
+    done
+    [ "$(grep -A1 '^snapshot_route_calls$' "$DEPLOY_SH" | tail -1)" = 'if ! launchctl bootout "$LAUNCHD_DOMAIN/$PLIST_REL"; then' ] || exit 1
+    log="$ADK_REL/logs/route-calls.jsonl"
+    printf '{}\n' >"$log"
+    curl() { [[ " $* " == *" --max-time 3 "* ]] && printf '%s\n503' '{"running_binary":{"source_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"release_source":{"deployed_repo_head":"incoming"},"route_calls":{"/api/health":5}}'; }
+    snapshot_route_calls
+    jq -se 'length == 2 and (.[1] | .sha == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .calls == {"/api/health":5} and (.at | endswith("Z")) and (keys == ["at","calls","sha"]))' "$log" >/dev/null || exit 1
+    curl() { return 28; }
+    [ "$(snapshot_route_calls 2>&1)" = "⚠ route calls snapshot unavailable" ] && [ "$(wc -l <"$log")" -eq 2 ]
+); then
+    pass "route calls append before bootout; read failure continues with one warning"
+else
+    fail "route calls snapshot contract failed"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)" >&2
     exit 1
