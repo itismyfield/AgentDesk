@@ -3917,3 +3917,6 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         [("herdr_core", 0, 1), ("rex", 0, 1), ("herdr", 0, 1)]
     );
 }
+
+#[path = "../turn_stop/restarted_stop_tests.rs"]
+pub(in crate::services::discord) mod restarted_stop_tests;

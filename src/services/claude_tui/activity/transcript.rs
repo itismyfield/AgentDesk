@@ -318,7 +318,7 @@ mod tests {
             let frame = read(&source, Some(frame)).unwrap();
             assert_eq!(frame.terminal, frame.through);
             assert_eq!(
-                foreground(&Entry::default(), &frame, Utc::now(), false, false),
+                foreground(&Entry::default(), &frame, Utc::now(), false, false, false),
                 Foreground::Idle
             );
             assert_eq!(
@@ -379,6 +379,7 @@ mod tests {
                         turn.at + chrono::Duration::seconds(2),
                         false,
                         prompted,
+                        false,
                     )
                 };
                 assert_eq!(status(true), Foreground::Generating);

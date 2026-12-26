@@ -160,7 +160,8 @@ impl Case {
             format!("{}\n", json!({"type":"mode","sessionId":"parent"}))
         } else {
             format!(
-                "{}\n",
+                "{}\n{}\n",
+                json!({"type":"session_meta","payload":{"id":"parent","source":"cli"}}),
                 json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
             )
         };

@@ -164,6 +164,7 @@ fn foreground(
     now: DateTime<Utc>,
     tool_active: bool,
     prompted: bool,
+    working: bool,
 ) -> Foreground {
     if entry.tainted || !frame.caught_up() || entry.tools.uncertain() {
         return Foreground::Unknown;
@@ -189,7 +190,7 @@ fn foreground(
     if let Some((offset, at)) = frame.progress
         && offset > entry.continuation
         && now >= at
-        && now - at < chrono::Duration::seconds(2)
+        && (working || now - at < chrono::Duration::seconds(2))
     {
         return Foreground::Generating;
     }
@@ -430,7 +431,7 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
         return None;
     }
     fold(&mut entry, &mut pending, &source, &frame);
-    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false);
+    let snapshot = make_snapshot(source.clone(), &entry, clock(&source.session), false, None);
     (Source::recorded(binding).as_ref() == Some(&source)
         && source.stamp().as_ref() == Some(&frame.stamp))
     .then_some(snapshot)
@@ -439,12 +440,19 @@ fn recorded(binding: &RecordedBinding<'_>) -> Option<Snapshot> {
 #[cfg(unix)]
 pub(crate) fn background_for_idle_cleanup(session: &str) -> Background {
     poll::start();
-    observe_with(session, clock(session), false, read_caught_up).background
+    observe_with(session, clock(session), false, None, read_caught_up).background
 }
 
 pub fn observe_for_stop(session: &str) -> Snapshot {
     poll::start();
     observe_at(session, clock(session), true)
+}
+
+#[cfg(unix)]
+pub fn observe_restarted_stop(session: &str, row: u64, working: bool) -> Snapshot {
+    poll::start();
+    let restarted = Some((row, working));
+    observe_with(session, clock(session), true, restarted, read_caught_up)
 }
 
 fn clock(_session: &str) -> DateTime<Utc> {
@@ -473,13 +481,14 @@ pub fn advance_clock_for_tests(session: &str, by: chrono::Duration) {
         .or_insert_with(chrono::Duration::zero) += by;
 }
 fn observe_at(session: &str, now: DateTime<Utc>, explicit_stop: bool) -> Snapshot {
-    observe_with(session, now, explicit_stop, read_source)
+    observe_with(session, now, explicit_stop, None, read_source)
 }
 
 fn observe_with(
     session: &str,
     now: DateTime<Utc>,
     explicit_stop: bool,
+    restarted: Option<(u64, bool)>,
     read: impl FnOnce(&Source) -> Option<Frame>,
 ) -> Snapshot {
     let Some(source) = Source::current(session) else {
@@ -507,7 +516,7 @@ fn observe_with(
     if *entry != before {
         entry.revision += 1;
     }
-    let snapshot = make_snapshot(source, entry, now, explicit_stop);
+    let snapshot = make_snapshot(source, entry, now, explicit_stop, restarted);
     drop(state);
     if snapshot.current() {
         snapshot
@@ -521,6 +530,7 @@ fn make_snapshot(
     entry: &Entry,
     now: DateTime<Utc>,
     explicit_stop: bool,
+    restarted: Option<(u64, bool)>,
 ) -> Snapshot {
     let Some(frame) = &entry.frame else {
         return Snapshot::unknown();
@@ -528,10 +538,20 @@ fn make_snapshot(
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
     let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
     let prompted = explicit_stop && entry.prompted.is_some() && entry.prompted == frame.turn;
-    let foreground = foreground(entry, frame, now, lease.is_some() || open, prompted);
+    let working = if let Some((row, working)) = restarted {
+        let Some(turn) = frame.turn.as_ref().filter(|turn| turn.floor == row) else {
+            return Snapshot::unknown();
+        };
+        let stopped = entry.stopped_prompt.as_ref().map(|(id, _)| id);
+        working && frame.stopped == 0 && stopped.is_none_or(|id| turn.prompt.as_ref() != Some(id))
+    } else {
+        false
+    };
+    let active = lease.is_some() || open;
+    let foreground = foreground(entry, frame, now, active, prompted, working);
     let expires = match foreground {
         Foreground::Tool if !open => lease,
-        Foreground::Generating if !prompted => frame
+        Foreground::Generating if !prompted && !working => frame
             .progress
             .map(|(_, at)| at + chrono::Duration::seconds(2)),
         Foreground::Submitted => frame.turn.as_ref().map(|turn| turn.at + tools::TOOL_LEASE),
