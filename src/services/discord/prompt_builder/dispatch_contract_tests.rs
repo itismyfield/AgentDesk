@@ -1320,31 +1320,28 @@ fn installed_runtime_guide_fits_after_binding() {
         let id_text = id.to_string();
         let key = crate::utils::discord::discord_token_hash(token);
         let template = std::fs::read_to_string(installed).unwrap();
-        let (before_cards, rest) = template.split_once("{{#if channel.cards}}").unwrap();
-        let (cards, after_cards) = rest.split_once("{{/if}}").unwrap();
-        assert!(cards.contains("agentdesk guide cards"));
-        for enabled in [false, true] {
-            config.agents = serde_yaml::from_str(&format!(
-                "[{{id: guide-cards, name: Guide Cards, provider: claude, \
-                 channels: {{claude: {{id: '{id}', a2ui_enabled: {enabled}}}}}}}]"
-            ))
-            .unwrap();
+        for mapped in [false, true] {
+            config.agents = if mapped {
+                serde_yaml::from_str(&format!(
+                    "[{{id: guide-cards, name: Guide Cards, provider: claude, channels: {{claude: '{id}'}}}}]"
+                )).unwrap()
+            } else {
+                Vec::new()
+            };
             crate::config_live_reload::install(config.clone());
             let limited = format!(
                 "{HEADER}{}",
-                format!(
-                    "{before_cards}{}{after_cards}",
-                    if enabled { cards } else { "" }
-                )
-                .trim_end()
-                .replace("{{bot.name}}", &bot)
-                .replace("{{bot.command}}", "command")
-                .replace("{{bot.notify}}", "notify")
-                .replace("{{channel_id}}", &id_text)
-                .replace("{{sendfile_key}}", &key)
+                template
+                    .trim_end()
+                    .replace("{{bot.name}}", &bot)
+                    .replace("{{bot.command}}", "command")
+                    .replace("{{bot.notify}}", "notify")
+                    .replace("{{channel_id}}", &id_text)
+                    .replace("{{sendfile_key}}", &key)
             );
             assert!(limited.chars().count() <= 2_000);
             let expected = format!("<adk:runtime-guide>\n{limited}\n</adk:runtime-guide>");
+            assert!(!expected.contains("agentdesk guide cards"));
             for required in [
                 bot.as_str(),
                 "command",
@@ -1737,7 +1734,7 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
 }
 
 #[test]
-fn card_channel_allows_buttons_but_excludes_question_tools() {
+fn card_guidance_is_unconditional_but_excludes_question_tools() {
     crate::config::snapshot_reader_support::isolated(|| {
         let root = tempfile::tempdir().unwrap();
         let _root = crate::config::set_agentdesk_root_for_test(root.path());
@@ -1748,9 +1745,14 @@ fn card_channel_allows_buttons_but_excludes_question_tools() {
             root.path().join(path),
         )
         .unwrap();
-        for enabled in [false, true] {
+        for mapped in [false, true] {
             let mut config = crate::config::Config::default();
-            config.agents=serde_yaml::from_str(&format!("[{{id: relay, name: Relay, provider: claude, channels: {{claude: {{id: '41', a2ui_enabled: {enabled}}}}}}}]")).unwrap();
+            if mapped {
+                config.agents = serde_yaml::from_str(
+                    "[{id: relay, name: Relay, provider: claude, channels: {claude: '41'}}]",
+                )
+                .unwrap();
+            }
             crate::config_live_reload::install(config);
             let built = build_system_prompt_with_manifest(
                 "ctx",
@@ -1770,17 +1772,20 @@ fn card_channel_allows_buttons_but_excludes_question_tools() {
                 Some("guide"),
             );
             assert!(built.system_prompt.contains("Do NOT call AskUserQuestion"));
-            assert_eq!(
+            assert!(
                 built
                     .system_prompt
-                    .contains("agentdesk discord-sendcard for Discord buttons"),
-                enabled
+                    .contains("In agent-bound channels, use `agentdesk discord-sendcard`")
             );
-            assert_eq!(
+            assert!(
                 built
                     .system_prompt
-                    .contains("does not support interactive prompts"),
-                !enabled
+                    .contains("many comparisons, numeric trends, task progress, and checklists")
+            );
+            assert!(built.system_prompt.contains("write short replies as text"));
+            assert_eq!(
+                built.system_prompt.matches("agentdesk guide cards").count(),
+                1
             );
         }
     });

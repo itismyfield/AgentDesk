@@ -18,7 +18,7 @@ use super::http::{dispatch_channel_card, dispatch_channel_edit};
 use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
 use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
+use crate::services::channel_roles::config_projection::channel_has_agent_binding;
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
 use crate::services::claude_tui::hook_server::{
     CHOICE_REQUESTS, ChoiceRequest, choice_answer, choice_request, settle_choice_request,
@@ -137,12 +137,12 @@ fn whole(text: &str) -> (String, bool) {
 }
 
 fn describe(window: &ChoiceWindow) -> Prompt {
-    let (title, kind) = match window.record.kind {
-        Some(BlockedKind::Question) => ("Claude가 질문했어요", "질문"),
-        _ => ("Claude가 권한을 요청했어요", "권한 요청"),
+    let kind = match window.record.kind {
+        Some(BlockedKind::Question) => "질문",
+        _ => "권한 요청",
     };
     let mut prompt = Prompt {
-        title: title.into(),
+        title: format!("Claude {kind}"),
         text: "터미널에서 답해 주세요. 어떤 요청인지 확인되면 여기에 버튼이 생겨요.".into(),
         note: None,
         request: None,
@@ -323,14 +323,14 @@ impl Row {
 }
 
 async fn enabled(http: &Arc<Http>, channel: ChannelId) -> Result<bool, Error> {
-    if channel_a2ui_enabled(channel, None) {
+    if channel_has_agent_binding(channel, None) {
         return Ok(true);
     }
     let parent = match session_runtime::known_thread_parent(channel) {
         Some(parent) => Some(parent.into()),
         None => session_runtime::checked_thread_parent(http, channel).await?,
     };
-    Ok(parent.is_some_and(|parent| channel_a2ui_enabled(parent, None)))
+    Ok(parent.is_some_and(|parent| channel_has_agent_binding(parent, None)))
 }
 
 pub(super) async fn click(
