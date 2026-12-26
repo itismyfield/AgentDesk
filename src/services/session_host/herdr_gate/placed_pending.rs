@@ -257,7 +257,6 @@ impl PaneGate {
             return Err("placed Pending workspace no longer names its single pane".into());
         }
         let reads = Reads {
-            external: false,
             transport: self.transport.as_ref(),
             next_id: &self.next_id,
             pane: &self.pane,

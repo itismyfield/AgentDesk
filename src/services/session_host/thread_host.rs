@@ -96,15 +96,6 @@ pub(crate) fn selected_home(channel: u64) -> Option<String> {
 }
 
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    if let Some((endpoint, parent)) = super::adopted::by_channel(channel).and_then(|record| {
-        let parent = record.external()?.parent_channel_id.parse().ok()?;
-        Some((super::adopted::endpoint(&record)?, parent))
-    }) {
-        return PolicyHost::Hosted {
-            endpoint,
-            via_parent: Some(parent),
-        };
-    }
     let boot = |channel: u64| core_endpoint(channel).or_else(|| herdr_endpoint(channel));
     let (configured, via_parent) = match boot(channel) {
         Some(endpoint) => (Some(endpoint), None),

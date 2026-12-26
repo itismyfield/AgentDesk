@@ -24,10 +24,9 @@ async fn state(pool: &PgPool, thread: u64) -> sqlx::Result<Option<String>> {
 pub(super) async fn bind(
     health: &dyn RuntimeHealth,
     pool: &PgPool,
-    pid: u32,
-    mut request: AdoptRequest,
+    request: AdoptRequest,
 ) -> Result<Value, Refusal> {
-    let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
+    let (provider, intent) = blocking(move || external_probe::caller(request.pid)).await??;
     let original = intent.original.as_ref().ok_or(AdoptRefusal::Incomplete)?;
     let (launched, window) = (provider.clone(), original.process.pid);
     let launched = blocking(move || external_probe::launched_for(&launched, window)).await??;
@@ -80,10 +79,9 @@ pub(super) async fn bind(
             ),
         ));
     };
-    request.parent_channel_id = Some(parent.to_string());
-    let place = place(health, &provider, &request, cwd).await?;
+    let place = place(health, &provider, ChannelId::new(parent), cwd).await?;
     let thread = place.thread.id.get();
-    let (_, key, owner) = destination(&place, &provider)?;
+    let (key, owner) = destination(&place, &provider)?;
     let mut tx = pool.begin().await.map_err(unavailable)?;
     let registered = external::register(
         &mut tx,

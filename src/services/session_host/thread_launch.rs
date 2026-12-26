@@ -121,14 +121,7 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(Err(detail)) => return hold(detail.clone()),
             None => return hold("no hosted execution observation"),
         };
-        let external = match observed.map(|row| &row.record) {
-            Some(HostedRecord::Known(record)) => record.external().is_some(),
-            _ => super::adopted::by_channel(self.channel).is_some(),
-        };
-        if external
-            && !observed.is_some_and(|row| {
-                matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-            })
+        if matches!(observed.map(|row| &row.record), Some(HostedRecord::Known(record)) if record.external().is_some() && record.state != HostedState::Bound)
         {
             return hold("external_owned");
         }

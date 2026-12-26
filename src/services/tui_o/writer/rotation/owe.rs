@@ -8,7 +8,6 @@ use super::{
     SystemTime, UnitDeriver, claude_boundary,
     fork_lineage::{Class, RowIds},
 };
-use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId, SourceRange};
 use crate::services::tui_o::store::rotation::SourceLink;
 use crate::services::tui_o::store::spool::source_key;
@@ -411,9 +410,7 @@ pub(super) fn open_native(
     cursor: &crate::services::tui_o::store::spool::Cursor,
 ) -> std::io::Result<SourceCapture> {
     #[cfg(unix)]
-    if let Some(native) = native
-        && parent_of(channel, &cursor.source).is_none()
-    {
+    if let Some(native) = native {
         let binding = crate::services::tui_o::shadow::SourceBinding {
             channel_id: channel,
             provider,

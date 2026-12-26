@@ -12,7 +12,6 @@ use std::sync::Arc;
 pub enum SessionRef {
     Fresh,
     Bound(Box<HostedExecution>),
-    ExternalAdopted(Box<HostedExecution>),
 }
 
 impl SessionRef {
@@ -25,7 +24,6 @@ impl SessionRef {
         match HostedRecord::decode(raw) {
             HostedRecord::Legacy => Ok(Self::Fresh),
             HostedRecord::Unknown(_) => Err(ReadError::identity("hosted execution is not settled")),
-            HostedRecord::Known(r) if r.external().is_some() => Ok(Self::ExternalAdopted(r)),
             HostedRecord::Known(r)
                 if r.state != HostedState::Retired
                     && (r.owner.provider != provider
@@ -92,13 +90,6 @@ impl OwnerPermit {
     #[cfg(any(test, feature = "test-support"))]
     pub fn same_execution_for_test(&self, other: &Self) -> bool {
         self.same_execution(other)
-    }
-
-    pub(crate) fn external(&self) -> Option<&HostedExecution> {
-        match &self.session_ref {
-            SessionRef::ExternalAdopted(record) => Some(record),
-            _ => None,
-        }
     }
 
     pub(crate) fn same_execution(&self, other: &Self) -> bool {
@@ -212,31 +203,6 @@ pub async fn read(
 pub const OWNER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 type Observation = Result<Option<Arc<OwnerPermit>>, ReadError>;
 
-pub async fn adopted_remote(
-    conn: &mut PgConnection,
-    id: &OwnerIdentity,
-    owner: &crate::services::cluster::intake_router_hook::owner_record::OwnerRecordSnapshot,
-) -> Result<Option<ReadError>, sqlx::Error> {
-    use crate::db::dispatched_sessions::hosted_execution::external;
-    let Some(session) = external::load_external_by_thread_pg(conn, id.raw_channel_id()).await?
-    else {
-        return Ok(None);
-    };
-    Ok(match session.record {
-        HostedRecord::Known(record)
-            if record.adopted_by(
-                id.provider(),
-                id.raw_channel_id(),
-                &owner.owner_instance_id,
-                owner.generation,
-            ) =>
-        {
-            Some(ReadError::remote(owner.owner_instance_id.clone(), true))
-        }
-        _ => None,
-    })
-}
-
 pub async fn read_refresh(
     runtime_pool: &sqlx::PgPool,
     read_pool: &sqlx::PgPool,
@@ -339,40 +305,28 @@ pub async fn read_observation_on(
     .fetch_optional(&mut *tx)
     .await
     .map_err(ReadError::postgres)?;
-    let external = hosted
+    if hosted
         .as_ref()
-        .is_some_and(|r| r.get("ownership").is_some());
+        .is_some_and(|r| r.get("ownership").is_some())
+    {
+        return Err(ReadError::identity("external session is no longer bound"));
+    }
     let managed: Option<bool> = sqlx::query_scalar("SELECT (routing_plan #>> '{home_proof,o_home}') IS NOT NULL FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL ORDER BY id DESC LIMIT 1")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let owner: Option<(String, i64)> = sqlx::query_as("SELECT owner_instance_id,generation FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active'")
         .bind(identity.provider()).bind(identity.raw_channel_id()).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
-    let requires_owner = external || managed.is_some() || selected && owner.is_some();
+    let requires_owner = managed.is_some() || selected && owner.is_some();
     if !requires_owner && owner.as_ref().is_none_or(|(executor, _)| executor == local) {
         return Ok(None);
     }
-    let (executor, generation) = owner.ok_or_else(|| {
-        ReadError::identity(if external {
-            "external session is no longer bound"
-        } else {
-            "managed channel has no active execution owner"
-        })
-    })?;
+    let (executor, generation) = owner
+        .ok_or_else(|| ReadError::identity("managed channel has no active execution owner"))?;
     if executor != local {
         return Err(ReadError::remote(executor, managed.unwrap_or(true)));
     }
     tx.rollback().await.map_err(ReadError::postgres)?;
     let session_ref =
         SessionRef::from_hosted(hosted.as_ref(), provider, identity.raw_channel_id(), local)?;
-    if let SessionRef::ExternalAdopted(record) = &session_ref {
-        if !record.adopted_by(provider, identity.raw_channel_id(), local, generation) {
-            return Err(ReadError::identity(
-                "external adoption does not match its owner",
-            ));
-        }
-        session_host::adopted::standing(record)
-            .await
-            .map_err(|why| ReadError::temporary(format!("adopted session is not proven: {why}")))?;
-    }
     Ok(Some(Arc::new(OwnerPermit {
         pool: runtime_pool.clone(),
         identity,
