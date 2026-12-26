@@ -1691,13 +1691,19 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
             assert!(matches!(read().await, Ok(Some(_))));
 
             let target = session_host::herdr_endpoints().target(&record).unwrap();
-            target.pin(HerdrMutation::Cancel).unwrap();
+            target
+                .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                .unwrap();
             std::fs::remove_file(active).unwrap();
             assert!(
                 matches!(read().await, Err(error) if error.temporary),
                 "nothing names the conversation the process runs"
             );
-            assert!(target.pin(HerdrMutation::Cancel).is_err());
+            assert!(
+                target
+                    .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                    .is_err()
+            );
 
             ExternalPane::talks_in(&root, "82650000-0000-4000-8000-000000000072");
             assert!(
@@ -1705,7 +1711,9 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
                 "its output still drains"
             );
             assert!(
-                target.pin(HerdrMutation::Cancel).is_err(),
+                target
+                    .pin(HerdrMutation::Cancel(std::time::Duration::ZERO))
+                    .is_err(),
                 "no key reaches another conversation"
             );
             pool.close().await;

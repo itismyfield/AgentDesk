@@ -273,7 +273,7 @@ pub(super) async fn stop_restarted(
             || !recorded
             || !herdr_cancel_enabled()
             || !herdr_stop_settlement_available()
-            || !target.pin_cancel()
+            || !target.pin_cancel(target.cancel_wait())
         {
             return RestartedStop::Refused;
         }
@@ -812,6 +812,9 @@ fn deliver(
         if let Some(action) = test_hooks::AFTER_IDENTITY.lock().unwrap().take() {
             action();
         }
+        let wait = target.cancel_wait();
+        let started = std::time::Instant::now();
+        let remaining = || wait.saturating_sub(started.elapsed());
         let write = || {
             let submission = state.submission.lock().unwrap_or_else(|e| e.into_inner());
             if submission.submission == HerdrSubmission::Unsubmitted {
@@ -858,7 +861,7 @@ fn deliver(
                 }
                 _ => return Err(NotAdmitted),
             }
-            if !target.pin_cancel() {
+            if !target.pin_cancel(remaining()) {
                 return Err(Gate);
             }
             if !source_current()
@@ -919,8 +922,12 @@ fn deliver(
                 )
             }
             ProviderKind::Codex => {
-                crate::services::codex_tui::input::try_with_composer_mutation_lock(logical, write)
-                    .ok_or(Gate)?
+                crate::services::codex_tui::input::wait_with_composer_mutation_lock(
+                    logical,
+                    remaining(),
+                    write,
+                )
+                .ok_or(Gate)?
             }
             _ => Err(NotAdmitted),
         }
