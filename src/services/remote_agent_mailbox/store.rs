@@ -341,14 +341,14 @@ pub(super) async fn publish(
     text: &str,
 ) -> Result<(), Error> {
     let hash = body_digest(text)?;
-    let count = crate::domain::message_split::mailbox_parts(text).len() as i32;
+    let count = crate::domain::message_split::mailbox_parts(text).len() as i64;
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(11379,1)")
         .execute(&mut *tx)
         .await?;
     let (existing, reserved): (Option<String>, i64) = sqlx::query_as(
         "SELECT (SELECT digest FROM remote_agent_delivery_batches WHERE publication_id=$1),
-          COALESCE(sum(b.part_count),0) FROM remote_agent_delivery_batches b
+          COALESCE(sum(b.part_count),0)::bigint FROM remote_agent_delivery_batches b
           LEFT JOIN message_outbox o ON o.id=b.outbox_id
           WHERE b.publication_id IS NOT NULL AND
             CASE WHEN cardinality(b.confirmed)=b.part_count THEN greatest(b.confirmed_at,b.accepted_at)
@@ -358,7 +358,7 @@ pub(super) async fn publish(
     if let Some(existing) = existing {
         return (existing == hash).then_some(()).ok_or(Error::Conflict);
     }
-    if reserved + i64::from(count) > 12 {
+    if reserved + count > 12 {
         return Err(Error::Busy);
     }
     let channel = target.channel_id.to_string();
@@ -492,7 +492,7 @@ pub async fn destination(
 ) -> Result<Option<Destination>, Error> {
     use crate::domain::message_split::mailbox_parts;
     use sqlx::Row;
-    let count = mailbox_parts(content).len() as i32;
+    let count = mailbox_parts(content).len() as i64;
     let Some(owner) = sqlx::query(
         "WITH fresh AS (
            INSERT INTO remote_agent_delivery_batches
@@ -511,7 +511,7 @@ pub async fn destination(
     let request = publication
         .or(owner.try_get("request_id")?)
         .ok_or(Error::Storage)?;
-    if expected != digest(content) || owner.try_get::<i32, _>("part_count")? != count {
+    if expected != digest(content) || owner.try_get::<i64, _>("part_count")? != count {
         return Err(Error::Conflict);
     }
     let parse = |key: &str| {
