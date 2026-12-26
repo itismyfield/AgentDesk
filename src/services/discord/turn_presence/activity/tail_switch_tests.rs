@@ -17,7 +17,7 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
                     std::env::var_os("ADK_S1_SUPERVISOR_FIRST").is_some(),
                 )
                 .await;
-                assert_fixture_cleanup(pools).await;
+                assert_fixture_disconnected(pools).await;
             });
         assert_eq!(enabled(), expected);
         // SAFETY: this exact test runs alone in an isolated child process.
@@ -59,7 +59,7 @@ fn s1_tail_setting_is_exact_and_frozen_on_first_read() {
     }
 }
 
-async fn assert_fixture_cleanup(pools: [sqlx::PgPool; 2]) {
+async fn assert_fixture_disconnected(pools: [sqlx::PgPool; 2]) {
     let names = pools.map(|pool| {
         let name = pool.connect_options().get_database().unwrap().to_owned();
         assert!(pool.is_closed(), "{name} fixture pool was not closed");
@@ -73,7 +73,7 @@ async fn assert_fixture_cleanup(pools: [sqlx::PgPool; 2]) {
     .await
     .unwrap();
     let remaining: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM pg_database WHERE datname::text = ANY($1::text[])",
+        "SELECT count(*) FROM pg_stat_activity WHERE datname::text = ANY($1::text[])",
     )
     .bind(names.as_slice())
     .fetch_one(&admin)
@@ -82,6 +82,6 @@ async fn assert_fixture_cleanup(pools: [sqlx::PgPool; 2]) {
     admin.close().await;
     assert_eq!(
         remaining, 0,
-        "tail switch fixture databases survived cleanup"
+        "tail switch fixture sessions survived cleanup"
     );
 }

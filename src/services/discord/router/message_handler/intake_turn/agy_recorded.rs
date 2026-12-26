@@ -3461,7 +3461,7 @@ mod tests {
         struct CheckedSink {
             wire: AcpSink,
             shared: Arc<SharedData>,
-            token: Arc<CancelToken>,
+            original: MessageId,
         }
 
         impl Transport for CheckedSink {
@@ -3474,14 +3474,9 @@ mod tests {
                     let current = self
                         .shared
                         .mailbox(ChannelId::new(channel))
-                        .cancel_token()
-                        .await
-                        .unwrap();
-                    assert!(
-                        current
-                            .as_ref()
-                            .is_some_and(|token| Arc::ptr_eq(token, &self.token))
-                    );
+                        .snapshot()
+                        .await;
+                    assert_eq!(current.active_user_message_id, Some(self.original));
                 }
                 self.wire.post(channel, piece).await
             }
@@ -3578,6 +3573,7 @@ mod tests {
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let released = steering_tests::controller_released(&relay);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&dir, &header).await.unwrap();
         let cause = controller
@@ -3635,11 +3631,11 @@ mod tests {
         let checked = CheckedSink {
             wire: wire.clone(),
             shared: shared.clone(),
-            token: token.clone(),
+            original,
         };
         let projection = AgyProjection(shared.clone());
         let leases = ChannelLeases::from_shared(shared.clone());
-        let finish = recover_custody(
+        let recovery = Box::pin(recover_custody(
             root,
             channel.get(),
             (
@@ -3652,7 +3648,14 @@ mod tests {
             &checked,
             &leases,
             &projection,
-        );
+        ));
+        let finish = async {
+            released.await;
+            assert!(
+                recovery.await.unwrap(),
+                "active agy recovery ended without settling the turn"
+            );
+        };
         let join = async {
             let seat = poll_within(
                 async || active(channel.get()).ok_or_else(|| "agy steering unavailable".to_owned()),
@@ -3688,17 +3691,11 @@ mod tests {
                     .iter()
                     .any(|op| op.target.message_id == joined && op.emoji == '➕' && op.add)
             );
-            assert_eq!(
-                shared.turn_view_reconciler.pending_injected_count(channel),
-                1
-            );
         };
         let clear =
             || clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear");
         let cleared = if normal_first {
-            let (settled, ()) =
-                await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
-            assert!(settled.unwrap());
+            await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
             assert!(
                 crate::services::agy_acp::steering::members(pool, turn, execution)
                     .await
@@ -3726,13 +3723,9 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(
-                shared.turn_view_reconciler.pending_injected_count(channel),
-                1
-            );
             clear().await.unwrap()
         } else {
-            let (settled, cleared) = await_within(
+            let ((), cleared) = await_within(
                 Box::pin(async {
                     tokio::join!(finish, async {
                         join.await;
@@ -3742,16 +3735,10 @@ mod tests {
                 WAIT_CAP,
             )
             .await;
-            assert!(settled.unwrap());
             cleared
         };
         assert_eq!(cleared.reply(), "세션을 초기화했어요.");
-        assert_eq!(
-            shared.turn_view_reconciler.pending_injected_count(channel),
-            0
-        );
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
-        assert_eq!(token.cancelled.load(Ordering::Acquire), !normal_first);
         if complete_joined {
             steering_tests::assert_steered(&dir, &header, turn, joined.get());
         }

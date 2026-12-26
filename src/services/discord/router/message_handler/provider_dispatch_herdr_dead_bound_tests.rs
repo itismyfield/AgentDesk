@@ -31,6 +31,15 @@ async fn hosted(pool: &sqlx::PgPool) -> HostedRecord {
 
 #[test]
 fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
+    deliver_after_pane_loss(false);
+}
+
+#[test]
+fn scheduled_prompt_starts_a_missing_session_and_delivers_once_pg() {
+    deliver_after_pane_loss(true);
+}
+
+fn deliver_after_pane_loss(scheduled: bool) {
     let fx = Fixture::new("dead-bound-cold-delivery", None);
     let launcher = Arc::new(Launcher::default());
     let (old_nonce, previous) = reconnect::launch(&fx, &launcher);
@@ -75,13 +84,19 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
         }
     });
     let mut events = fx.ingress.state.subscribe();
-    let (status, body) = intake.runtime.block_on(super::http_start::call_source(
-        &app,
-        "start",
-        ORIGIN,
-        "wake-watch",
-    ));
-    assert_eq!(status, StatusCode::OK, "{body}");
+    if scheduled {
+        intake
+            .runtime
+            .block_on(super::http_start::scheduled_prompt(&fx, &intake, &app));
+    } else {
+        let (status, body) = intake.runtime.block_on(super::http_start::call_source(
+            &app,
+            "start",
+            ORIGIN,
+            "wake-watch",
+        ));
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
     let pending = fx
         .rt
         .block_on(poll_within(
@@ -210,7 +225,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
         .unwrap_or_else(|error| panic!("{error}, {}", intake.writer_state()));
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{sends:?}");
-    assert!(sends[before + 1]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(prompt.matches(INPUT).count(), 1);
     assert_eq!(sends[before + 2]["keys"], json!(["enter"]));
     assert!(matches!(fx.record(), HostedRecord::Known(record)
             if record.state == HostedState::Bound && record.execution_nonce == pending.execution_nonce));

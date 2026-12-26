@@ -866,6 +866,11 @@ pub mod steering_tests {
         Restore(ENABLED.swap(true, Relaxed))
     }
 
+    pub fn controller_released(relay: &super::Relay) -> impl Future<Output = ()> + use<> {
+        let seat = relay.state.0.lock().unwrap().seat.clone();
+        async move { seat.closed().await }
+    }
+
     pub async fn seat(
         controller: &mut Controller,
         dir: &Path,
