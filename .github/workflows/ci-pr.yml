@@ -949,39 +949,11 @@ jobs:
     permissions:
       actions: read
       contents: read
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Start runner memory sampler
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh start
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with: {toolchain: "1.94.1"}
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
-        with: {tool: cargo-nextest@0.9.149}
-      - name: Setup sccache
-        uses: ./.github/actions/sccache-or-nothing
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: false
-          cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Ensure swap for the lib test build
-        uses: ./.github/actions/ensure-swap
-        # The comparison fallback compiles the same lib tests, which peak near 16G RAM + 19G swap.
-        with: {size-gb: "24"}
       - name: Download nextest plan metadata
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: nextest-plan-meta, path: "${{ runner.temp }}/nextest"}
@@ -995,13 +967,6 @@ jobs:
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
-      - name: Begin runner memory step
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          MEMORY_STEP: "Compare tests with the comparison base"
-        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: Compare tests with the comparison base
         timeout-minutes: 40
         shell: bash
@@ -1011,31 +976,6 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: bash scripts/ci/nextest-base-diff.sh "$RUNNER_TEMP/nextest"
 
-      - name: End runner memory step
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh end
-      - name: Summarize runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh finish
-      - name: Upload runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runner-memory
-          if-no-files-found: warn
-          retention-days: 7
   # Scope workers use the same archive and isolated PostgreSQL as the sweep.
   rust_scope:
     name: Rust tests (worker ${{ matrix.worker }})
@@ -1318,7 +1258,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py bffa2392abe9ff00531454a0417eb4a89eeaf7ee18b8f0f8a339de647128c9a5
-          pin scripts/check-ci-runner-hardening.sh 5e7a1ece98d4c28b9212188b2a945ec2e4cdbcb7acd2c8bd49b91a135c62dd7e
+          pin scripts/check-ci-runner-hardening.sh cff72595cca2bc248d9ff200151dac22505c4adf3cfcb444bd88ec7e9a8e86dc
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1358,12 +1298,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Start runner memory sampler
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh start
       - name: Start PostgreSQL service
         run: ./scripts/ci/postgres-service.sh start
 
@@ -1393,36 +1327,6 @@ jobs:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
 
-      - name: Setup sccache
-        uses: ./.github/actions/sccache-or-nothing
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: false
-          cache-bin: false
-          shared-key: cargo-dependencies-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Ensure swap for the lib test build
-        uses: ./.github/actions/ensure-swap
-
-      - name: Save runner memory checkpoint
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh checkpoint
-      - name: Upload runner memory checkpoint
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
-          path: ${{ runner.temp }}/runner-memory-checkpoint
-          if-no-files-found: warn
-          retention-days: 7
-
       - name: Reuse archived lib test binary
         timeout-minutes: 5
         shell: bash
@@ -1434,13 +1338,6 @@ jobs:
 
       # Each ids file and its exact list must match; run_test_lane fails a missing, extra or unexecuted id.
       # One lane per lib binary: run_test_lane cross-checks a single libtest summary.
-      - name: Begin runner memory step
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          MEMORY_STEP: "PostgreSQL 15 exact owner proof"
-        run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: PostgreSQL 15 exact owner proof
         timeout-minutes: 40
         shell: bash
@@ -1455,34 +1352,9 @@ jobs:
           db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
           db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg
 
-      - name: End runner memory step
-        if: always()
-        continue-on-error: true
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh end
       - name: Stop PostgreSQL service
         if: always()
         run: ./scripts/ci/postgres-service.sh stop
-      - name: Summarize runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-        run: bash scripts/ci/runner-memory.sh finish
-      - name: Upload runner memory
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/runner-memory
-          if-no-files-found: warn
-          retention-days: 7
 
   fake_e2e:
     needs: changes

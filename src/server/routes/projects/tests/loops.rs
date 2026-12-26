@@ -453,7 +453,14 @@ async fn an_issue_reopened_without_unchecked_criteria_asks_until_one_is_written_
     }
     assert!(world.quiet());
 
-    world.body = "## DoD\n- [x] 눌린다\n- [ ] 저장된다";
+    let old = sqlx::query(
+        "UPDATE stage_runs SET input = replace(input::text, '## 완료 기준', '## DoD')::jsonb WHERE state <> 'settled' AND input->'ask'->>'question' LIKE '%`## 완료 기준`%'",
+    );
+    assert_eq!(
+        old.execute(&world.site.pool).await.unwrap().rows_affected(),
+        1
+    );
+    world.body = "요약\n\n## 왜 하나요\n이유\n\n## 무엇이 달라지나요\n- 저장\n\n## 완료 기준\n- [x] 눌린다\n- [ ] 저장된다";
     world.sync("OPEN", "ReopenedEvent", "아직 안 됩니다").await;
     let turn = world.turn().await;
     let given = world.write(&turn).await;
@@ -532,7 +539,12 @@ async fn a_closed_issue_starts_over_when_it_is_opened_again_pg() {
     let crowd = |n| untrusted.iter().cycle().take(n).cloned();
     let mut comments: Vec<_> = crowd(20).collect();
     comments.extend([owner.clone(), member]);
-    comments.extend(crowd(40));
+    comments.extend(crowd(39));
+    comments.push(comment(
+        "OWNER",
+        actor("User", "owner"),
+        "<!-- adk-progress:start -->\n진행\n<!-- adk-progress:end -->",
+    ));
     world.event_at = Some(Utc::now());
     for fault in [
         CommentFault::MissingCursor,

@@ -265,16 +265,24 @@ fn source(
         (Some(_), Some(_)) => "stale",
         (Some(_), None) => "unavailable",
     };
-    let error = failed.filter(|_| umbrella).map(|reason| SourceError {
-        message: match &*reason {
+    let error = failed.filter(|_| umbrella).map(|reason| {
+        if let Some(detail) = reason.strip_prefix("github_sync_failed:") {
+            return SourceError {
+                reason: "github_sync_failed".to_owned(),
+                message: format!("다음 이슈의 완료 기준을 반영하지 못했습니다.\n{detail}"),
+            };
+        }
+        let message = match &*reason {
             "github_sync_overdue" => "GitHub 동기화가 오래 돌지 않았습니다.",
             "not_synced_yet" => "GitHub을 아직 읽지 않았습니다.",
             "issue_in_other_project" => "다른 프로젝트에 속한 서브이슈가 있습니다.",
             "github_sync_failed" => "GitHub에서 읽은 내용을 저장하지 못했습니다.",
             _ => "GitHub을 읽지 못했습니다.",
+        };
+        SourceError {
+            message: message.to_owned(),
+            reason,
         }
-        .to_owned(),
-        reason,
     });
     Source {
         status: status.to_owned(),

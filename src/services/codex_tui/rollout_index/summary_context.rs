@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::domain::provider_error::task_complete_error;
+use crate::domain::provider_error::{FailureCause, task_complete_error};
 use crate::services::agent_protocol::{CodexTurnError, codex_payload_turn_id, same_codex_turn};
 
 pub struct CodexModel {
@@ -24,10 +24,11 @@ pub(crate) fn terminal_error(
     value: &Value,
     started: Option<&str>,
     ended: Option<&str>,
-) -> Option<(CodexTurnError, bool)> {
-    let (message, code) = task_complete_error(&value["payload"])?;
+) -> Option<(CodexTurnError, FailureCause, bool)> {
+    let (message, code, cause) = task_complete_error(&value["payload"])?;
     Some((
         CodexTurnError { message, code },
+        cause,
         same_codex_turn(started, ended),
     ))
 }

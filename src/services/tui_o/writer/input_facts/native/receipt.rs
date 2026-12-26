@@ -30,7 +30,7 @@ pub(super) struct Fact {
     pub(super) hashes: Vec<String>,
     digest: String,
 }
-pub(super) fn exact_hashes(body: &str) -> Vec<String> {
+pub fn exact_hashes(body: &str) -> Vec<String> {
     let mut hashes = vec![format!("{:x}", Sha256::digest(body.as_bytes()))];
     if let Some(inner) = crate::services::claude_tui::busy_inject::pasted_inner(body) {
         hashes.push(format!("{:x}", Sha256::digest(inner.as_bytes())));

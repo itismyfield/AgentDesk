@@ -16,13 +16,18 @@ marker comment, so an open issue always means "nightly is red now" and the next
 failure is a reopen, not one more comment under a standing red. A pass handled
 after a newer recorded failure leaves the issue open; a failure older than a
 recorded pass is commented without reopening. Run ID, then attempt, orders them.
-A newer pass on a closed issue rewrites a single green marker line in the issue
-body instead of commenting, so a later rerun of an older run (same ID, higher
+A newer pass on a closed issue rewrites a single green marker line inside the folded issue
+details instead of commenting, so a later rerun of an older run (same ID, higher
 attempt) that fails cannot reopen it and closed issues gain no daily comment.
 
-Nightly owns `[ci-red] CI Nightly 실패(main)` with the exact body marker
-`<!-- agentdesk:ci-nightly:main -->`. It does not use main's identifier/recovery
-path. The issue body and every comment page are checked for an exact-line marker
+Nightly creates `야간 검사에서 발견한 실패를 해결한다` and also recognizes the old
+title `[ci-red] CI Nightly 실패(main)`. Both titles require the exact marker
+`<!-- agentdesk:ci-nightly:main -->` on its own line. New issues keep it in the folded details.
+
+[CI Main](release-gates.md) creates `기본 브랜치에서 반복해서 실패한 검사를 복구한다`
+and identifies each failure by the folded `CI Main ID: <identifier>` line on a
+`ci-red` issue. It still reads the old title `[ci-red] <identifier> 실패 (main)`.
+Nightly tracks its own recovery. The issue body and every comment page are checked for an exact-line marker
 containing repository, upstream run ID and upstream run_attempt. Triage's own
 attempt is irrelevant. A first create includes its marker in the body; subsequent
 failures include theirs in a comment. Keep these markers when editing the issue.

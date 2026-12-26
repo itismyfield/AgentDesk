@@ -154,7 +154,11 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                 ) : null}
               </div>
               {project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
-              {project.sources.github.status !== "ok" ? <Cap>{tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}</Cap> : null}
+              {project.sources.github.status !== "ok" ? (
+                <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
+                </Cap>
+              ) : null}
               {project.controls && project.status !== "archived" ? (
                 <ProjectControls project={project} tr={tr} observed={query.dataUpdatedAt} connected={wsConnected} stale={query.isError || query.isStale || query.isFetching || board.isError || board.isStale || board.isFetching} />
               ) : null}

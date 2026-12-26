@@ -532,6 +532,19 @@ mod tests {
             dry_run.response["capabilities"]["unsupported_features"],
             json!(["auto_dispatch"])
         );
+        for field in ["summary", "labels", "dod_summaries"] {
+            assert!(endpoint.params.contains_key(field));
+        }
+        assert_eq!(dry_run.response["issue_format_version"], 2);
+        assert_eq!(dry_run.response["pmd_format_version"], 2);
+        let (visible, details) = dry_run.response["rendered_body"]
+            .as_str()
+            .unwrap()
+            .split_once("<details>")
+            .unwrap();
+        assert!(visible.contains("## 완료 기준"));
+        assert!(!visible.contains("#3718"));
+        assert!(details.contains("#3718"));
         assert_eq!(dry_run.response["block_on"], json!([3718]));
         assert_eq!(dry_run.response["unsupported_features"], json!([]));
     }

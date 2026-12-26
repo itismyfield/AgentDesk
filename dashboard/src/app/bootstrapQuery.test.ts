@@ -36,12 +36,13 @@ describe("fetchDashboardBootstrap", () => {
     expect(data.settings.language).toBe("ko");
   });
 
-  it("propagates a server error from the initial agent list", async () => {
+  it("isolates a server error from the initial agent list", async () => {
     const error = new ApiRequestError("Database unavailable", { status: 503 });
     vi.mocked(api.getAgents).mockRejectedValueOnce(error);
-    vi.mocked(api.getSettings).mockResolvedValue({});
+    vi.mocked(api.getSettings).mockResolvedValue({ language: "ko" });
 
-    await expect(fetchDashboardBootstrap()).rejects.toBe(error);
+    await expect(fetchDashboardBootstrap()).resolves.toMatchObject({ agents: null, settings: { language: "ko" } });
+    expect(api.getAgents).toHaveBeenCalledWith({ suppressErrorToast: true, maxRetries: 0 });
   });
 
   it("requests live sessions on parallel bootstrap and falls back to null on failure", async () => {
