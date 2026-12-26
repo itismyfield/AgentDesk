@@ -20,7 +20,7 @@ ChildOwnPermit == childPermit = "none"
 ChildRecordedNoRest == childRest = 0
 Family == Parent \cup {"child"}
 FamilySpec ==
-    /\ (\E node \in Owners : MoveInit(Family, node))
+    /\ (\E node \in Owners \cup {"none"} : MoveInit(Family, node))
     /\ childRecorded = TRUE /\ childVisible = TRUE /\ childPermit = "none" /\ childRest = 0
     /\ [][MoveNext(Family) /\ UNCHANGED childVars]_allVars
 FamilyAligned == Aligned(Family) /\ ChildOwnPermit /\ ChildRecordedNoRest

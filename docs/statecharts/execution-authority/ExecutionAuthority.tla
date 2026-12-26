@@ -285,23 +285,24 @@ MoveInit(family, childOwner) ==
                link |-> [c \in family |-> 0], input |-> [c \in family |-> "idle"],
                frozen |-> FALSE, exact |-> {}, arrived |-> {}, delivered |-> {}]
 
-Targets(family) == {c \in family : move.owner[c] = pg}
+Targets(family) == {c \in family : move.owner[c] \in {pg, "none"}}
+Executions(family) == {c \in Targets(family) : c = "parent" \/ move.link[c] # MaxChange+1}
 Ready(family) == \A c \in family : move.input[c] = "idle"
 Choose(family) ==
     /\ ~move.frozen /\ Ready(family) /\ changes < MaxChange
     /\ move' = [move EXCEPT !.frozen = TRUE]
     /\ UNCHANGED <<pg, changes>>
 
-ExactEnd(c) ==
-    /\ move.frozen /\ move.owner[c] = pg /\ c \notin move.exact
+ExactEnd(family, c) ==
+    /\ move.frozen /\ c \in Executions(family) \ move.exact
     /\ move' = [move EXCEPT !.exact = @ \cup {c}]
     /\ UNCHANGED <<pg, changes>>
 
 CommitMove(family) ==
-    /\ move.frozen /\ move.exact = Targets(family)
+    /\ move.frozen /\ move.exact = Executions(family)
     /\ pg' \in Owners \ {pg} /\ changes' = changes + 1
     /\ move' = [move EXCEPT !.link = [c \in family |-> IF c \in move.exact THEN MaxChange+1 ELSE move.link[c]],
-                  !.owner = [c \in family |-> IF c \in move.exact THEN pg' ELSE move.owner[c]],
+                  !.owner = [c \in family |-> IF c \in Targets(family) THEN pg' ELSE move.owner[c]],
                   !.home = pg',
                   !.exact = {}, !.frozen = FALSE]
 
@@ -322,15 +323,16 @@ MoveNext(family) ==
     /\ UNCHANGED <<vk, error, vo, vg, gs, ng, hk, ho, hg, pc, pend, fails, boot, output,
                    misclassified, recovered_gateway, postAdm, postChg, postFail>>
     /\ \/ Choose(family) \/ CommitMove(family) \/ Rollback
-       \/ \E c \in family : Input(c) \/ ExactEnd(c)
+       \/ \E c \in family : Input(c) \/ ExactEnd(family, c)
 
 Aligned(family) ==
     /\ move.home = pg /\ (move.frozen => Ready(family))
     /\ move.delivered \subseteq move.arrived
-    /\ move.exact \subseteq Targets(family)
+    /\ move.exact \subseteq Executions(family)
     /\ \A c \in family :
-        LET other == c # "parent" /\ move.initialChild # "A"
-        IN /\ move.owner[c] = (IF other /\ changes = 0 THEN move.initialChild ELSE pg)
+        LET child == c # "parent"
+            other == child /\ move.initialChild \notin {"A", "none"}
+        IN /\ move.owner[c] = (IF child /\ changes = 0 THEN move.initialChild ELSE pg)
            /\ move.link[c] \in (IF other /\ changes = 1 THEN {0, changes} ELSE {MaxChange+1, changes})
 
 Parent == {"parent"}
