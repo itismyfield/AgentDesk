@@ -5,7 +5,7 @@ use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
-use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, Readiness};
+use crate::services::tui_o::writer::host::{self, HostIo, HostParts, Readiness};
 
 const CHANNEL: u64 = 7_530;
 
@@ -39,10 +39,6 @@ impl HostIo for LoggedHost {
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
         self.0.activation_facts(channel, provider)
-    }
-
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        self.0.local_custody(channel, provider)
     }
 }
 

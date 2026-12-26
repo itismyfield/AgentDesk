@@ -1006,7 +1006,7 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
         return;
     }
     use crate::services::tui_o::shadow::ShadowProvider::Claude;
-    use crate::services::tui_o::writer::host::{Custody, HostIo};
+    use crate::services::tui_o::writer::host::HostIo;
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let own = 6_470_011;
@@ -1022,7 +1022,6 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
         crate::services::tui_o::writer::activation::ActivationFacts::default(),
         "the configured id counts its own session before any id is published"
     );
-    assert_eq!(host.local_custody(own, Claude), Ok(Custody::Free));
 
     crate::services::cluster::node_registry::SELF_INSTANCE_ID
         .set("node-other".into())

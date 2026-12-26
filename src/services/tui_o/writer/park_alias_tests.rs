@@ -5,7 +5,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::host::{
-    self, Custody, HostIo, HostParts, ManagedWriterHandle, Readiness,
+    self, HostIo, HostParts, ManagedWriterHandle, Readiness,
 };
 use crate::services::tui_o::writer::pieces::UnitDeriver;
 use std::collections::{BTreeMap, VecDeque};
@@ -70,10 +70,6 @@ impl HostIo for AliasIo {
         _: ShadowProvider,
     ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
         std::future::ready(Ok(ActivationFacts::default()))
-    }
-
-    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
-        Ok(Custody::Free)
     }
 
     fn repost(&self, _: u64, _: &Arc<FakePort>) -> Option<host::RepostTurn<Self>> {

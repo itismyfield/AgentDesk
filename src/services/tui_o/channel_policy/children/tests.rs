@@ -407,7 +407,7 @@ fn store_at(root: &Path) -> OStore {
 fn first_init(store: &OStore, channel: u64, host: &Candidate) -> Result<(), String> {
     use crate::services::tui_o::writer::activation::{ActivationFacts, activate_with};
     let facts = Ok(ActivationFacts::default());
-    activate_with(store, channel, facts, || Ok(false), host, || Ok(Vec::new()))
+    activate_with(store, channel, facts, host, || Ok(Vec::new()))
 }
 
 #[test]

@@ -8,8 +8,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{
-    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped,
-    until_owned,
+    HostIo, ReadinessClaim, hold, owned_now, release, stop, stopped, unless_stopped, until_owned,
 };
 use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::session_host::adopted::source_id;
@@ -132,15 +131,14 @@ pub(super) async fn start<I: HostIo>(
                     break facts;
                 }
             };
-            let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
             let decided = if provider == ShadowProvider::Codex {
                 let sources = || codex_sources(&*log, channel);
                 admitted(channel, gate, None, || {
-                    activation::activate_with(&fresh, channel, facts, local, candidate, sources)
+                    activation::activate_with(&fresh, channel, facts, candidate, sources)
                 })
             } else {
                 admitted(channel, gate, None, || {
-                    activation::activate(&fresh, channel, facts, &*log, local, candidate)
+                    activation::activate(&fresh, channel, facts, &*log, candidate)
                 })
             };
             // A gate closed after the facts were judged wrote nothing; wait for Owned again.
@@ -294,13 +292,11 @@ fn activate_external<I: HostIo>(
             })
             .collect())
     };
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     admitted(channel, gate, None, || {
         activation::activate_takeover(
             store,
             channel,
             (activation::ActivationFacts::default(), 0),
-            local,
             candidate,
             bound,
             InitOrigin::ExternalAdopted,
@@ -336,9 +332,8 @@ async fn activate_owner<I: HostIo>(
             activation::empty_sources(log, channel)
         }
     };
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
     let created = admitted(channel, gate, None, || {
-        activation::activate_with(store, channel, Ok(fenced.facts), local, candidate, sources)
+        activation::activate_with(store, channel, Ok(fenced.facts), candidate, sources)
     });
     let released = fenced.hold.release().await;
     match (created, released) {
@@ -471,7 +466,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     let current = epoch.is_some() && gate.current() == expected;
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
-    let local = || {
+    let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(log, channel);
+    let settled = || {
         if saved_session.map_err(|error| format!("saved provider session: {error}"))? {
             return Err("the thread already has a saved provider session".into());
         }
@@ -482,15 +478,10 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         if dead_pending && !only_dead_pending(&current, channel, absent.as_deref()) {
             return Err("the pending launch or its settlement changed".into());
         }
-        Ok(io.local_custody(channel, provider)? != Custody::Free)
-    };
-    let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(log, channel);
-    let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
         Ok((sources.unwrap_or_default(), judged))
     };
-    let activate =
-        || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
+    let activate = || activation::activate_prelaunch(store, channel, facts, candidate, settled);
     let created = (current && blocker.is_none()).then(|| admitted(channel, gate, epoch, activate));
     if let Err(error) = fenced.hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");

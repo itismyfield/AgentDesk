@@ -56,11 +56,10 @@ pub fn activate<B: BindingEvents>(
     channel: u64,
     facts: Result<ActivationFacts, String>,
     bindings: &B,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
 ) -> Result<(), String> {
     let sources = || empty_sources(bindings, channel);
-    activate_with(store, channel, facts, local_custody, candidate, sources)
+    activate_with(store, channel, facts, candidate, sources)
 }
 
 /// As `activate`, with the init's sources judged by `sources` under the adoption lock.
@@ -68,21 +67,12 @@ pub fn activate_with(
     store: &OStore,
     channel: u64,
     facts: Result<ActivationFacts, String>,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
     let origin = InitOrigin::Fresh;
     let plan = || Ok((sources()?, None));
-    activate_as(
-        store,
-        channel,
-        facts,
-        local_custody,
-        candidate,
-        plan,
-        origin,
-    )
+    activate_as(store, channel, facts, candidate, plan, origin)
 }
 
 /// A Herdr Claude root's first init before its first launch: Legacy's settled sources and binding
@@ -91,7 +81,6 @@ pub(crate) fn activate_prelaunch(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
-    local: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
 ) -> Result<(), String> {
@@ -100,7 +89,7 @@ pub(crate) fn activate_prelaunch(
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
     let origin = InitOrigin::Fresh;
-    activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
+    activate_as(store, channel, Ok(facts), candidate, plan, origin)
 }
 
 /// The init's sources and, for a prelaunch init only, the binding prefix it starts above.
@@ -110,7 +99,6 @@ fn activate_as(
     store: &OStore,
     channel: u64,
     facts: Result<ActivationFacts, String>,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     plan: impl FnOnce() -> Result<Plan, String>,
     origin: InitOrigin,
@@ -127,7 +115,6 @@ fn activate_as(
         candidate,
         store,
         (channel, facts),
-        local_custody,
         plan,
         (origin, &mut spent),
     );
@@ -153,7 +140,6 @@ pub fn activate_codex_takeover(
     channel: u64,
     facts: ActivationFacts,
     queued_bodies: i64,
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
@@ -161,7 +147,6 @@ pub fn activate_codex_takeover(
         store,
         channel,
         (facts, queued_bodies),
-        local_custody,
         candidate,
         sources,
         InitOrigin::LateCodexTakeover,
@@ -172,7 +157,6 @@ pub(crate) fn activate_takeover(
     store: &OStore,
     channel: u64,
     (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
     origin: InitOrigin,
@@ -185,15 +169,7 @@ pub(crate) fn activate_takeover(
         0 => Ok((sources()?, None)),
         queued => Err(format!("{queued} queued Legacy bodies")),
     };
-    activate_as(
-        store,
-        channel,
-        Ok(facts),
-        local_custody,
-        candidate,
-        plan,
-        origin,
-    )
+    activate_as(store, channel, Ok(facts), candidate, plan, origin)
 }
 
 /// Microseconds spent under the lock on the checks, the store write and a failed write's settling.
@@ -213,7 +189,6 @@ fn adopt(
     candidate: &Candidate,
     store: &OStore,
     (channel, facts): (u64, Result<ActivationFacts, String>),
-    local_custody: impl FnOnce() -> Result<bool, String>,
     plan: impl FnOnce() -> Result<Plan, String>,
     (origin, spent): (InitOrigin, &mut Spent),
 ) -> Result<(), String> {
@@ -223,10 +198,6 @@ fn adopt(
     let at = Instant::now();
     let checked = facts
         .and_then(|facts| facts.blocker().map_or(Ok(()), Err))
-        .and_then(|()| match local_custody()? {
-            true => Err("Legacy retains delivery custody".into()),
-            false => Ok(()),
-        })
         .and_then(|()| plan());
     spent.check = since(at);
     let plan = match checked {
@@ -378,16 +349,12 @@ pub mod test_hook {
         DeferredStarted,
         /// Before the next retry sleep, after the preceding cycle finished.
         DeferredTick,
-        BeforeFence,
-        AfterFence,
         /// A first init's admission is asked for next, after the facts were read Owned.
         BeforeAdmit,
         /// Before the serial and adoption locks are taken.
         BeforeLock,
         BeforeWrite,
         AfterWrite,
-        /// Between the gateway's pending-start and terminal-custody reads.
-        CustodyRead,
     }
 
     type Hook = Box<dyn FnOnce() -> Result<(), String> + Send>;

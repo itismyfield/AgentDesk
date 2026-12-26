@@ -361,14 +361,7 @@ impl Channel {
         let (log, channel) = (&self.log, self.channel);
         let sources = || snapshot.recheck(log, channel).map_err(String::from);
         let facts = Ok(ActivationFacts::default());
-        activation::activate_with(
-            store,
-            channel,
-            facts,
-            || Ok(false),
-            &self.candidate,
-            sources,
-        )
+        activation::activate_with(store, channel, facts, &self.candidate, sources)
     }
 }
 

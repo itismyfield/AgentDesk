@@ -12,7 +12,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease};
-use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, Readiness};
+use crate::services::tui_o::writer::host::{self, HostIo, HostParts, Readiness};
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use poise::serenity_prelude as serenity;
 
@@ -576,9 +576,6 @@ impl HostIo for ActualIo {
         _: ShadowProvider,
     ) -> Result<crate::services::tui_o::writer::activation::ActivationFacts, String> {
         Ok(Default::default())
-    }
-    fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
-        Ok(Custody::Free)
     }
 }
 struct ActualWriter {

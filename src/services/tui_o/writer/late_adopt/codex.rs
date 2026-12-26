@@ -5,10 +5,10 @@ use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{InitOrigin, InitSource, OStore};
-use crate::services::tui_o::writer::activation;
+use crate::services::tui_o::writer::activation::{self, ActivationFacts};
 use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, bound_source};
-use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;
@@ -177,7 +177,6 @@ impl<I: HostIo> Takeover<'_, I> {
         }
     }
 
-    /// The intake fence is held from before the final checks until the init is published.
     pub(super) async fn commit(
         &self,
         after: u64,
@@ -202,27 +201,7 @@ impl<I: HostIo> Takeover<'_, I> {
             prefix: prefix.clone(),
             protected,
         };
-        let (io, channel) = (self.io, self.channel);
-        let Some(expected) = self.gate.current().epoch() else {
-            return Err(Taken::Retry(
-                "gateway ownership changed before O activation".into(),
-            ));
-        };
-        #[cfg(any(test, feature = "test-support"))]
-        activation::test_hook::run(channel, activation::test_hook::Step::BeforeFence)
-            .map_err(Taken::Retry)?;
-        let FencedFacts {
-            hold,
-            facts,
-            queued_bodies,
-        } = (io.intake_fence(channel, self.provider).await).map_err(Taken::Retry)?;
-        let taken = (|| {
-            #[cfg(any(test, feature = "test-support"))]
-            activation::test_hook::run(channel, activation::test_hook::Step::AfterFence)
-                .map_err(Taken::Retry)?;
-            if let Some(detail) = facts.final_blocker() {
-                return Err(Taken::Final(detail));
-            }
+        self.under_fence(|facts| {
             let mut why = None;
             let sources = || {
                 self.recheck(after, bound, &checked).map_err(|taken| {
@@ -231,36 +210,39 @@ impl<I: HostIo> Takeover<'_, I> {
                     detail
                 })
             };
-            let local = || {
-                let custody = io.local_custody(channel, self.provider)?;
-                if let Some(sources) = checked.protected.as_deref()
-                    && matches!(&custody, Custody::PendingStart(_))
-                {
-                    return Ok(!custody.owns_pending(sources));
-                }
-                Ok(false)
-            };
-            let result = self.gate.admit(|epoch| {
-                (epoch == expected).then(|| {
-                    activation::activate_takeover(
-                        self.store,
-                        channel,
-                        (facts, queued_bodies),
-                        local,
-                        self.candidate,
-                        sources,
-                        self.origin,
-                    )
-                })
-            });
-            match result.flatten() {
-                Some(Ok(())) => Ok(()),
-                Some(Err(detail)) => Err(why.unwrap_or(Taken::Retry(detail))),
-                None => Err(Taken::Retry(
-                    "gateway ownership changed before O activation".into(),
-                )),
-            }
-        })();
+            activation::activate_takeover(
+                self.store,
+                self.channel,
+                facts,
+                self.candidate,
+                sources,
+                self.origin,
+            )
+            .map_err(|detail| why.unwrap_or(Taken::Retry(detail)))
+        })
+        .await
+    }
+
+    async fn under_fence(
+        &self,
+        write: impl FnOnce((ActivationFacts, i64)) -> Result<(), Taken>,
+    ) -> Result<(), Taken> {
+        let channel = self.channel;
+        let changed = || Taken::Retry("gateway ownership changed before O activation".into());
+        let expected = self.gate.current().epoch().ok_or_else(changed)?;
+        let FencedFacts {
+            hold,
+            facts,
+            queued_bodies,
+        } = (self.io.intake_fence(channel, self.provider).await).map_err(Taken::Retry)?;
+        let taken = match facts.final_blocker() {
+            Some(detail) => Err(Taken::Final(detail)),
+            None => self
+                .gate
+                .admit(|epoch| (epoch == expected).then(|| write((facts, queued_bodies))))
+                .flatten()
+                .unwrap_or_else(|| Err(changed())),
+        };
         if let Err(error) = hold.release().await {
             tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");
         }

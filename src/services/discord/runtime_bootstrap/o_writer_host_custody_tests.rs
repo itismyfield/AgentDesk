@@ -104,10 +104,7 @@ async fn takeover() {
         hold.release().await.unwrap();
         assert_eq!(facts.open_intake, 1);
         let candidate = Candidate::new(Adoption::Deferred);
-        let custody = || Ok(host.local_custody(channel, provider)?.active());
-        let strict = activate_with(&store, channel, Ok(facts), custody, &candidate, || {
-            Ok(Vec::new())
-        });
+        let strict = activate_with(&store, channel, Ok(facts), &candidate, || Ok(Vec::new()));
         assert!(
             matches!(&strict, Err(detail) if detail.contains("open intake rows")),
             "{strict:?}"
@@ -126,15 +123,10 @@ async fn takeover() {
         } = fenced(&host, channel, Codex).await;
         hold.release().await.unwrap();
         let candidate = Candidate::new(Adoption::Deferred);
-        let codex_entry = activate_codex_takeover(
-            &store,
-            channel,
-            facts,
-            queued_bodies,
-            || Ok(false),
-            &candidate,
-            || Ok(Vec::new()),
-        );
+        let codex_entry =
+            activate_codex_takeover(&store, channel, facts, queued_bodies, &candidate, || {
+                Ok(Vec::new())
+            });
         assert!(
             matches!(&codex_entry, Err(detail) if detail.contains(why)),
             "{codex_entry:?}"
@@ -149,15 +141,10 @@ async fn takeover() {
     } = fenced(&host, codex, Codex).await;
     hold.release().await.unwrap();
     let candidate = Candidate::new(Adoption::Deferred);
-    let codex_entry = activate_codex_takeover(
-        &store,
-        codex,
-        facts,
-        queued_bodies,
-        || Ok(false),
-        &candidate,
-        || Ok(Vec::new()),
-    );
+    let codex_entry =
+        activate_codex_takeover(&store, codex, facts, queued_bodies, &candidate, || {
+            Ok(Vec::new())
+        });
     assert_eq!(codex_entry, Ok(()));
     assert_eq!(candidate.peek(), Adoption::Committed);
     assert!(store.read_init(codex).unwrap().is_some());

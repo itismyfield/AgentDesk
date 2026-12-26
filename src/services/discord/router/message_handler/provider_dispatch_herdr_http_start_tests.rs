@@ -913,13 +913,6 @@ impl host::HostIo for OutputHost {
     ) -> impl std::future::Future<Output = Result<host::FencedFacts, String>> + Send {
         self.base.intake_fence(channel, provider)
     }
-    fn local_custody(
-        &self,
-        channel: u64,
-        provider: ShadowProvider,
-    ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
-        self.base.local_custody(channel, provider)
-    }
 }
 
 pub(super) fn start_writer(

@@ -19,7 +19,7 @@ use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
-use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
+use crate::services::tui_o::writer::host::{self, FencedFacts, HostIo};
 
 const SELF_ID_WAIT: Duration = Duration::from_secs(10);
 
@@ -99,16 +99,6 @@ impl GatewayHost {
             queued_bodies,
         })
     }
-}
-
-pub(in crate::services::discord) fn local_custody(channel: u64) -> Result<Custody, String> {
-    #[cfg(test)]
-    {
-        use crate::services::tui_o::writer::activation::test_hook;
-        test_hook::run(channel, test_hook::Step::CustodyRead)?;
-    }
-    let _ = channel;
-    Ok(Custody::Free)
 }
 
 impl HostIo for GatewayHost {
@@ -323,10 +313,6 @@ impl HostIo for GatewayHost {
         _: ShadowProvider,
     ) -> Result<FencedFacts, String> {
         self.fence(channel, true).await
-    }
-
-    fn local_custody(&self, channel: u64, _provider: ShadowProvider) -> Result<Custody, String> {
-        local_custody(channel)
     }
 
     fn repost(&self, channel: u64, port: &Arc<GatewayPort>) -> Option<host::RepostTurn<Self>> {
@@ -617,10 +603,6 @@ mod fence_tests {
             provider: ShadowProvider,
         ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
             self.0.activation_facts(channel, provider)
-        }
-
-        fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-            self.0.local_custody(channel, provider)
         }
 
         fn adopted(&self, channel: u64, provider: ShadowProvider) {

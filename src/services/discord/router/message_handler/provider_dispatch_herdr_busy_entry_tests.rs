@@ -12,7 +12,7 @@ use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
 use crate::services::tui_o::writer::host::{
-    self, Custody, FencedFacts, HostIo, HostParts, ManagedWriterHandle,
+    self, FencedFacts, HostIo, HostParts, ManagedWriterHandle,
     test_io::{Alarms, Posts, TestHost},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, OwnerFront, PendingQueueItem};
@@ -83,9 +83,6 @@ impl HostIo for SourceHost {
         provider: ShadowProvider,
     ) -> impl std::future::Future<Output = Result<FencedFacts, String>> + Send {
         self.io.intake_fence(channel, provider)
-    }
-    fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        self.io.local_custody(channel, provider)
     }
 }
 
