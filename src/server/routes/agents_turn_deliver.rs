@@ -129,16 +129,16 @@ pub async fn deliver_turn_input(
     headers: axum::http::HeaderMap,
     raw: Bytes,
 ) -> RouteResponse {
-    deliver(caller, &state, id, headers, raw, None).await
+    deliver(caller, &state, &id, headers, raw, None).await
 }
 
 async fn deliver(
     caller: HumanInputCaller,
     state: &AppState,
-    id: String,
+    id: &str,
     headers: axum::http::HeaderMap,
     raw: Bytes,
-    claimed_parent: Option<u64>,
+    approval: Option<card::Approval<'_, '_>>,
 ) -> RouteResponse {
     let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
         return bad_request("invalid_body");
@@ -204,14 +204,14 @@ async fn deliver(
     {
         return failure(StatusCode::FORBIDDEN, "invalid_handoff");
     }
-    let card_parent = if claimed_parent.is_some() {
-        claimed_parent
+    let card_parent = if let Some(approved) = &approval {
+        Some(approved.parent)
     } else if source == "a2ui_card" || handoff {
         let context = forwarding::ForwardCallerContext::from(state);
         let Ok(payload) = serde_json::from_slice(&raw) else {
             return bad_request("invalid_body");
         };
-        match card::route(&context, pool, Some(&headers), &id, &payload).await {
+        match card::route(&context, pool, &headers, id, &payload).await {
             Ok(parent) => Some(parent),
             Err(response) => return response,
         }
@@ -223,7 +223,7 @@ async fn deliver(
     let target = match resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
-        &id,
+        id,
         provider_override.as_deref(),
         channel_override.as_deref(),
     )
@@ -278,8 +278,9 @@ async fn deliver(
             &audit,
             gate,
             request,
-            (&id, origin, notice.as_deref()),
+            (id, origin, notice.as_deref()),
             obligations_enabled,
+            approval,
         )
         .await;
     }
@@ -287,7 +288,7 @@ async fn deliver(
         let provider = request.provider.clone();
         let input = imsg_reply::AdmissionInput {
             origin_id,
-            agent_id: &id,
+            agent_id: id,
             provider: provider.as_str(),
             channel_id,
             author_id,
@@ -296,7 +297,7 @@ async fn deliver(
         };
         let reply =
             obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
-        origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply).await
+        origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply, approval).await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
         let (result, entry) = audit

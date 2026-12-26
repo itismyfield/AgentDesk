@@ -12,6 +12,7 @@ pub(super) async fn deliver(
     request: HumanInputRequest,
     line: Option<&str>,
     reply: Option<ReplyObligation>,
+    approval: Option<super::card::Approval<'_, '_>>,
 ) -> RouteResponse {
     let (pool, registry, thread) = (audit.pool, audit.registry, audit.target.thread.as_ref());
     let channel = request.channel_id;
@@ -74,7 +75,7 @@ pub(super) async fn deliver(
         pool,
         input,
         admission_source,
-        || async { Ok(()) },
+        || super::card::claim(pool, approval),
         || async {
             *ran = true;
             audit

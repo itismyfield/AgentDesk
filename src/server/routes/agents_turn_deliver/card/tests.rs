@@ -26,7 +26,7 @@ async fn fixture() -> (
 async fn card_unavailable_owner_keeps_pending_pg() {
     let (db, pool, body, mut context) = fixture().await;
     context.cluster_instance_id = Some("a".into());
-    let response = route(&context, &pool, Some(&HeaderMap::new()), "agent", &body)
+    let response = route(&context, &pool, &HeaderMap::new(), "agent", &body)
         .await
         .unwrap_err();
     assert_eq!(response.0, StatusCode::SERVICE_UNAVAILABLE);
@@ -48,7 +48,7 @@ async fn gateway_a_owner_b_thread_cold_cache_pg() {
     headers.insert("x-agentdesk-forwarded-by", "a".parse().unwrap());
     headers.insert("x-agentdesk-session-owner", "b".parse().unwrap());
     assert_eq!(
-        route(&context, &pool, Some(&headers), "agent", &body)
+        route(&context, &pool, &headers, "agent", &body)
             .await
             .unwrap(),
         792130
@@ -60,7 +60,7 @@ async fn gateway_a_owner_b_thread_cold_cache_pg() {
     .await
     .unwrap();
     assert_eq!(
-        route(&context, &pool, Some(&headers), "agent", &body)
+        route(&context, &pool, &headers, "agent", &body)
             .await
             .unwrap_err()
             .0,
@@ -273,7 +273,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         let context = ForwardCallerContext::from(&gateway);
         let headers = HeaderMap::new();
         tokio::select! {
-            result = route(&context, &pool, Some(&headers), "agent", &input) => panic!("{result:?}"),
+            result = route(&context, &pool, &headers, "agent", &input) => panic!("{result:?}"),
             accepted = await_within(listener.accept(), WAIT_CAP) => drop(accepted.unwrap()),
         }
         let maintain = || run_leader_intake_retry_maintenance_once(&pool, "b", 60, 60, || None);
@@ -368,7 +368,7 @@ async fn handoff_route_case(provider: &str, channel: u64, parent: u64, owner: Ha
         );
     } else {
         let context = ForwardCallerContext::from(&gateway);
-        let (status, Json(body)) = route(&context, &pool, Some(&HeaderMap::new()), "agent", &input)
+        let (status, Json(body)) = route(&context, &pool, &HeaderMap::new(), "agent", &input)
             .await
             .unwrap_err();
         if !available {
@@ -425,7 +425,7 @@ async fn handoff_stays_on_its_owner_despite_a_dead_nodes_session_pg() {
     leftover_session(&pool, "claude", 1016007, "b").await;
     for channel in [1016006_u64, 1016007] {
         let body = json!({"source":"handoff","provider":"claude","channel_id":channel.to_string(),"handoff_parent":channel});
-        let routed = route(&context, &pool, Some(&HeaderMap::new()), "agent", &body).await;
+        let routed = route(&context, &pool, &HeaderMap::new(), "agent", &body).await;
         assert_eq!(routed.unwrap(), channel);
     }
     pool.close().await;

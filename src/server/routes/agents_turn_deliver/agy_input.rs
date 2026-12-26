@@ -54,6 +54,7 @@ pub(super) async fn deliver(
     request: HumanInputRequest,
     (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
     obligations_enabled: bool,
+    approval: Option<super::card::Approval<'_, '_>>,
 ) -> RouteResponse {
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
     let destination = target.channel_id;
@@ -109,7 +110,7 @@ pub(super) async fn deliver(
     admission::deliver_with_hash(
         pool,
         (&input, storage_source, &hash),
-        || async { Ok(()) },
+        || super::card::claim(pool, approval),
         || async {
             let admitted = Admitted::new(selection, source, origin.to_owned(), author, binding);
             let result = ADMITTED_DELIVERY

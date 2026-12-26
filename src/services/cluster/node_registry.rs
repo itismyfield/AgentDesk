@@ -260,6 +260,10 @@ pub(crate) async fn run_leader_intake_retry_maintenance_once(
     retry: impl FnOnce() -> Option<(u32, u64)>,
 ) -> Result<Option<crate::db::intake_outbox::FailedPreAcceptSweepOutcome>, String> {
     mark_stale_worker_nodes_offline(pool, stale_threshold_secs, instance_id).await?;
+    sqlx::query("DELETE FROM kv_meta WHERE key LIKE 'approved:handoff:%' AND expires_at <= NOW()")
+        .execute(pool)
+        .await
+        .map_err(|e| format!("handoff cleanup: {e}"))?;
     super::attachment_transfer::store::cleanup(pool)
         .await
         .map_err(|e| format!("attachment cleanup: {e}"))?;
