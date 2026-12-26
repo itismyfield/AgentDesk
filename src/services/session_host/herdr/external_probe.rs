@@ -39,7 +39,7 @@ pub enum ProbeRefusal {
     ServerUnsupported,
     #[error("no such pane")]
     PaneMissing,
-    #[error("AgentDesk가 직접 시작한 세션은 다시 등록할 수 없습니다.")]
+    #[error("AgentDesk가 관리 중인 세션은 다시 등록할 수 없습니다.")]
     ManagedPane,
     #[error("the pane does not run one live provider: {0}")]
     ProviderUnverified(String),
@@ -403,7 +403,7 @@ fn conversation(
     provider: &ProviderKind,
     argv: &[String],
     environ: &[String],
-) -> Result<(String, PathBuf, PathBuf, PathBuf), ProbeRefusal> {
+) -> Result<(String, PathBuf, PathBuf, Option<PathBuf>), ProbeRefusal> {
     let unproven = |conversation| ProbeRefusal::TranscriptUnproven {
         provider: provider.clone(),
         conversation,
@@ -412,20 +412,20 @@ fn conversation(
     let home = Home::of(provider, environ).ok_or_else(|| unproven(None))?;
     let (provider_session_id, transcript) = match provider {
         ProviderKind::Claude => {
-            let session = current_conversation(os, "claude", pid, &home.0);
+            let session = current_conversation(os, "claude", pid, &home.path);
             let session = session.ok_or_else(|| unproven(None))?;
-            let transcript = claude_transcript(&session, argv, &cwd, &home.0);
+            let transcript = claude_transcript(&session, argv, &cwd, &home.path);
             let transcript = transcript.ok_or_else(|| unproven(Some(session.clone())))?;
             (session, transcript)
         }
-        _ => codex_transcript(pid, &home.0).ok_or_else(|| unproven(None))?,
+        _ => codex_transcript(pid, &home.path).ok_or_else(|| unproven(None))?,
     };
-    Ok((provider_session_id, transcript, cwd, home.0))
+    let named = home.named.then_some(home.path);
+    Ok((provider_session_id, transcript, cwd, named))
 }
 
 pub fn caller(
     mut pid: u32,
-    binding: bool,
 ) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), ProbeRefusal> {
     use crate::domain::host_observation::{EffortResume, OriginalSession, ProcessStamp};
     let absent = |_| ProbeRefusal::ProviderAbsent;
@@ -438,13 +438,6 @@ pub fn caller(
         };
         let start = HostOs.start(pid).map_err(absent)?.identity;
         let env = HostOs.environ(pid).map_err(absent)?;
-        if binding
-            && env
-                .iter()
-                .any(|s| s.starts_with("AGENTDESK_BINDING_CONTEXT="))
-        {
-            return Err(ProbeRefusal::ManagedPane);
-        }
         let (native_session, path, cwd, home) = conversation(&HostOs, pid, &provider, &[], &env)?;
         let process = ProcessStamp {
             pid,
@@ -474,6 +467,23 @@ pub fn caller(
         ));
     }
     Err(ProbeRefusal::ProviderUnsupported)
+}
+
+pub fn launched_for(provider: &ProviderKind, pid: u32) -> Result<Option<u64>, ProbeRefusal> {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        AbsentReason, CapturedContext, HookBindingEnvelope,
+    };
+    let environ = HostOs
+        .environ(pid)
+        .map_err(|_| ProbeRefusal::ProviderAbsent)?;
+    let value = |key: &str| Some(env_value(&environ, key)?.into());
+    match HookBindingEnvelope::capture_from_env(provider.as_str(), value).context {
+        CapturedContext::Absent(AbsentReason::EnvUnset) => Ok(None),
+        CapturedContext::Captured(context) if context.channel_id.is_some() => {
+            Ok(context.channel_id)
+        }
+        _ => Err(ProbeRefusal::ManagedPane),
+    }
 }
 
 fn launched_here(snapshot: &HerdrSnapshot, workspace_id: &str, tab_id: &str) -> bool {
@@ -513,14 +523,21 @@ fn provider_of(argv: &[String], exec: Option<&str>) -> Result<ProviderKind, Prob
     }
 }
 
-struct Home(PathBuf);
+fn env_value<'e>(environ: &'e [String], key: &str) -> Option<&'e str> {
+    environ
+        .iter()
+        .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+}
+
+struct Home {
+    path: PathBuf,
+    named: bool,
+}
 
 impl Home {
     fn of(provider: &ProviderKind, environ: &[String]) -> Option<Self> {
         let value = |key: &str| {
-            environ
-                .iter()
-                .find_map(|entry| entry.strip_prefix(key)?.strip_prefix('='))
+            env_value(environ, key)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         };
@@ -528,10 +545,10 @@ impl Home {
             ProviderKind::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
             _ => ("CODEX_HOME", ".codex"),
         };
-        value(key)
-            .or_else(|| Some(value("HOME")?.join(directory)))
-            .filter(|path| path.is_absolute())
-            .map(Self)
+        let given = value(key);
+        let named = given.is_some();
+        let path = given.or_else(|| Some(value("HOME")?.join(directory)))?;
+        path.is_absolute().then_some(Self { path, named })
     }
 }
 
@@ -553,9 +570,14 @@ pub fn changed(channel: u64, provider: &str) -> bool {
     else {
         return false;
     };
+    let pid = at.process.pid;
+    let now = || {
+        let environ = HostOs.environ(pid).ok()?;
+        let home = Home::of(&ProviderKind::from_str(provider)?, &environ)?;
+        current_conversation(&HostOs, provider, pid, &home.path)
+    };
     pane_probe::process_ended(&HostOs, &at.process) == Ok(false)
-        && current_conversation(&HostOs, provider, at.process.pid, &at.home)
-            .is_some_and(|now| now != id)
+        && now().is_some_and(|now| now != id)
 }
 
 pub async fn available(channel: u64, provider: &str) -> bool {
@@ -571,7 +593,7 @@ pub async fn available(channel: u64, provider: &str) -> bool {
         return listed(&id, Some(channel), "", Some(at.home)).await == Some(false);
     }
     let mut list = tokio::process::Command::new("lsof");
-    list.args(["-nP", "-t", "--"])
+    list.args(["-w", "-nP", "-t", "--"])
         .arg(at.path)
         .kill_on_drop(true);
     let Ok(Ok(read)) = tokio::time::timeout(PROBE_WINDOW, list.output()).await else {

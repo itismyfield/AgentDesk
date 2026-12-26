@@ -51,7 +51,8 @@ pub struct OriginalSession {
     pub process: ProcessStamp,
     pub path: std::path::PathBuf,
     pub cwd: std::path::PathBuf,
-    pub home: std::path::PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<std::path::PathBuf>,
     pub node: String,
 }
 

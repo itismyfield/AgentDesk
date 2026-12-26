@@ -6,14 +6,20 @@ use crate::services::session_host::{
     thread_host::{self, PolicyHost},
 };
 
-async fn caller(
-    pid: u32,
-    binding: bool,
-) -> Result<(ProviderKind, crate::domain::host_observation::EffortResume), Refusal> {
-    tokio::task::spawn_blocking(move || external_probe::caller(pid, binding))
-        .await
-        .map_err(unavailable)?
-        .map_err(Into::into)
+async fn blocking<T: Send + 'static, E: Send + 'static>(
+    read: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<Result<T, E>, Refusal> {
+    tokio::task::spawn_blocking(read).await.map_err(unavailable)
+}
+
+async fn state(pool: &PgPool, thread: u64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar::<_, Option<String>>(
+        "SELECT bind_state FROM external_threads WHERE thread_id=$1",
+    )
+    .bind(thread.to_string())
+    .fetch_optional(pool)
+    .await
+    .map(Option::flatten)
 }
 
 pub(super) async fn bind(
@@ -22,12 +28,19 @@ pub(super) async fn bind(
     pid: u32,
     mut request: AdoptRequest,
 ) -> Result<Value, Refusal> {
-    let (provider, intent) = caller(pid, true).await?;
+    let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
     let original = intent.original.as_ref().ok_or(AdoptRefusal::Incomplete)?;
+    let (launched, window) = (provider.clone(), original.process.pid);
+    let launched = blocking(move || external_probe::launched_for(&launched, window)).await??;
+    if let Some(thread) = launched
+        && state(pool, thread).await.map_err(unavailable)?.as_deref() != Some("released")
+    {
+        return Err(ProbeRefusal::ManagedPane.into());
+    }
     let cwd = &original.cwd;
     let asked = named(&request.parent_channel_id);
     let local = crate::config::session_hosts::local_cores();
-    let mut choices = Vec::new();
+    let (mut choices, mut known) = (Vec::new(), Vec::new());
     for role in channel_roles::list_registered_channel_bindings() {
         if role.owner_provider != provider {
             continue;
@@ -42,6 +55,7 @@ pub(super) async fn bind(
             continue;
         }
         let name = role.fallback_name.as_deref();
+        known.push(format!("{} ({id})", name.unwrap_or("-")));
         if let Some(key) = asked {
             if key == id.to_string() || Some(key.trim_start_matches('#')) == name {
                 choices.push((0, id, endpoint.host));
@@ -61,7 +75,10 @@ pub(super) async fn bind(
         return Err(Refusal::new(
             409,
             "parent_not_unique",
-            "이 노드에서 같은 공급자를 쓰는 부모 채널 번호를 지정하세요.",
+            format!(
+                "이 노드에서 같은 공급자를 쓰는 부모 채널 번호를 지정하세요. 후보: {}",
+                known.join(", ")
+            ),
         ));
     };
     request.parent_channel_id = Some(parent.to_string());
@@ -91,9 +108,11 @@ pub(super) async fn bind(
     begin_terminal_move(&mut *tx, thread, &moved)
         .await
         .map_err(unavailable)?;
-    tx.commit()
-        .await
-        .map_err(|e| Refusal::new(503, "commit_unknown", e))?;
+    if let Err(error) = tx.commit().await
+        && !matches!(state(pool, thread).await, Ok(Some(_)))
+    {
+        return Err(Refusal::new(503, "commit_unknown", error));
+    }
     thread_host::begin_switch(thread, host, moved.resume);
     let guild = place.parent.guild_id;
     Ok(
@@ -103,7 +122,7 @@ pub(super) async fn bind(
 }
 
 pub async fn release_self(pool: &PgPool, pid: u32) -> Result<Value, Refusal> {
-    let (provider, intent) = caller(pid, false).await?;
+    let (provider, intent) = blocking(move || external_probe::caller(pid)).await??;
     let missing = || Refusal::new(404, "not_bound", "이 세션과 연결된 스레드가 없습니다.");
     let thread:String=sqlx::query_scalar("SELECT s.channel_id FROM sessions s JOIN external_threads e ON s.channel_id=e.thread_id
         WHERE s.provider=$1 AND s.claude_session_id=$2 AND e.bind_state IN ('registered','managed') AND s.instance_id=$3")
@@ -123,7 +142,7 @@ pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusa
 }
 
 pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bool {
-    let state=sqlx::query_as::<_,(bool,bool)>("SELECT e.release_requested,e.bind_state='registered' AND COALESCE(s.hosted_execution->>'state','retired')='retired'
+    let state=sqlx::query_as::<_,(bool,bool)>("SELECT e.release_requested AND e.bind_state<>'released',e.bind_state='registered' AND COALESCE(s.hosted_execution->>'state','retired')='retired'
         FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
         WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL")
         .bind(channel.to_string()).fetch_optional(pool).await;
@@ -138,8 +157,8 @@ pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bo
 }
 
 pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
-    let rows = sqlx::query_as::<_, (String, bool, Option<Value>)>(
-        "SELECT e.thread_id,e.release_requested,s.hosted_execution
+    let rows = sqlx::query_as::<_, (String, bool)>(
+        "SELECT e.thread_id,e.release_requested
         FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
         WHERE (e.bind_state='registered' OR (e.bind_state='managed' AND release_requested))
         AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3",
@@ -150,34 +169,50 @@ pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &P
     .fetch_all(pool)
     .await;
     let Ok(rows) = rows else { return };
-    for (thread, requested, raw) in rows {
+    for (thread, requested) in rows {
         let Ok(id) = thread.parse::<u64>() else {
             continue;
         };
-        if !requested
-            && (!external_probe::changed(id, provider.as_str())
-                || !matches!(request(pool, &thread).await, Some(Ok(_))))
-        {
+        let moved = external_probe::changed(id, provider.as_str());
+        if !requested && !(moved && matches!(request(pool, &thread).await, Some(Ok(_)))) {
             continue;
         }
         let channel = ChannelId::new(id);
-        let _transition = shared
-            .session_transition_locks
-            .lock(channel)
-            .lock_owned()
-            .await;
+        let transition = shared.session_transition_locks.lock(channel).lock_owned();
+        let Ok(_transition) = tokio::time::timeout(LOCK_WAIT, transition).await else {
+            continue;
+        };
         use crate::services::discord::mailbox_probe;
         if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
             || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
         {
             continue;
         }
-        let notice = if requested { UNBOUND } else { MOVED };
+        let raw = sqlx::query_scalar::<_, Option<Value>>(
+            "SELECT hosted_execution FROM sessions WHERE channel_id=$1 AND provider=$2",
+        )
+        .bind(&thread)
+        .bind(provider.as_str())
+        .fetch_one(pool)
+        .await;
+        let Ok(raw) = raw else { continue };
+        let notice = if moved { MOVED } else { UNBOUND };
         let output = HostedRecord::decode(raw.as_ref());
         if let Err(error) = finish(pool, provider, id, notice, &output).await {
             tracing::warn!(id, error, "binding release held");
         }
     }
+}
+
+async fn answering(provider: &ProviderKind, id: u64, session: &str) -> Result<bool, String> {
+    use crate::services::tui_o::writer::physical_end;
+    let (provider, session) = (provider.clone(), session.to_owned());
+    let read = move || {
+        let root = crate::config::runtime_root().ok_or("runtime root is missing")?;
+        physical_end::bound(&provider, id, &session)?
+            .map_or(Ok(false), |bound| bound.answering(&root))
+    };
+    blocking(read).await.map_err(|error| error.detail)?
 }
 
 async fn finish(
@@ -191,6 +226,9 @@ async fn finish(
     let owner = OwnerIdentity::new(provider.as_str(), &id.to_string());
     let mut closing = match record {
         HostedRecord::Known(r) if r.state == HostedState::Bound => {
+            if answering(provider, id, &r.owner.logical_key).await? {
+                return Err("the window is still answering".into());
+            }
             close_input(r).await.map_err(|e| e.detail)?
         }
         HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
@@ -199,14 +237,21 @@ async fn finish(
     if process_readiness().undelivered(id).is_some() {
         let missing = drained(id, DRAIN_WAIT).await?;
         let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
-        let text = format!("{notice} 게시하지 못한 조각 {missing}개.");
+        let text = match missing {
+            0 => notice.to_owned(),
+            _ => format!("{notice} 이 스레드에서 게시하지 못한 조각 {missing}개."),
+        };
         let release = async {
             plan::release_thread(pool, owner, &text)
                 .await
                 .map(|done| !done)
         };
-        ChildStores.retire(pinned, Box::pin(release)).await?;
-    } else if !matches!(record, HostedRecord::Legacy)
+        if let Err(error) = ChildStores.retire(pinned, Box::pin(release)).await
+            && !matches!(state(pool, id).await, Ok(Some(now)) if now == "released")
+        {
+            return Err(error);
+        }
+    } else if !(matches!(record, HostedRecord::Legacy) || cutover::child_dormant(id))
         || !plan::release_thread(pool, owner, notice).await?
     {
         return Err("awaiting writer".into());

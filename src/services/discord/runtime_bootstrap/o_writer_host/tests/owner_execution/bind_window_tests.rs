@@ -75,7 +75,7 @@ async fn default_claude_login_is_not_pinned_to_a_config_dir() {
         (vec![("CLAUDE_CONFIG_DIR", named.as_path())], Some(&named)),
     ] {
         let window = Window::open(&cwd, &envs);
-        let (_, intent) = external_probe::caller(window.tool, true).unwrap();
+        let (_, intent) = external_probe::caller(window.tool).unwrap();
         thread_host::begin_switch(channel, HostKind::Rex, Some(intent));
         let overlay = overlay_from_tmux_session(ProviderKind::Claude, &session);
         thread_host::end_switch(channel, false);

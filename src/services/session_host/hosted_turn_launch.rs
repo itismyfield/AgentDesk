@@ -315,15 +315,15 @@ impl<'a> Place<'a> {
             idempotency_key: &nonce,
             labels: &labels,
         };
-        let available = async {
+        let proceed = self.runtime.block_on(async {
+            use super::{herdr::external_probe::available, thread_host::registration};
             use crate::db::dispatched_sessions::hosted_execution::external::detached;
             !detached(self.pool, &self.owner.channel_id)
                 .await
                 .unwrap_or(true)
-                && super::herdr::external_probe::available(self.channel, &self.owner.provider).await
-        };
-        let proceed = super::thread_host::registration(self.channel).is_none()
-            || self.runtime.block_on(available);
+                && (registration(self.channel).is_none()
+                    || available(self.channel, &self.owner.provider).await)
+        });
         let made = match reserved.checked.begin_effect() {
             Ok(_permit) if proceed => make(host, &spec),
             Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),

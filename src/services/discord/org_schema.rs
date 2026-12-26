@@ -305,10 +305,14 @@ pub fn overlay_from_tmux_session(
             crate::services::provider::parse_provider_and_channel_from_tmux_name(session_name)
                 .and_then(|(_, channel)| channel.parse().ok())
         });
-    use crate::services::provider_auth_profile::overlay_for_home;
+    use crate::services::provider_auth_profile::{overlay_for_home, resolve};
     use crate::services::session_host::terminal_choice::registration;
     if let Some(at) = channel_id.and_then(registration).and_then(|m| m.original) {
-        return Ok(overlay_for_home(provider, "default", &at.home));
+        return match at.home {
+            Some(home) => Ok(overlay_for_home(provider, "default", &home)),
+            None => resolve(provider, None, None, &Default::default())
+                .map_err(|error| error.to_string()),
+        };
     }
     spawn_auth_overlay_for_context(
         provider,

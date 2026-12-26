@@ -9,7 +9,7 @@ pub async fn listed(
     session_id: &str,
     channel_id: Option<u64>,
     tmux_name: &str,
-    original: Option<std::path::PathBuf>,
+    original: Option<Option<std::path::PathBuf>>,
 ) -> Option<bool> {
     let interactive = original.is_some();
     let tmux_name = tmux_name.to_string();
@@ -43,11 +43,11 @@ pub async fn listed(
 fn agents_command(
     channel_id: Option<u64>,
     tmux_name: &str,
-    original: Option<std::path::PathBuf>,
+    original: Option<Option<std::path::PathBuf>>,
 ) -> Result<tokio::process::Command, String> {
     let claude = crate::services::provider::ProviderKind::Claude;
     let home = match original {
-        Some(home) => Some(home),
+        Some(home) => home,
         None => crate::services::discord::org_schema::predicted_launch_home(
             claude, channel_id, tmux_name,
         )?,

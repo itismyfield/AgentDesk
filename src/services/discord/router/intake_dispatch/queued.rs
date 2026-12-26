@@ -419,6 +419,12 @@ pub(crate) async fn start_owner_front(
             owner.complete_locally().await;
             Ok(super::super::IntakeExecution::Executed)
         }
+        IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
+            let notice = super::BlockedNotice::Refused(None);
+            super::notify_blocked_intake(deps, &submission, &reason, notice).await;
+            owner.complete_locally().await;
+            Ok(super::super::IntakeExecution::Executed)
+        }
         decision => {
             if matches!(decision, IntakeAdmission::DeferredOpenRoute { .. }) {
                 release.arm("queued_route_released");
