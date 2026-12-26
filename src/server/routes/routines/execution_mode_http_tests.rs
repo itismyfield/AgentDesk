@@ -1308,7 +1308,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 async fn get_view(state: &AppState, id: &str) -> Value {
     let store = super::helpers::routine_store(state).unwrap();
     let routine = store.get_routine(id).await.unwrap().expect("routine row");
-    super::responses::routine_view(&store, routine)
+    super::responses::routine_view(&state.config.routines, &store, routine)
         .await
         .expect("routine view")
 }
@@ -1446,6 +1446,8 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
         "discord_thread_id": null, "effective_execution_mode": "thread",
         "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
         "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "description": null, "is_test": false, "script_description": null,
+        "schedule_timezone": state.config.routines.default_timezone,
         "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
         "post_prompt": true, "source_message_url": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
@@ -1517,6 +1519,8 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
 
     let due = Utc::now() + chrono::Duration::minutes(10);
     let scheduled = NewRoutine {
+        description: None,
+        is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
@@ -2766,4 +2770,123 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
         json!([{"id": "input:8540001:33", "result": "cancelled_before_start"}])
     );
     f.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_display_patch_survives_router_reload_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = conditional_state(pool.clone(), scripts.path());
+    let dirs = state.config.routines.script_dirs();
+    let loader = crate::services::routines::RoutineScriptLoader::new_shared(&dirs).unwrap();
+    let load = |description: &Value| {
+        let source = format!(
+            r#"agentdesk.routines.register({{
+            name: "daily", metadata: {{description:{description}}},
+            tick() {{ return {{action:"complete"}}; }}
+        }});"#
+        );
+        std::fs::write(scripts.path().join("daily.js"), source).unwrap();
+        loader.load_dirs(&dirs).unwrap();
+    };
+    load(&json!("매일 소식을 확인해요."));
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let create = json!({
+        "script_ref": "daily.js", "schedule": "20 * * * *", "description": "  매시 소식을 읽어요.  "
+    });
+    let (status, _, created) =
+        conditional_request(&app, "POST", "/api/routines", peer, &create.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["routine"]["script_description"],
+        "매일 소식을 확인해요."
+    );
+    assert_eq!(created["routine"]["description"], "매시 소식을 읽어요.");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let (status, _, other) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        &json!({"script_ref":"daily.js","schedule":"0 12 * * *"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    assert_ne!(other["routine"]["id"], created["routine"]["id"]);
+    let before = rows(&pool).await;
+    for invalid in [
+        json!({"name":null}),
+        json!({"name":" "}),
+        json!({"name":"첫\n줄"}),
+        json!({"description":"두\n줄"}),
+        json!({"is_test":null}),
+    ] {
+        assert_eq!(
+            conditional_request(&app, "PATCH", &path, peer, &invalid.to_string())
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    for body in [
+        json!({"name":"소식 확인"}),
+        json!({"description":"매시 20분에 소식을 확인해요.","is_test":true}),
+    ] {
+        let (status, _, response) =
+            conditional_request(&app, "PATCH", &path, peer, &body.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["routine"]["name"], "소식 확인");
+    }
+    assert_eq!(rows(&pool).await, before);
+    drop(app);
+    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
+    for value in [
+        json!("English"),
+        json!(42),
+        json!("첫\n줄"),
+        json!("새 기본 설명"),
+    ] {
+        load(&value);
+        let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let routines = list["routines"].as_array().unwrap();
+        let find = |id: &Value| routines.iter().find(|r| &r["id"] == id).unwrap();
+        let untouched = find(&other["routine"]["id"]);
+        assert_eq!(untouched["name"], other["routine"]["name"]);
+        assert_eq!(untouched["description"], Value::Null);
+        assert_eq!(untouched["is_test"], false);
+        let row = find(&created["routine"]["id"]);
+        assert_eq!(row["name"], "소식 확인");
+        assert_eq!(row["description"], "매시 20분에 소식을 확인해요.");
+        assert_eq!(row["is_test"], true);
+        assert_eq!(
+            row["script_description"],
+            if value == "새 기본 설명" {
+                value
+            } else {
+                Value::Null
+            }
+        );
+    }
+    for clear in [Value::Null, json!("  ")] {
+        let (status, _, body) = conditional_request(
+            &app,
+            "PATCH",
+            &path,
+            peer,
+            &json!({"description": clear,"schedule":"0 15 * * 1-5","is_test":false}).to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["routine"]["description"], Value::Null);
+        assert_eq!(body["routine"]["is_test"], false);
+        assert_eq!(body["routine"]["script_description"], "새 기본 설명");
+    }
+    pool.close().await;
+    db.drop().await;
 }

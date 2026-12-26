@@ -1,1 +1,1 @@
-export const routineDefaults = { source_message_url: null, last_run: null, pause_reason: null, post_prompt: true, wake_on_check: false, one_shot: false, expires_at: null };
+export const routineDefaults = { description: null, script_description: null, is_test: false, schedule_timezone: "Asia/Seoul", source_message_url: null, last_run: null, pause_reason: null, post_prompt: true, wake_on_check: false, one_shot: false, expires_at: null };

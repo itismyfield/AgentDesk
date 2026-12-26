@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::tui_o::shadow::tap::{ToolCardsConfig, TuiOConfig};
 
-fn reader(root: &Path) -> Arc<dyn Fn() -> bool + Send + Sync> {
+fn reader(root: &Path) -> Arc<dyn Fn() -> Level + Send + Sync> {
     ToolCardSwitch::Tool.for_root(root, 123, Arc::new(|| true))
 }
 
@@ -11,7 +11,7 @@ fn absent_config_and_missing_channel_override_default_on() {
     assert!(config.tool_cards.enabled);
     assert!(ToolCardsConfig::default().enabled);
     let root = tempfile::tempdir().unwrap();
-    assert!(reader(root.path())());
+    assert_eq!(reader(root.path())(), Level::Detail);
     assert_eq!(ToolCardSwitch::Tool.status(root.path(), 123), Ok(None));
     assert!(
         !root.path().join(DIR_NAME).exists(),
@@ -23,13 +23,15 @@ fn absent_config_and_missing_channel_override_default_on() {
 fn malformed_wrong_schema_and_oversized_preferences_fail_closed() {
     for bytes in [
         b"broken".to_vec(),
-        br#"{"schema":2,"enabled":true,"by":1,"at":"2026-10-19T00:00:00Z"}"#.to_vec(),
+        br#"{"schema":2,"enabled":"detail","by":1,"at":"2026-10-19T00:00:00Z"}"#.to_vec(),
+        br#"{"schema":1,"enabled":true,"by":1,"at":"2026-10-19T00:00:00Z"}"#.to_vec(),
+        br#"{"schema":1,"enabled":"other","by":1,"at":"2026-10-19T00:00:00Z"}"#.to_vec(),
         vec![b' '; MAX_BYTES as usize + 1],
     ] {
         let root = tempfile::tempdir().unwrap();
         fs::create_dir(root.path().join(DIR_NAME)).unwrap();
         fs::write(path(root.path(), 123, ToolCardSwitch::Tool), bytes).unwrap();
-        assert!(!reader(root.path())());
+        assert_eq!(reader(root.path())(), Level::Off);
         assert!(ToolCardSwitch::Tool.status(root.path(), 123).is_err());
     }
 }
@@ -67,8 +69,8 @@ fn roots_are_isolated_and_old_config_shape_accepts_the_new_key() {
     ToolCardSwitch::Tool
         .set(first.path(), 123, false, 456)
         .unwrap();
-    assert!(!reader(first.path())());
-    assert!(reader(second.path())());
+    assert_eq!(reader(first.path())(), Level::Off);
+    assert_eq!(reader(second.path())(), Level::Detail);
     #[derive(Default, Deserialize)]
     #[serde(default)]
     struct OldConfig {
@@ -102,10 +104,14 @@ fn a_thread_follows_its_parents_switch_until_it_has_its_own() {
         let shown = || {
             let status = effective(true, &kind.status(root.path(), thread));
             assert_eq!(live(), status, "{kind:?}");
-            status
+            status != Level::Off
         };
         install(true);
         assert!(shown());
+        if kind == ToolCardSwitch::Tool {
+            kind.set(root.path(), parent, Level::Minimal, 456).unwrap();
+            assert_eq!(live(), Level::Minimal);
+        }
         kind.set(root.path(), parent, false, 456).unwrap();
         assert!(!shown());
         install(false);
@@ -143,8 +149,45 @@ fn an_agy_thread_found_after_a_restart_follows_its_parents_switch() {
         let root = tempfile::tempdir().unwrap();
         kind.set(root.path(), parent, false, 456).unwrap();
         assert!(
-            !effective(true, &kind.status(root.path(), thread)),
+            effective(true, &kind.status(root.path(), thread)) == Level::Off,
             "{kind:?}"
         );
     }
+}
+
+#[test]
+fn level_persists_across_cache_restart_and_thinking_keeps_the_boolean_schema() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut live = reader(root);
+    for (level, name) in [
+        (Level::Detail, "detail"),
+        (Level::Off, "off"),
+        (Level::Minimal, "minimal"),
+    ] {
+        ToolCardSwitch::Tool.set(root, 123, level, 456).unwrap();
+        assert_eq!(live(), level);
+        let file = path(root, 123, ToolCardSwitch::Tool);
+        let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(json["enabled"], name);
+        assert_eq!(json["schema"], 1);
+        let _ = VERSIONS.lock().unwrap().remove(&file);
+        live = reader(root);
+        assert_eq!(live(), level);
+    }
+    let thinking = path(root, 123, ToolCardSwitch::Thinking);
+    fs::write(
+        &thinking,
+        br#"{"schema":1,"enabled":true,"by":456,"at":"2026-10-19T00:00:00Z"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        effective(true, &ToolCardSwitch::Thinking.status(root, 123)),
+        Level::Detail
+    );
+    ToolCardSwitch::Thinking.set(root, 123, false, 456).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&thinking).unwrap()).unwrap();
+    assert_eq!(json["enabled"], false);
+    assert_eq!(json["schema"], 1);
+    assert_eq!(reader(root)(), Level::Minimal);
 }
