@@ -161,7 +161,7 @@ async fn seed_external(
     pool: Option<&sqlx::PgPool>,
 ) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
-    use crate::services::session_host::{adopted, herdr_registry};
+    use crate::services::session_host::{adopted, registry};
     let (Some(pool), Some(local)) = (pool, snapshot.configured_id()) else {
         return;
     };
@@ -185,7 +185,7 @@ async fn seed_external(
     for record in bound {
         snapshot.adopt_external_thread(&record, kind);
         if adopted::by_nonce(provider.as_str(), &record.execution_nonce).is_none() {
-            adopted::register(record, herdr_registry::adopted_pane, pool);
+            adopted::register(record, registry::adopted_pane, pool);
         }
     }
 }

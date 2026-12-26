@@ -28,6 +28,7 @@ FIELDS = (
 SEAT_S = 8
 LINGER_S = 60
 TARGET_CHANGED = 73
+LIST_MERGE = Path(__file__).resolve().parent / "ci" / "list_merge.py"
 
 
 def absolute(value):
@@ -264,8 +265,12 @@ def advance(tree, base, expected, issue):
     if git(tree, "status", "--porcelain"):
         git(tree, "add", "--all")
         git(tree, "commit", "-m", f"WIP Refs #{issue}" if issue else "WIP")
+    driver = []
+    if LIST_MERGE.is_file():
+        command = shlex.join([sys.executable, "-B", str(LIST_MERGE)]).replace("%", "%%")
+        driver = ["-c", f"merge.agentdesk-list.driver={command} %O %A %B %P"]
     try:
-        git(tree, "merge", "--no-edit", expected)
+        git(tree, *driver, "merge", "--no-edit", expected)
     except subprocess.SubprocessError:
         conflicts = git(tree, "diff", "--name-only", "--diff-filter=U").splitlines()
         git(tree, "merge", "--abort")

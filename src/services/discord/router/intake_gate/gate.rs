@@ -2,7 +2,7 @@ use super::*;
 
 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-type DuplicateStamp = (std::time::Instant, bool);
+use crate::services::discord::shared_state::IntakeStamp as DuplicateStamp;
 type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,13 +42,13 @@ fn begin_arrival(
     use dashmap::mapref::entry::Entry;
     match entries.entry(key.to_owned()) {
         Entry::Vacant(entry) => {
-            entry.insert((now, thread));
+            entry.insert((now, thread, session_runtime::read_deadline()));
             Err(Arrival::First)
         }
         Entry::Occupied(mut entry) => {
             let seen = *entry.get();
             if now.duration_since(seen.0) >= MSG_DEDUP_TTL {
-                entry.insert((now, thread));
+                entry.insert((now, thread, session_runtime::read_deadline()));
                 Err(Arrival::First)
             } else if thread && !seen.1 {
                 Ok(seen)
@@ -83,7 +83,7 @@ pub(super) async fn admit_message_id(
         return Arrival::Changed;
     }
     let taken = owns || !super::busy_inject::thread_may_take(provider, parent, message);
-    entry.insert((now, true));
+    entry.insert((now, true, session_runtime::read_deadline()));
     if taken {
         Arrival::ParentOwns
     } else {

@@ -16,7 +16,7 @@ pub const NO_LINK_PREVIEWS: MessageFlags = MessageFlags::SUPPRESS_EMBEDS;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
-const REQUEST_LIMIT: Duration = Duration::from_secs(60);
+pub const REQUEST_LIMIT: Duration = Duration::from_secs(60);
 
 const OVERRIDE: &str = "AGENTDESK_DISCORD_API_BASE_URL";
 

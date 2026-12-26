@@ -48,6 +48,8 @@ pub struct AttachRoutineBody {
     pub hook: Option<bool>,
     pub agent_id: Option<String>,
     pub script_ref: Option<String>,
+    pub prompt: Option<String>,
+    pub provider: Option<String>,
     pub name: Option<String>,
     pub schedule: Option<String>,
     pub next_due_at: Option<DateTime<Utc>>,

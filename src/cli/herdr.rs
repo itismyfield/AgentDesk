@@ -38,16 +38,22 @@ pub(crate) enum HerdrCommand {
         #[arg(long)]
         verify_by_pane: bool,
     },
-    #[command(about = "Bind an externally started Claude or Codex pane to an unused thread")]
+    #[command(
+        about = "Bind an externally started pane to an unused thread: Claude on Herdr, hc or rex, Codex on Herdr"
+    )]
     Adopt {
         #[arg(long, help = "Node running the pane; defaults to this node")]
         node: Option<String>,
-        #[arg(long, help = "Herdr endpoint key; needed when the node has several")]
+        #[arg(
+            long,
+            help = "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints"
+        )]
         endpoint: Option<String>,
         #[arg(
             long,
             required_unless_present = "session_id",
-            conflicts_with = "session_id"
+            conflicts_with = "session_id",
+            help = "Herdr pane id, hc terminal address or rex `session|block`"
         )]
         pane_id: Option<String>,
         #[arg(long, help = "Provider session id that exactly one live pane runs")]

@@ -25,6 +25,7 @@ pub struct AutomationRow {
     pub id: String,
     pub name: String,
     pub agent_id: Option<String>,
+    pub provider: Option<String>,
     pub script_ref: Option<String>,
     pub status: String,
     pub pause_reason: Option<String>,
@@ -50,7 +51,7 @@ impl RoutineStore {
         Ok(sqlx::query_as(concat!(
             "SELECT r.*, run.status AS run_status, run.action AS run_action,
                     run.result_json->>'reason' AS run_reason
-             FROM (SELECT id, name, agent_id, script_ref, status, pause_reason, wake_on_check,
+             FROM (SELECT id, name, agent_id, provider, script_ref, status, pause_reason, wake_on_check,
                           one_shot, next_due_at, expires_at, requester_user_id, requester_agent_id,
                           runner #> '{$adk,check_input}' AS check_input, created_at, ",
             stoppable!(),
@@ -131,9 +132,9 @@ impl RoutineStore {
 
     async fn admission_settled(&self, id: &str, stop: RoutineStop) -> Result<RoutineStop> {
         let stopped: Option<(String, bool)> = sqlx::query_as(
-            "SELECT run.id, r.one_shot FROM routine_runs run JOIN routines r ON r.id = run.routine_id
-             WHERE r.id = $1 AND run.result_json->>'reason' = 'stopped'
-             ORDER BY run.started_at DESC LIMIT 1",
+            "SELECT id, COALESCE(run_spec->>'one_shot' = 'true', FALSE) FROM routine_runs
+             WHERE routine_id = $1 AND result_json->>'reason' = 'stopped'
+             ORDER BY started_at DESC LIMIT 1",
         )
         .bind(id)
         .fetch_optional(self.pool())
