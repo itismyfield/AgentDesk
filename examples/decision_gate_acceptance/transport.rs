@@ -161,7 +161,6 @@ async fn forward(
             .await
             .map_err(|_| ())?;
         let status = response.status().as_u16();
-        // Error bodies and all upstream headers stay outside the evidence record.
         if !response.status().is_success() {
             return Ok((status, None, None));
         }
