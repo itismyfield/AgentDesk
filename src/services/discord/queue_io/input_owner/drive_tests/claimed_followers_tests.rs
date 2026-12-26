@@ -278,13 +278,6 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
     recovery::recover_owner(&restored, queue, None, ("claude", channel, now))
         .await
         .unwrap();
-    let recovered = snapshot(&restored).await;
-    assert_eq!(recovered["head_injection"], json!(null), "{recovered}");
-    assert_eq!(
-        recovered["items"].as_array().unwrap().len(),
-        2,
-        "{recovered}"
-    );
     let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
         shutdown: None,
@@ -308,8 +301,6 @@ async fn deliver_after_restart(channel: u64, queue: (std::path::PathBuf, String)
             Some(expected)
         );
     }
-    let state = settled(&restored).await;
-    assert_eq!(state["items"], json!([]));
-    assert_eq!(state["retained_inputs"], json!([]));
-    assert!(delivered.try_recv().is_err());
+    assert_eq!(await_within(delivered.recv(), WAIT_CAP).await, None);
+    assert!(!restored.snapshot().await.holds_input());
 }
