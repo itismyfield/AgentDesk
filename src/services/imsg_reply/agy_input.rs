@@ -193,7 +193,7 @@ pub fn restore_bound(
 ) -> Option<ClaimedInput> {
     let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
     let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
-    let input = AdmissionInput {
+    let mut input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,
         provider: provider.as_str(),
@@ -206,6 +206,12 @@ pub fn restore_bound(
         },
         text,
     };
+    if row.source == "external"
+        && row.origin_id.starts_with("handoff:")
+        && row.request_hash != request_hash(&input, selection.logical_channel)
+    {
+        input.source = "handoff";
+    }
     if row.person_id != i64::try_from(author).ok()?
         || row.channel_id != channel.to_string()
         || !matches!(row.admission.as_str(), "admitting" | "admitted" | "unknown")

@@ -30,7 +30,7 @@ pub(super) fn validate_origin<'a>(
     source: &str,
     origin: Option<&'a str>,
 ) -> Result<ValidOrigin<'a>, RouteResponse> {
-    if !matches!(source, "imessage" | "a2ui_card") {
+    if !matches!(source, "imessage" | "a2ui_card" | "handoff") {
         return Err(failure(
             StatusCode::UNPROCESSABLE_ENTITY,
             "unsupported_input_origin",
