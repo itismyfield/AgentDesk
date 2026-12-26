@@ -132,6 +132,9 @@ pub mod services {
     pub mod session_forwarding;
     #[allow(dead_code, unused_imports)]
     pub mod session_host;
+    pub mod session_resume {
+        pub mod background;
+    }
     pub mod session_identity_metadata;
     pub mod settings;
     pub mod termination_audit;

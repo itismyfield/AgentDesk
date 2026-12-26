@@ -94,6 +94,11 @@ pub async fn end_terminal_move(
         put_kv_meta(&mut *tx, &format!("{TERMINAL}{channel}"), host)
             .await
             .map_err(text)?;
+        sqlx::query("UPDATE external_threads SET bind_state='managed' WHERE thread_id=$1 AND bind_state='registered'")
+            .bind(channel.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(text)?;
     }
     delete_kv_meta(&mut *tx, &[&format!("{MOVE}{channel}")]).await?;
     tx.commit().await.map_err(text)

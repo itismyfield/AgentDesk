@@ -129,6 +129,15 @@ pub(crate) enum Commands {
     Health,
     /// Herdr-hosted executions on this node: read-only status, and retire of an ended one
     Herdr(crate::cli::herdr::HerdrArgs),
+    #[command(about = "Continue this Claude or Codex conversation in a new thread after exit")]
+    Bind {
+        channel: Option<String>,
+    },
+    #[command(about = "Detach this conversation or a thread after its reply")]
+    Unbind {
+        thread: Option<u64>,
+    },
+    Bindings,
     /// Ask the operator to decide, and read a Decision request
     Decision(crate::cli::decision::DecisionArgs),
     Project(crate::cli::project::ProjectArgs),
@@ -1214,6 +1223,9 @@ mod tests {
             "release-migrate-postgres",
             "health",
             "herdr",
+            "bind",
+            "unbind",
+            "bindings",
             "decision",
             "project",
             "o",
