@@ -363,14 +363,22 @@ export function skipReason(run: Pick<RoutineRunRecord, "id" | "result_json">, ro
     ["already_triggered_today", t({ko:"오늘은 이미 실행했어요", en:"Already ran today", ja:"本日は実行済みです", zh:"今天已运行"})],
     ["before_daily_slot", t({ko:"오늘 실행할 시각이 아직 되지 않았어요", en:"Not due yet today", ja:"今日の実行時刻の前です", zh:"还未到今天的运行时间"})],
     ["delivery_unconfirmed", t({ko:"앞선 요청이 전달됐는지 확인되지 않았어요", en:"Previous delivery unconfirmed", ja:"前の配信は未確認です", zh:"上次发送尚未确认"})],
+    ["same_detection", t({ ko: "새로 감지된 내용이 없어요", en: "Nothing new detected", ja: "新しい情報はありません", zh: "未检测到新内容" })],
   ]);
-  const result = run.result_json;
-  let code = isRecord(result) && typeof result.reason === "string" ? result.reason.trim() : "";
-  if (!code && routine?.last_run?.id === run.id && routine.last_run.status === "skipped") {
-    const fallback = routine.last_result?.trim() ?? "";
-    if (reasons.has(fallback)) code = fallback;
+  function translate(code: string) {
+    if (/^not_detected(?:\s*:\s*exited\s+1)?$/.test(code)) {
+      return t({ ko: "실행 조건에 맞는 항목을 찾지 못했어요", en: "No matching items found", ja: "実行条件に合う項目がありません", zh: "未找到符合运行条件的项目" });
+    }
+    if (/^not_detected\s*:/.test(code)) {
+      return t({ ko: "실행 조건을 확인하지 못했어요", en: "Could not check the trigger", ja: "実行条件を確認できませんでした", zh: "无法检查运行条件" });
+    }
+    return reasons.get(code);
   }
-  return reasons.get(code) ?? (/[가-힣]/.test(code) ? code : t({ko:"기록된 사유를 확인할 수 없어요", en:"Reason unavailable", ja:"理由は不明です", zh:"原因不明"}));
+  const result = run.result_json;
+  const code = isRecord(result) && typeof result.reason === "string" ? result.reason.trim() : "";
+  const latest = routine?.last_run?.id === run.id && routine.last_run.status === "skipped";
+  const reason = code || (latest ? routine.last_result?.trim() : "");
+  return translate(reason ?? "") ?? (/[가-힣]/.test(code) ? code : t({ko:"기록된 사유를 확인할 수 없어요", en:"Reason unavailable", ja:"理由は不明です", zh:"原因不明"}));
 }
 
 export function previewValue(value: unknown, fallback = "-"): string {

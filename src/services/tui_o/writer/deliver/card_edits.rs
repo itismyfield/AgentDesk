@@ -1,10 +1,6 @@
 use super::super::translate::{self, Thoughts};
 use super::*;
-use crate::services::tui_o::store::ledger::{
-    PostConfirmation,
-    exclusion_reason::{OUTPUT_EXPIRED, STALE_BACKLOG},
-    tool_cards::CardEntry,
-};
+use crate::services::tui_o::store::ledger::{PostConfirmation, tool_cards::CardEntry};
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     pub(in crate::services::tui_o::writer) async fn edit_card(
@@ -25,7 +21,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             );
             unposted && !ledger.awaits_send(serial)
         });
-        if post_abandoned || matches!(ledger.excluded(key), Some(STALE_BACKLOG | OUTPUT_EXPIRED)) {
+        if post_abandoned {
             return true;
         }
         let Some(target) = ledger.tool_card_message(key) else {

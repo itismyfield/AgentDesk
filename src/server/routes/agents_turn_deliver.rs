@@ -1,7 +1,7 @@
 use axum::{
-    Json,
+    Extension, Json,
     body::Bytes,
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::StatusCode,
 };
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::services::discord::health::{
     preflight_human_input,
 };
 use crate::services::imsg_reply;
-use crate::services::session_forwarding::AuditCaller;
+use crate::services::session_forwarding::{self as forwarding, AuditCaller};
 
 pub(super) mod agy_input;
 mod audit;
@@ -130,6 +130,7 @@ pub async fn deliver_turn_input(
     caller: HumanInputCaller,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    peer: Option<Extension<ConnectInfo<std::net::SocketAddr>>>,
     headers: axum::http::HeaderMap,
     raw: Bytes,
 ) -> RouteResponse {
@@ -152,6 +153,7 @@ pub async fn deliver_turn_input(
         return bad_request("invalid_author_id");
     };
     let source = non_empty(body.source).unwrap_or_else(|| "external".to_string());
+    let handoff = source == "handoff";
     if source.len() > MAX_SOURCE_LEN {
         return bad_request("source_too_long");
     }
@@ -202,11 +204,29 @@ pub async fn deliver_turn_input(
         );
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
-    let card_parent = if source == "a2ui_card" {
+    let context = forwarding::ForwardCallerContext::from(&state);
+    if handoff {
+        let trusted = match (caller, peer) {
+            (HumanInputCaller::CompletedHandoff, _) => true,
+            (HumanInputCaller::ServerToken, Some(Extension(ConnectInfo(peer)))) => {
+                forwarding::forwarder_is_at(&context, &headers, peer.ip(), pool).await
+            }
+            _ => false,
+        };
+        let hash = origin_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("handoff:"));
+        if !trusted
+            || state.config.discord.owner_id != Some(author_id)
+            || hash.is_none_or(|h| hex::decode_to_slice(h, &mut [0; 32]).is_err())
+        {
+            return failure(StatusCode::FORBIDDEN, "invalid_handoff");
+        }
+    }
+    let card_parent = if source == "a2ui_card" || handoff {
         let Ok(payload) = serde_json::from_slice(&raw) else {
             return bad_request("invalid_body");
         };
-        let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
         match card::route(&context, pool, &headers, &id, &payload).await {
             Ok(parent) => Some(parent),
             Err(response) => return response,
@@ -274,7 +294,10 @@ pub async fn deliver_turn_input(
         channel_name_hint,
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
-    let caller = AuditCaller::direct(caller == HumanInputCaller::ServerToken, &headers);
+    let caller = AuditCaller::direct(
+        caller == HumanInputCaller::ServerToken && !handoff,
+        &headers,
+    );
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
@@ -334,7 +357,7 @@ async fn preflight_delivery(
     }
 }
 
-pub(super) async fn deliver_without_origin(
+async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,

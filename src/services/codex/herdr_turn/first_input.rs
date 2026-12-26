@@ -240,6 +240,7 @@ pub(super) fn observe<T: CodexSeat>(
         source: source.path.clone(),
         file: Some((source.dev, source.ino)),
         offset,
+        prior_turn: None,
         submitted_at: None,
     };
     record_turn_start(turn.cancel.as_deref(), start)?;

@@ -727,6 +727,12 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             return Vec::new();
         }
         let (writer, deriver) = (&mut self.writer, &mut self.deriver);
+        if let Some(cards) = &mut deriver.cards {
+            let ledger = writer.store().ledger();
+            cards
+                .edits
+                .retain_visible(|key| ledger.excluded(key).is_none());
+        }
         let read = (self.sources.follow(writer))
             .and_then(|()| self.sources.capture(writer, deriver, &mut self.owed))
             .and_then(|()| self.sources.tend(writer));
