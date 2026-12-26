@@ -1,5 +1,3 @@
-#[cfg(all(test, not(windows)))]
-pub(crate) use crate::domain::file_sync::parent_sync_probe;
 pub use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 
 use std::fs;
