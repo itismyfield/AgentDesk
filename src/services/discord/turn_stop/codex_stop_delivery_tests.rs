@@ -300,7 +300,12 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
     use crate::services::turn_orchestrator::TokenFinish;
     use poise::serenity_prelude::{MessageId, UserId};
 
-    for ended in ["compact", "foreign"] {
+    for (ended, early) in [
+        ("compact", false),
+        ("compact", true),
+        ("foreign", false),
+        ("foreign", true),
+    ] {
         with_cases(|case, _, runtime| {
             if case.provider != ProviderKind::Codex {
                 return;
@@ -322,6 +327,7 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
             std::fs::write(&case.path, format!("{started}\n{compacted}\n")).unwrap();
             let start = capture_codex_start(&case.record.execution_nonce, &case.path).unwrap();
             assert_eq!(start.prior_turn.as_deref(), Some("compact"));
+            let offset = start.offset;
             let token = std::sync::Arc::new(CancelToken::new());
             let state = token.prepare_herdr_interrupt(case.provider.clone(), &case.owner);
             state.submission.lock().unwrap().submission = HerdrSubmission::Submitted;
@@ -335,9 +341,25 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
                     MessageId::new(case.channel.get() + 2),
                 ))
             );
+            let during_compact = early.then(|| user_stop(case, runtime, "/stop"));
+            assert_eq!(case.escapes(), 0);
             case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_complete","turn_id":ended}}));
             case.append_claude_row(json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"new","root_turn_id":"new"}}));
 
+            if let Some(delivery) = during_compact {
+                tail_to_the_end(case, runtime, token, offset);
+                assert_eq!(case.escapes(), usize::from(ended == "compact"));
+                assert_eq!(
+                    delivery,
+                    HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Pending))
+                );
+                assert_eq!(
+                    user_stop(case, runtime, "/stop"),
+                    HerdrStop::AlreadyRequested
+                );
+                assert_eq!(case.escapes(), usize::from(ended == "compact"));
+                return;
+            }
             let delivery = user_stop(case, runtime, "/stop");
             if ended == "compact" {
                 assert_eq!(delivery, HerdrStop::Requested(HerdrDelivery::Sent));
@@ -361,6 +383,28 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
             assert_eq!(case.screen_reads(), 0);
         });
     }
+}
+
+fn tail_to_the_end(
+    case: &Case,
+    runtime: &tokio::runtime::Runtime,
+    token: std::sync::Arc<crate::services::provider::CancelToken>,
+    offset: u64,
+) {
+    use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
+    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
+    let install = case.rig.thread_installer(NODE, KEY, SESSION);
+    let (path, root) = (case.path.clone(), case.path.parent().unwrap().to_owned());
+    let tail = runtime.block_on(async {
+        tokio::task::spawn_blocking(move || {
+            let _root = TestBindingRoot::enter(Some(&root));
+            install();
+            let (sender, _frames) = std::sync::mpsc::channel();
+            tail_rollout_file_from_offset(&path, offset, None, sender, Some(token), || false, None)
+        })
+        .await
+    });
+    tail.unwrap().unwrap();
 }
 
 fn user_stop(case: &Case, runtime: &tokio::runtime::Runtime, reason: &str) -> HerdrStop {

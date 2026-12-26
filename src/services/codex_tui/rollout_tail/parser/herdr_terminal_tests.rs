@@ -377,6 +377,12 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
             Some(&expected),
         ),
         (running_turn(), ordinary.as_str(), "partial", None),
+        (
+            quota(Some("t0"), "foreign") + &running_turn(),
+            ordinary.as_str(),
+            "partial",
+            None,
+        ),
         (no_body, ending.as_str(), "", Some(&expected)),
     ] {
         let accepted = start + &distractors + terminal;
