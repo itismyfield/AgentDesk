@@ -1,8 +1,3 @@
-/**
- * Model-free observability classifiers adapted from Agent Observatory (MIT):
- * loop detection, stop-reason and quota reset parsing, reply invitation checks,
- * Claude prompt-cache TTL countdown, and in-memory transcript search.
- */
 import type { SessionTranscript, SessionTranscriptEvent } from "../api/agentActivity";
 
 export type ObsTranslator = (ko: string, en: string) => string;

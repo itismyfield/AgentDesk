@@ -27,10 +27,6 @@ interface RuleBlock {
   vars: Record<string, string>;
 }
 
-/**
- * Strip CSS comments and extract top-level selector blocks containing custom property declarations.
- * Only handles the flat token blocks in main.css (skips @-rule wrappers).
- */
 function parseTopLevelVarBlocks(css: string): RuleBlock[] {
   const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
   const blocks: RuleBlock[] = [];
@@ -41,7 +37,6 @@ function parseTopLevelVarBlocks(css: string): RuleBlock[] {
     if (braceIdx === -1) break;
     const header = stripped.slice(i, braceIdx).trim();
 
-    // Find matching closing brace accounting for nested braces (@theme, @layer, @media)
     let depth = 1;
     let j = braceIdx + 1;
     while (j < stripped.length && depth > 0) {
@@ -80,7 +75,6 @@ function selectorMatches(selector: string, theme: Theme, accent: Accent): boolea
 }
 
 function selectorSpecificity(selector: string): number {
-  // Attribute selectors and :root each carry (0,1,0) specificity in CSS.
   const attrMatches = selector.match(/\[[^\]]+\]/g)?.length ?? 0;
   const rootMatch = selector === ":root" ? 1 : 0;
   return attrMatches + rootMatch;
@@ -345,19 +339,16 @@ describe("WCAG 2.2 theme token contrast", () => {
       const fgFaint = resolveColorToSrgb("var(--fg-faint)", tokens);
       const focusRing = resolveColorToSrgb("var(--th-focus-ring)", tokens);
 
-      // SC 1.4.3 / G18: Primary buttons (--accent-ink on --accent) >= 4.5:1
       expect(
         contrastRatio(accentInk, accentColor),
         `${theme}/${accent} primary button (--accent-ink on --accent)`,
       ).toBeGreaterThanOrEqual(4.5);
 
-      // SC 1.4.3 / G18: Active theme buttons (--accent-fg on --accent-soft) >= 4.5:1
       expect(
         contrastRatio(accentFg, accentSoft),
         `${theme}/${accent} soft-tint button (--accent-fg on --accent-soft)`,
       ).toBeGreaterThanOrEqual(4.5);
 
-      // SC 1.4.3 / G18: .aui-agent-monitor-pill[data-status="running"] (--accent-fg on run-bg over --bg-1) >= 4.5:1
       const runBg =
         theme === "dark"
           ? compositeOver([79 / 255, 176 / 255, 254 / 255], 0.14, bg1)
@@ -367,7 +358,6 @@ describe("WCAG 2.2 theme token contrast", () => {
         `${theme}/${accent} running status pill (--accent-fg on --aui-agent-monitor-run-bg)`,
       ).toBeGreaterThanOrEqual(4.5);
 
-      // SC 1.4.3 / G18: Faint metadata (--fg-faint on --bg-1 and --bg-2) >= 4.5:1
       expect(
         contrastRatio(fgFaint, bg1),
         `${theme}/${accent} --fg-faint on --bg-1`,
@@ -377,7 +367,6 @@ describe("WCAG 2.2 theme token contrast", () => {
         `${theme}/${accent} --fg-faint on --bg-2`,
       ).toBeGreaterThanOrEqual(4.5);
 
-      // SC 1.4.11 / G195: Focus ring (--th-focus-ring on --bg-1 and --bg-2) >= 3.0:1
       expect(
         contrastRatio(focusRing, bg1),
         `${theme}/${accent} --th-focus-ring on --bg-1`,
