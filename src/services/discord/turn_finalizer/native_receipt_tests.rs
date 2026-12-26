@@ -3975,15 +3975,9 @@ async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
         let mut file = File::create(&source.transcript).unwrap();
         writeln!(file, "{}", user("own", FRAME)).unwrap();
         source.offset = file.metadata().unwrap().len();
-        let frame = crate::services::tui_input::human_frame::plain_inject(
-            "discord",
-            "7",
-            "discord:7",
-            "abcd1234",
-            "follow up",
-        );
+        let frame = "[아이메시지 요청 · 시험]\nfollow up";
         let (attempt, key) =
-            reserve_receipt(&shared, channel, channel + 2, &source, &frame, false).await;
+            reserve_receipt(&shared, channel, channel + 2, &source, frame, false).await;
         r3_keyed(&shared, channel, &attempt, &key).await;
         let pasted =
             format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
