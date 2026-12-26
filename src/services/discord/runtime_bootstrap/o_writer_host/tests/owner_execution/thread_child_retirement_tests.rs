@@ -685,7 +685,9 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::discord::external_adopt::binding;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::tui_o::store::{OStore, ledger::PieceOutcome};
+    use crate::services::session_host::adopted;
+    use crate::services::tui_o::store::{InitSource, OStore, ledger::PieceOutcome};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     use crate::services::tui_prompt_dedupe::binding_events as events;
     use std::io::Write;
     let root = crate::config::TestRuntimeRootGuard::new();
@@ -695,22 +697,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (73_369_691, 733_696_920_000_001_u64);
-    booted(root.path(), parent, child);
-    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
-    let api = discord_mock::DiscordMockState::new();
-    api.allow_channel(parent);
-    api.allow_channel(child);
-    let (proxy, gateway, _server) = discord_mock::start(api).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-    crate::services::tui_o::ownership::gate("claude").acquired();
-    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
-    assert!(hosted(&shared, child).await);
     let session = uuid::Uuid::new_v4().to_string();
-    let (name, nonce) = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
-    let marker = crate::services::session_host::session_temp_path(&name, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(&marker, &nonce).unwrap();
     let transcript = root.path().join(format!("{session}.jsonl"));
     let append = |rows: &[Value]| {
         let mut file = std::fs::OpenOptions::new()
@@ -722,6 +709,38 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
             writeln!(file, "{row}").unwrap();
         }
     };
+    append(&[json!({"type":"user","uuid":"earlier","sessionId":session,
+        "message":{"role":"user","content":"before the bind"}})]);
+    stored(root.path(), parent, child);
+    let pin = adopted::pin_transcript(&session, &transcript).unwrap();
+    let init = root.path().join(format!("o_store/{child}/init"));
+    let mut registered: Value = serde_json::from_slice(&std::fs::read(&init).unwrap()).unwrap();
+    registered["sources"] = json!([InitSource {
+        source_id: adopted::source_id(&pin),
+        delivery_start: pin.delivery_start,
+        prefix_hash: pin.prefix_hash,
+    }]);
+    registered["initial_binding_seq"] = json!(0);
+    std::fs::write(&init, serde_json::to_vec(&registered).unwrap()).unwrap();
+    install(parent);
+    let (_registry, shared) = runtime(&pool, ProviderKind::Claude, parent, "gateway").await;
+    let api = discord_mock::DiscordMockState::new();
+    api.allow_channel(parent);
+    api.allow_channel(child);
+    let (proxy, gateway, _server) = discord_mock::start(api).await;
+    let ctx = discord_mock::serenity_context(proxy, gateway).await;
+    assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+    crate::services::tui_o::ownership::gate("claude").acquired();
+    super::super::super::super::owner_execution::prepare(&ProviderKind::Claude, Some(&pool)).await;
+    assert!(hosted(&shared, child).await);
+    let (name, nonce) = bound_child(&pool, &shared, child, &session, HostedState::Bound).await;
+    let marker = crate::services::session_host::session_temp_path(&name, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(&marker, &nonce).unwrap();
+    let launched = PreparedIncarnation::prepare("claude", &name, Some(child), Some(&session), true);
+    let mut launched = launched.unwrap().context;
+    launched.execution_nonce = nonce;
+    let _launched = PreparedIncarnation::create(launched).unwrap();
     append(&[
         json!({"type":"user","uuid":"ask","sessionId":session,
             "message":{"role":"user","content":"/unbind-agentdesk"}}),
@@ -735,7 +754,7 @@ async fn unbind_typed_in_the_window_posts_its_last_answer_before_release_pg() {
     let path = transcript.to_str().unwrap();
     let hook = events::HookSignal::from_payload_for_test(
         "SessionStart",
-        &json!({"source":"startup","session_id":session,"transcript_path":path}),
+        &json!({"source":"resume","session_id":session,"transcript_path":path}),
     );
     let bound = events::record_source(&events::Proposal {
         channel_id: child,

@@ -46,7 +46,7 @@ use crate::services::session_host::registry::session_core_rig_tests::{
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
-use crate::services::session_host::thread_host::{begin_switch, note_live};
+use crate::services::session_host::thread_host::{begin_switch, note_live, registration};
 use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
@@ -220,10 +220,7 @@ impl Rig {
         let (store, era) = o_store_for_test(self.root.path(), &[self.channel]);
         let mut own = store.open_channel(&era, self.channel).unwrap().unwrap();
         own.set_binding_checkpoint(1).unwrap();
-        let kind = match self.provider {
-            ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
-            _ => RuntimeHandoffKind::ClaudeTui,
-        };
+        let kind = RuntimeHandoffKind::ClaudeTui;
         let channels = force_channels(&[(self.channel, kind)]);
         let accepts = force_writer_accepts(Some(true));
         assert!(o_writer_ready(self.channel, kind));
@@ -342,7 +339,13 @@ impl Rig {
         let runs = matches!(row, Some(HostedRecord::Known(record))
             if record.state != HostedState::Retired);
         let child = self.parent.as_ref().filter(|_| !runs).map(|(parent, _)| {
-            let (row, ready) = (Ok(observed.clone()), |_, _| true);
+            let row = Ok(observed.clone());
+            let ready: fn(u64, RuntimeHandoffKind) -> bool = if registration(self.channel).is_some()
+            {
+                o_writer_ready
+            } else {
+                |_, _| true
+            };
             ChildLaunchPlan::issue(&self.owner, &endpoint, *parent, &row, None, |_| None, ready)
                 .unwrap()
         });
@@ -499,6 +502,9 @@ impl Program {
     }
 
     fn read_by_o(&self, session_id: String, path: PathBuf) {
+        if crate::services::tui_o::writer::host::channel_accepts(self.channel) {
+            return;
+        }
         let file = std::fs::metadata(&path).unwrap();
         let prefix_hash = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
         let (dev, ino) = file_identity(&file);
@@ -1510,17 +1516,139 @@ mod bind_resume {
     use crate::services::discord::runtime_store::channel_prefs::{
         TerminalMove, begin_terminal_move,
     };
-    use crate::services::session_host::terminal_switch::restore_choices;
+    use crate::services::session_host::herdr::external_probe;
+    use crate::services::session_host::terminal_switch::{Switch, restore_choices};
+    use crate::services::tui_o::cutover::test_override::{
+        ChannelsGuard, force_candidates, shared_channels,
+    };
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::activation::ActivationFacts;
+    use crate::services::tui_o::writer::binding::ChannelBindingLog;
+    use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
+    use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts};
+    use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
 
     const ID: &str = "019e660d-4859-7522-9cee-114140000001";
 
-    async fn outside(provider: ProviderKind, kind: HostKind, channel: u64) -> (Rig, PathBuf) {
-        use crate::services::session_host::adopted;
-        use crate::services::tui_o::{
-            channel_policy::{Adoption, Candidate},
-            store::{InitOrigin, InitSource, OStore, StoreConfig},
-            writer::activation,
-        };
+    struct WindowHost(Arc<TestHost>);
+
+    impl HostIo for WindowHost {
+        type Port = Posts;
+        type Lease = AnyLease;
+        type Alarms = Alarms;
+        type Bindings = ChannelBindingLog;
+
+        fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
+            self.0.port()
+        }
+
+        fn lease(&self) -> AnyLease {
+            self.0.lease()
+        }
+
+        fn alarms(&self) -> Alarms {
+            self.0.alarms()
+        }
+
+        fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
+            Arc::new(ChannelBindingLog::new(channel, provider))
+        }
+
+        async fn producer_observation(
+            &self,
+            channel: u64,
+            provider: ShadowProvider,
+        ) -> Option<ProducerObservation> {
+            let provider = match provider {
+                ShadowProvider::Claude => "claude",
+                ShadowProvider::Codex => "codex",
+            };
+            let ended = external_probe::available(channel, provider).await;
+            ended.then_some(ProducerObservation {
+                presence: ProducerPresence::Absent,
+                incarnation: None,
+            })
+        }
+
+        fn activation_facts(
+            &self,
+            channel: u64,
+            provider: ShadowProvider,
+        ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
+            self.0.activation_facts(channel, provider)
+        }
+
+        fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
+            self.0.local_custody(channel, provider)
+        }
+
+        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+            self.0.intake_busy(channel)
+        }
+    }
+
+    struct Writer {
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _channels: ChannelsGuard,
+    }
+
+    impl Writer {
+        async fn start(rig: &Rig) -> Self {
+            let (kind, provider) = match rig.provider {
+                ProviderKind::Codex => (RuntimeHandoffKind::CodexTui, ShadowProvider::Codex),
+                _ => (RuntimeHandoffKind::ClaudeTui, ShadowProvider::Claude),
+            };
+            let _channels = force_candidates(&[(rig.channel, kind)]);
+            let (share, root) = (shared_channels(), rig.root.path().to_owned());
+            let io = TestHost::new([]);
+            let alarms = io.alarms.clone();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let thread = std::thread::spawn(move || {
+                let _channels = share();
+                events::set_test_root(Some(&root));
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                runtime.enable_all().build().unwrap().block_on(async {
+                    let gate = Arc::new(OwnershipGate::default());
+                    gate.acquired();
+                    let _hosted = host::start(provider, true, || HostParts {
+                        io: Arc::new(WindowHost(io)),
+                        runtime_root: Some(root),
+                        gate,
+                        readiness: host::process_readiness(),
+                    });
+                    let _ = stopped.await;
+                });
+            });
+            let writer = Self {
+                stop: Some(stop),
+                thread: Some(thread),
+                _channels,
+            };
+            let ready = async {
+                while !o_writer_ready(rig.channel, kind) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            let ready = tokio::time::timeout(WAIT_CAP, ready).await;
+            assert!(ready.is_ok(), "{:?}", alarms.0.lock().unwrap());
+            writer
+        }
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            let _ = self.thread.take().unwrap().join();
+        }
+    }
+
+    async fn outside(
+        provider: ProviderKind,
+        kind: HostKind,
+        channel: u64,
+    ) -> (Rig, PathBuf, Writer) {
         let rig = Rig::vacant(kind, provider.clone(), channel, Some(1141400)).await;
         let path = match provider {
             ProviderKind::Claude => {
@@ -1571,36 +1699,14 @@ mod bind_resume {
             .unwrap();
         tx.commit().await.unwrap();
         restore_choices(&rig.pool).await.unwrap();
-        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, rig.root.path())
-            .unwrap()
-            .unwrap();
-        let sources = || {
-            let pin = adopted::pin_transcript(ID, &path).unwrap();
-            Ok(vec![InitSource {
-                source_id: adopted::source_id(&pin),
-                delivery_start: pin.delivery_start,
-                prefix_hash: pin.prefix_hash,
-            }])
-        };
-        activation::activate_takeover(
-            &store,
-            channel,
-            (Default::default(), 0),
-            || Ok(false),
-            &Candidate::new(Adoption::Pending),
-            sources,
-            InitOrigin::ExternalAdopted,
-        )
-        .unwrap();
-        let era = store.read_era().unwrap().unwrap();
-        store.open_channel(&era, channel).unwrap().unwrap();
+        let writer = Writer::start(&rig).await;
         rig.answers();
-        (rig, path)
+        (rig, path, writer)
     }
 
     async fn first(provider: ProviderKind, start: u64) {
         for (kind, channel) in CORES.into_iter().zip(start..) {
-            let (rig, _) = outside(provider.clone(), kind, channel).await;
+            let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
             assert_eq!(rig.turn(), Ok(()));
             assert_eq!(rig.conversation(), ID);
             assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
@@ -1620,7 +1726,7 @@ mod bind_resume {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reopened_conversation_waits() {
         for (kind, channel) in CORES.into_iter().zip(1141420..) {
-            let (rig, path) = outside(ProviderKind::Codex, kind, channel).await;
+            let (rig, path, _writer) = outside(ProviderKind::Codex, kind, channel).await;
             let file = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&path)
@@ -1644,9 +1750,8 @@ mod bind_resume {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn input_waits_while_the_original_window_runs() {
         use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs, start_text};
-        use crate::services::session_host::thread_host::{begin_switch, registration};
         for (kind, channel) in CORES.into_iter().zip(1141440..) {
-            let (rig, _) = outside(ProviderKind::Codex, kind, channel).await;
+            let (rig, _, _writer) = outside(ProviderKind::Codex, kind, channel).await;
             let mut window = std::process::Command::new("/bin/cat")
                 .stdin(std::process::Stdio::piped())
                 .spawn()
@@ -1670,14 +1775,46 @@ mod bind_resume {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn failed_create_keeps_id() {
         for (kind, provider, channel) in everywhere(1141430) {
-            let (rig, _) = outside(provider, kind, channel).await;
-            let _writer = rig.ready_writer();
+            let (rig, _, _writer) = outside(provider, kind, channel).await;
             rig.core(kind).world().crash = true;
             assert!(rig.turn().is_err());
             rig.core(kind).world().down = false;
             assert_eq!(rig.turn(), Ok(()));
             assert_eq!(rig.conversation(), ID);
             assert_eq!(taken(&rig.core(kind).world()), [(false, 0), (true, 1)]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_moved_before_the_first_launch_keeps_the_conversation() {
+        for (kind, provider, channel) in everywhere(1141450) {
+            let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
+            let other = CORES[usize::from(kind == CORES[0])];
+            let at = (Some(&rig.pool), &provider, channel);
+            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            switch.begin(None).await.unwrap().settle(true).await;
+            end_switch(channel, false);
+            restore_choices(&rig.pool).await.unwrap();
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(other).world()), [(true, 1)]);
+            assert!(rig.core(kind).world().sessions.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refused_terminal_move_keeps_the_registration() {
+        for (kind, channel) in CORES.into_iter().zip(1141460..) {
+            let (rig, _, _writer) = outside(ProviderKind::Claude, kind, channel).await;
+            let other = CORES[usize::from(kind == CORES[0])];
+            let at = (Some(&rig.pool), &rig.provider, channel);
+            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            switch.begin(None).await.unwrap().settle(false).await;
+            end_switch(channel, false);
+            restore_choices(&rig.pool).await.unwrap();
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
         }
     }
 }
