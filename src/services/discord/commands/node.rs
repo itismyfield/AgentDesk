@@ -628,6 +628,31 @@ mod tests {
     }
 
     #[test]
+    fn node_picker_respects_a_home_on_the_preferred_gateway() {
+        use crate::services::tui_o::{channel_policy::BootChannels, cutover::test_override};
+
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": "gateway", "gateway_preferred_instance_id": "gateway"},
+            "agents": [{"id": "desk", "name": "Desk", "channels": {
+                "codex": {"id": "723400", "runtime": "tui", "o_home": "gateway"}
+            }}],
+            "tui_o": {"writer": {"all_tui": true}}
+        })).unwrap();
+        let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let _hosts = crate::config::session_hosts::force_for_test(Some("gateway"), &[]);
+        let rejection = |id: &str| {
+            let node = node_choice_from_json(&serde_json::json!({
+                "instance_id": id, "status": "online", "session_api_routable": true
+            }))
+            .unwrap();
+            node_selection_rejection(&node, &ProviderKind::Codex, 723400)
+        };
+        assert!(rejection("gateway").is_none());
+        assert!(rejection("worker").is_some());
+    }
+
+    #[test]
     fn node_unavailable_message_reports_effective_mode_and_source() {
         let effective = EffectiveIntakeRoutingConfig {
             mode: IntakeRoutingMode::Observe,
