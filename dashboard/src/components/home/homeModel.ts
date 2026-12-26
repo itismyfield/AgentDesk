@@ -524,7 +524,7 @@ export function formatKstReset(resetAtMs: number | null | undefined, tr: Tr): st
     hour12: false,
   }).formatToParts(new Date(resetAtMs));
   const pick = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
-  const text = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")} KST`;
+  const text = `${Number(pick("month"))}/${Number(pick("day"))} ${pick("hour")}:${pick("minute")}`;
   return tr(`${text} 초기화`, `Resets ${text}`);
 }
 
@@ -912,13 +912,6 @@ export function pauseMeterScale(rule: ReturnType<typeof autoPauseRule>): { warnA
   return { warnAt: Math.min(0.8, dangerAt), dangerAt };
 }
 
-function usagePace(row: UsageRow, tr: Tr): string | null {
-  if (row.pct === null || row.expectedPct == null) return null;
-  const ahead = row.pct - row.expectedPct;
-  if (ahead === 0) return tr("페이스와 같음", "On pace");
-  return ahead > 0 ? tr(`페이스 ${ahead}%p 초과`, `${ahead}pp over pace`) : tr(`페이스 ${-ahead}%p 여유`, `${-ahead}pp under pace`);
-}
-
 export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule>, tr: Tr): string | undefined {
   if (row.pct === null) return row.note ?? tr("확인 불가", "Unknown");
   const old = row.stale && row.measuredAt !== null ? tr(`${formatClock(row.measuredAt)} 값`, `as of ${formatClock(row.measuredAt)}`) : null;
@@ -926,5 +919,5 @@ export function usageDetail(row: UsageRow, rule: ReturnType<typeof autoPauseRule
   const paused = !row.displayOnly && !shown && rule?.enabled && rule.pct !== null && row.pct >= rule.pct ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : null;
   const notStarted = row.pct === 0 && row.resetAtMs != null && row.expectedPct == null;
   const reset = notStarted ? tr("아직 시작 전", "Not started yet") : formatKstReset(row.resetAtMs, tr);
-  return join(old, paused, reset, usagePace(row, tr)) || undefined;
+  return join(old, paused, reset) || undefined;
 }

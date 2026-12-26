@@ -1,4 +1,4 @@
-// Kit provenance: itismyfield/agentdesk-ui-kit@0cc7c65ef8
+// Kit provenance: itismyfield/agentdesk-ui-kit@982630f
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowLeft, ArrowRight, CalendarDays } from 'lucide-react';
 
@@ -21,6 +21,11 @@ export interface UsageLimit {
   group?: string;
   /** `limits` layout: short line under the row, e.g. when the limit resets. */
   detail?: string;
+  /**
+   * `limits` layout: what even spending would have used by now, in the unit of `used`. A line marks it inside the bar and the
+   * part of the fill past it takes the warning color; `labels.pace` puts the gap in the row title and the spoken value.
+   */
+  pace?: number | null;
 }
 export interface UsageDay { label: string; /** null is an unmeasured day, rather than a measured zero. */ value: number | null }
 export type UsageMeterState = 'ok' | 'warn' | 'limit';
@@ -73,6 +78,8 @@ export interface UsageMeterLabels {
   unmeasuredDay: string;
   /** Accessible name of the limit list. */
   limits: string;
+  /** Row title and spoken suffix of a limit with `pace`: rounded percentage points past it, negative while under it. */
+  pace: (ahead: number) => string;
   unlimited: string;
   notMeasured: string;
 }
@@ -150,6 +157,7 @@ export const usageMeterDefaultLabels: UsageMeterLabels = {
   averageOption: '평균 보기',
   unmeasuredDay: '집계 전',
   limits: '요금제 한도',
+  pace: (ahead) => ahead === 0 ? '페이스와 같음' : ahead > 0 ? `페이스 ${ahead}%p 초과` : `페이스 ${-ahead}%p 여유`,
   unlimited: '무제한',
   notMeasured: '측정 안 됨',
 };
@@ -285,7 +293,9 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     const actualMaximum = infinite ? '∞' : format(limitTotal, Number.isInteger(limitTotal) ? 0 : decimals, true);
     const actualValue = `${actualUsed} / ${actualMaximum}${!infinite && limit.unit ? `\u00a0${limit.unit}` : ''}`;
     const limitLevel = levelOf(limitState, limitRatio);
-    return { limit, key, measured, infinite, limitTotal, usedValue, limitRatio, limitState, limitLevel, decimals, actualUsed, actualMaximum, actualValue };
+    const pace = measured && !infinite && typeof limit.pace === 'number' && Number.isFinite(limit.pace) ? clamp(limit.pace / Math.max(limitTotal, 0.000000001) * 100, 0, 100) : null;
+    const paceNote = pace === null ? '' : text.pace(Math.round(limitRatio * 100) - Math.round(pace));
+    return { pace, paceNote, limit, key, measured, infinite, limitTotal, usedValue, limitRatio, limitState, limitLevel, decimals, actualUsed, actualMaximum, actualValue };
   });
   const worstLimit = limitModels.reduce<(typeof limitModels)[number] | null>((worst, model) => model.measured && !model.infinite && (!worst || model.limitRatio > worst.limitRatio) ? model : worst, null);
   const state: UsageState = limitsLayout ? worstLimit?.limitState ?? 'ok' : meterState;
@@ -519,13 +529,15 @@ export function UsageMeter({ total = 0, used = [], limits = [], layout = 'meter'
     {limitGroups.map((group) => <div key={group.name} className="aui-usage-meter-mini-group" role={group.name ? 'group' : undefined} aria-label={group.name || undefined}>
       {group.name && <h4 className="aui-usage-meter-mini-name" dir="auto">{group.name}</h4>}
       <ul className="aui-usage-meter-mini-rows">
-        {group.rows.map(({ limit, key, measured, infinite, limitTotal, usedValue, limitRatio, limitLevel, actualUsed, actualValue }) => {
+        {group.rows.map(({ pace, paceNote, limit, key, measured, infinite, limitTotal, usedValue, limitRatio, limitLevel, actualUsed, actualValue }) => {
           const name = group.name ? `${group.name} ${limit.label}` : limit.label;
-          return <li key={key} className="aui-usage-meter-mini-row" data-state={limitLevel} data-detail={limit.detail ? '' : undefined} title={`${name}: ${measured ? actualValue : text.notMeasured}`}>
+          return <li key={key} className="aui-usage-meter-mini-row" data-state={limitLevel} data-detail={limit.detail ? '' : undefined} title={`${name}: ${measured ? actualValue : text.notMeasured}${paceNote && `, ${paceNote}`}`}>
             <span className="aui-usage-meter-mini-label" dir="auto" aria-hidden="true">{limit.label}</span>
-            <span className="aui-usage-meter-mini-track" data-unlimited={infinite || undefined} data-unmeasured={!measured || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${name}: ${text.notMeasured}` : infinite ? `${name}: ${actualUsed}, ${text.unlimited}` : name} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : `${actualValue} (${percentText(Math.min(limitRatio * 100, 1000))})${limitLevel === 'ok' ? '' : `, ${levelName(limitLevel, text)}`}`}>
+            <span className="aui-usage-meter-mini-track" data-unlimited={infinite || undefined} data-unmeasured={!measured || undefined} role={infinite || !measured ? 'img' : 'meter'} aria-label={!measured ? `${name}: ${text.notMeasured}` : infinite ? `${name}: ${actualUsed}, ${text.unlimited}` : name} aria-valuemin={infinite || !measured ? undefined : 0} aria-valuemax={infinite || !measured ? undefined : limitTotal} aria-valuenow={infinite || !measured ? undefined : Math.min(usedValue, limitTotal)} aria-valuetext={infinite || !measured ? undefined : `${actualValue} (${percentText(Math.min(limitRatio * 100, 1000))})${limitLevel === 'ok' ? '' : `, ${levelName(limitLevel, text)}`}${paceNote && `, ${paceNote}`}`}>
               {!infinite && measured && <span className="aui-usage-meter-mini-fill" style={{ width: `${Math.min(100, value(nkey('limit-percent', key)))}%` }} />}
+              {pace !== null && <span className="aui-usage-meter-mini-over" style={{ left: `${pace}%`, width: `${Math.max(0, Math.min(100, value(nkey('limit-percent', key))) - pace)}%` }} />}
               {dangerTick(!infinite && measured)}
+              {pace !== null && <span className="aui-usage-meter-mini-pace" style={{ left: `${pace}%` }} />}
             </span>
             <span className="aui-usage-meter-mini-value" aria-hidden="true"><WarningDot state={limitLevel} decorative labels={text} />{!measured ? '–' : infinite ? '∞' : percentText(value(nkey('limit-percent', key)))}</span>
             {limit.detail && <span className="aui-usage-meter-mini-detail" dir="auto">{limit.detail}</span>}
@@ -737,6 +749,9 @@ const usageMeterStyles = `
 .aui-usage-meter-limit[data-state="danger"] .aui-usage-meter-limit-fill, .aui-usage-meter[data-danger-scale] .aui-usage-meter-limit[data-state="limit"] .aui-usage-meter-limit-fill { background: var(--aui-usage-meter-danger); }
 .aui-usage-meter-mini-track, .aui-usage-meter-limit-track { position: relative; }
 .aui-usage-meter-danger-tick { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--aui-usage-meter-card); pointer-events: none; }
+.aui-usage-meter-mini-over { position: absolute; top: 0; bottom: 0; border-radius: 0 3px 3px 0; }
+.aui-usage-meter-mini-row[data-state="ok"] .aui-usage-meter-mini-over { background: var(--aui-usage-meter-warning); }
+.aui-usage-meter-mini-pace { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--aui-usage-meter-ink); box-shadow: 0 0 0 1px var(--aui-usage-meter-card); pointer-events: none; }
 .aui-usage-meter-mini-detail { grid-area: detail; min-width: 0; color: var(--aui-usage-meter-muted); font-size: 11.5px; line-height: 16px; overflow-wrap: anywhere; }
 .aui-usage-meter-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-height: 44px; padding: 6px 2px 2px 12px; }
 .aui-usage-meter-status { display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 7px; color: var(--aui-usage-meter-muted); font-size: 12.5px; white-space: nowrap; animation: aui-usage-meter-rise-in 260ms var(--aui-usage-meter-ease) both; }
