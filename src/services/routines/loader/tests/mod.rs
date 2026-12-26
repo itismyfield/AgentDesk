@@ -1,4 +1,5 @@
 use super::discovery::stable_absolute_path;
+use super::test_support::load_single_routine_script;
 use super::*;
 use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 use std::io::{self, Write};
@@ -7,6 +8,10 @@ use std::thread;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 impl RoutineScriptLoader {
+    pub(crate) fn has_script(&self, script_ref: &str) -> Result<bool> {
+        Ok(lock(&self.state.scripts).contains_key(script_ref))
+    }
+
     fn execute_tick(
         &self,
         script_ref: &str,

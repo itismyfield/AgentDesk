@@ -164,29 +164,6 @@ impl RoutineScriptLoader {
         Ok(Self { state })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn load_script(&self, root: &Path, path: &Path) -> Result<String> {
-        self.state
-            .evaluation_attempts
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let script = load_single_routine_script(root, path)?;
-        tracing::debug!(
-            routine_script = %script.script_ref,
-            name = %script.name,
-            file = %script.file.display(),
-            version = %script.script_version,
-            "loaded routine script"
-        );
-        let script_ref = script.script_ref.clone();
-        lock(&self.state.scripts).insert(script_ref.clone(), script);
-        Ok(script_ref)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn load_dir(&self, root: &Path) -> Result<usize> {
-        self.load_dirs(&[root.to_path_buf()])
-    }
-
     pub fn load_dirs(&self, roots: &[PathBuf]) -> Result<usize> {
         self.load_dirs_with_reader(roots, |path| std::fs::read_to_string(path))
     }
@@ -443,11 +420,6 @@ impl RoutineScriptLoader {
         super::RoutineAction::validate(evaluate_tick_action(script, &tick_context)?)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn has_script(&self, script_ref: &str) -> Result<bool> {
-        Ok(lock(&self.state.scripts).contains_key(script_ref))
-    }
-
     pub(super) fn inventory_refs(
         &self,
         builtins: impl Iterator<Item = &'static str>,
@@ -491,13 +463,6 @@ pub fn unregistered_routine_script_refs(
         .filter(|script_ref| !registered.contains(script_ref.as_str()))
         .cloned()
         .collect()
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn load_single_routine_script(root: &Path, path: &Path) -> Result<LoadedRoutineScript> {
-    let source = std::fs::read_to_string(path)
-        .map_err(|e| anyhow!("read routine script {}: {e}", path.display()))?;
-    load_single_routine_script_from_source(root, path, source)
 }
 
 fn load_single_routine_script_from_source(
@@ -810,5 +775,7 @@ fn ensure_acyclic_js_value<'js>(
     Ok(())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 #[cfg(test)]
 mod tests;

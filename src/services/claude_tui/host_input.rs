@@ -12,6 +12,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::provider::{CancelToken, ProviderKind, cancel_requested};
 #[cfg(any(test, feature = "test-support"))]
 use crate::services::session_host::herdr_endpoints;
+use crate::services::session_host::herdr_gate::HERDR_MUTATION_WAIT;
 use crate::services::session_host::{
     AuthorizedHostTarget, HERDR_UNSENT, HerdrGateRefusal, HerdrMutation, HerdrTarget, HostKey,
     HostKind, SubmitPayload,
@@ -364,7 +365,7 @@ impl MutationGate for HerdrTarget {
     }
 
     fn admit_cancel(&self, session: &str) -> Result<(), InputRefusal> {
-        self.admit_as(session, HerdrMutation::Cancel)
+        self.admit_as(session, HerdrMutation::Cancel(HERDR_MUTATION_WAIT))
     }
 
     fn readmit(&self, session: &str, writes: u64) -> Result<(), InputRefusal> {
