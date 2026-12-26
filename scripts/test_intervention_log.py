@@ -190,7 +190,11 @@ class InterventionLogTest(unittest.TestCase):
             "marker-clear", "2026-07-14T00:00:00Z", "mac-mini", "test", None, crossing
         )
         draft = build_draft_body("marker-clear", crossing, [event])
-        self.assertIn("marker-clear", draft)
+        visible, details = draft.split("<details>")
+        self.assertNotIn("marker-clear", visible)
+        self.assertIn("## 완료 기준", visible)
+        self.assertIn("marker-clear", details)
+        self.assertTrue(details.rstrip().endswith("</details>"))
         self.assertIn(str(crossing), draft)
         self.assertIn("재설계 후보", draft)
 
