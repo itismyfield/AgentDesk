@@ -360,7 +360,9 @@ pub(super) async fn refresh(conn: &mut PgConnection, uids: &[Uuid], actor: &str)
                  WHERE e.item_uid = i.uid AND d.released_at IS NULL) b
              WHERE i.uid = ANY($1)),
          changed AS (
-             UPDATE project_items i SET status = j.status, status_reason = j.reason
+             UPDATE project_items i SET status = j.status, status_reason = j.reason,
+                 stage_entered_at = CASE WHEN i.status <> j.status AND i.hold_reason IS NULL
+                     THEN NOW() ELSE i.stage_entered_at END
              FROM judged j
              WHERE i.uid = j.uid AND i.status IN ('draft', 'waiting', 'ready')
                AND (i.status, i.status_reason) IS DISTINCT FROM (j.status, j.reason)

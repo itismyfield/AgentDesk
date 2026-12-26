@@ -78,14 +78,14 @@ describe("home to-dos", () => {
     const waiting = [
       { project, item: projectItemFixture({ id: "a", waiting: { reason: "approval", text: "목록에 있는 결정", decision_request_id: "d-1" } }) },
       { project, item: projectItemFixture({ id: "e", waiting: { reason: "approval", text: "시험 결정", decision_request_id: "d-3" } }) },
-      { project, item: projectItemFixture({ id: "b", waiting: { reason: "approval", text: "다른 결정", decision_request_id: "d-2" } }) },
-      { project, item: projectItemFixture({ id: "c", title: "#812 권한 확인", agent: { id: "ada", working: false }, waiting: { reason: "blocked", text: "권한이 필요해요", decision_request_id: null } }) },
+      { project, item: projectItemFixture({ id: "b", phases: [{ stage: "review", kind: "approval", round: 0 }], waiting: { reason: "approval", text: "다른 결정", decision_request_id: "d-2" } }) },
+      { project, item: projectItemFixture({ id: "c", phases: [{ stage: "implement", kind: "hold", round: 0 }], title: "#812 권한 확인", agent: { id: "ada", working: false }, waiting: { reason: "blocked", text: "권한이 필요해요", decision_request_id: null } }) },
       { project, item: projectItemFixture({ id: "d", waiting: { reason: "agent_question", text: "담당 에이전트: ada", decision_request_id: null } }) },
     ];
     waiting[3].item.issue = { repo: "o/r", number: 812, url: "https://github.com/o/r/issues/812", title: null, state: null };
     const items = buildTodoItems({ decisions, waiting, tr, isKo: true });
     expect(items.map((item) => [item.chip, item.to])).toEqual([
-      ["결정", "/decisions?id=d-1"], ["결정 대기", "/decisions?id=d-2"], ["확인 필요", "/projects?id=p1&item=c"],
+      ["결정", "/decisions?id=d-1"], ["확인 기다림", "/decisions?id=d-2"], ["보류 중", "/projects?id=p1&item=c"],
     ]);
     expect(items[0].title).toBe("#11376 설계 리뷰: 대시보드");
     expect(items[2]).toMatchObject({ title: "#812 권한 확인", agentId: "ada", tone: "warn" });

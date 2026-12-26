@@ -36,6 +36,7 @@ export const projectItemFixture = (patch: Partial<ProjectItem> = {}): ProjectIte
   board_stage: "implement",
   stage_entered_at: "2026-12-20T00:00:00Z",
   pinned_pipeline_revision: 1,
+  phases: [{ kind: "making", stage: "implement", round: 1 }],
   waiting: null,
   pending: null,
   pull_request: null,

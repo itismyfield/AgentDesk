@@ -39,6 +39,106 @@ async fn deployment_frees_files_until_implementation_restarts_pg() {
     lab.close().await;
 }
 
+#[tokio::test]
+async fn unstarted_review_retry_keeps_the_seat_wait_pg() {
+    review_retry(false).await;
+}
+
+#[tokio::test]
+async fn unstarted_review_retry_keeps_running_ci_pg() {
+    review_retry(true).await;
+}
+
+async fn review_retry(with_ci: bool) {
+    let mut lab = Lab::new().await;
+    if with_ci {
+        let mut ci = lab.pipelines["checked"]["stages"][1].clone();
+        ci["id"] = json!("ci");
+        lab.pipelines["reviewed"]["stages"]
+            .as_array_mut()
+            .unwrap()
+            .insert(2, ci);
+    }
+    lab.project("code", "reviewed").await;
+    let uid = lab.add("code", "fix", &[]).await.unwrap().uid;
+    lab.finish(uid, "make", "", made(json!({"doc":1}))).await;
+    let full = json!({"status":"pending","started":false,"check_after_s":600});
+    let first = lab.start(uid, "review", "").await;
+    lab.report(&first, full.clone()).await;
+    if with_ci {
+        let ci = lab.start(uid, "ci", "").await;
+        lab.report(&ci, json!({"status":"pending","check_after_s":600}))
+            .await;
+    }
+    assert!(
+        lab.plan(uid)
+            .await
+            .0
+            .waiting
+            .iter()
+            .any(|w| w.reason == "lane_full")
+    );
+    sqlx::query("UPDATE project_items SET stage_entered_at = now() - interval '40 minutes'")
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let snapshot = async || {
+        let mut conn = lab.pool.acquire().await.unwrap();
+        let cards = board::items(&mut conn, "code", board::ItemFilter::default(), None, 1)
+            .await
+            .unwrap();
+        let card = json!(cards[0].1);
+        let (stage, since): (String, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+            "SELECT board_stage, stage_entered_at FROM project_items WHERE uid = $1",
+        )
+        .bind(uid)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(card["board_stage"], stage);
+        assert_eq!(card["stage_entered_at"], json!(since));
+        (stage, since, card["phases"].clone())
+    };
+    let before = snapshot().await;
+    let (stage, kind) = if with_ci {
+        ("ci", "checking")
+    } else {
+        ("review", "seat")
+    };
+    assert_eq!(before.0, stage);
+    assert_eq!(before.2.as_array().unwrap().len(), 1);
+    assert_eq!(before.2[0]["kind"], kind);
+    let retry = async || {
+        sqlx::query("UPDATE stage_runs SET check_after = now() WHERE outcome = 'not_started'")
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+        lab.plan(uid).await.1.remove(0)
+    };
+    let reserved = retry().await;
+    assert_eq!(reserved.stage_id, "review");
+    assert_eq!(snapshot().await, before);
+    let taken = lab.take(reserved.id).await.unwrap().remove(0);
+    assert_eq!(snapshot().await, before);
+    lab.report(&taken, full).await;
+    assert_eq!(
+        get(&lab.pool, taken.id).await.unwrap().outcome,
+        Some(Outcome::NotStarted)
+    );
+    assert_eq!(snapshot().await, before);
+    let started = lab.take(retry().await.id).await.unwrap().remove(0);
+    lab.report(&started, json!({"status":"pending","check_after_s":600}))
+        .await;
+    let after = snapshot().await;
+    assert_eq!(after.0, "review");
+    assert!(after.1 > before.1);
+    assert_eq!(
+        after.2[0],
+        json!({"stage":"review","kind":"reviewing","round":1})
+    );
+    lab.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn planners_and_branches_that_race_start_each_stage_once_pg() {
     let lab = Lab::new().await;

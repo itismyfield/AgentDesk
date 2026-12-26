@@ -177,6 +177,7 @@ it("retains unreceived pages, pruning only on complete current details without r
 it("sweeps, previews, cancels and drags in graph coordinates across themes without changing a stopped run", async () => {
   document.documentElement.dataset.theme = "light";
   items[0].status = "failed";
+  items[0].phases = [{ kind: "failed", stage: "build", round: 0 }];
   await show(null, null, "stopped");
   await open();
   const snapshot = () => structuredClone({
