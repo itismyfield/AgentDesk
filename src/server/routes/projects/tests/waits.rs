@@ -52,6 +52,11 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
             }),
         )
         .await;
+    let context = world.request(&asked[0]).await.context;
+    assert!(
+        !context.contains("/Users/") && !context.contains("private_build"),
+        "{context}"
+    );
     world.add("code", "free", "초안").await;
     assert_eq!(world.steps("code", "free").await, PASSED);
     let again = [&["make granted"][..], &PASSED].concat();
@@ -155,20 +160,23 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
         assert_eq!(rejected(&runs), 3);
         if id == "retry" {
             world.answer_limit(&turn, id).await;
-            let turn = world.turn().await;
-            let data: Value = serde_json::from_str(turn.prompt.lines().last().unwrap()).unwrap();
-            assert_eq!(data["previous_retries"], 1);
+            let path = format!("/project-runs/{run_id}");
+            world
+                .until(&path, "run", |by| by["outcome"] == "granted")
+                .await;
+            world.status("code", id, "needs_decision").await;
+            world.add("code", "witness", "초안").await;
+            world.status("code", "witness", "done").await;
+            assert!(world.quiet());
+            let question = world.question("code", id).await;
+            assert_ne!(question["id"], limit["id"]);
             assert_eq!(rejected(&world.runs(&item).await), 6);
-            world.answers(
-                "lane-retry",
-                &json!({"status":"ok","outputs":{"doc":{"text":"초안 제목"}}}),
-            );
-            world.answer_limit(&turn, id).await;
-            world.status("code", id, "done").await;
-            let calls = world.calls("lane-retry");
-            let feedback = reasons(&calls.last().unwrap()["runs"][0]);
-            assert!(feedback.iter().any(|reason| reason.contains("src/a.rs")));
+            let calls = world.called("lane-retry", 6).await;
+            let mut feedback = calls.iter().flat_map(|call| reasons(&call["runs"][0]));
+            assert!(feedback.any(|reason| reason.contains("src/a.rs")));
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
+            world.decide(&question, Some("stop")).await;
+            world.status("code", id, "failed").await;
         } else if id == "escalate" {
             world.answer_limit(&turn, id).await;
             let question = world.question("code", id).await;
@@ -225,6 +233,9 @@ async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
             .await;
     }
     let retry = world.turn().await;
+    let alerts = "SELECT COUNT(*) FROM message_outbox WHERE reason_code = 'project_engine'";
+    let alerts = sqlx::query_scalar::<_, i64>(alerts).fetch_one(&world.site.pool);
+    assert_eq!(alerts.await.unwrap(), 0);
     world.answer_limit(&retry, "retry").await;
     world.status("code", "fix", "done").await;
     world.close(server).await;
@@ -267,7 +278,8 @@ async fn an_owner_question_refused_once_is_sent_again_for_the_same_run_pg() {
 
 #[tokio::test]
 async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
-    let mut world = manual_limits().await;
+    let mut world = World::with(|s| s["projects"]["paused_providers"] = json!(["codex"])).await;
+    world.auto_limit.store(false, Ordering::SeqCst);
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
     world.add("code", "fix", "제목").await;
@@ -280,6 +292,12 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
         .execute(&world.site.pool)
         .await
         .unwrap();
+    world.add("code", "free", "초안").await;
+    world.status("code", "free", "done").await;
+    assert!(world.quiet());
+    let mut config = (*world.site.config).clone();
+    config.projects.paused_providers.clear();
+    install(config);
     let switched = world.turn().await;
     assert_eq!(
         (switched.channel, switched.provider.as_str()),
@@ -298,6 +316,95 @@ async fn an_open_limit_follows_the_current_owner_and_channel_pg() {
     let question = world.question("code", "fix").await;
     let request = world.request(&question).await;
     assert_eq!(request.target_channel_id, "4444");
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn project_limit_waits_for_its_own_turn_pg() {
+    use crate::services::discord::queue_io::input_owner::{
+        drive::grant_stalled_for_tests, origin::InputOrigin, routine::synthetic_original,
+    };
+    use crate::services::provider::CancelToken;
+    use crate::services::routines::discord_port::RoutineTurnStartRequest;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.add("code", "fix", "제목").await;
+    let turn = world.turn().await;
+    let channel = turn.channel;
+    let registry = ChannelMailboxRegistry::default();
+    let mailbox = registry.handle(ChannelId::new(channel));
+    let queue = world.tools.path().join("owner.json");
+    mailbox
+        .v2_adopt(queue, "claude/input-owner".into())
+        .await
+        .unwrap();
+    let running = Arc::new(CancelToken::new());
+    assert!(
+        mailbox
+            .try_start_turn(running, UserId::new(7), MessageId::new(1))
+            .await
+    );
+    let source = RoutineTurnStartRequest::SOURCE;
+    let (message, ticket) =
+        InputOrigin::stable_identity(channel, Some(source), Some(&turn.metadata)).unwrap();
+    let id = format!("discord:{channel}:{message}");
+    let (input, _) = synthetic_original(&id, channel, &turn.prompt, 7).unwrap();
+    let context = json!({"origin":"headless", "source":source, "metadata":turn.metadata});
+    let admitted = mailbox.v2_admit_ticket_with_context(input, ticket, context);
+    assert!(admitted.await.is_ok());
+    let grant = || grant_stalled_for_tests(mailbox.clone(), channel);
+    assert!(grant().await.is_none());
+    let _ = mailbox.hard_stop().await;
+    assert_eq!(grant().await.unwrap().1.text, turn.prompt);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn a_limit_answer_loses_authority_when_the_channel_moves_before_approval_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), strict).await;
+    world.add("code", "fix", "제목").await;
+    let turn = world.turn().await;
+    drop(server);
+    world.answer_limit(&turn, "retry").await;
+    let mut change = world.site.pool.begin().await.unwrap();
+    sqlx::query("SELECT uid FROM project_items WHERE id = 'fix' FOR UPDATE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *change)
+        .await
+        .unwrap();
+    let server = world.serve(SOON);
+    let held = async || {
+        let query = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)))";
+        let blocked: bool = sqlx::query_scalar(query)
+            .bind(pid)
+            .fetch_one(&world.site.pool)
+            .await
+            .unwrap();
+        blocked
+            .then_some(())
+            .ok_or_else(|| "item not yet locked".to_owned())
+    };
+    poll_within(held, WAIT_CAP, "approval blocked by item update")
+        .await
+        .unwrap();
+    world.channels(json!({"claude":"4444"})).await;
+    change.commit().await.unwrap();
+    let current = world.turn().await;
+    assert_eq!(current.channel, 4444);
+    world.answer_limit(&current, "escalate").await;
+    let question = world.question("code", "fix").await;
+    assert_eq!(world.request(&question).await.target_channel_id, "4444");
+    world.called("lane-fix", 1).await;
     world.close(server).await;
 }
 
@@ -1203,8 +1310,33 @@ async fn turns_beyond_the_limit_wait_their_turn_pg() {
     reset.execute(&pool).await.unwrap();
     refresh_provider_pressure_from_db(&pool).await;
     let turn = world.turn().await;
+    world.auto_limit.store(false, Ordering::SeqCst);
+    world.shaped("limit", headless(), strict).await;
+    world.add("limit", "fix", "제목").await;
+    world.status("limit", "fix", "needs_decision").await;
+    world.add("hidden", "busy", "초안").await;
+    world.status("hidden", "busy", "done").await;
+    assert!(world.quiet());
+    sqlx::query(used).execute(&pool).await.unwrap();
+    refresh_provider_pressure_from_db(&pool).await;
     world.write(&turn).await;
     assert_eq!(world.steps("code", "third").await, PASSED);
+    let waiting = world.quiet();
+    sqlx::query("DELETE FROM rate_limit_cache")
+        .execute(&pool)
+        .await
+        .unwrap();
+    refresh_provider_pressure_from_db(&pool).await;
+    assert!(waiting);
+    let owner = world.turn().await;
+    world.add("code", "fourth", "초안").await;
+    world.waits("code", "fourth", "agent_runs_full").await;
+    assert!(world.quiet());
+    world.answer_limit(&owner, "escalate").await;
+    world.question("limit", "fix").await;
+    let next = world.turn().await;
+    world.write(&next).await;
+    assert_eq!(world.steps("code", "fourth").await, PASSED);
     world.close(server).await;
 }
 

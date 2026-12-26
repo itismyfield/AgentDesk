@@ -66,6 +66,7 @@ struct Typed {
 
 pub(super) struct Turn {
     pub origin: String,
+    pub metadata: Value,
     pub provider: String,
     pub parent: u64,
     pub channel: u64,
@@ -133,6 +134,7 @@ impl RoutineBotHttpPort for Bots {
             );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
             let turn = Turn {
+                metadata: request.metadata(),
                 origin: request.origin_id,
                 provider: request.provider,
                 parent: request.parent_channel_id,
@@ -188,7 +190,7 @@ async fn record_choice(
 ) -> anyhow::Result<()> {
     let id = turn.origin.split(':').nth(1).unwrap();
     let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///srv/demo/note \
-        https://example.test/blob?sig=demo-only C:\\drafts\\demo";
+        https://example.test/blob?sig=demo-only C:\\drafts\\demo 결과 경로=/Users/example/private_build";
     let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
