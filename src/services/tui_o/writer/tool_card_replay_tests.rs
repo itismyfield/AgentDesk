@@ -751,15 +751,15 @@ fn repl_stream(writer: &mut Writer, level: Level) -> UnitDeriver {
         .restore_tool_cards(ledger)
 }
 
-fn repl_error() -> [CapturedRecord; 2] {
-    let id = "repl-error-1";
+fn repl_error(suffix: &str) -> [CapturedRecord; 2] {
+    let id = format!("repl-error-{suffix}");
     [
         captured(serde_json::json!({
-            "type":"assistant","uuid":"u-failure","apiBlockIndex":0,"isVirtual":true,
-            "message":{"id":"failure","content":[{"type":"tool_use","name":"REPL","id":id,"input":{}}]}
+            "type":"assistant","uuid":format!("u-{id}"),"apiBlockIndex":0,"isVirtual":true,
+            "message":{"id":id,"content":[{"type":"tool_use","name":"REPL","id":id,"input":{}}]}
         })),
         captured(serde_json::json!({
-            "type":"user","uuid":"result-failure","isVirtual":true,
+            "type":"user","uuid":format!("result-{id}"),"isVirtual":true,
             "message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":true,"content":"planned"}]}
         })),
     ]
@@ -770,7 +770,7 @@ async fn standalone_repl_error_survives_restart_before_card_close() {
     let harness = Harness::new();
     harness.gate.acquired();
     let mut writer = harness.writer();
-    let [call, failure] = repl_error();
+    let [call, failure] = repl_error("1");
     let mut stream = repl_stream(&mut writer, Level::Detail);
     deliver_all(&mut writer, &stream.derive(&call)).await;
     drop((stream, writer));
@@ -886,28 +886,31 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
             Level::Minimal,
             false,
             Some(vec![]),
-            [failed()].into_iter().chain(repl_error()).collect(),
+            [failed()].into_iter().chain(repl_error("1")).collect(),
             vec![],
         ),
         (
             Level::Minimal,
             false,
             Some(vec![failed()]),
-            repl_error().into(),
+            repl_error("1").into(),
             vec![],
         ),
         (
             Level::Minimal,
             false,
             None,
-            [failed(), flow()].into_iter().chain(repl_error()).collect(),
+            [failed(), flow()]
+                .into_iter()
+                .chain(repl_error("1"))
+                .collect(),
             vec![],
         ),
         (
             Level::Minimal,
             false,
             None,
-            repl_error().into_iter().chain([failed()]).collect(),
+            repl_error("1").into_iter().chain([failed()]).collect(),
             vec![],
         ),
         (
@@ -919,6 +922,25 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
                 captured(serde_json::json!({"type":"system","subtype":"stop_hook_summary"})),
             ],
             calls().collect(),
+        ),
+        (
+            Level::Minimal,
+            false,
+            None,
+            repl_error("1").into(),
+            vec![failed()],
+        ),
+        (
+            Level::Minimal,
+            false,
+            Some(vec![
+                failed(),
+                captured(serde_json::json!({
+                    "type":"user","uuid":"next","message":{"content":"continue"}
+                })),
+            ]),
+            repl_error("1").into(),
+            vec![],
         ),
         (
             Level::Detail,
@@ -984,7 +1006,62 @@ async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
             "-# ▸ REPL  ✗",
             "-# ▸ REPL  ✗",
             "-# ▸ REPL  ✓",
+            "-# ▸ REPL  ✗",
+            "-# ▸ REPL  ✗",
             "-# ▸ REPL  ✓ / -# ▸ Bash ×3  cargo check  ✓",
         ]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_failed_repl_in_one_turn_keeps_its_own_single_line() {
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let mut stream = repl_stream(&mut writer, Level::Minimal);
+    for (id, eval) in [("a", 7), ("b", 8)] {
+        let mut call: serde_json::Value = serde_json::from_slice(&tool(id, "REPL").line).unwrap();
+        call["message"]["content"][0]["input"] = serde_json::json!({});
+        let mut dispatch: serde_json::Value = serde_json::from_slice(&result(id).line).unwrap();
+        dispatch["toolUseResult"] = serde_json::json!({"asyncDispatched":true,"evalId":eval});
+        for record in [captured(call), captured(dispatch)] {
+            let work = stream.derive(&record);
+            publish_repl(&mut writer, &mut stream, work).await;
+        }
+        flush_repl(&mut writer, &mut stream).await;
+        let event = format!(
+            r#"<event nonce="n" kind="repl-eval" eval="{eval}" status="settled">
+<error>Error: planned</error>
+</event>"#
+        );
+        let failed = captured(serde_json::json!({
+            "type":"attachment","uuid":format!("settled-{id}"),
+            "attachment":{"type":"poll_events","envelopes":[event]}
+        }));
+        for record in [failed].into_iter().chain(repl_error(id)) {
+            let work = stream.derive(&record);
+            publish_repl(&mut writer, &mut stream, work).await;
+        }
+        flush_repl(&mut writer, &mut stream).await;
+        drop((stream, writer));
+        writer = harness.writer();
+        stream = repl_stream(&mut writer, Level::Minimal);
+    }
+    let shown = || {
+        harness
+            .port
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|message| message.content.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(), ["-# ▸ REPL  ✗"; 2]);
+    for record in repl_error("standalone") {
+        let work = stream.derive(&record);
+        publish_repl(&mut writer, &mut stream, work).await;
+    }
+    flush_repl(&mut writer, &mut stream).await;
+    assert_eq!(shown(), ["-# ▸ REPL  ✗"; 3]);
 }
