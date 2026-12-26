@@ -829,6 +829,31 @@ impl Check<'_> {
         }
     }
 
+    fn cycle(&mut self, path: &[String]) {
+        let definition = self.definition;
+        self.at = format!("stages.{}", path[0].trim_end_matches('!'));
+        let mut stages = Vec::new();
+        for node in &path[..path.len() - 1] {
+            let id = node.trim_end_matches('!');
+            match stages.iter().position(|&stage| stage == id) {
+                None => stages.push(id),
+                Some(index) if node.ends_with('!') => stages.truncate(index + 1),
+                Some(index) => {
+                    stages.drain(..index);
+                    break;
+                }
+            }
+        }
+        if stages.len() > 1 {
+            stages.push(stages[0]);
+        }
+        let names: Vec<_> = stages
+            .into_iter()
+            .map(|id| definition.stage(id).map_or(id, |stage| stage.name.as_str()))
+            .collect();
+        self.flag(true, "", "cycle", &names.join(" → "));
+    }
+
     fn graph(&mut self) {
         let definition = self.definition;
         let nodes = definition.nodes();
@@ -836,14 +861,7 @@ impl Check<'_> {
         let ids = names.enumerate().map(|(index, id)| (id, index)).collect();
         let listed = nodes.iter().map(|(id, needs)| (&**id, &**needs));
         if let Err(DagError::Cycle(path)) = dag::validate_dependencies(&ids, listed) {
-            let mut stages: Vec<_> = path.iter().map(|node| node.trim_end_matches('!')).collect();
-            stages.dedup();
-            self.at = format!("stages.{}", stages[0]);
-            let names: Vec<_> = stages
-                .into_iter()
-                .map(|id| definition.stage(id).map_or(id, |stage| stage.name.as_str()))
-                .collect();
-            return self.flag(true, "", "cycle", &names.join(" → "));
+            return self.cycle(&path);
         }
         let mut edges: HashMap<&str, Vec<&str>> = HashMap::new();
         for (id, needs) in &nodes {
