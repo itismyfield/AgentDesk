@@ -762,6 +762,11 @@ pub fn execution_host(record: &HostedExecution) -> Option<Box<CoreExecution>> {
     CoreExecution::of(record).map(Box::new)
 }
 
+#[cfg(unix)]
+pub fn agy_process_ended(record: &HostedExecution) -> bool {
+    CoreExecution::of(record).is_some_and(|core| core.gone())
+}
+
 pub fn working_dir(record: &HostedExecution) -> Option<PathBuf> {
     recorded(record)?.working_dir()
 }

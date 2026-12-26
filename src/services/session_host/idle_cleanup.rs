@@ -232,10 +232,3 @@ impl CleanupHostRefusal {
         }
     }
 }
-
-#[cfg(unix)]
-pub fn agy_process_ended(
-    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-) -> bool {
-    super::registry::CoreExecution::of(record).is_some_and(|core| core.gone())
-}

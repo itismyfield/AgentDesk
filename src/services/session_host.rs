@@ -72,8 +72,6 @@ pub use hosted_gate::{
     try_notice_fence,
 };
 pub use idle_cleanup::IdleWorkspaceSweep;
-#[cfg(unix)]
-pub use idle_cleanup::agy_process_ended;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,

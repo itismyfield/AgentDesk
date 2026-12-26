@@ -497,7 +497,7 @@ pub(super) async fn end_agy_relay(
             if sealed {
                 let observed = record.clone();
                 if tokio::task::spawn_blocking(move || {
-                    crate::services::session_host::agy_process_ended(&observed)
+                    crate::services::session_host::registry::agy_process_ended(&observed)
                 })
                 .await
                 .unwrap_or(false)

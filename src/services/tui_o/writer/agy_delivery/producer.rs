@@ -249,7 +249,7 @@ pub(super) async fn inspect_bound(
             };
             let expected = record.clone();
             if !tokio::task::spawn_blocking(move || {
-                crate::services::session_host::agy_process_ended(&expected)
+                registry::agy_process_ended(&expected)
             })
             .await
             .map_err(problem)?
