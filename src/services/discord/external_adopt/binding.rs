@@ -129,3 +129,101 @@ pub async fn request(pool: &PgPool, thread: &str) -> Option<Result<Value, Refusa
         Err(e) => Some(Err(unavailable(e))),
     }
 }
+
+pub async fn waiting(pool: &PgPool, channel: u64, provider: &ProviderKind) -> bool {
+    let state=sqlx::query_as::<_,(bool,bool)>("SELECT e.release_requested,e.bind_state='registered' AND COALESCE(s.hosted_execution->>'state','retired')='retired'
+        FROM external_threads e LEFT JOIN sessions s ON s.channel_id=e.thread_id
+        WHERE e.thread_id=$1 AND e.bind_state IS NOT NULL")
+        .bind(channel.to_string()).fetch_optional(pool).await;
+    match state {
+        Ok(None | Some((false, false))) => false,
+        Ok(Some((false, true))) => {
+            thread_host::registration(channel).is_none()
+                || !external_probe::available(channel, provider.as_str()).await
+        }
+        _ => true,
+    }
+}
+
+pub(super) async fn settle(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+    let rows = sqlx::query_as::<_, (String, bool, Option<Value>)>(
+        "SELECT e.thread_id,e.release_requested,s.hosted_execution
+        FROM external_threads e JOIN sessions s ON s.channel_id=e.thread_id
+        WHERE (e.bind_state='registered' OR (e.bind_state='managed' AND release_requested))
+        AND s.instance_id=$1 AND s.provider=$2 AND s.discord_token_hash=$3",
+    )
+    .bind(crate::config::session_hosts::local_node())
+    .bind(provider.as_str())
+    .bind(&shared.token_hash)
+    .fetch_all(pool)
+    .await;
+    let Ok(rows) = rows else { return };
+    for (thread, requested, raw) in rows {
+        let Ok(id) = thread.parse::<u64>() else {
+            continue;
+        };
+        if !requested
+            && (!external_probe::changed(id, provider.as_str())
+                || !matches!(request(pool, &thread).await, Some(Ok(_))))
+        {
+            continue;
+        }
+        let channel = ChannelId::new(id);
+        let _transition = shared
+            .session_transition_locks
+            .lock(channel)
+            .lock_owned()
+            .await;
+        use crate::services::discord::mailbox_probe;
+        if mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
+            || mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
+        {
+            continue;
+        }
+        let notice = if requested { UNBOUND } else { MOVED };
+        let output = HostedRecord::decode(raw.as_ref());
+        if let Err(error) = finish(pool, provider, id, notice, &output).await {
+            tracing::warn!(id, error, "binding release held");
+        }
+    }
+}
+
+async fn finish(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    id: u64,
+    notice: &str,
+    record: &HostedRecord,
+) -> Result<(), String> {
+    use crate::services::cluster::intake_router_hook::owner_record::{OwnerIdentity, plan};
+    let owner = OwnerIdentity::new(provider.as_str(), &id.to_string());
+    let mut closing = match record {
+        HostedRecord::Known(r) if r.state == HostedState::Bound => {
+            close_input(r).await.map_err(|e| e.detail)?
+        }
+        HostedRecord::Unknown(_) => return Err("execution unreadable".into()),
+        _ => ClosingInput(None),
+    };
+    if process_readiness().undelivered(id).is_some() {
+        let missing = drained(id, DRAIN_WAIT).await?;
+        let pinned = ChildStores.pin(id).ok_or("writer not pinned")?;
+        let text = format!("{notice} 게시하지 못한 조각 {missing}개.");
+        let release = async {
+            plan::release_thread(pool, owner, &text)
+                .await
+                .map(|done| !done)
+        };
+        ChildStores.retire(pinned, Box::pin(release)).await?;
+    } else if !matches!(record, HostedRecord::Legacy)
+        || !plan::release_thread(pool, owner, notice).await?
+    {
+        return Err("awaiting writer".into());
+    }
+    closing.0.take();
+    if let HostedRecord::Known(record) = record {
+        withhold_herdr_execution(&record.owner.logical_key, Some(&record.execution_nonce));
+    }
+    thread_host::end_switch(id, false);
+    thread_host::note_live(id, None);
+    Ok(())
+}

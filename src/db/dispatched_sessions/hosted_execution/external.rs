@@ -143,6 +143,15 @@ pub async fn thread_is_external_pg<'e>(
         .await
 }
 
+pub async fn detached(pool: &PgPool, thread: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM external_threads WHERE thread_id=$1 AND release_requested)",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn load_external_by_thread_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     thread_id: &str,

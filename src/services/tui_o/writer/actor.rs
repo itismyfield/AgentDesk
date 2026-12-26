@@ -47,6 +47,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 /// read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
+    pub unresolved: usize,
     /// Derived items and pending local retries not delivered yet.
     pub owed: usize,
     /// Input notices included in `owed`, counting queued work and durable evidence once.
@@ -697,7 +698,18 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .sources
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
+        let ledger = store.ledger();
+        let unresolved = (1..ledger.next_serial())
+            .filter_map(|serial| ledger.piece(serial))
+            .filter(|p| {
+                matches!(
+                    p.outcome,
+                    Some(crate::services::tui_o::store::ledger::PieceOutcome::Unresolved(_))
+                )
+            })
+            .count();
         Some(Undelivered {
+            unresolved,
             owed,
             notice_owed,
             prepared,
