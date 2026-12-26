@@ -253,11 +253,17 @@ mod movement_tests {
         assert_eq!(row.id, delivery);
         let request = crate::services::cluster::intake_worker::test_executor::request(&row);
         assert!(
-            worker_replay_admission(shared, &request).await.is_none(),
+            worker_replay_admission(shared, &request, false)
+                .await
+                .is_none(),
             "worker refused its own spawned delivery"
         );
         reply();
-        assert!(worker_replay_admission(shared, &request).await.is_some());
+        assert!(
+            worker_replay_admission(shared, &request, false)
+                .await
+                .is_some()
+        );
         assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
         let scope = output::Scope {
             pool: pool.clone(),
@@ -681,7 +687,8 @@ mod movement_tests {
         let moved = movement::apply(runtime, &pick, Some("mac-a"), &mut cleared).await;
         assert!(matches!(moved.unwrap(), WriteOutcome::Applied(_)));
         let request = crate::services::cluster::intake_worker::test_executor::request(&late);
-        let replay = discord::router::message_handler::worker_replay_admission(&shared, &request);
+        let replay =
+            discord::router::message_handler::worker_replay_admission(&shared, &request, true);
         assert!(replay.await.is_some());
         drop(_id);
         cleanup::advance_pending(pool, "claude").await.unwrap();

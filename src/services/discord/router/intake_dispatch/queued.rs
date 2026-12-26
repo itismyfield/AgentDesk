@@ -85,44 +85,39 @@ pub(crate) async fn start_owner_front(
     let at = (intervention.author_id, request_owner_name);
     let release = QueueReleaseWatch::observe(deps.shared, &provider, channel_id);
     let mut submission = queued_submission(provider, channel_id, intervention, at);
-    match admit_text_intake(deps, &submission).await {
+    submission.owner = Some(owner);
+    let decision = admit_text_intake(deps, &submission).await;
+    let owner = submission.owner.take().ok_or("missing queue owner")?;
+    match decision {
         IntakeAdmission::Local(permit) => {
             submission.request.intake_outbox_id = permit.delivery;
             submission.owner = Some(owner);
-            finish_admitted_local(deps, permit, submission)
+            return finish_admitted_local(deps, permit, submission)
                 .await
-                .map_err(|error| Failure::from(error.to_string()))
+                .map_err(|error| Failure::from(error.to_string()));
         }
-        IntakeAdmission::DeferredWriterBoot(..) => Err(held(Cause::WriterBoot, "writer_boot_held")),
+        IntakeAdmission::DeferredWriterBoot(..) => {
+            return Err(held(Cause::WriterBoot, "writer_boot_held"));
+        }
         IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(held(Cause::CustodyRetry, "intake_transient_held"))
+            return Err(held(Cause::CustodyRetry, "intake_transient_held"));
         }
         IntakeAdmission::Forwarded { .. }
         | IntakeAdmission::SkippedDuplicate
-        | IntakeAdmission::ConsumedToHold => {
-            owner.complete_locally().await;
-            Ok(super::super::IntakeExecution::Executed)
-        }
+        | IntakeAdmission::ConsumedToHold => {}
         IntakeAdmission::Blocked { reason } if super::queue_discards(&reason) => {
             let notice = super::BlockedNotice::Refused(None);
             super::notify_blocked_intake(deps, &submission, &reason, notice).await;
-            owner.complete_locally().await;
-            Ok(super::super::IntakeExecution::Executed)
         }
-        decision => {
-            if matches!(
-                decision,
-                IntakeAdmission::DeferredOpenRoute { .. }
-                    | IntakeAdmission::ReplayDeferred(_)
-                    | IntakeAdmission::Blocked { .. }
-                    | IntakeAdmission::WriterBlocked { .. }
-            ) {
-                release.arm("queued_route_released");
-            }
-            Err(held(Cause::FrontChanged, "owner_front_not_admitted"))
+        _ => {
+            owner.hold_before_submit("owner_front_not_admitted").await;
+            release.arm("queued_route_released");
+            return Err(held(Cause::FrontChanged, "owner_front_not_admitted"));
         }
     }
+    owner.complete_locally().await;
+    Ok(super::super::IntakeExecution::Executed)
 }
 
 async fn turn_completed(

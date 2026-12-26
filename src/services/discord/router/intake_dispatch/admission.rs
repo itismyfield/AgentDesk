@@ -94,40 +94,42 @@ pub(super) async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
+    use replay_admission::{ReplayDefer, ReplayPreflight};
     let self_instance_id =
         crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let request = &submission.request;
     let channel_id = request.channel_id.get().to_string();
     if let Some(pool) = deps.shared.pg_pool.as_ref() {
+        let message = request.user_msg_id.get();
         let input = replay_admission::discord_input(
             submission.provider.as_str(),
             request.channel_id.get(),
-            request.user_msg_id.get(),
+            message,
             request.source_message_ids.iter().map(|id| id.get()),
             &request.user_text,
         );
-        let lookup = crate::logging::intake_stage::Span::start(
-            request.user_msg_id.get(),
-            "routed_source_pg",
-        );
-        let stored = routed::lookup_source(pool, &input).await;
+        let lookup = crate::logging::intake_stage::Span::start(message, "routed_source_pg");
+        let front = submission.owner.as_ref().map(|owner| {
+            let head = &owner.front().1;
+            let queue = &deps.shared.token_hash;
+            serde_json::json!([queue, head.queued_generation, head.created_at_wall_time_ms])
+        });
+        let stored = routed::admit_source(pool, &input, None, front).await;
         lookup.finish(match &stored {
             Ok(Some(_)) => "existing",
             Ok(None) => "missing",
             Err(_) => "unreadable",
         });
         match stored {
+            Ok(Some(stored)) if stored.local => {
+                let mut permit = LocalAdmissionPermit::for_submission(submission);
+                permit.delivery = Some(stored.id);
+                return IntakeAdmission::Local(permit);
+            }
+            Ok(Some(stored)) if stored.waiting && submission.owner.is_some() => {
+                return IntakeAdmission::ReplayDeferred(ReplayDefer::UnstartedReceipt);
+            }
             Ok(Some(stored)) if stored.routing_state == "admitted" => {
-                if matches!(submission.origin, IntakeOrigin::QueuedDrain(_))
-                    && stored.target_instance_id == self_instance_id
-                    && stored.current_start
-                    && RetryPromptContext::decode(request.reply_context.as_deref())
-                        .is_some_and(|context| context.intake_outbox_id == Some(stored.id))
-                {
-                    let mut permit = LocalAdmissionPermit::for_submission(submission);
-                    permit.delivery = Some(stored.id);
-                    return IntakeAdmission::Local(permit);
-                }
                 return IntakeAdmission::Forwarded {
                     target_instance_id: stored.target_instance_id,
                     outbox_id: stored.id,
@@ -135,9 +137,7 @@ pub(super) async fn admit_after_remote_check(
             }
             Ok(Some(_)) => return IntakeAdmission::ConsumedToHold,
             Err(sqlx::Error::Protocol(detail)) => {
-                return IntakeAdmission::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-                };
+                return dependency_refusal(IntakeBlockedReason::RoutingDependencyFailed { detail });
             }
             Err(error) => {
                 if crate::db::retryable_pg_read(&error) {
@@ -148,33 +148,26 @@ pub(super) async fn admit_after_remote_check(
                     );
                 }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
-                return IntakeAdmission::ReplayDeferred(
-                    replay_admission::ReplayDefer::LookupFailed,
-                );
+                return IntakeAdmission::ReplayDeferred(ReplayDefer::LookupFailed);
             }
             Ok(None) => {}
         }
-        let proof = crate::logging::intake_stage::Span::start(
-            request.user_msg_id.get(),
-            "source_preflight_pg",
-        );
+        let proof = crate::logging::intake_stage::Span::start(message, "source_preflight_pg");
         let preflight = replay_admission::preflight_source(pool, &input).await;
         proof.finish(match &preflight {
-            replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
-            replay_admission::ReplayPreflight::ConsumeProtected => "protected",
-            replay_admission::ReplayPreflight::Defer(_) => "deferred",
+            ReplayPreflight::LegacyUnprotected => "legacy",
+            ReplayPreflight::ConsumeProtected => "protected",
+            ReplayPreflight::Defer(_) => "deferred",
         });
         match preflight {
-            replay_admission::ReplayPreflight::LegacyUnprotected => {}
-            replay_admission::ReplayPreflight::ConsumeProtected => {
+            ReplayPreflight::LegacyUnprotected => {}
+            ReplayPreflight::ConsumeProtected => {
                 return IntakeAdmission::ConsumedToHold;
             }
-            replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(
-                reason,
-            )) => {
+            ReplayPreflight::Defer(ReplayDefer::Transient(reason)) => {
                 return IntakeAdmission::Transient(reason, Vec::new());
             }
-            replay_admission::ReplayPreflight::Defer(defer) => {
+            ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
             }
         }
@@ -334,6 +327,11 @@ pub(super) async fn admit_after_remote_check(
         &decision,
     );
     let retained_fence = match &decision {
+        IntakeRouterDecision::Forwarded { target_instance_id, .. }
+            if submission.owner.is_some() && *target_instance_id == self_instance_id =>
+        {
+            Some(target_instance_id.clone())
+        }
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
             open_route_id: Some(route_id),
