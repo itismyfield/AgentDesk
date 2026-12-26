@@ -48,7 +48,22 @@ type CommitClearHost<C> = for<'a> fn(
     ClearHostResult,
 ) -> PortFuture<'a, Result<(), String>>;
 
+#[derive(Clone, Copy)]
+pub struct IdleClear<'a>(
+    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a Arc<super::SharedData>,
+);
+
+type IdleResult = Result<Vec<Option<ClearHostTarget>>, bool>;
+impl IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> IdleResult {
+        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+        (owners.clear_ports().ok_or(false)?.idle)(self, channels, actor).await
+    }
+}
+
 pub struct NativeClearPorts<C> {
+    pub idle: for<'a> fn(IdleClear<'a>, &'a [u64], &'a str) -> PortFuture<'a, IdleResult>,
     pub resume: for<'a> fn(&'a Arc<C>, ChannelId) -> PortFuture<'a, ()>,
     pub commit_host: CommitClearHost<C>,
 }

@@ -1,12 +1,13 @@
-use super::super::control::native::settlement::{IdleClear, clear_idle};
 use super::*;
+use crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired;
 use crate::services::cluster::intake_router_hook::owner_record::*;
 use crate::services::session_forwarding::{
     self as forward, ForwardCallerContext, ForwardResolution,
 };
 use crate::services::tui_o::cutover;
 use crate::services::turn_orchestrator::native_settlement::ClearHostTarget;
-use anyhow::{Result, ensure};
+use adk_discord::services::discord::native_owners::IdleClear;
+use anyhow::{Context as _, Result, ensure};
 
 pub(crate) fn family(parent: u64) -> Result<Vec<u64>> {
     use crate::services::session_host::surface_policy::{Relation, relation};
@@ -35,7 +36,7 @@ async fn clear(
     let pool = shared.pg_pool.as_ref().ok_or(false)?;
     match forward::resolve_forward_target(&state, Some(old), pool).await {
         ForwardResolution::Local if state.cluster_instance_id.as_deref() == Some(old) => {
-            clear_idle(runtime, channels, &actor.to_string()).await
+            runtime.run(channels, &actor.to_string()).await
         }
         ForwardResolution::Forward(target) => {
             let path = format!("/api/channels/{}/clear", channels[0]);
@@ -58,10 +59,7 @@ pub(super) async fn apply(
     let parent = pick.target_channel_id.get();
     let _gate = shared.dispatch.admission_gate(parent).try_write_owned()?;
     let channels = family(parent)?;
-    let pool = shared
-        .pg_pool
-        .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("PG unavailable"))?;
+    let pool = shared.pg_pool.as_ref().context("PG unavailable")?;
     let provider = &pick.provider;
     ensure!(provider == shared.provider.as_str() && shared.provider != ProviderKind::Antigravity);
     let mut tx = pool.begin().await?;
@@ -91,7 +89,7 @@ pub(super) async fn apply(
     let default = cutover::with_boot_channels(|boot| boot?.configured_home(parent))
         .map(|(_, h, _)| h)
         .or_else(crate::config::session_hosts::local_node)
-        .ok_or_else(|| anyhow::anyhow!("home unknown"))?;
+        .context("home unknown")?;
     let target = next.unwrap_or(&default);
     let old = owner
         .as_ref()
@@ -129,15 +127,7 @@ pub(super) async fn apply(
                     && record.owner.channel_id == id.raw_channel_id()
                     && record.owner.discord_token_hash == shared.token_hash
             );
-            ensure!(
-                crate::db::dispatched_sessions::hosted_execution::http_force::detach_retired(
-                    &mut tx,
-                    host.row,
-                    &host.locator,
-                    record
-                )
-                .await?
-            );
+            ensure!(detach_retired(&mut tx, host.row, &host.locator, record).await?);
         }
         let attached:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
            AND (hosted_execution IS NOT NULL OR active_dispatch_id IS NOT NULL OR raw_provider_session_id IS NOT NULL OR claude_session_id IS NOT NULL))")
@@ -156,19 +146,17 @@ pub(super) async fn apply(
         }
     }
     let outcome = homes::write_on_tx(&mut tx, id, pick.revision, pick.operation, next).await?;
-    ensure!(matches!(outcome, WriteOutcome::Applied(_)));
+    let WriteOutcome::Applied(saved) = &outcome else {
+        anyhow::bail!("home conflict")
+    };
     tx.commit().await?;
-    if let WriteOutcome::Applied(saved) = &outcome {
-        crate::services::session_host::thread_host::observe_home(
-            parent,
-            saved.revision,
-            saved.home_instance_id.clone(),
-        );
-    }
+    crate::services::session_host::thread_host::observe_home(
+        parent,
+        saved.revision,
+        saved.home_instance_id.clone(),
+    );
     match homes::read(pool, id).await {
-        Ok(read) if matches!(&outcome, WriteOutcome::Applied(saved) if read.as_ref()==Some(saved)) => {
-            Ok(outcome)
-        }
+        Ok(read) if read.as_ref() == Some(saved) => Ok(outcome),
         other => Ok(WriteOutcome::Conflict(other.ok().flatten())),
     }
 }

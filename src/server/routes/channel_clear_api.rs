@@ -47,17 +47,15 @@ pub async fn clear_channel(
     let actor = format!("api:{caller}");
     #[cfg(unix)]
     if let Some(ids) = body.idle_family {
-        use crate::services::{discord::commands, session_forwarding};
+        use crate::services::{discord::commands::node::movement::family, session_forwarding};
+        use adk_discord::services::discord::native_owners::IdleClear;
         let Some(Extension(axum::extract::ConnectInfo(peer))) = peer else {
             return unavailable();
         };
         let local = state.cluster_instance_id.as_deref();
-        if !super::herdr_terminate::from_registered_node(&state, peer, &headers).await
+        if !state.from_registered_node(peer, &headers).await
             || session_forwarding::enforce_receiver_fence(&headers, local, local).is_err()
-            || commands::node::movement::family(channel_id.get())
-                .ok()
-                .as_ref()
-                != Some(&ids)
+            || family(channel_id.get()).ok().as_ref() != Some(&ids)
         {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
         }
@@ -74,10 +72,7 @@ pub async fn clear_channel(
         else {
             return unavailable();
         };
-        let result = {
-            use commands::control::native::settlement::{IdleClear, clear_idle};
-            clear_idle(IdleClear(&http, &shared), &ids, &actor).await
-        };
+        let result = IdleClear(&http, &shared).run(&ids, &actor).await;
         return (StatusCode::OK, Json(json!(result)));
     }
     let outcome = registry

@@ -415,7 +415,7 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
     let mut cleared = false;
     #[cfg(unix)]
     let result = movement::apply(
-        super::control::native::settlement::IdleClear(&ctx.http, &data.shared),
+        adk_discord::services::discord::native_owners::IdleClear(&ctx.http, &data.shared),
         &pending,
         selected_instance.as_deref(),
         &mut cleared,

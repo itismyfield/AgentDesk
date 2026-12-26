@@ -1,4 +1,3 @@
-use super::super::control::native::settlement::IdleClear;
 use super::*;
 use crate::config::{
     TestEnvVarGuard,
@@ -19,6 +18,7 @@ use crate::services::{
     },
     turn_orchestrator::native_settlement::boot::ActivationRoot,
 };
+use adk_discord::services::discord::native_owners::IdleClear;
 use serde_json::json;
 
 const B: &str = "desk-b";
@@ -177,8 +177,19 @@ async fn exercise(
     assert_eq!(rig.turn(), Ok(()));
     let first = rig.record();
     let gate = shared.dispatch.admission_gate(channel);
+    let marker = || {
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            SpawnNonceMarker, observe_spawn_nonce_marker,
+        };
+        match observe_spawn_nonce_marker(&first.owner.logical_key) {
+            SpawnNonceMarker::Absent => Ok(false),
+            SpawnNonceMarker::Known(_) => Ok(true),
+            SpawnNonceMarker::Unreadable => Err("local marker unreadable".into()),
+        }
+    };
     {
-        let moving = movement::apply(IdleClear(&http, &shared), &pick, Some(B), &mut cleared);
+        let outbound = pick.clone();
+        let moving = movement::apply(IdleClear(&http, &shared), &outbound, Some(B), &mut cleared);
         tokio::pin!(moving);
         assert!(futures::poll!(&mut moving).is_pending());
         let incoming = gate.read_owned();
@@ -190,7 +201,7 @@ async fn exercise(
         config.cluster.instance_id = Some(B.into());
         let _b = boot(&config);
         let _id = local(B);
-        execution::read_observation(&rig.pool, &pick.provider, channel, B, || Ok(false))
+        execution::read_observation(&rig.pool, &pick.provider, channel, B, marker)
             .await
             .map_err(|e| e.reason)
             .unwrap()
@@ -205,21 +216,12 @@ async fn exercise(
         assert_eq!(other.world().sessions[0].typed.len(), 1);
         assert!(!rig.core(kind).world().sessions[0].live);
         drop(admitted);
-    }
-    {
-        let _b = boot(&config);
-        let _id = local(B);
-        execution::read_observation(&rig.pool, &pick.provider, channel, B, || Ok(false))
-            .await
-            .map_err(|e| e.reason)
-            .unwrap()
-            .unwrap();
         pick.revision = 1;
         pick.operation = Uuid::new_v4();
         if rollback {
             sqlx::query("ALTER TABLE channel_home_preferences ADD CONSTRAINT reject_return CHECK(home_instance_id <> 'test-node')").execute(&rig.pool).await.unwrap();
         }
-        cleared = false;
+        let mut cleared = false;
         let result =
             movement::apply(IdleClear(&http, &shared), &pick, Some(NODE), &mut cleared).await;
         assert!(cleared);
@@ -232,7 +234,7 @@ async fn exercise(
         assert!(matches!(result.unwrap(), WriteOutcome::Applied(_)));
     }
     placement(&rig.pool, &pick, channel, NODE).await;
-    execution::read_observation(&rig.pool, &pick.provider, channel, NODE, || Ok(false))
+    execution::read_observation(&rig.pool, &pick.provider, channel, NODE, marker)
         .await
         .map_err(|e| e.reason)
         .unwrap()
