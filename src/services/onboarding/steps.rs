@@ -674,6 +674,19 @@ mod tests {
             let skip = serde_json::from_value(json!({"choice":"skip"})).unwrap();
             assert!(choose_memory(skip).await.error.is_none());
             assert_eq!(saved_config().unwrap().memory.unwrap().backend, "file");
+            let draft: OnboardingDraft = serde_json::from_value(json!({
+                "version": ONBOARDING_DRAFT_VERSION,
+                "updated_at_ms": state.updated_at_ms + 1,
+                "step": 2
+            }))
+            .unwrap();
+            save_onboarding_draft(root.path(), &draft).unwrap();
+            let skip = json!({"choice":"skip"});
+            let web = choose_memory(serde_json::from_value(skip.clone()).unwrap()).await;
+            assert_eq!(web.error, None, "{provider}");
+            let (cli, start) = run(Some(json!({"memory":skip}))).await.unwrap();
+            assert_eq!((&cli["state"], start), (&json!("saved"), false));
+            assert!(cli["action"].as_str().unwrap().contains("read 101"));
             let (_, reply) = run(Some(json!({"draft":{}, "apply":true})))
                 .await
                 .unwrap_err();
