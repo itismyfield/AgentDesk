@@ -24,7 +24,7 @@ use crate::services::session_host::herdr_registry::HerdrRegistry;
 use crate::services::session_host::registry::{
     core_host, external_execution, names_session, socket_witness,
 };
-use crate::services::session_host::{HostKind, HostLiveness, HostSessionRef};
+use crate::services::session_host::{HostError, HostKind, HostLiveness, HostSessionRef};
 
 const PROBE_WINDOW: Duration = Duration::from_secs(2);
 
@@ -329,8 +329,10 @@ impl HerdrProbe<'_> {
         if answered.as_ref() != Ok(witness) {
             return Err(ProbeRefusal::ServerUnavailable("server changed".into()));
         }
-        super::contract::working_dir_result(&call, outcome, pane_id)
-            .map_err(|_| ProbeRefusal::PaneMissing)?;
+        super::contract::working_dir_result(&call, outcome, pane_id).map_err(|why| match why {
+            HostError::Remote { code, .. } if code == "pane_not_found" => ProbeRefusal::PaneMissing,
+            why => ProbeRefusal::ServerUnavailable(format!("{why:?}")),
+        })?;
         let probed = |provider: &str| {
             let request = ProbeRequest {
                 provider,

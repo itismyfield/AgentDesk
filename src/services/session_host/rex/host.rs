@@ -8,6 +8,7 @@ use super::cli::{MUTATION_WAIT, READ_WAIT, RexCli, Terminal};
 use super::events::Connector;
 use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
+use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostRefusal, HostResumeObservation, HostSessionRef,
@@ -223,6 +224,24 @@ impl InteractiveSessionHost for RexHost {
         self.cli
             .api("session.destroy", &params, MUTATION_WAIT)
             .map_or_else(CallFailure::terminate, |_| Ok(TerminateOutcome::Closed))
+    }
+
+    fn left_idle(&self, session: HostSessionRef<'_>, key: &str) -> Result<bool, HostError> {
+        let target = Terminal::of(session.name)?;
+        let params = json!({"session_id": target.session});
+        let listed = found(self.cli.api("session.list_blocks", &params, READ_WAIT))?;
+        let ours = |block: &Value| block["block_id"] == target.block && block["label"] == key;
+        let blocks = listed.as_ref().and_then(|it| it["blocks"].as_array());
+        if !blocks.is_some_and(|all| matches!(&all[..], [only] if ours(only))) {
+            return Ok(false);
+        }
+        let now = self.processes(session)?;
+        let Some(idle) = now.filter(|now| now.foreground == Some(now.root)) else {
+            return Ok(false);
+        };
+        let busy = HostOs.has_children(idle.root);
+        busy.map(|busy| !busy)
+            .map_err(|why| HostError::Protocol(format!("{why:?}")))
     }
 
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {

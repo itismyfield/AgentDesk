@@ -476,9 +476,16 @@ pub enum NotEnded {
 pub fn end_session(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
+    key: &str,
     liveness: &dyn Fn() -> HostLiveness,
 ) -> Result<(), NotEnded> {
-    match liveness() {
+    let left = || match liveness() {
+        HostLiveness::DeadOrAbsent => host
+            .left_idle(session, key)
+            .map_or(HostLiveness::ProbeError, HostLiveness::from),
+        seen => seen,
+    };
+    match left() {
         HostLiveness::DeadOrAbsent => return Ok(()),
         HostLiveness::ProbeError => {
             return Err(NotEnded::Refused("session host did not answer".into()));
@@ -494,7 +501,7 @@ pub fn end_session(
     }
     let deadline = Instant::now() + EXIT_WAIT;
     loop {
-        match liveness() {
+        match left() {
             HostLiveness::DeadOrAbsent => return Ok(()),
             _ if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
             HostLiveness::Live => return Err(NotEnded::StillRuns),
@@ -629,43 +636,22 @@ impl CoreExecution {
     pub fn end(&self) -> Result<(), NotEnded> {
         self.closable()
             .map_err(|why| NotEnded::Refused(format!("{why:?}")))?;
-        end_session(self.host(), self.session(), &|| self.liveness())?;
-        #[cfg(unix)]
-        self.sweep();
-        Ok(())
+        end_session(self.host(), self.session(), &self.nonce, &|| {
+            self.liveness()
+        })
     }
 
     #[cfg(unix)]
-    fn sweep(&self) {
-        match self.end_left_shell() {
-            Ok(false) => {}
-            Ok(true) => tracing::info!(nonce = self.nonce, "restored shell ended"),
-            Err(why) => tracing::warn!(nonce = self.nonce, why, "restored shell kept"),
-        }
-    }
-
-    #[cfg(unix)]
-    fn end_left_shell(&self) -> Result<bool, String> {
-        let Some(now) = shown(self.host.processes(self.session()))? else {
-            return Ok(false);
-        };
-        let shell = HostOs.exec_path(now.root).is_some_and(|exec| {
-            let name = Path::new(&exec).file_name().and_then(|name| name.to_str());
-            matches!(name, Some("sh" | "bash" | "dash" | "zsh" | "fish"))
-        });
-        if self.adopted.is_some() || !shell || now.foreground != Some(now.root) || !self.gone() {
-            return Ok(false);
-        }
-        let ours = shown(self.host.find_by_idempotency_key(&self.nonce))?;
-        if ours.is_none_or(|ours| ours.handle != self.at.pane_id)
-            || shown(HostOs.has_children(now.root))?
-        {
-            return Ok(false);
-        }
-        match shown(self.host.terminate(self.session()))? {
-            TerminateOutcome::Closed | TerminateOutcome::AlreadyGone => Ok(true),
-            left => Err(format!("{left:?}")),
-        }
+    fn end_left(&self) -> Result<(), NotEnded> {
+        end_session(
+            self.host(),
+            self.session(),
+            &self.nonce,
+            &|| match self.liveness() {
+                HostLiveness::Live => HostLiveness::ProbeError,
+                seen => seen,
+            },
+        )
     }
 
     pub fn liveness(&self) -> HostLiveness {
@@ -885,11 +871,14 @@ pub async fn retire_proven(
     record: &HostedExecution,
     proof: &Proof,
 ) -> Result<Retired, RetireRefusal> {
-    let retired = retire::on_reading(pool, row, record, &proof.reading, proof.ended).await?;
-    if let Some(core) = CoreExecution::of(record) {
-        let _ = tokio::task::spawn_blocking(move || core.sweep()).await;
+    let created = CoreExecution::of(record).filter(|core| core.adopted.is_none());
+    if let Some(core) = created.filter(|_| proof.ended) {
+        let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
+        ended
+            .map_err(|error| RetireRefusal::Changed(error.to_string()))?
+            .map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
     }
-    Ok(retired)
+    retire::on_reading(pool, row, record, &proof.reading, proof.ended).await
 }
 
 #[cfg(unix)]

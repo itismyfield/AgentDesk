@@ -99,6 +99,10 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "terminate"))
     }
 
+    fn left_idle(&self, _session: HostSessionRef<'_>, _key: &str) -> Result<bool, HostError> {
+        Ok(false)
+    }
+
     fn observe_status(&self, _session: HostSessionRef<'_>) -> HostStatusObservation {
         HostStatusObservation::Unsupported
     }
