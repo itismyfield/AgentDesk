@@ -3,14 +3,14 @@ use super::*;
 use crate::config::session_hosts::force_config_for_test;
 use crate::services::agy_acp::relay::{Prefix, Record, launch::serve, steering_tests};
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy};
-use crate::services::claude::hosted_turn::boot_launch_host;
+use crate::services::provider::ProviderKind;
 use crate::services::provider_cli::ProviderExecutionContext;
-use crate::services::session_host::herdr_for_test::{
-    launch_host::SocketHerdrLaunchHost, transport::HerdrSocketConfig,
+use crate::services::session_host::{
+    HostKind,
+    registry::session_core_rig_tests::{FakeCore, boot_config},
 };
 use crate::services::tui_o::store::agy_delivery::survey;
-use crate::services::turn_host;
-use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+use std::os::unix::fs::PermissionsExt;
 
 const CHANNEL: u64 = 1_479_671_299_176_000_000;
 
@@ -49,7 +49,6 @@ struct Rig {
     owner: HostedOwner,
     gate: Arc<OwnershipGate>,
     epoch: u64,
-    host: Arc<Host>,
     transition: Transition,
     wire: Wire,
 }
@@ -83,7 +82,7 @@ impl Rig {
             close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
             retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
         };
-        let (mut placement, _) = prepare_recorded(
+        let (placement, _) = prepare_recorded(
             &self.root,
             &self.pool,
             (CHANNEL, CHANNEL),
@@ -93,7 +92,6 @@ impl Rig {
             (&transition, (&self.gate, self.epoch), port),
         )
         .await?;
-        placement.host = self.host.clone();
         Ok(placement)
     }
 
@@ -218,50 +216,20 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
         "AGENTDESK_AGY_PATH",
         &cli,
     );
-    let socket = root.join("herdr.sock");
-    let _server = UnixListener::bind(&socket).unwrap();
-    let (node, key, session) = ("test-node", "herdr.default", "agentdesk");
-    let config: crate::config::Config = serde_json::from_value(json!({
-        "server": {},
-        "cluster": {"instance_id": node},
-        "agents": [{"id": "fixture", "name": "Fixture", "channels": {
-            "antigravity": {"id": CHANNEL.to_string(), "runtime": "tui"}
-        }}],
-        "session_hosts": {"herdr": {
-            "endpoints": {key: {
-                "mode": "user_default", "execution_node": node, "socket_path": socket,
-                "herdr_home": root, "herdr_session": session
-            }},
-            "channels": {CHANNEL.to_string(): key}
-        }}
-    }))
-    .unwrap();
-    let mut witness = ServerWitness::for_test(1);
-    witness.socket = socket.clone();
-    let placed = Arc::new(PlacedShell {
-        reads: AtomicUsize::new(0),
-        label: Mutex::default(),
-        witness,
-        started: SystemTime::now(),
-        pane: AtomicBool::new(true),
-        child: AtomicBool::new(true),
-        root: AtomicBool::new(true),
-        closes: AtomicUsize::new(0),
-        close_root_reads: Mutex::new(None),
-        provider: AtomicBool::new(true),
-        provider_context: Mutex::new(None),
-        revoke_at_write: Mutex::default(),
-    });
-    let endpoint = HerdrEndpoint::new_for_test(node, key, &socket, session).unwrap();
-    let shell = placed.clone();
-    let force = move || {
-        let launch =
-            SocketHerdrLaunchHost::new(vec![endpoint.clone()], HerdrSocketConfig::default());
-        let registry = HerdrRegistry::with_transport(endpoint.clone(), shell.clone())
-            .with_launch_host(launch)
-            .with_reads((Ok(shell.witness.clone()), shell.clone()));
-        (force_config_for_test(&config), force_for_test(registry))
-    };
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let mut config = boot_config(
+        (
+            "test-node",
+            &CHANNEL.to_string(),
+            &ProviderKind::Antigravity,
+        ),
+        core.kind(),
+        &[&core],
+    );
+    config.agy_acp.enabled = true;
+    config.session_hosts.herdr_core.channels.clear();
+    config.session_hosts.herdr_core.default_endpoint = Some("core".into());
+    let force = move || force_config_for_test(&config);
     let _forced = force();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -274,7 +242,6 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
         let pool = db.connect_and_migrate().await;
         let turns = async {
             let gate = Arc::new(OwnershipGate::default());
-            let place = turn_host::recorded_endpoint(CHANNEL, CHANNEL).unwrap();
             let mut owner = test_support::owner(&CHANNEL.to_string());
             owner.provider = "antigravity".into();
             owner.logical_key = "AgentDesk-antigravity-hosted".into();
@@ -282,16 +249,6 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             let rig = Rig {
                 epoch: gate.acquired(),
                 gate,
-                host: Arc::new(Host {
-                    fixture_grants: Default::default(),
-                    witness: boot_launch_host().unwrap().current_witness(&place).unwrap(),
-                    first: HerdrCreateOutcome::Created {
-                        pane_id: "w1:p1".into(),
-                    },
-                    revoke_during_bind: None,
-                    creates: AtomicUsize::new(0),
-                    reads: AtomicUsize::new(0),
-                }),
                 transition: Transition {
                     locks: SessionTransitionLocks::default(),
                     token: owner.discord_token_hash.clone(),
@@ -301,15 +258,31 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
                 root: root.clone(),
                 owner,
             };
+            let history = (first == "after-move").then(|| {
+                let nonce = Uuid::new_v4().simple().to_string();
+                let mut record = test_support::record(&rig.owner, &nonce, HostedState::Bound);
+                let at = record.location.as_mut().unwrap();
+                at.host = "herdr".into();
+                at.endpoint_config_key = "retired".into();
+                at.socket_addr = root.join("old.sock").display().to_string();
+                record.expected.as_mut().unwrap().binding_provider = rig.owner.provider.clone();
+                record.source_ref.initial_source = Some(format!(
+                    "{}:{}",
+                    Uuid::new_v4(),
+                    root.join("ar").join(nonce).join("relay").display()
+                ));
+                test_support::wire(&record)
+            });
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                     discord_token_hash, channel_id, instance_id)
-                 VALUES ($1, 'antigravity', 'idle', 'discord_channel', $2, $3, $4)",
+                     discord_token_hash, channel_id, instance_id, hosted_execution)
+                 VALUES ($1, 'antigravity', 'idle', 'discord_channel', $2, $3, $4, $5)",
             )
             .bind(rig.session_key())
             .bind(&rig.owner.discord_token_hash)
             .bind(&rig.owner.channel_id)
             .bind(&rig.owner.owner_node)
+            .bind(history)
             .execute(&rig.pool)
             .await
             .unwrap();
@@ -317,9 +290,6 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             let placement = rig.prepare(&request).await.unwrap();
             assert!(!placement.reattach && !placement.resumes());
             let launch = placement.launch.clone();
-            let nonce = launch.plan().nonce();
-            let context = context_path(&rig.owner.provider, &nonce).unwrap();
-            *placed.provider_context.lock().unwrap() = Some(context.display().to_string());
             let spec = launch.dir().parent().unwrap().join("spec.json");
             let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
             rig.deliver(&request, placement, CHANNEL + 10).await;
@@ -327,10 +297,22 @@ fn after_a_settled_turn(first: &str, check: impl AsyncFnOnce(&Rig, Log)) {
             record_custody_scan(&root, [CHANNEL]);
             let log = Log(launch.dir().to_owned(), launch.header().clone());
             check(&rig, log).await;
-            assert_eq!(rig.host.creates.load(SeqCst), 1);
+            assert_eq!(core.world().sessions.len(), 1);
             running.abort();
         };
         await_within(turns, WAIT_CAP).await;
+    });
+}
+
+#[test]
+fn agy_first_input_after_retired_host_reaches_acp_once_pg() {
+    after_a_settled_turn("after-move", async |rig: &Rig, log: Log| {
+        assert_eq!(log.sent().1, 1);
+        let request = rig.request("followup");
+        let placement = rig.prepare(&request).await.unwrap();
+        rig.deliver(&request, placement, CHANNEL + 11).await;
+        assert_eq!(rig.texts(), ["initial", "delivered"]);
+        assert_eq!(log.sent().1, 2);
     });
 }
 
