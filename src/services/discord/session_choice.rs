@@ -500,7 +500,11 @@ fn send(
         None => return Sent::Busy,
         Some(Err(unsent)) => return unsent,
         Some(Ok(Ok(HostMutation::Refused(why)))) => {
-            tracing::warn!(?why, channel = card.channel, "session choice key refused");
+            tracing::warn!(
+                ?why,
+                channel_id = card.channel,
+                "session choice key refused"
+            );
             return Sent::Refused;
         }
         Some(Ok(_)) => {}
@@ -771,7 +775,7 @@ impl Worker {
                 Ok(Next::Finished) => return,
                 Ok(Next::Wait(wait)) => wait,
                 Err(error) => {
-                    tracing::warn!(%error, channel = self.channel, "session choice deferred");
+                    tracing::warn!(%error, channel_id = self.channel, "session choice deferred");
                     RETRY
                 }
             };
