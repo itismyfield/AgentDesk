@@ -940,21 +940,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_turn_reads_one_duration_from_either_table_in_any_store_order_pg() -> Result<()> {
+    async fn a_transcript_reads_the_confirmed_turn_duration_in_any_store_order_pg() -> Result<()> {
         use crate::db::turns::{
-            TerminalOutcome, TurnReceipt, completed_duration_ms, measure_turn_receipt,
-            record_turn_receipt,
+            TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
         };
+        use crate::services::transcript_view::list_transcripts_pg;
         use clear_fence_pg_tests::{create_pool, entry};
 
         let (db, pool) = create_pool().await;
         let confirmed_at = chrono::DateTime::from_timestamp(1_790_000_000, 600_000).unwrap();
         let started = "2026-09-21T14:13:15Z".to_owned();
-        let duration = completed_duration_ms(&started, confirmed_at);
         let transcript = async |turn: &str, duration_ms: Option<i64>| {
             let expected = capture_native_transcript_revision(&pool, turn, "1").await?;
             let entry = PersistSessionTranscript {
                 duration_ms,
+                agent_id: Some("reader"),
                 ..entry(turn, "1", 0)
             };
             persist_native_completion_cas_db(Some(&pool), entry, &[], true, &expected).await
@@ -975,26 +975,21 @@ mod tests {
             measure_turn_receipt(&mut *pool.acquire().await?, &receipt).await?;
             anyhow::Ok(())
         };
-        transcript("discord:1:1", duration).await?;
+        let read = async |turn: &str| -> Result<Option<i64>> {
+            let listed = list_transcripts_pg(&pool, "reader", 10, None).await?;
+            let mut listed = listed.into_iter().filter(|view| view.turn_id == turn);
+            Ok(listed.next().and_then(|view| view.duration_ms))
+        };
+        transcript("discord:1:1", None).await?;
         statistics("discord:1:1").await?;
+        assert_eq!(read("discord:1:1").await?, Some(5_000));
         transcript("discord:1:1", Some(9_000)).await?;
+        assert_eq!(read("discord:1:1").await?, Some(5_000));
         statistics("discord:1:2").await?;
         transcript("discord:1:2", None).await?;
+        assert_eq!(read("discord:1:2").await?, Some(5_000));
         transcript("discord:1:3", Some(7_000)).await?;
-        let rows: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
-            "SELECT turn_id, s.duration_ms::BIGINT, t.duration_ms
-             FROM session_transcripts s FULL JOIN turns t USING (turn_id) ORDER BY turn_id",
-        )
-        .fetch_all(&pool)
-        .await?;
-        assert_eq!(
-            rows,
-            [
-                ("discord:1:1".to_owned(), Some(5_000), Some(5_000)),
-                ("discord:1:2".to_owned(), Some(5_000), Some(5_000)),
-                ("discord:1:3".to_owned(), Some(7_000), None),
-            ]
-        );
+        assert_eq!(read("discord:1:3").await?, Some(7_000));
         pool.close().await;
         db.drop().await;
         Ok(())

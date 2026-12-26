@@ -626,17 +626,19 @@ path = "library.rs"
     def test_structure_totals_block_each_growth_and_accept_equal_or_lower(self):
         base = {
             "lib.rs": "mod db;\nmod services { pub mod discord; pub mod other; }\n",
-            "db.rs": 'fn write() { q("UPDATE turns SET a = 1"); q("SELECT 1 FROM sessions FOR UPDATE"); }\n',
+            "db.rs": 'fn write() { sqlx::query("UPDATE turns SET a = 1"); sqlx::query("SELECT 1 FROM sessions FOR UPDATE"); }\n',
             "services/discord.rs": "use crate::db;\nstruct SharedData;\nfn one(shared: &SharedData) {}\n"
                                    "static A: Mutex<()> = Mutex::new(());\nfn call() { db::write(); }\n",
             "services/other.rs": "use crate::services::discord;\npub mod inner { pub fn x() {} }\nfn y() { discord::call(); }\n",
         }
-        growth = {
-            "multi-area-tables": ("services/other.rs", 'fn w() { q("INSERT INTO turns (a) VALUES (1)"); }\n'),
-            "shared-data-functions": ("services/other.rs", "fn two<F: Fn() -> u8>(f: F, s: &Arc<SharedData>) {}\n"),
-            "locked-statics": ("services/other.rs", "static B: LazyLock<DashMap<u8, u8>> = LazyLock::new(d);\n"),
-            "largest-cycle-files": ("db.rs", "fn back() { crate::services::discord::call(); }\n"),
-        }
+        growth = [
+            ("multi-area-tables", "services/other.rs", 'fn w() { sqlx::query("INSERT INTO turns (a) VALUES (1)"); }\n'),
+            ("multi-area-tables", "services/other.rs",
+             'fn purge(table: &str) { sqlx::query(&format!("DELETE FROM {table} WHERE a = 1")); }\nfn w() { purge("turns"); }\n'),
+            ("shared-data-functions", "services/other.rs", "fn two<F: Fn() -> u8>(f: F, s: &Arc<SharedData>) {}\n"),
+            ("locked-statics", "services/other.rs", "static B: LazyLock<DashMap<u8, u8>> = LazyLock::new(d);\n"),
+            ("largest-cycle-files", "db.rs", "fn back() { crate::services::discord::call(); }\n"),
+        ]
 
         def measured(change=None):
             with TemporaryDirectory() as temporary:
@@ -653,8 +655,8 @@ path = "library.rs"
                                          "largest-cycle-files": 0})
         self.assertEqual(old["discord_two_hop"], {"modules": 2, "lines": 9})
         self.assertEqual(compare(old, old)["errors"], [])
-        for metric, change in growth.items():
-            with self.subTest(metric):
+        for metric, *change in growth:
+            with self.subTest(metric, code=change[1]):
                 grown = measured(change)
                 self.assertIn(f"{metric}-growth", [row["code"] for row in compare(old, grown)["errors"]])
                 self.assertEqual({name for name in old["totals"] if grown["totals"][name] != old["totals"][name]}, {metric})

@@ -350,12 +350,21 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     let pool = db.connect_and_migrate().await;
     let mut state = state(root.path());
     state.pg_pool = Some(pool.clone());
-    for id in ["legacy.agent", "요리사", "../legacy"] {
-        sqlx::query("INSERT INTO agents (id, name, provider) VALUES ($1, 'Legacy', 'claude')")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+    let ids = ["legacy.agent", "요리사", "../legacy"];
+    let mut config = Config::default();
+    config.agents = serde_json::from_value(json!(
+        ids.map(|id| json!({"id": id, "name": "Legacy", "provider": "claude"}))
+    ))
+    .unwrap();
+    crate::config::save_to_path(
+        &crate::runtime_layout::config_file_path(root.path()),
+        &config,
+    )
+    .unwrap();
+    crate::db::postgres::sync_agents_from_config_pg(&pool, &config.agents)
+        .await
+        .unwrap();
+    for id in ids {
         let (status, Json(agent)) = agents_crud::get_agent(State(state.clone()), Path(id.into()))
             .await
             .unwrap();

@@ -102,6 +102,29 @@ class RustSqlInventory(unittest.TestCase):
             ["SELECT id FROM agents WHERE id = $1", "SELECT id, extra FROM agents WHERE id = $1 FOR UPDATE"],
         ])
 
+    def test_every_builder_in_a_function_is_listed_with_its_own_sql(self):
+        code = '''fn read() {
+                let mut a = QueryBuilder::<Postgres>::new("SELECT 1"); a.build();
+                let mut b = QueryBuilder::<Postgres>::new("SELECT missing_column FROM agents"); b.build();
+            }
+            fn interleaved(flag: bool) {
+                let mut a = QueryBuilder::<Postgres>::new("SELECT id FROM agents WHERE id = ");
+                let mut b = QueryBuilder::<Postgres>::new("SELECT id FROM turns WHERE id = ");
+                b.push_bind(2); a.push_bind(1); if flag { b.push(" FOR UPDATE"); }
+                b.build(); a.push(" LIMIT 1"); a.build();
+            }
+            fn rebound() {
+                let mut query = QueryBuilder::<Postgres>::new("SELECT 3"); query.build();
+                let mut query = QueryBuilder::<Postgres>::new("SELECT 4"); query.push(", 5"); query.build();
+            }'''
+        rows = json.loads(self.run_cli(code).stdout)["rows"]
+        self.assertEqual([row.get("sqls") for row in rows], [
+            ["SELECT 1"], ["SELECT missing_column FROM agents"],
+            ["SELECT id FROM agents WHERE id = $1 LIMIT 1"],
+            ["SELECT id FROM turns WHERE id = $1", "SELECT id FROM turns WHERE id = $1 FOR UPDATE"],
+            ["SELECT 3"], ["SELECT 4, 5"],
+        ])
+
     def test_postgres_statement_boundaries(self):
         code = r'''fn f() {
             sqlx::query(r#"/* ; /* ; */ */ WITH a AS (SELECT $1) SELECT ';'';', E'\' ;', ";", $$;$$, $t$;$$$t$; -- ;"#);
