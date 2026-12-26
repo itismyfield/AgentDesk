@@ -1,4 +1,4 @@
-"""Actual private PG/Herdr and native production listener; synthetic identity REST."""
+"""Actual private PG/hc and native production listener; synthetic identity REST."""
 import hashlib
 import json
 import os
@@ -134,7 +134,6 @@ class BoundHealthRealTests(RealKeeperTests):
         self.worktree = REPO
         self.manifest = prepare(self.base,self.instance_id,REPO,profile(),{})
         self.root = Path(self.manifest['root'])
-        os.utime(self.root/'herdr-home/.config/herdr/config.toml',(time.time()-3,time.time()-3))
         self.binary = REPO/'target/debug/agentdesk'
         self.assertEqual(self.binary.stat().st_ino,Path(native).stat().st_ino,
                          'the actual lane artifact must be the explicitly pinned native fixture')
@@ -220,8 +219,8 @@ class BoundHealthRealTests(RealKeeperTests):
 
     def assert_closed(self):
         record = self.wait_for(lambda:self.record() if self.record().get('known_resources_closed') else None,
-                               'actual PG/Herdr rollback')
-        self.assertEqual(record['close_order'],['herdr','postgres'])
+                               'actual PG/hc rollback')
+        self.assertEqual(record['close_order'],['hc','postgres'])
         self.assertTrue(all(item['state']=='STOPPED' for item in record['resources']))
         with lease.acquire(self.root, self.instance_id, self.manifest["profile"]["channels"]): pass
         for path in [*self.root.joinpath('runtime').rglob('*.json'), *self.root.joinpath('logs').glob('*')]:

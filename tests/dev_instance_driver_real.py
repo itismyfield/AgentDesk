@@ -32,7 +32,7 @@ class SentinelDriverRealTests(unittest.TestCase):
         phases.append('credential(stdin)')
         fixture.start()
         receipt=fixture.wait_for(fixture.receipt,'native current-run readiness',timeout=100)
-        fixture.gateway_nonce=receipt['nonce'];phases.append('up(native listener/PG/Herdr)')
+        fixture.gateway_nonce=receipt['nonce'];phases.append('up(native listener/PG/hc)')
         launch=json.loads((fixture.root/'runtime/native-launch.json').read_text())
         for token in fixture.tokens:
             self.assertNotIn(token,json.dumps(launch))
@@ -77,11 +77,11 @@ class SentinelDriverRealTests(unittest.TestCase):
         self.assertEqual(fixture.wrapper.returncode,0,err)
         final=json.loads(out.splitlines()[-1]);self.assertEqual(final['status'],'STOPPED')
         self.assertTrue(final['cooperative_stop']);self.assertTrue(final['gateway_wait_ack'])
-        record=fixture.assert_closed();phases.append('down(original wait→Herdr→PG)')
+        record=fixture.assert_closed();phases.append('down(original wait→hc→PG)')
         for token in fixture.tokens:
             self.assertNotIn(token,out+err+json.dumps(result))
         evidence={'source_head':fixture.manifest['head'],'evidence_origin':'sentinel Discord fixture',
-                  'live_discord':False,'PG_actual':True,'Herdr_actual':True,'phases':phases,
+                  'live_discord':False,'PG_actual':True,'hc_actual':True,'phases':phases,
                   'result':result,'calls':transport_calls,'child_env_argv_secret_free':True,
                   'close_order':record['close_order'],'credential_retained':len(list((fixture.root/'credential').iterdir()))}
         path=Path('reports/i3b/logs/sentinel-dry-run.json');path.write_text(json.dumps(evidence,indent=2)+'\n')

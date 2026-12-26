@@ -41,7 +41,7 @@ def queue_fixture(runtime, bindings=False):
     owed = dict(message_id=111222555, origins=["private-owed"], outcome="cancelled", at_ms=1)
     snapshot = dict(empty, items=[item], admission_binds=[bind])
     if bindings:
-        target = dict(host="herdr", owner="private-owner", root="/private-root", execution_nonce="private-exec")
+        target = dict(host="herdr_core", owner="private-owner", root="/private-root", execution_nonce="private-exec")
         selected = dict(target=target, provider="claude", session_id="private-session", transcript="/private-log",
                         file=[777888111, 777888222], offset=16, binding_watermark="private-watermark")
         pin = dict(binding_seq=1, session_id="private-session", transcript="/private-log", file=selected["file"],
@@ -93,12 +93,11 @@ class RealKeeperTests(ResourceFixture):
         self.base.mkdir(mode=0o700, parents=True)
         self.manifest = prepare(self.base, self.instance_id, self.worktree, profile(), {})
         self.root = Path(self.manifest["root"])
-        os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
-        for field in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
+        for field in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
             value = os.environ.get("ADK_TEST_" + field.upper())
             self.assertIsNotNone(value, "explicit private-resource binary required: " + field)
             self.spec[field] = str(Path(value))
-        self.kinds = ["postgres"] + (["tmux"] if shutil.which("tmux", path="/usr/bin:/bin") else []) + ["herdr"]
+        self.kinds = ["postgres"] + (["tmux"] if shutil.which("tmux", path="/usr/bin:/bin") else []) + ["hc"]
         self.binary = self.worktree / "target/debug/agentdesk"
         self.binary.parent.mkdir(parents=True)
         (self.worktree / ".git/info/exclude").write_text("target/\n")
@@ -225,7 +224,6 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         tree = self.worktree if invalid_build else REPO
         self.manifest = prepare(self.base, self.instance_id, tree, profile(), {})
         self.root = Path(self.manifest["root"])
-        os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
         binary = tree / "target/debug/agentdesk"
         capture = self.scratch / self.instance_id
         if invalid_build:
@@ -550,7 +548,7 @@ raise SystemExit(main())
         self.report("foreign-tcp-no-sql", owner.witness())
 
     def test_actual_caller_partial_start_failure_rolls_back_before_gateway(self):
-        self.spec["herdr_bin"] = str(self.scratch / "fake-resource")
+        self.spec["hc_bin"] = str(self.scratch / "fake-resource")
         self.run_wrapper()
         stdout, stderr = self.wrapper.communicate(timeout=25)
         self.assertEqual(self.wrapper.returncode, 6, stderr)

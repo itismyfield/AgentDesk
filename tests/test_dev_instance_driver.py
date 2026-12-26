@@ -1,7 +1,6 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
 import contextlib
 import copy
-from datetime import datetime, timezone
 import importlib
 import importlib.util
 import io
@@ -72,6 +71,11 @@ class DriverTests(unittest.TestCase):
         self.keeper = keeper_fixture(self, self.root, self.record)
         self.reads = []
         self.claude_transcripts = []
+        def terminals(manifest, labels, deadline):
+            return [dict(address='t1', labels={**labels, 'adk_op': 'a' * 32})]
+        self.terminals = mock.patch('scripts.dev_instance.driver.live_terminals', side_effect=terminals)
+        self.terminals.start()
+        self.addCleanup(self.terminals.stop)
         def transcripts(url, deadline, **options):
             if url == self.manifest['api']['self_url'] + '/api/agents/claude/transcripts?limit=10':
                 return {'agent_id':'claude', 'transcripts':self.claude_transcripts}
@@ -181,8 +185,6 @@ class DriverTests(unittest.TestCase):
                         "unavailable", "over_bound", "no_opt_in"):
             with self.subTest(missing=missing):
                 manifest = copy.deepcopy(self.manifest)
-                if missing is None:
-                    manifest["profile"]["features"]["herdr_codex"] = True
                 if missing != "no_opt_in":
                     manifest["codex_login"] = {}
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
@@ -385,7 +387,7 @@ class DriverTests(unittest.TestCase):
 
     def observe_lifecycle(self, fault=None, *, provider='claude', stop_text='중지할 활성 턴이 없어요.',
                           clear_text='세션을 초기화했어요.', request_seconds=0,
-                          timeout=10, evidence_delays=None, followup_key='original', post_clear_key='fresh', failed_reads=None,
+                          timeout=10, evidence_delays=None, followup_key='node:original', post_clear_key='fresh', failed_reads=None,
                           boot_log=b'', archived=None):
         from types import SimpleNamespace
 
@@ -440,7 +442,7 @@ class DriverTests(unittest.TestCase):
                     marker = text.split()[-1]
                     self.assertTrue(marker.startswith('ADK_INSTANCE_'))
                     if fault != (step, 'witness'):
-                        session = {'followup_turn': followup_key, 'post_clear_turn': post_clear_key}.get(step, 'original')
+                        session = {'followup_turn': followup_key, 'post_clear_turn': post_clear_key}.get(step, 'node:original')
                         records.append({**record, 'session_key': session})
                         if fault == (step, 'wrong_turn_id'):
                             records[-1]['turn_id'] = f'discord:{thread}:900001'
@@ -723,15 +725,14 @@ class DriverTests(unittest.TestCase):
         for token in self.tokens.values():self.assertNotIn(token.decode(),encoded)
         self._codex_observed_requires_exact_turn_input_completion_and_transcript()
 
-    def test_channel_input_observes_only_the_parent_turn_and_its_herdr_launch(self):
+    def test_channel_input_requires_its_hc_session_even_when_reused(self):
         self._channel_launch_cases("claude", (
-            "ok", "both", "both_no_launch", "both_timeout", "tmux", "no_response", "wrong_bot", "other_turn",
-            "no_assistant", "no_launch", "stale_launch", "old_incarnation", "failed_probe", "wrong_channel",
-            "wrong_session", "foreign_instance", "unrelated_first", "ambiguous_launch", "quoted_log",
+            "reused", "both", "both_missing", "both_timeout", "no_response", "wrong_bot", "other_turn",
+            "no_assistant", "missing", "wrong_channel", "wrong_session", "ambiguous", "no_operation",
         ))
 
-    def test_codex_channel_requires_its_own_herdr_launch(self):
-        self._channel_launch_cases("codex", ("ok", "no_launch", "claude_launch", "tmux"))
+    def test_codex_channel_requires_its_own_hc_session(self):
+        self._channel_launch_cases("codex", ("reused", "missing", "claude_session"))
 
     def test_codex_writer_not_ready_waits_for_observed_turn(self):
         self._channel_launch_cases("codex", ("writer_not_ready",))
@@ -746,25 +747,28 @@ class DriverTests(unittest.TestCase):
         message, response = "900011", "900012"
         nonce, session = "a" * 32, f"private-{provider}-trial"
         key = f"{provider}/fixture/node:" + session
-        launch = (f'2026-12-19T01:00:00Z \x1b[32mINFO\x1b[0m agentdesk::services::session_host::herdr::launch_host: herdr launch evidence '
-                  f'pane=private-pane-title probed=Ok(ExpectedExecution {{ binding_provider: "{provider}", '
-                  f'binding_nonce: "{nonce}", root: ProcessStamp {{ pid: 3 }}, provenance: "private-path" }})')
-        folder = self.root / "runtime/binding_contexts" / provider
-        folder.mkdir(parents=True)
         output = self.root / "logs/dcserver.stdout.log"
         for case in cases:
             with self.subTest(case=case):
                 manifest = copy.deepcopy(self.manifest)
-                manifest["profile"]["features"][f"herdr_{provider}"] = case != "tmux"
                 if provider == "codex":
                     manifest["codex_login"] = {}
-                    if case in ("claude_launch", "writer_not_ready"):
-                        manifest["profile"]["features"].update(herdr_claude=True, herdr_codex=False)
                 admitted = SimpleNamespace(manifest=manifest, run=self.record, observed=self.observed)
-                context = dict(schema=1, provider=provider, execution_nonce=nonce, channel_id=int(
-                    foreign if case == "wrong_channel" else parent), tmux_session="other" if case == "wrong_session" else session,
-                    owner_runtime_root=str(self.root), host="foreign" if case == "foreign_instance" else self.root.name)
-                output.write_text(launch + "\n" if case == "stale_launch" else "")
+                output.write_text("")
+                live = dict(adk_provider="claude" if case == "claude_session" else provider,
+                            adk_channel=foreign if case == "wrong_channel" else parent,
+                            adk_logical="other" if case == "wrong_session" else session,
+                            adk_op="" if case == "no_operation" else nonce)
+
+                def terminals(manifest, labels, deadline):
+                    if labels["adk_channel"] == "900008":
+                        self.assertEqual(labels["adk_parent"], parent)
+                        return [dict(address="t2", labels={**labels, "adk_op": "b" * 32})]
+                    if case in ("missing", "both_missing"):
+                        return []
+                    return [dict(address=address, labels=live)
+                            for address in (["t1", "t3"] if case == "ambiguous" else ["t1"])]
+
                 sent, clients, now = [], [], [1000.0]
                 both = case.startswith("both")
                 thread = self.client(admitted, None)
@@ -784,22 +788,10 @@ class DriverTests(unittest.TestCase):
                     if method == "POST":
                         self.assertEqual((role, path), ("notify", f"/channels/{parent}/messages"))
                         sent.append(body["content"].split()[-1])
-                        context['created_at'] = '2000-01-01T00:00:00Z' if case == 'old_incarnation' else datetime.now(timezone.utc).isoformat()
-                        fixture_json(folder, nonce + ".json", context)
-                        if case not in ("stale_launch", "no_launch", "both_no_launch", "tmux"):
+                        if case == "writer_not_ready":
                             with output.open("a") as stream:
-                                if case == "writer_not_ready":
-                                    print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
-                                          f"herdr turn refused: o_writer_not_ready channel_id={parent}", file=stream)
-                                if case in ('unrelated_first', 'ambiguous_launch'):
-                                    other = "b" * 32
-                                    if case == "ambiguous_launch":
-                                        fixture_json(folder, other + ".json", {**context, "execution_nonce":other})
-                                    print(launch.replace(nonce, other), file=stream)
-                                line = launch.replace("Ok(", "Err(") if case == "failed_probe" else launch
-                                if case == "claude_launch":
-                                    line = line.replace('"codex"', '"claude"')
-                                print(("INFO other::logger: quoted " if case == "quoted_log" else "") + line, file=stream)
+                                print("WARN adk_discord::router::message_handler::intake_turn::host_refusal: "
+                                      f"herdr turn refused: o_writer_not_ready channel_id={parent}", file=stream)
                         return {"id": message, "channel_id": parent, "author": {"id": self.ids["notify_bot_token"]}}
                     if provider == "codex" and path == f"/channels/{parent}/messages/{message}":
                         return {"id": message, "channel_id": parent, "content": sent[0],
@@ -825,23 +817,24 @@ class DriverTests(unittest.TestCase):
                         "session_key": key, "user_message": sent[0],
                         "assistant_message": "" if case == "no_assistant" else sent[0]}, *self.claude_transcripts]}
 
-                with mock.patch.object(driver, "admit", side_effect=[admitted, driver.IdentityRefused("already admitted")]), \
+                with mock.patch.object(driver, "live_terminals", side_effect=terminals), \
+                     mock.patch.object(driver, "admit", side_effect=[admitted, driver.IdentityRefused("already admitted")]), \
                      mock.patch.object(driver, "request_json", side_effect=transcript), \
                      mock.patch.object(driver.discord_rest, "Client", side_effect=factory), \
                      mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]), \
                      mock.patch.object(driver.time, "sleep", side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      contextlib.redirect_stdout(io.StringIO()) as captured:
                     rc = driver.main(["--instance", self.root.name, "--provider", provider,
-                                      "--timeout", "130" if case == "both_no_launch" else "2",
+                                      "--timeout", "130" if case == "both_missing" else "2",
                                       "--input-target", "both" if both else "channel"])
                 result = json.loads(captured.getvalue())
                 if both:
                     self.assertEqual(rc == 0, case == "both")
                     channel, reply = result["observations"]["channel"], result["observations"]["thread"]
-                    if case == "both_no_launch":
-                        self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
-                    else:
-                        self.assertIn("herdr launch evidence", channel["herdr_launch_log"])
+                    if case == "both_missing":
+                        self.assertEqual(result["status"], "UNEVALUABLE(hc_session)")
+                    elif case == "both":
+                        self.assertTrue(channel["hc_session"])
                     if case == "both_timeout":
                         self.assertEqual(channel["status"], "UNEVALUABLE(response)")
                         self.assertEqual((reply["status"], reply["transmissions"]), ("UNEVALUABLE(timeout)", 0))
@@ -857,22 +850,18 @@ class DriverTests(unittest.TestCase):
                 self.assertNotIn("thread_id", result)
                 self.assertNotIn("lifecycle_steps", result)
                 self.assertEqual((result["transmissions"], len(sent)), (1, 1))
-                self.assertEqual(rc == 0, case in ("ok", "tmux", "unrelated_first", "writer_not_ready"))
+                self.assertEqual(rc == 0, case in ("reused", "writer_not_ready"))
                 self.assertEqual(result["status"] == "OBSERVED", rc == 0)
                 if rc == 0:
                     self.assertEqual(result["response_ids"], [response])
                     self.assertEqual(result["admission"]["turn_id"], f"discord:{parent}:{message}")
-                if case in ("ok", "writer_not_ready"):
-                    self.assertIn("herdr launch evidence", result["herdr_launch_log"])
-                    self.assertNotIn("private-path", result["herdr_launch_log"])
-                    self.assertNotIn("private-pane-title", result["herdr_launch_log"])
-                elif case in ("no_launch", "claude_launch"):
-                    self.assertEqual(result["status"], "UNEVALUABLE(herdr_launch)")
+                    self.assertTrue(result["hc_session"])
+                    self.assertNotIn(nonce, captured.getvalue())
+                elif case in ("missing", "claude_session", "ambiguous", "no_operation", "wrong_channel", "wrong_session"):
+                    self.assertEqual(result["status"], "UNEVALUABLE(hc_session)")
                 elif case == "no_response":
                     self.assertEqual(result["status"], "UNEVALUABLE(response)")
                     self.assertNotIn("response_ids", result)
-                elif case == "tmux":
-                    self.assertIsNone(result["herdr_launch_log"])
                 for refused in (foreign, "987654"):
                     with self.assertRaises(driver.InstanceError):
                         clients[0].send_prompt(refused, "forbidden")
@@ -966,7 +955,7 @@ class DriverTests(unittest.TestCase):
             'status':'OBSERVED', 'input_source':'allowed_bot', 'human_input_coverage':False,
             'instance_id':self.root.name, 'nonce':self.record['nonce'], 'head':self.manifest['head'],
             'authors':self.manifest['profile']['bots'], 'transmissions':6, 'transmission_attempts':6,
-            'input_target':'thread', 'transcript_persisted':True, 'completion_mark':'✅',
+            'input_target':'thread', 'transcript_persisted':True, 'completion_mark':'✅', 'hc_session':True,
             'thread_id':'900008', 'message_id':'900009', 'response_ids':['900010'],
             'admission':{
                 'provider':'claude', 'channel_id':900008, 'thread_id':900008,

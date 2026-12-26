@@ -1,7 +1,6 @@
 """Allowed-bot Discord turns for an admitted instance; no runtime lifecycle authority."""
 import argparse
-from contextlib import contextmanager, nullcontext, suppress
-from datetime import datetime, timezone
+from contextlib import contextmanager, suppress
 import http.client
 import importlib
 import json
@@ -19,7 +18,8 @@ from .turn_evidence import admission_witness, transcript_request
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, save_attempt_text, _open_parent
 from .identity import request_json
-from .manifest import child_environment, read_json
+from .manifest import child_environment
+from .resources import live_terminals
 from .profile import PROFILE_NAME, snowflake
 
 MAX_OBSERVE_SECONDS = 600
@@ -245,29 +245,21 @@ def handoffs(manifest, thread, ids, start, *, direct=False):
     return observed
 
 
-def herdr_launch_log(root, log, offset, start, provider, channel, session_key):
-    log.seek(offset)
-    data = log.read(8*1024*1024 + 1)
-    if len(data) > 8*1024*1024:
-        raise InstanceError('instance launch log exceeds its bound')
-    text = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', data.decode(errors='replace'))
-    pattern = (r'(?m)^(?:[0-9]{4}-[^ \n]+[ \t]+)?[ \t]*INFO[ \t]+(?:\w+\{[^\n{}]*\}:[ \t]*)*'
-               r'(?:[\w]+::)+herdr::launch_host: (herdr launch evidence pane=[\w.:%-]+ probed=Ok\(ExpectedExecution '
-               r'\{ binding_provider: "' + re.escape(provider) + r'", binding_nonce: "([0-9a-f]{32})")')
-    matches = {}
-    for match in re.finditer(pattern, text):
-        nonce = match[2]
-        try:
-            context = read_json(root / 'runtime/binding_contexts' / provider / (nonce + '.json'))
-            created = datetime.fromisoformat(context['created_at'].replace('Z', '+00:00'))
-            if (context.get('schema') == 1 and context.get('host') == root.name and start <= created <= datetime.now(timezone.utc)
-                    and context.get('execution_nonce') == nonce and context.get('provider') == provider
-                    and context.get('owner_runtime_root') == str(root) and context.get('channel_id') == int(channel)
-                    and session_key.rpartition(':')[1:] == (':', context.get('tmux_session'))):
-                matches[nonce] = re.sub(r'pane=[^ ]+', 'pane=<redacted>', match[1]) + ', … })'
-        except (InstanceError, KeyError, TypeError, ValueError, AttributeError):
-            continue
-    return next(iter(matches.values())) if len(matches) == 1 else None
+def hc_session(manifest, provider, target, parent, session_key, deadline):
+    prefix, separator, logical = session_key.rpartition(':')
+    if not prefix or not separator or not logical:
+        return False
+    labels = dict(adk_provider=provider, adk_channel=target, adk_logical=logical)
+    if target != parent:
+        labels['adk_parent'] = parent
+    terminals = live_terminals(manifest, labels, deadline)
+    if not isinstance(terminals, list) or len(terminals) != 1:
+        return False
+    terminal = terminals[0]
+    actual = terminal.get('labels', {})
+    return bool(terminal.get('address') and labels.items() <= actual.items()
+                and actual.get('adk_parent') == labels.get('adk_parent')
+                and re.fullmatch('[0-9a-f]{32}', actual.get('adk_op', '')))
 
 
 def api_turn_witness(manifest, provider, target, message, marker, deadline):
@@ -457,15 +449,13 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
         first_deadline = min(deadline, time.monotonic() + observation_seconds(manifest, provider))
     if direct:
         summary['status'] = 'UNEVALUABLE(admission)'
-    features = manifest['profile']['features']
-    require_launch = direct and (features.get('herdr_claude') or features.get(f'herdr_{provider}'))
     try:
-        with load_assertions(bots) as assertions, (open_instance_log(root) if require_launch else nullcontext()) as log:
+        with load_assertions(bots) as assertions:
             client = client_factory(admitted, deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
             if direct:
                 target = client.select_parent(provider)
-                summary.update(channel_id=target, herdr_launch_log=None)
+                summary['channel_id'] = target
             else:
                 summary['transmission_attempts'] = 1
                 target = client.create_thread(parent)
@@ -475,8 +465,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
             if busy_wake:
                 prompt = f'DISPATCH:{instance_id}\nPost {marker} as a progress update, then run a 20 second timer with a tool before finishing.'
                 second = 'ADK_WAKE_'+uuid.uuid4().hex
-            offset = log.seek(0, os.SEEK_END) if log else log_end(manifest)
-            start = datetime.now(timezone.utc)
+            offset = log_end(manifest)
             summary['transmission_attempts'] += 1
             message = client.send_prompt(target, prompt)
             summary.update(message_id=message, transmissions=summary['transmission_attempts'])
@@ -505,9 +494,11 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                         turn = api_turn_witness(manifest, provider, target, message, marker, first_deadline)
                     if direct and turn:
                         summary.update(transcript_persisted=True, admission={'turn_id':turn['turn_id'], 'channel_id':target, 'provider':provider})
-                        if log:
-                            summary['herdr_launch_log'] = herdr_launch_log(root, log, offset, start, provider, target, turn['session_key'])
-                        summary['status'] = 'UNEVALUABLE(herdr_launch)' if log and not summary['herdr_launch_log'] else 'UNEVALUABLE(response)'
+                        summary['status'] = 'UNEVALUABLE(response)'
+                    if turn and responses:
+                        summary['hc_session'] = hc_session(manifest, provider, target, parent, turn['session_key'], first_deadline)
+                        if direct and not summary['hc_session']:
+                            summary['status'] = 'UNEVALUABLE(hc_session)'
                 return responses, settled
 
             for evidence, refusal in poll_message_evidence(
@@ -537,7 +528,7 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                             summary.update(status='OBSERVED', admission=witness, response_ids=responses,
                                            completion_mark='✅')
                             return summary
-                elif (turn and (direct or witness) and responses and (not log or summary['herdr_launch_log'])
+                elif (turn and (direct or witness) and responses and summary.get('hc_session')
                         and (settled or (direct and provider != 'codex'))
                         and time.monotonic() < first_deadline):
                     if witness:summary['admission'] = witness
@@ -553,8 +544,8 @@ def observe_input(admitted, provider, deadline, client_factory, input_target, bu
                     summary['reason'] = 'missing_owned_input_witness'
                 elif not turn and not busy_wake:
                     summary['reason'] = 'missing_terminal_transcript'
-                elif require_launch and not summary.get('herdr_launch_log'):
-                    summary['reason'] = 'missing_herdr_launch'
+                elif summary.get('hc_session') is False:
+                    summary['reason'] = 'missing_hc_session'
                 else:
                     summary['reason'] = 'missing_completion_evidence'
                 return summary

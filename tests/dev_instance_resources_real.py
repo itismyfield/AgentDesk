@@ -1,4 +1,4 @@
-"""Explicitly selected installed PG/Herdr witnesses; no default discovery or skip."""
+"""Explicitly selected installed PG/hc witnesses; no default discovery or skip."""
 
 import json
 import os
@@ -11,7 +11,7 @@ import unittest
 from unittest import mock
 
 from scripts.dev_instance import host, resources
-from scripts.dev_instance.files import InstanceError
+from scripts.dev_instance.files import InstanceError, validate_tree
 from tests.test_dev_instance_lifecycle import ResourceFixture
 
 
@@ -48,11 +48,12 @@ class RealResourceTests(ResourceFixture):
     def report(self, owner, scenario):
         print("RESOURCE_ACTUAL " + json.dumps({"scenario": scenario, "witness": owner.witness()}, sort_keys=True), flush=True)
 
-    def test_actual_private_postgres_and_herdr_close(self):
+    def test_actual_private_postgres_and_hc_close(self):
         owner = self.owner().start()
         self.assertEqual(len(owner.items), 3, "every foreground resource must actually start")
         self.assertTrue(all(child.poll() is None for child in owner.items))
         witness = owner.witness()
+        self.assertEqual(resources.live_terminals(self.manifest, {}, time.monotonic() + 2), [])
         pg = self.manifest["postgres"]
         self.assertEqual(witness["postgres"]["data_directory"], pg["data_dir"])
         self.assertEqual(witness["postgres"]["port"], pg["port"])
@@ -60,7 +61,7 @@ class RealResourceTests(ResourceFixture):
         self.assertEqual(witness["postgres"]["database"], pg["database"])
         self.assertEqual(witness["postgres"]["peer_pid"], owner.items[0].pid)
         self.assertEqual(witness["tmux"]["peer_pid"], owner.items[1].pid)
-        self.assertEqual(witness["herdr"]["peer_pid"], owner.items[2].pid)
+        self.assertEqual(witness["hc"]["peer_pid"], owner.items[2].pid)
         alias = self.root / (".s.PGSQL." + str(pg["port"]))
         original = Path(pg["socket_dir"]) / alias.name
         self.assertEqual(alias.stat().st_ino, original.stat().st_ino)
@@ -70,14 +71,53 @@ class RealResourceTests(ResourceFixture):
                         "actual SQL must use the verified private Unix socket, never TCP")
         self.assertTrue(owner.close(time.monotonic() + 10))
         self.assertTrue(all(child.poll() is not None for child in owner.items))
-        self.assertEqual(owner.witness()["close_order"], ["herdr", "tmux", "postgres"])
-        self.assertFalse(Path(self.manifest["hosts"]["tmux"]["socket"]).exists())
+        self.assertEqual(owner.witness()["close_order"], ["hc", "tmux", "postgres"])
+        self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
         self.assertTrue(owner.close(time.monotonic() + 1))
-        self.report(owner, "private-pg-herdr-up-down")
+        self.report(owner, "private-pg-hc-up-down")
 
-    def test_herdr_start_failure_rolls_back_actual_postgres(self):
+    def start_hc_only(self):
         owner = self.owner()
-        with mock.patch.object(host, "start_herdr", side_effect=InstanceError("synthetic Herdr start failure")):
+        owner._startup = owner.deadline
+        owner._start_hc()
+        return owner
+
+    def test_hc_shutdown_reaps_active_terminals_and_their_holder(self):
+        owner = self.start_hc_only()
+        try:
+            path = self.root / "hc"
+            daemon = owner._hc.record["daemon"]
+            for provider in ("claude", "codex"):
+                params = dict(argv=["/bin/cat"], cwd=str(self.root), labels={"adk_provider": provider})
+                host.hc_request(path, daemon, "terminal.run", params, time.monotonic() + 2)
+            self.assertEqual(len(resources.live_terminals(self.manifest, {}, time.monotonic() + 2)), 2)
+            pids = resources._descendants(daemon["pid"]) | {daemon["pid"]}
+            sockets = owner.witness()["sockets"]
+            validate_tree(self.root, live_sockets={key: tuple(value) for key, value in sockets.items()})
+        finally:
+            owner.close(time.monotonic() + self.spec["stop_grace"])
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
+
+    def test_foreign_holder_socket_is_not_adopted_or_removed(self):
+        owner = self.start_hc_only()
+        path = self.root / "hc.holder.00000000.sock"
+        with socket.socket(socket.AF_UNIX) as foreign:
+            try:
+                foreign.bind(str(path))
+                foreign.listen(1)
+                before = path.lstat()
+                with self.assertRaises(InstanceError):
+                    owner.witness()
+            finally:
+                owner.close(time.monotonic() + self.spec["stop_grace"])
+            self.assertTrue(os.path.samestat(before, path.lstat()))
+
+    def test_hc_start_failure_rolls_back_actual_postgres(self):
+        owner = self.owner()
+        with mock.patch.object(host, "start_hc", side_effect=InstanceError("synthetic hc start failure")):
             with self.assertRaises(InstanceError):
                 owner.start()
         self.assertEqual(len(owner.items), 2)
@@ -86,17 +126,17 @@ class RealResourceTests(ResourceFixture):
         self.assertEqual(owner.witness()["close_order"], ["tmux", "postgres"])
         self.report(owner, "partial-start-reverse-rollback")
 
-    def test_herdr_publication_failure_preserves_spawn_before_publication(self):
+    def test_hc_publication_failure_preserves_spawn_before_publication(self):
         owner = self.owner()
         with mock.patch.object(host, "_publish_owner", side_effect=InstanceError("synthetic publication failure")):
             with self.assertRaises(InstanceError):
                 owner.start()
         self.assertEqual(len(owner.items), 3)
         self.assertTrue(all(child.poll() is not None for child in owner.items), "all original handles must be reaped")
-        self.assertEqual(owner.witness()["close_order"], ["herdr", "tmux", "postgres"])
+        self.assertEqual(owner.witness()["close_order"], ["hc", "tmux", "postgres"])
         self.report(owner, "spawn-before-publication-rollback")
 
-    def test_foreign_herdr_receipt_holds_without_signalling(self):
+    def test_foreign_hc_receipt_holds_without_signalling(self):
         owner = self.owner().start()
         path = self.root / host.OWNER_FILE
         original = path.read_bytes()
@@ -104,6 +144,8 @@ class RealResourceTests(ResourceFixture):
         record["daemon"]["pid"] += 1
         path.write_text(json.dumps(record))
         try:
+            with self.assertRaises(InstanceError):
+                resources.live_terminals(self.manifest, {}, time.monotonic() + 2)
             with self.assertRaises(resources.CleanupPending):
                 owner.close(time.monotonic() + 1)
             self.assertTrue(all(child.poll() is None for child in owner.items))
@@ -115,7 +157,7 @@ class RealResourceTests(ResourceFixture):
 
     def test_replaced_socket_holds_before_any_daemon_signal(self):
         owner = self.owner().start()
-        path = Path(self.manifest["hosts"]["herdr"]["socket"])
+        path = self.root / "hc"
         saved = path.with_name("owned-saved.sock")
         path.rename(saved)
         foreign = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

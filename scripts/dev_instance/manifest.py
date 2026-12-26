@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, _native_codex, build_config, build_org, check_claude_slot, check_codex_slot,
+from .config import (_native_codex, build_config, build_org, check_claude_slot, check_codex_slot,
                      declared_hosts, provider_home, validate_claude_login, validate_codex_login, provider_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, _write_private, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
@@ -24,8 +24,7 @@ API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
 MANIFEST_NAME = "manifest.json"
 RECEIPT_NAME = "receipt.json"
-HOST_DIRS = ("runtime/tmux", "runtime/herdr", HERDR_HOME,
-             HERDR_HOME / ".config", HERDR_HOME / HERDR_CONFIG_FILE.parent)
+HOST_DIRS = ("runtime/tmux", "runtime/herdr", "herdr-home")
 
 
 def reject_database_env(ambient):
@@ -312,7 +311,6 @@ def _initialize_files(root, manifest, profile, instance_id, claude_login, codex_
                            {"skipDangerousModePermissionPrompt": True})
     for relative in HOST_DIRS:
         (root / relative).mkdir(mode=0o700)
-    write_private_text(root, HERDR_HOME / HERDR_CONFIG_FILE, HERDR_CONFIG)
     role = _role_fixture(manifest)
     for provider in PROVIDERS:
         if not (root / "home/workspaces" / provider).exists():
@@ -336,7 +334,7 @@ def resource_plan(environment):
 
 
 def resource_spec(value, environment):
-    keys = {"postgres_bin", "initdb_bin", "psql_bin", "herdr_bin", "startup_timeout",
+    keys = {"postgres_bin", "initdb_bin", "psql_bin", "hc_bin", "startup_timeout",
             "stop_grace", "max_aux", "pg_pool", "pg_reserve"}
     if type(value) is not dict or set(value) != keys:
         raise InstanceError("invalid resource specification fields")
@@ -348,7 +346,7 @@ def resource_spec(value, environment):
     for key, expected in (("max_aux", max_aux), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
-    for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
+    for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
         if not isinstance(value[key], str):
             raise InstanceError("resource executable must be an explicit absolute path")
         try:
