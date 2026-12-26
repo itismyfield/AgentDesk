@@ -44,11 +44,14 @@ fn replay(
 ) -> Option<RolloutParseState> {
     let want = len.checked_sub(start)?;
     file.seek(SeekFrom::Start(start)).ok()?;
+    let mut state = RolloutParseState {
+        prior_turn: actor.codex_prior_at(file, start),
+        ..Default::default()
+    };
     let mut reader = BufReader::new(file.take(want));
     let (tx, rx) = std::sync::mpsc::channel();
     let sender = super::super::RelaySuppressionSender::new(&tx, None);
     let accept = RecordAcceptance::new(actor);
-    let mut state = RolloutParseState::default();
     let (mut line, mut through) = (Vec::new(), 0);
     while accept.accept_next_record(&state) != NextRecord::StopBefore {
         line.clear();
