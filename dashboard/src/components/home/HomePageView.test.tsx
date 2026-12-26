@@ -12,6 +12,7 @@ import { loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentT
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
 let mockWorkspaceAgents: Agent[] = [];
+let mockAgentsRetry: (() => void) | null = null;
 const useLiveReadMock = vi.hoisted(() => vi.fn((_load?: unknown) => ({ data: null as unknown, failed: false, at: 1 })));
 
 vi.mock("../../api/agentActivity", () => ({
@@ -19,6 +20,7 @@ vi.mock("../../api/agentActivity", () => ({
 }));
 vi.mock("../../contexts/WorkspaceContext", () => ({
   useWorkspaceAgents: () => mockWorkspaceAgents,
+  useWorkspaceAgentsRetry: () => mockAgentsRetry,
   useWorkspace: () => ({
     sessions: mockSessions,
     setSessions: setSessionsMock,
@@ -58,6 +60,7 @@ describe("HomePageView stale session cleanup", () => {
     useLiveReadMock.mockImplementation(() => ({ data: null, failed: false, at: 1 }));
     mockSessions = [];
     mockWorkspaceAgents = [];
+    mockAgentsRetry = null;
     document.body.innerHTML = "";
   });
 
@@ -283,6 +286,37 @@ describe("HomePageView stale session cleanup", () => {
     expect(container.querySelector('[data-testid="home-system-reasons-toggle"]')).toBeTruthy();
 
     await act(async () => root.unmount());
+  });
+
+  it("keeps other home cards and unlinked sessions visible when the agent roster is unavailable", async () => {
+    mockAgentsRetry = vi.fn();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      const page = () => (
+        <MemoryRouter>
+          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={vi.fn()} />
+        </MemoryRouter>
+      );
+      await act(async () => root.render(page()));
+      const card = container.querySelector('[data-testid="home-agents"]')!;
+      expect(card.textContent).toContain("에이전트 목록을 불러오지 못했어요");
+      expect(card.textContent).not.toContain("등록된 에이전트가 없어요");
+      expect(card.querySelector("header")?.textContent).toBe("에이전트");
+      mockSessions = [{
+        id: "fixture-unlinked", session_key: "claude/x/mac:fixture-lane", name: "fixture-lane",
+        provider: "claude", status: "turn_active", linked_agent_id: null, last_seen_at: new Date().toISOString(), connected_at: null,
+      } as unknown as DispatchedSession];
+      await act(async () => root.render(page()));
+      expect(card.textContent).toContain("fixture-lane");
+      for (const id of ["home-todo", "home-projects", "home-routines", "home-usage"]) {
+        expect(container.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+      }
+      await act(async () => [...card.querySelectorAll("button")].find(button => button.textContent?.includes("다시 시도"))!.click());
+      expect(mockAgentsRetry).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   it("keeps the other cards when one card breaks and shows it again after a retry", async () => {

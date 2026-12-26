@@ -22,7 +22,7 @@ pub mod receipt_note;
 #[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
-pub use receipt::MembershipReceipt;
+pub use receipt::{MembershipReceipt, exact_hashes};
 
 /// What one record says about the queue.
 pub enum QueueRecord {

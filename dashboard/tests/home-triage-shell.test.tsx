@@ -153,10 +153,9 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
     expect(firstNonEmpty).toBe("@layer theme, base, kit, components, utilities;");
   });
 
-  it("adds provenance header, strips *Demo exports, and wraps <style> CSS in @layer kit across synced kit files", () => {
+  it("strips *Demo exports and wraps <style> CSS in @layer kit across synced kit files", () => {
     const sample = `"use client";\nimport { Check, Trash2 } from "lucide-react";\nexport function Widget() { return <><style href="w">{css}</style><span><Check /></span></>; }\nconst css = \`.aui-w { color: red; }\n.aui-w-demo { padding: 8px; }\`;\nexport type WidgetDemoState = "default";\nexport function WidgetDemo() { return <Trash2 />; }\n`;
-    const out = transformKitSource(sample, "free/widget.tsx", "b6d2ab1");
-    expect(out.startsWith("// Kit provenance: itismyfield/agentdesk-ui-kit@b6d2ab1\n")).toBe(true);
+    const out = transformKitSource(sample, "free/widget.tsx");
     expect(out).toContain("@layer kit {");
     expect(out).not.toContain("WidgetDemo");
     expect(out).not.toContain("Trash2");
@@ -238,7 +237,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
         fetched_at: Math.floor(now / 1000),
       },
     ], true);
-    expect(formatKstReset(resetEpochSec * 1000, tr)).toBe("11/25 09:00 KST 초기화");
+    expect(formatKstReset(resetEpochSec * 1000, tr)).toBe("11/25 09:00 초기화");
 
     const staleSession = makeSession("camping-ag", {
       status: "idle",
@@ -264,7 +263,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
       ["health", "warn", "서버 주의"],
       ["stale-session", "warn", "멈춘 세션"],
     ]);
-    expect(alerts[0].detail).toContain("11/25 09:00 KST 초기화");
+    expect(alerts[0].detail).toContain("11/25 09:00 초기화");
     expect(describeHealthReasons(health, tr)).toContain("claude Discord 봇 연결 끊김");
 
     const onReconcile = vi.fn();

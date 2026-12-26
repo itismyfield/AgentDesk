@@ -24,6 +24,8 @@ import type { Translator } from "./types";
 import type { AgentSortMode } from "./useAgentManagerController";
 import { useAgentDetailShared } from "./useAgentDetailData";
 import { AgentManagerStyles } from "./AgentManagerStyles";
+import { useWorkspaceAgentsRetry } from "../../contexts/WorkspaceContext";
+import { SectionErrorRetry } from "./AgentInfoCardSections";
 
 interface AgentsTabProps {
   tr: Translator;
@@ -79,6 +81,7 @@ export default function AgentsTab({
   saving,
 }: AgentsTabProps) {
   const isMobile = useIsMobile();
+  const retry = useWorkspaceAgentsRetry();
   const listRef = useRef<HTMLUListElement>(null);
   const listed = useMemo(() => entries.filter((entry) => isListedAgent(entry.agent, includeTests) && !isStandIn(entry.agent)), [entries, includeTests]);
   const listedAgents = useMemo(() => listed.map((entry) => entry.agent), [listed]);
@@ -152,7 +155,9 @@ export default function AgentsTab({
   };
 
   const list =
-    listed.length === 0 ? (
+    retry ? (
+      <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
+    ) : listed.length === 0 ? (
       <EmptyState
         bare
         icon={<UsersRound size={18} />}
@@ -220,7 +225,7 @@ export default function AgentsTab({
             options={statusKeys.map((key) => ({
               value: key,
               label: key === "all" ? tr("전체", "All") : isMobile && isKo && key === "background" ? "대기" : agentStateLabel(key, tr),
-              count: statusCounts[key] ?? 0,
+              count: retry ? undefined : statusCounts[key] ?? 0,
               controls: LIST_PANEL_ID,
             }))}
           />

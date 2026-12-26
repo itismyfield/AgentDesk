@@ -116,6 +116,11 @@ impl TurnViewReconciler {
                 self.persist_target(target, &applied, shared, source);
             } else {
                 self.finalize_target_locked(target, &applied, source, &lock);
+                if state.terminal()
+                    && shared.provider == crate::services::provider::ProviderKind::Antigravity
+                {
+                    self.injected.forget(target);
+                }
             }
             TurnViewDelivery::Delivered
         };
