@@ -538,3 +538,49 @@ async fn agy_new_thread_keeps_24h_window_after_first_input_defers() {
     server.abort();
     assert_eq!(accepted(&api), [held.get()]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn fresh_install_boot_existing_shared_turns_recover_pending_input_pg() {
+    let mut fx = Fixture::new().await;
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "catch_up_first_takeover",
+        "first gateway takeover with shared history",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(id(1, 7200).get());
+    let prior = id(2, 600);
+    record_turn_receipt(
+        &pool,
+        &TurnReceipt {
+            turn_id: &discord_turn_id(channel.get(), prior.get()),
+            channel_id: &channel.to_string(),
+            agent_id: None,
+            provider: fx.provider.as_str(),
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &[],
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        },
+    )
+    .await
+    .unwrap();
+    set_receipt_scan_pool(&mut fx, &pool).await;
+    write_role_map(fx.root.path(), &fx.provider, channel);
+    let pending = id(3, 120);
+    let notice = discord_message(
+        channel,
+        id(4, 60),
+        CURRENT_BOT_ID,
+        true,
+        "큐에 들어갔습니다",
+    );
+    let api =
+        StrictApi::new(&fx.shared).with_history(channel, vec![human(channel, pending), notice]);
+    fx.sweep(&api).await;
+    let recovered = accepted(&api);
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(recovered, [pending.get()]);
+}

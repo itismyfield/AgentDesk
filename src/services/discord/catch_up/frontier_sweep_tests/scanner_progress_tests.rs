@@ -947,3 +947,33 @@ async fn fresh_install_reply_boundary() {
         assert_eq!(accepted(&api), expected, "{:?} prior={prior}", fx.provider);
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn fresh_install_boot_late_provider_and_late_channel() {
+    use ProviderKind::{Claude, Codex};
+    let mut fx = Fixture::new().await;
+    let mut recovered = Vec::new();
+    let mut expected = Vec::new();
+    for (provider, seq) in [(Claude, 10), (Codex, 20), (Codex, 30)] {
+        if fx.provider != provider {
+            fx.provider = provider;
+            fx.restart().await;
+        }
+        let channel = ChannelId::new(id(seq, 7200).get());
+        write_role_map(fx.root.path(), &fx.provider, channel);
+        let missed = id(seq + 3, 60);
+        let mut history = vec![
+            human(channel, id(seq + 1, 180)),
+            own_reply(channel, id(seq + 2, 120)),
+            human(channel, missed),
+        ];
+        if seq == 10 {
+            history.push(own_reply(channel, id(seq + 4, 0)));
+        }
+        let api = StrictApi::new(&fx.shared).with_history(channel, history);
+        fx.sweep(&api).await;
+        recovered.extend(accepted(&api));
+        expected.push(missed.get());
+    }
+    assert_eq!(recovered, expected);
+}
