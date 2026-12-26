@@ -1,10 +1,10 @@
-use super::{OutboxEnqueueError, OutboxMessage};
+use super::OutboxMessage;
 use crate::db::agents::AgentChannelBindings;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::discord::session_notice;
 use crate::services::provider::ProviderKind;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::PgConnection;
 
 fn eligible(message: OutboxMessage<'_>) -> bool {
     matches!(
@@ -88,7 +88,7 @@ async fn provider_hint(
     Ok(selected)
 }
 
-fn display_content(content: &str, completion: bool) -> String {
+fn display_content(content: &str) -> String {
     let content = content.trim();
     if session_notice::is_inline(content) {
         return session_notice::finish(content.to_string());
@@ -104,7 +104,7 @@ fn display_content(content: &str, completion: bool) -> String {
             .strip_prefix(icon)
             .map(|detail| (icon, detail.trim_start()))
     });
-    let (icon, detail) = leading_icon.unwrap_or((if completion { "✅" } else { "ℹ️" }, content));
+    let (icon, detail) = leading_icon.unwrap_or(("ℹ️", content));
     session_notice::subtext(icon, detail)
 }
 
@@ -112,30 +112,18 @@ pub(super) async fn designation(
     connection: &mut PgConnection,
     message: OutboxMessage<'_>,
     has_attachment: bool,
-    explicit_completion: bool,
 ) -> Result<Option<Value>, sqlx::Error> {
-    let completion = explicit_completion
-        && message.source == "system"
-        && message.reason_code.is_none()
-        && message.bot == "notify";
-    if has_attachment || !(eligible(message) || completion) {
+    if has_attachment || !eligible(message) {
         return Ok(None);
     }
     let Some(channel) = channel_target(message.target) else {
         return Ok(None);
     };
     let provider = provider_hint(connection, &channel, message.session_key).await?;
-    let display = display_content(message.content, completion);
+    let display = display_content(message.content);
     Ok(Some(json!({
         "version": 1,
         "provider_hint": provider.map(|provider| provider.as_str().to_string()),
         "content": display,
     })))
-}
-
-pub async fn enqueue_session_notice_pg_on_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    message: OutboxMessage<'_>,
-) -> Result<i64, OutboxEnqueueError> {
-    super::enqueue_plain_on_tx(tx, message, None, true).await
 }

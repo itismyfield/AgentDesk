@@ -110,14 +110,11 @@ async fn persist_context_boundary_tx(
     {
         context["skip_restore"] = serde_json::Value::Bool(true);
     } else if context["kind"] == "cleared" {
-        sqlx::query(
-            "DELETE FROM kv_meta
-             WHERE CASE WHEN starts_with(key, $1)
-                        THEN (value::jsonb->>'attempts')::int < $2 ELSE FALSE END",
+        crate::db::postgres::shared_config::delete_waiting_rotations(
+            &mut **tx,
+            &format!("{SESSION_ROTATION_PREFIX}{channel_id}:"),
+            i32::from(SESSION_ROTATION_ATTEMPTS),
         )
-        .bind(format!("{SESSION_ROTATION_PREFIX}{channel_id}:"))
-        .bind(i32::from(SESSION_ROTATION_ATTEMPTS))
-        .execute(&mut **tx)
         .await
         .map_err(|error| anyhow!("discard waiting session rotations failed: {error}"))?;
     }

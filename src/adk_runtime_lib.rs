@@ -122,21 +122,18 @@ pub mod services {
     pub mod provider_auth;
     pub mod provider_auth_profile;
     pub mod provider_cli;
-    #[allow(dead_code)]
     pub mod provider_hosting;
     pub mod provider_output_guard;
     pub mod provider_usage;
     pub mod release_source;
     pub mod remote_agent_mailbox;
     pub mod resident_loops;
-    #[allow(dead_code)]
     pub mod session_backend;
     pub mod session_forwarding;
     #[allow(dead_code, unused_imports)]
     pub mod session_host;
     pub mod session_identity_metadata;
     pub mod settings;
-    #[allow(dead_code)]
     pub mod termination_audit;
     pub mod tmux_common;
 

@@ -5,9 +5,8 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
 
-use super::Config;
+use super::{Config, channel_effective_tui_request, tui_binding_ids};
 use crate::domain::host_observation::HostKind;
-use crate::services::provider_hosting::{channel_effective_tui_request, tui_binding_ids};
 
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";
 const DEFAULT_KEY: &str = "session_hosts.herdr.default_endpoint";
@@ -15,7 +14,6 @@ const TMUX_KEY: &str = "session_hosts.tmux_channels";
 
 pub mod approval_store;
 pub(crate) mod boot;
-mod idle_cleanup;
 pub mod migration;
 pub(crate) mod projection;
 mod user_default;
@@ -31,7 +29,6 @@ pub use boot::{
     HerdrSection, SessionHostsConfig, core_endpoint, has_herdr_endpoint, herdr_endpoint,
     local_cores, local_node, with_boot,
 };
-pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
 fn normalized(config: &Config) -> Result<Config> {
     test_instance_validation::validate_session_hosts(config).map_err(anyhow::Error::msg)?;

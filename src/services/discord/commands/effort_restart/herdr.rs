@@ -16,6 +16,7 @@ pub(in crate::services::discord) enum Restart {
 }
 
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
+use crate::domain::provider::ProviderKind;
 use crate::services::codex::herdr_turn::restart_intent::live_source;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::http_force::{
@@ -23,7 +24,6 @@ use crate::services::discord::herdr_terminate::http_force::{
 };
 use crate::services::discord::herdr_terminate::{OperatorTerminate, RetiredExclusion};
 use crate::services::discord::queue_io::input_owner::restart_gate::Gate;
-use crate::services::provider::ProviderKind;
 
 type Target = super::super::restart::herdr::Target;
 
