@@ -115,7 +115,16 @@ async fn a_moved_conversation_goes_on_whichever_input_opens_the_new_session() {
         rig.answers();
         assert_eq!(rig.turn(), Ok(()));
         let conversation = rig.conversation();
-        moved(&rig, "rex").await;
+        let moving = moving(&rig, "rex").await;
+        let before = rig.row();
+        rig.end(HostKind::HerdrCore);
+        assert!(
+            crate::db::dispatched_sessions::hosted_execution::unplace_retired_pg(&rig.pool, before)
+                .await
+        );
+        moving.settle(true).await;
+        end_switch(channel, false);
+        restore_choices(&rig.pool).await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{provider:?}");
         assert_eq!(rig.conversation(), conversation, "{provider:?}");
         assert_eq!(policy_host(channel), Some(HostKind::Rex), "{provider:?}");

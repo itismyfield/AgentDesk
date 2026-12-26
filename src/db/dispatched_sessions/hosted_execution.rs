@@ -593,6 +593,20 @@ pub async fn retire_turn_pg<'e>(
     compare_and_set_pg(executor, observed, &next, ended_dispatch).await
 }
 
+pub async fn unplace_retired_pg(pool: &PgPool, mut observed: HostedObservation) -> bool {
+    let mut next = match &observed.record {
+        HostedRecord::Known(record) if record.external().is_none() => record.clone(),
+        _ => return false,
+    };
+    if next.state != HostedState::Retired {
+        next.state = HostedState::Retired;
+        observed.raw = Some(serde_json::json!(next));
+    }
+    next.location = None;
+    next.expected = None;
+    compare_and_set_pg(pool, &observed, &next, None).await == Ok(HostedCasOutcome::Written)
+}
+
 fn plan_install(
     current: &HostedRecord,
     next: HostedExecution,

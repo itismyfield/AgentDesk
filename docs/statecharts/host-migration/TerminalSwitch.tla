@@ -89,7 +89,8 @@ RetireOld ==
 BeginMove ==
     /\ Up /\ gate /\ row.state = "Retired"
     /\ moving' = "New" /\ gate' = FALSE
-    /\ UNCHANGED <<live, row, made, turn, conv, cut, saved, boot, asked, noted, queue, arrived, done,
+    /\ row' = [row EXCEPT !.placed = FALSE]
+    /\ UNCHANGED <<live, made, turn, conv, cut, saved, boot, asked, noted, queue, arrived, done,
                    bound, faults, refuses>>
 
 \* A clear before the first launch on the new host keeps the move and drops what it carries.

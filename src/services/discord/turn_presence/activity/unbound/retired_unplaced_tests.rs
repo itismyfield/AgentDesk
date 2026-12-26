@@ -120,3 +120,85 @@ async fn unplaced_pending_or_foreign_owner_still_holds_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn moved_retired_execution_is_absent_and_stale_or_live_row_is_kept_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::unplace_retired_pg;
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let owner = test_owner(CHANNEL);
+    let key =
+        adk_session::build_namespaced_session_key(TOKEN, &ProviderKind::Claude, &owner.logical_key);
+    let seed = |record: &HostedExecution| Some(wire(record));
+    let mut prior = record(&owner, "n1", HostedState::Bound);
+    let seed_row = |raw| {
+        crate::db::dispatched_sessions::hosted_execution::test_support::seed_session_row_keyed(
+            &pool, &key, CHANNEL, raw,
+        )
+    };
+    seed_row(seed(&prior)).await;
+    let HostedLookup::Found(old) = lookup(&pool, &key).await else {
+        panic!("source not found")
+    };
+    assert!(!unplace_retired_pg(&pool, old.clone()).await);
+    assert_eq!(lookup(&pool, &key).await, HostedLookup::Found(old.clone()));
+    let successor = record(&owner, "n2", HostedState::Retired);
+    seed_row(seed(&successor)).await;
+    assert!(!unplace_retired_pg(&pool, old.clone()).await);
+    let HostedLookup::Found(other) = lookup(&pool, &key).await else {
+        panic!("successor not found")
+    };
+    assert_eq!(other.record, HostedRecord::Known(Box::new(successor)));
+    prior.state = HostedState::Retired;
+    seed_row(seed(&prior)).await;
+    for core in [
+        FakeCore::start(HostKind::HerdrCore),
+        FakeCore::start(HostKind::Rex),
+    ] {
+        let config = boot_config(
+            ("test-node", &CHANNEL.to_string(), &ProviderKind::Claude),
+            core.kind(),
+            &[&core],
+        );
+        let found = lookup(&pool, &key).await;
+        let result = scope(
+            &config,
+            &owner,
+            &key,
+            (&found, &found),
+            Ok(evidence(&found, &key, &owner.logical_key)),
+            HostKindMarker::Absent,
+        );
+        assert_eq!(result, Scope::Hold("hosted_active_or_unknown"));
+        assert!(unplace_retired_pg(&pool, old.clone()).await);
+        let found = lookup(&pool, &key).await;
+        let result = scope(
+            &config,
+            &owner,
+            &key,
+            (&found, &found),
+            Ok(evidence(&found, &key, &owner.logical_key)),
+            HostKindMarker::Absent,
+        );
+        assert_eq!(result, Scope::HerdrRetired);
+        let host = HostScope {
+            channel: CHANNEL,
+            provider: ProviderKind::Claude,
+            name: owner.logical_key.clone(),
+            result,
+        };
+        assert_eq!(
+            decide_unbound(
+                candidates(Some("s0u-host"), &[], vec![]),
+                host,
+                &BTreeMap::new()
+            ),
+            Verdict::Absent(Absence::HerdrRetired)
+        );
+        seed_row(seed(&prior)).await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
