@@ -22,7 +22,7 @@ A missing parent or unreadable execution is not authority to launch or terminate
 
 `session_hosts.herdr.channels`는 채널 ID를 endpoint key에 연결한다. `session_hosts.herdr.default_endpoint`는 별도 지정이 없는 Claude·Codex TUI 채널에 적용한다. T3 이후 `session_hosts.tmux_channels`는 생략하거나 빈 배열이어야 한다. 비어 있지 않거나 존재하지 않는 endpoint를 참조하면 설정 로딩이 실패한다. 이 설정은 부팅 시 고정된다.
 
-`legacy_dedicated` endpoint에는 `execution_node`, 절대경로인 `socket_path`와 `herdr_home`, `herdr_session`이 필요하다. 기본 endpoint를 생략해도 기존 설정으로 부팅할 수 있다. `config audit --dry-run`은 기본 endpoint가 없을 때 미배정 TUI 채널 ID를 오류에 표시한다. 미배정 Claude·Codex TUI 입력은 실행하지 않으며, 비터미널 요청과 구분한다.
+`legacy_dedicated` endpoint에는 `execution_node`, 절대경로인 `socket_path`와 `herdr_home`, `herdr_session`이 필요하다. 기본 endpoint를 생략해도 기존 설정으로 부팅할 수 있다. `agentdesk config validate <path>`은 기본 endpoint가 없을 때 미배정 TUI 채널 ID를 오류에 표시한다. 미배정 Claude·Codex TUI 입력은 실행하지 않으며, 비터미널 요청과 구분한다.
 
 근거는 `src/config/session_hosts.rs`의 `validate_effective`와 `audit_tui_hosts`다.
 
@@ -463,7 +463,7 @@ admission stop-file 설정·해제는 파일 시스템 운영 조치다. 전용 
 
 ### 기본 endpoint 배포 검증 (#8681)
 
-1. 배포 SHA와 실행 노드를 기록한다. Herdr 기본 배정 시험 채널은 명시 목록에서 제외하고, `tmux_channels`는 비워 둔다. 해당 provider의 실행 스위치와 O writer 준비 상태를 확인한 뒤 `config audit --dry-run`을 실행한다.
+1. 배포 SHA와 실행 노드를 기록한다. Herdr 기본 배정 시험 채널은 명시 목록에서 제외하고, `tmux_channels`는 비워 둔다. 해당 provider의 실행 스위치와 O writer 준비 상태를 확인한 뒤 `agentdesk config validate <path>`을 실행한다.
 2. dcserver 재시작 후 `/api/health/detail`의 `herdr.configured_channels`와 시험 채널을 대조한다. Herdr admission은 `open`이고 migration 거절 없이 후보 배정이 적용되어야 한다.
 3. 기본 배정 채널에서 단일 시험 입력(E-1)을 완료한 후 실행 노드의 `<ADK> herdr status`로 같은 채널의 새 nonce를 확인한다. `provider="claude"`, `state="bound"`, `pane="provider_running"`, `launch_evidence="recorded"`, `input_hold=null`을 확인한다. pipe 셀은 비터미널 프로세스의 시험 입력 완료를 확인한다.
 4. 재시작과 관측 시각, 채널과 nonce, 상태 행, E2E 리포트 경로를 남긴다.
