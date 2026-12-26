@@ -3,6 +3,7 @@ mod decision;
 mod lane;
 pub mod planner;
 pub mod retention;
+pub mod rules;
 pub mod tool;
 mod triage;
 pub mod work;

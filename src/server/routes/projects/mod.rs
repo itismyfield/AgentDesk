@@ -4,7 +4,7 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -36,7 +36,7 @@ use crate::db::projects::{
     self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
     evals, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::{Catalog, Owner};
+use crate::domain::pipeline::Owner;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -180,28 +180,10 @@ impl Scope {
     }
 
     async fn check(&self, workspace: &str, source: &Value) -> AppResult<()> {
-        let tools = &self.workspace(workspace)?.tools;
-        let definition = pipelines::parse(source).map_err(error)?;
-        let mut threads = BTreeSet::new();
-        for by in definition.roles.values().flatten() {
-            let Some(agent) = &by.agent else {
-                continue;
-            };
-            let choice = ProviderChoice {
-                provider: Some(by.provider.clone()),
-                ..ProviderChoice::default()
-            };
-            let channels = self.channels(agent).await?;
-            if channels.is_some_and(|channels| channels.route(agent, &choice).is_ok()) {
-                threads.insert((agent.clone(), by.provider.clone()));
-            }
-        }
-        let threads = &threads;
-        let problems = definition.check(&Catalog { tools, threads });
-        match problems.is_empty() {
-            true => Ok(()),
-            false => Err(error(pipelines::refused(problems))),
-        }
+        let workspace = self.workspace(workspace)?;
+        crate::services::project_engine::rules::check(&self.pool, workspace, source)
+            .await
+            .map_err(error)
     }
 
     async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {
