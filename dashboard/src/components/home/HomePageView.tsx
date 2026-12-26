@@ -34,13 +34,11 @@ import { CardBoundary } from "../common/CardBoundary";
 
 export default function HomePageView({
   isKo,
-  isMobileViewport,
   agents,
   onOpenAgent,
   onNotify,
 }: {
   isKo: boolean;
-  isMobileViewport: boolean;
   agents: Agent[];
   onOpenAgent: (agent: Agent) => void;
   onNotify?: (message: string, type?: Notification["type"]) => void;
@@ -105,7 +103,6 @@ export default function HomePageView({
       }),
     [usageRows, rule, sessions, entries, liveTurns, health.failed, health.data, tr, isKo],
   );
-  const hasHealthTriage = useMemo(() => triageAlerts.some((alert) => alert.kind === "health"), [triageAlerts]);
 
   const handleReconcileSession = useCallback(async (sessionKey: string) => {
     setBusyKeys((prev) => new Set(prev).add(sessionKey));
@@ -156,17 +153,16 @@ export default function HomePageView({
         );
       }
       refreshAgents();
-      onNotify?.(tr(`${name} 턴을 중단했어요.`, `Stopped ${name}'s turn.`), "success");
+      onNotify?.(tr(`${name}의 응답을 멈췄어요.`, `Stopped ${name}'s turn.`), "success");
     } catch (error) {
       onNotify?.(
-        error instanceof Error ? error.message : tr(`${name} 턴 중단에 실패했어요.`, `Failed to stop ${name}'s turn.`),
+        error instanceof Error ? error.message : tr(`${name}의 응답을 멈추지 못했어요.`, `Failed to stop ${name}'s turn.`),
         "error",
       );
     }
   }, [isKo, onNotify, refreshAgents, setSessions, tr]);
 
   const decisionsSource = decisions.isError ? "failed" : decisions.data ? "ok" : "loading";
-  const todoCollapsed = todo.length === 0 && triageAlerts.length === 0 && waiting.state === "ok" && decisionsSource === "ok";
   const stopName = stopTarget ? agentName(stopTarget, isKo) : "";
 
   return (
@@ -175,49 +171,28 @@ export default function HomePageView({
       title={tr("홈", "Home")}
     >
       <div className="flex min-w-0 flex-col gap-3 sm:gap-4">
-        {todoCollapsed ? (
-          <>
-            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
-            <HomeTodoCard
-              items={todo}
-              alerts={triageAlerts}
-              agents={agents}
-              decisions={decisionsSource}
-              projects={waiting.state}
-              tr={tr}
-              onReconcileSession={handleReconcileSession}
-              busySessionKeys={busyKeys}
-            />
-            </CardBoundary>
-            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
-            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} />
-            </CardBoundary>
-          </>
-        ) : (
-          <div className="flex min-w-0 flex-wrap items-stretch gap-3 sm:gap-4">
-            <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
-            <HomeTodoCard
-              items={todo}
-              alerts={triageAlerts}
-              agents={agents}
-              decisions={decisionsSource}
-              projects={waiting.state}
-              tr={tr}
-              onReconcileSession={handleReconcileSession}
-              busySessionKeys={busyKeys}
-              className="flex-[2_1_32.5rem]"
-            />
-            </CardBoundary>
-            <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
-            <HomeSystemCard healthState={health} mementoState={memento} agents={agents} onlyWhenOff={isMobileViewport} healthTriageShown={hasHealthTriage} tr={tr} className="flex-[1_1_18.75rem]" />
-            </CardBoundary>
-          </div>
-        )}
+        <div className="flex min-w-0 flex-wrap items-start gap-3 sm:gap-4">
+          <CardBoundary name={tr("할 일", "to-dos")} isKo={isKo}>
+          <HomeTodoCard
+            items={todo}
+            alerts={triageAlerts}
+            agents={agents}
+            decisions={decisionsSource}
+            projects={waiting.state}
+            tr={tr}
+            onReconcileSession={handleReconcileSession}
+            busySessionKeys={busyKeys}
+            className="flex-[2_1_32.5rem]"
+          />
+          </CardBoundary>
+          <CardBoundary name={tr("시스템", "system status")} isKo={isKo}>
+          <HomeSystemCard healthState={health} mementoState={memento} tr={tr} className="flex-[1_1_18.75rem]" />
+          </CardBoundary>
+        </div>
         <CardBoundary name={tr("에이전트", "agents")} isKo={isKo}>
         <HomeAgentsCard
           entries={entries}
           turns={liveTurns}
-          isMobile={isMobileViewport}
           tr={tr}
           isKo={isKo}
           onOpenAgent={onOpenAgent}
@@ -241,10 +216,10 @@ export default function HomePageView({
         open={Boolean(stopTarget)}
         onOpenChange={(open) => { if (!open) setStopTarget(null); }}
         danger
-        title={tr(`${stopName}의 실행 중인 턴을 중단할까요?`, `Stop ${stopName}'s running turn?`)}
+        title={tr(`${stopName}의 응답을 중단할까요?`, `Stop ${stopName}'s running turn?`)}
         description={tr("진행 중인 응답만 멈추고 대기열에 남은 작업은 유지돼요.", "Only the running turn stops; queued items stay.")}
         cancelLabel={tr("취소", "Cancel")}
-        confirmLabel={tr("턴 중단", "Stop turn")}
+        confirmLabel={tr("응답 중단", "Stop turn")}
         onConfirm={() => (stopTarget ? confirmStopAgentTurn(stopTarget) : undefined)}
       />
     </PageFrame>

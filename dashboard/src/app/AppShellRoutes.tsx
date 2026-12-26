@@ -21,7 +21,6 @@ export interface AppShellRoutesContext {
   setAgentsPageTab: (tab: AgentManagerTab) => void;
   settings: CompanySettings;
   stats: DashboardStats | null;
-  updateNotification: (id: string, message: string, type?: Notification["type"]) => void;
   visibleDispatchedSessions: DispatchedSession[];
   wsConnected: boolean;
   refreshAgents: () => void;
@@ -75,7 +74,6 @@ export default function AppShellRoutes({ ctx }: { ctx: AppShellRoutesContext }) 
 
   const homeView = (
     <HomePageView
-      isMobileViewport={isMobileViewport}
       isKo={isKo}
       agents={agentsWithDispatched}
       onOpenAgent={openDefaultAgentInfo}

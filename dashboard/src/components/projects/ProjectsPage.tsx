@@ -21,7 +21,7 @@ import { ProjectItemPanel } from "./ProjectItemPanel";
 import ProjectList from "./ProjectList";
 import ProjectTaskList from "./ProjectTaskList";
 import { boardOptions, readMoreFinished, useProject, useProjects, type Board } from "./projectQueries";
-import { PROJECTS_PATH, countsLine, percent, progressOf, projectStatusLabel, projectTone, type ProjectView, type Tr } from "./projectView";
+import { PROJECTS_PATH, countsLine, progressOf, projectState, type ProjectView, type Tr } from "./projectView";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { useProjectScope } from "./workspaces";
 
@@ -63,29 +63,25 @@ function ProjectWork({ query, projectId, view, selectedId, onOpen, onClose, lang
   };
   const moreFinished = () => void readMoreFinished(client, projectId).catch(() => client.invalidateQueries({ queryKey: boardOptions(client, projectId).queryKey }));
   const View = view === "list" ? ProjectTaskList : ProjectBoard;
-  const label = tr("선택한 작업", "Selected task");
-  const states = new Map(project.controls?.tasks.map((task) => [task.id, task]));
-  const board = query.data && { ...query.data, items: query.data.items.map((item) => {
-    const observation = states.get(item.id);
-    return observation?.revision === item.revision ? { ...item, observation } : item;
-  }) };
+  const label = tr("선택한 일감", "Selected item");
+  const board = query.data;
   return (
     <div ref={dock.root} className="grid min-w-0 content-start gap-3" style={selectedId ? dock.rootStyle : undefined}>
       {query.isError ? (
         <SectionErrorRetry
-          message={query.data ? tr("작업의 최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh the tasks. Showing what was last read.") : tr("작업을 불러오지 못했어요.", "Could not load the tasks.")}
+          message={query.data ? tr("일감의 최신 상태를 읽지 못했어요. 마지막으로 읽은 내용을 보여 드려요.", "Could not refresh the items. Showing what was last read.") : tr("일감을 불러오지 못했어요.", "Could not load the items.")}
           retryLabel={tr("다시 시도", "Retry")}
           onRetry={() => void query.refetch()}
         />
       ) : null}
       {board ? <View project={project} board={board} selectedId={selectedId} controls={controls} onOpen={onOpen} onMoreFinished={moreFinished} language={language} tr={tr} />
-        : query.isError ? null : <KitCard><CardSkeleton label={tr("작업을 불러오는 중", "Loading tasks")} /></KitCard>}
+        : query.isError ? null : <KitCard><CardSkeleton label={tr("일감을 불러오는 중", "Loading items")} /></KitCard>}
       {selectedId ? <DetailDockPane dock={dock} label={label} /> : null}
       <DrawerDockContext.Provider value={dock.dock}>
         {selectedId ? (
           <Drawer open onClose={close} ariaLabel={label} width="min(520px, 100vw)">
             {dock.dock ? <div className="-mt-1 mb-1 flex justify-end"><IconButton variant="ghost" size="sm" icon={<X aria-hidden />} label={tr("상세 닫기", "Close details")} onClick={close} /></div> : null}
-            <CardBoundary key={selectedId} name={tr("작업 내용", "the task")} isKo={language === "ko"}>
+            <CardBoundary key={selectedId} name={tr("일감 내용", "the item")} isKo={language === "ko"}>
               <ProjectItemPanel project={project} id={selectedId} listed={board?.items.find((item) => item.id === selectedId)} language={language} tr={tr} />
             </CardBoundary>
           </Drawer>
@@ -121,7 +117,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
     return next;
   }, { replace });
   const missing = isMissing(query.error);
-  const progress = project ? progressOf(project) : 0;
+  const state = project && projectState(project, tr);
 
   return (
     <div data-testid="projects-page" className="h-full min-w-0 overflow-y-auto bg-[var(--bg)] text-[var(--fg)]">
@@ -135,7 +131,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
         ) : query.isError ? (
           <SectionErrorRetry message={tr("프로젝트의 최신 상태를 읽지 못했어요.", "Could not refresh the project.")} retryLabel={tr("다시 시도", "Retry")} onRetry={() => void query.refetch()} />
         ) : !project ? <KitCard><CardSkeleton label={tr("프로젝트를 불러오는 중", "Loading the project")} /></KitCard> : null}
-        {project && !missing ? (
+        {project && state && !missing ? (
           <>
             <header className="grid min-w-0 gap-2">
               <h1 className="m-0 flex min-w-0 items-center gap-2 text-[19px] leading-7 font-semibold tracking-[-0.015em] [overflow-wrap:anywhere]">
@@ -143,9 +139,8 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                 {project.private ? <Lock size={14} role="img" aria-label={tr("비공개", "Private")} className="shrink-0 text-[var(--fg-faint)]" /> : null}
               </h1>
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[13px] leading-5 text-[var(--fg-dim)]">
-                <span className="flex items-center gap-1.5 text-[var(--fg)]"><StatusDot tone={projectTone(project)} />{projectStatusLabel(project, tr)}</span>
-                <MeterBar ratio={progress} tone="ok" className="w-32" />
-                <span className="font-medium text-[var(--fg)] tabular-nums">{percent(progress)}%</span>
+                <span className="flex items-center gap-1.5 text-[var(--fg)]"><StatusDot tone={state.tone} />{state.text}</span>
+                <MeterBar ratio={progressOf(project)} tone="ok" className="w-32" />
                 <span className="tabular-nums">{countsLine(project, tr)}</span>
                 {project.umbrella_issue ? (
                   <a href={project.umbrella_issue.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[var(--accent-fg)] hover:underline pointer-coarse:min-h-11">
@@ -181,7 +176,7 @@ function ProjectDetail({ id, language, tr, wsConnected }: { id: string; wsConnec
                 />
               </div>
             </div>
-            <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("작업", "tasks")} isKo={isKo}>
+            <CardBoundary key={view} name={view === "pipeline" ? tr("파이프라인", "the pipeline") : tr("일감", "items")} isKo={isKo}>
               {view === "pipeline" ? <PipelineEditor projectId={id} isKo={isKo} tr={tr} />
                 : <ProjectWork query={board} projectId={id} view={view} selectedId={params.get("item")} onOpen={(item) => update("item", item, Boolean(params.get("item")))} onClose={() => update("item", null, true)} language={language} tr={tr} />}
             </CardBoundary>

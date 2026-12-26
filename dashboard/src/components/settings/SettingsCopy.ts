@@ -5,7 +5,7 @@ type Tr = (ko: string, en: string) => string;
 export const SETTINGS_CATEGORIES = [
   { id: "system", ko: "시스템", en: "System" },
   { id: "usage", ko: "사용량", en: "Usage" },
-  { id: "context", ko: "컨텍스트", en: "Context" },
+  { id: "context", ko: "맥락", en: "Context" },
   { id: "connections", ko: "연결", en: "Connections" },
   { id: "other", ko: "기타", en: "Other" },
 ] as const;
@@ -92,12 +92,12 @@ const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
   },
   "health.providers": {
     category: "connections",
-    descKo: "Discord에 붙은 프로바이더 봇의 연결 상태예요.",
+    descKo: "Discord에 붙은 AI 서비스 봇의 연결 상태예요.",
     descEn: "Connection state of the provider bots on Discord.",
   },
   "onboarding.guild_id": { category: "connections", descKo: "처음 설정할 때 연결한 Discord 서버예요.", descEn: "The Discord server connected during setup." },
   "onboarding.owner_id": { category: "connections", descKo: "처음 설정할 때 정한 소유자 Discord 계정이에요.", descEn: "The owner's Discord account chosen during setup." },
-  "onboarding.bot_providers": { category: "connections", descKo: "처음 설정할 때 고른 봇 프로바이더예요.", descEn: "The bot providers chosen during setup." },
+  "onboarding.bot_providers": { category: "connections", descKo: "처음 설정할 때 고른 AI 서비스예요.", descEn: "The bot providers chosen during setup." },
   obsidian_agent_prompts: {
     category: "connections", labelKo: "Obsidian 에이전트 프롬프트", labelEn: "Obsidian agent prompts",
     descKo: "에이전트 프롬프트를 Obsidian 보관함에서 읽어요.", descEn: "Reads agent prompts from your Obsidian vault.",

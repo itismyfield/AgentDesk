@@ -23,7 +23,7 @@ function RoutingDecision({ trace, tr }: { trace: api.RoutingDecisionTrace; tr: T
   return <div className="text-xs text-(--fg-muted) [overflow-wrap:anywhere]">
     {tr("배정 정책", "Routing policy")}: {trace.policy_name} · {trace.hit_policy}
     {trace.matched_rule_ids.length > 0 && ` · ${tr("적용 규칙", "Matched rules")}: ${trace.matched_rule_ids.join(", ")}`}
-    {trace.inputs.target_instance_id && ` · ${tr("대상 노드", "Target node")}: ${trace.inputs.target_instance_id}`}
+    {trace.inputs.target_instance_id && ` · ${tr("대상 컴퓨터", "Target node")}: ${trace.inputs.target_instance_id}`}
     {trace.inputs.eligible_candidates != null && ` · ${tr("적격 후보", "Eligible candidates")}: ${trace.inputs.eligible_candidates}`}
   </div>;
 }
@@ -213,7 +213,7 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
       {skills === undefined ? null : skills === null ? (
         <SectionErrorRetry message={tr("스킬 목록을 불러오지 못했어요", "Could not load skills")} retryLabel={tr("다시 시도", "Retry")} onRetry={onRetrySkills} />
       ) : own.length === 0 && shared.length === 0 ? (
-        <SectionEmpty>{tr("등록된 스킬이 없습니다", "No skills")}</SectionEmpty>
+        <SectionEmpty>{tr("등록된 스킬이 없어요", "No skills")}</SectionEmpty>
       ) : (
         <>
           {own.length > 0 ? (
@@ -271,7 +271,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
       ) : audit === null ? (
         <SectionErrorRetry message={tr("변경 로그를 불러오지 못했어요", "Could not load audit changes")} retryLabel={tr("다시 시도", "Retry")} onRetry={onRetryAudit} />
       ) : audit.length === 0 ? (
-        <SectionEmpty>{tr("관련 변경 로그가 없습니다", "No related audit logs")}</SectionEmpty>
+        <SectionEmpty>{tr("바뀐 기록이 없어요", "No related audit logs")}</SectionEmpty>
       ) : (
         <ul className={DETAIL_LIST_CLASS}>
           {audit.map((log) => (

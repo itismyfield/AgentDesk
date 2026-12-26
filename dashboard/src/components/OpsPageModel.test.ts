@@ -13,7 +13,7 @@ describe("describeDegradedReason", () => {
     expect(describeDegradedReason("tui_o:spool_full", true)).toBe("TUI 출력 경보");
     expect(
       describeDegradedReason("turn_presence_unknown:codex:adk-dashboard:session_identity_unresolved:exact_canonical_mismatch:1:11328", true),
-    ).toBe("adk-dashboard 턴 상태 확인 불가 (codex)");
+    ).toBe("adk-dashboard 응답 상태 확인 불가 (codex)");
     expect(describeDegradedReason("brand_new_reason:1234567890123", false)).toBe("brand new reason");
   });
 });
@@ -57,6 +57,6 @@ describe("public-only health", () => {
     );
     const connectivity = cards.find((c) => c.key === "connected_providers");
     expect(connectivity?.rawValue).toBe(0);
-    expect(connectivity?.note).toBe("프로바이더 0/3개 연결");
+    expect(connectivity?.note).toBe("AI 서비스 0/3개 연결");
   });
 });

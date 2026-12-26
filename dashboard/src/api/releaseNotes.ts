@@ -36,7 +36,7 @@ export async function getProtectedReleaseNoteAsset(name: string, signal: AbortSi
     signal: scopedSignal,
   });
   scopedSignal.throwIfAborted();
-  if (response.status === 401) requireAuthentication("인증이 만료되었거나 토큰이 변경되었습니다. 다시 로그인해 주세요.");
+  if (response.status === 401) requireAuthentication("로그인이 풀렸거나 토큰이 바뀌었어요. 다시 로그인해 주세요.");
   if (!response.ok || response.headers.get("Content-Type") !== mime) throw new Error("Invalid release note asset response");
   const blob = await response.blob();
   scopedSignal.throwIfAborted();

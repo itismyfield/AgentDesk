@@ -4,10 +4,13 @@ import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
 import { changeProject, getProjectItem, type Project, type ProjectChange } from "../../api/projects";
 import { Button } from "../../kit/free/button-clean";
+import { plainLine } from "../../lib/plainLine";
+import { seoulTime } from "../../lib/seoulTime";
+import { AgentDetailSection } from "../agent-manager/AgentInfoCardSections";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { ExistingItem, inputClass, ProjectItemForm } from "./ProjectItemForm";
 import { boardKey, itemKey, olderProject, projectKey, refreshProject } from "./projectQueries";
-import { projectPath, projectStatusLabel, taskLabel, type Tr } from "./projectView";
+import { itemState, projectPath, projectState, type Tr } from "./projectView";
 
 type Attempt = { before: Project; change: ProjectChange };
 const subscribe = (listener: () => void) => onlineManager.subscribe(listener);
@@ -49,6 +52,7 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   const [message, show] = useState("");
   const [connecting, connect] = useState<Attempt>();
   const facts = project.controls!;
+  const [open, setOpen] = useState(project.status !== "active" || project.control !== "running" || facts.unknown > 0);
   const { id } = project;
   const task = facts.tasks.find((t) => t.id === selection);
   const locked = !connected || !online || stale;
@@ -91,44 +95,46 @@ export default function ProjectControls({ project, tr, connected, stale, observe
   const props = { project, tr, locked, busy, run };
   const copy = async () => {
     const link = new URL(projectPath(id, task?.id), location.origin);
-    const label = task ? taskLabel(task, tr) : projectStatusLabel(project, tr);
+    const label = (task ? itemState(task, tr) : projectState(project, tr)).text;
     try {
       await navigator.clipboard.writeText([link.href, new Date(observed).toISOString(), "r" + (task ?? project).revision, "#" + facts.event_seq, label].join(" · "));
       show(tr("상태를 복사했어요.", "Status copied."));
     } catch { show(tr("복사할 수 없어요.", "Could not copy.")); }
   };
-  return (
-    <section aria-label={tr("프로젝트 제어", "Project controls")} className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-center gap-2">
-        <select className={inputClass + " max-w-full sm:max-w-72"} aria-label={tr("작업 편집", "Edit task")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
-          <option value="">{tr("작업 선택", "Select task")}</option>
-          {selection === "+" && <option value="+">{tr("새 작업", "New task")}</option>}
-          {facts.tasks.map((t) => <option key={t.id} value={t.id}>{t.id} · {t.title} · {taskLabel(t, tr)}</option>)}
-        </select>
-        <Button size="sm" variant="secondary" disabled={locked || busy || !!facts.edit_denied} onClick={() => { select("+"); show(""); }}>{tr("작업 추가", "Add task")}</Button>
-        {project.status === "planned" && <Button size="sm" disabled={locked || busy || !facts.can_start} onClick={() => run({ kind: "start" })}>{tr("프로젝트 시작", "Start project")}</Button>}
-        {facts.stop_modes.map((kind) => <Button key={kind} size="sm" variant={kind === "finish" ? "secondary" : "destructive"} disabled={busy || !online} onClick={() => run({ kind })}>
-          {kind === "finish" ? tr("현재 단계 마무리", "Finish current stage") : tr("즉시 중단", "Stop now")}
-        </Button>)}
-        {project.control !== "running" && <Button size="sm" disabled={locked || busy || !facts.can_resume} onClick={() => run({ kind: "resume" })}>{tr("재개", "Resume")}</Button>}
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{tr("새로고침", "Refresh")}</Button>
-        <Button size="sm" variant="ghost" onClick={copy}>{tr("상태 복사", "Copy status")}</Button>
+  return <>
+    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
+      <div className="grid min-w-0 grid-cols-1 gap-2 text-[13px] [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-2">
+          <select className={inputClass + " w-full sm:w-72"} aria-label={tr("일감 편집", "Edit item")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
+            <option value="">{tr("일감 선택", "Select item")}</option>
+            {selection === "+" && <option value="+">{tr("새 일감", "New item")}</option>}
+            {facts.tasks.map((t) => <option key={t.id} value={t.id}>{[t.number && `#${t.number}`, plainLine(t.title), itemState(t, tr).text].filter(Boolean).join(" · ")}</option>)}
+          </select>
+          <Button size="sm" variant="secondary" disabled={locked || busy || !!facts.edit_denied} onClick={() => { select("+"); show(""); }}>{tr("일감 추가", "Add item")}</Button>
+          {project.status === "planned" && <Button size="sm" disabled={locked || busy || !facts.can_start} onClick={() => run({ kind: "start" })}>{tr("프로젝트 시작", "Start project")}</Button>}
+          {facts.stop_modes.map((kind) => <Button key={kind} size="sm" variant={kind === "finish" ? "secondary" : "destructive"} disabled={busy || !online} onClick={() => run({ kind })}>
+            {kind === "finish" ? tr("현재 단계 마무리", "Finish current stage") : tr("즉시 중단", "Stop now")}
+          </Button>)}
+          {project.control !== "running" && <Button size="sm" disabled={locked || busy || !facts.can_resume} onClick={() => run({ kind: "resume" })}>{tr("재개", "Resume")}</Button>}
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void refresh()}>{tr("새로고침", "Refresh")}</Button>
+          <Button size="sm" variant="ghost" onClick={copy}>{tr("상태 복사", "Copy status")}</Button>
+        </div>
+        <div className="text-[var(--fg-muted)]">
+          {tr("마지막 확인", "Last checked")} {seoulTime(observed)}
+          {facts.unknown > 0 ? <> · {tr(`상태를 확인하지 못한 실행이 ${facts.unknown}개 있어요`, `${facts.unknown} runs could not be checked`)}</> : null}
+        </div>
+        {(!connected || !online) && <span role="alert">{tr("연결이 끊겼어요. 다시 연결한 뒤 변경할 수 있어요.", "Disconnected. Reconnect to make changes.")}</span>}
+        {connected && online && stale && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
+        {facts.edit_denied && <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>}
+        {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}
+        {connecting && <ConnectDeviceDialog tr={tr} followUp={tr("변경 전 상태를 다시 확인해요.", "The project will be checked again.")} onClose={() => connect(undefined)} onConnected={async () => {
+          const latest = await refresh();
+          connect(undefined);
+          if (latest && !locked && sameDefinition(latest, connecting.before) && latest.control_epoch === connecting.before.control_epoch) write.mutate(connecting);
+          else show(tr("상태가 바뀌어 다시 보내지 않았어요.", "State changed. Request was not repeated."));
+        }} />}
       </div>
-      <div className="text-[var(--fg-muted)]">
-        {tr("마지막 관측", "Last observed")} {new Date(observed).toLocaleString()} · r{project.revision} · {tr("정의", "Pipeline")} r{project.pipeline_revision} · {tr("세대", "Epoch")} {project.control_epoch} · {tr("이벤트", "Event")} #{facts.event_seq}
-        <br />{tr("관련 세션", "Related sessions")} {facts.sessions} · {tr("미정산", "Unsettled")} {facts.unsettled} · {tr("관측 불명", "Unknown")} {facts.unknown} · {tr("외부 동작", "External actions")} {facts.external}
-      </div>
-      {(!connected || !online) && <span role="alert">{tr("연결이 끊겼어요. 다시 연결한 뒤 변경할 수 있어요.", "Disconnected. Reconnect to make changes.")}</span>}
-      {connected && online && stale && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
-      {facts.edit_denied && <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>}
-      {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}
-      {message && <span role="status">{message}</span>}
-      {connecting && <ConnectDeviceDialog tr={tr} followUp={tr("변경 전 상태를 다시 확인해요.", "The project will be checked again.")} onClose={() => connect(undefined)} onConnected={async () => {
-        const latest = await refresh();
-        connect(undefined);
-        if (latest && !locked && sameDefinition(latest, connecting.before) && latest.control_epoch === connecting.before.control_epoch) write.mutate(connecting);
-        else show(tr("상태가 바뀌어 다시 보내지 않았어요.", "State changed. Request was not repeated."));
-      }} />}
-    </section>
-  );
+    </AgentDetailSection>
+    {message && <span role="status" className="text-[13px] [overflow-wrap:anywhere]">{message}</span>}
+  </>;
 }

@@ -2702,7 +2702,7 @@
             "baseline_source": "config",
             "category": "system",
             "default": "8791",
-            "description_ko": "서버가 요청을 받는 포트입니다.",
+            "description_ko": "서버가 요청을 받는 포트예요.",
             "editable": false,
             "key": "server_port",
             "label_en": "Server Port",
@@ -7534,7 +7534,7 @@
   },
   {
     "category": "queue",
-    "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts.waiting` overlaps the other counts. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
+    "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts` never overlap: `todo`, `active`, `pending`, `waiting` and `done` add up to `total`. `waiting` needs a person, so a failed item counts and an `agent_question` does not; `pending` resolves by itself. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
     "method": "GET",
     "path": "/api/projects",
     "subcategory": "projects",
@@ -7594,7 +7594,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists dependencies, the sole predecessor whose release would make it ready (ready_after), waiting reason, run state and retry eligibility. Carries an ETag.",
+    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists the issue `number`, `waiting` and `pending` as on the item card, dependencies, the sole predecessor whose release would make it ready (ready_after), run state and retry eligibility. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7747,7 +7747,7 @@
   },
   {
     "category": "queue",
-    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pull_request`, `agent` and labels. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
+    "description": "List items, newest first, in the shape of a board card: issue, `board_stage`, `waiting`, `pending`, `pull_request`, `agent` and labels. `waiting` is what a person has to answer or look at, except reason `agent_question`, whose `text` says which agent was asked what and when. `pending` is `{reason, stage, text}` for an unfinished item that is not running now and will go on by itself; `text` is the sentence the dashboard shows. Only an `agent_question` can come with `pending`. A failed item keeps the stage where it stopped and carries `waiting` with reason `failed`. Values not known are null. Bodies, criteria and `stages` are only in the single item. 400 `invalid_query` or `invalid_cursor`; 404 `project_not_found`. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7831,7 +7831,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one item: the board card plus body, criteria, predecessors, `stages`, spent amount and caps. 404 `item_not_found`, also for evaluation samples. Carries an ETag.",
+    "description": "Read one item: the board card plus body, criteria, predecessors, `stages`, spent amount and caps. A stage says in `started` whether any of its runs was handed over; its `state` is `needs_decision` while a question is open and `waiting` once an earlier stage made its result stale. 404 `item_not_found`, also for evaluation samples. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {

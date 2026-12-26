@@ -9,8 +9,8 @@ const CODE_CLASS = "m-0 overflow-auto rounded-[var(--r-sm)] border border-[var(-
 
 function unavailableReason(status: ClusterJoinInstructions["status"] | undefined, tr: SettingsTr): string {
   if (status === "cluster_disabled") return tr("허브에서 공유 PostgreSQL과 클러스터를 켠 뒤 다시 열어 주세요.", "Enable the shared PostgreSQL database and cluster on the hub, then reopen this guide.");
-  if (status === "tailnet_origin_unavailable") return tr("허브에 Tailnet 주소를 정해 주세요. 다른 머신에서 보고 있다면 등록된 주소와 같아야 해요.", "Configure the hub’s tailnet address. When viewing from another node, its trusted origin must match the hub’s registration.");
-  if (status === "postgres_target_unavailable") return tr("공유 PostgreSQL이 Tailnet 주소에서 듣고 있지 않아요. DB 머신의 listen_addresses에 그 머신의 Tailnet 주소를 직접 적어 주세요.", "The shared PostgreSQL database is not listening on a tailnet address. Name the database device’s tailnet address explicitly in its listen_addresses.");
+  if (status === "tailnet_origin_unavailable") return tr("허브에 Tailnet 주소를 정해 주세요. 다른 컴퓨터에서 보고 있다면 등록된 주소와 같아야 해요.", "Configure the hub’s tailnet address. When viewing from another node, its trusted origin must match the hub’s registration.");
+  if (status === "postgres_target_unavailable") return tr("공유 PostgreSQL이 Tailnet 주소에서 듣고 있지 않아요. DB 컴퓨터의 listen_addresses에 그 컴퓨터의 Tailnet 주소를 직접 적어 주세요.", "The shared PostgreSQL database is not listening on a tailnet address. Name the database device’s tailnet address explicitly in its listen_addresses.");
   return tr("지금 켜져 있는 허브를 확인하지 못했어요.", "No single online hub is confirmed.");
 }
 
@@ -44,25 +44,25 @@ export function MachineJoinGuide({ tr }: { tr: SettingsTr }) {
   return (
     <div className="pt-3">
       <SettingsAction variant="ghost" className="-ml-2.5" icon={<Plus />} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        {tr("머신 추가", "Add device")}
+        {tr("컴퓨터 추가", "Add device")}
       </SettingsAction>
       {open ? (
-        <section id={id} aria-label={tr("머신 추가 안내", "Device join instructions")} className="flex min-w-0 flex-col gap-4 pt-3 text-[13px] leading-5 break-keep">
+        <section id={id} aria-label={tr("컴퓨터 추가 안내", "Device join instructions")} className="flex min-w-0 flex-col gap-4 pt-3 text-[13px] leading-5 break-keep">
           {guide.isFetching ? <SettingsNotice role="status">{tr("허브를 확인하는 중…", "Checking the hub…")}</SettingsNotice>
             : guide.isError ? <SettingsNotice role="alert" tone="err">{tr("안내를 불러오지 못했어요. 허브가 켜져 있는지, 운영자 권한이 있는지 확인해 주세요.", "Could not load the join instructions. Check the hub or your operator access.")}</SettingsNotice>
             : !ready ? <SettingsNotice role="status">{unavailableReason(guide.data?.status, tr)}</SettingsNotice>
             : (
               <>
                 <p className="m-0">{tr("허브", "Hub")} <strong className="font-medium">{ready.hub_instance_id}</strong> · <code className="font-mono text-xs [overflow-wrap:anywhere]">{ready.hub_tailnet_origin}</code></p>
-                <p className="m-0 text-[var(--fg-dim)]">{tr("새 머신을 같은 Tailnet에 연결하고 AgentDesk를 설치한 뒤, 새 ID와 그 머신의 Tailscale Serve HTTPS 주소를 넣어 주세요.", "Connect the new device to the same tailnet and install AgentDesk. Enter its unused node ID and its own Tailscale Serve HTTPS origin.")}</p>
+                <p className="m-0 text-[var(--fg-dim)]">{tr("새 컴퓨터를 같은 Tailnet에 연결하고 AgentDesk를 설치한 뒤, 새 ID와 그 컴퓨터의 Tailscale Serve HTTPS 주소를 넣어 주세요.", "Connect the new device to the same tailnet and install AgentDesk. Enter its unused node ID and its own Tailscale Serve HTTPS origin.")}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <SettingsTextField label={tr("새 머신 ID", "New device ID")} maxLength={255} value={runnerId} onChange={(event) => setRunnerId(event.target.value)} autoComplete="off" />
-                  <SettingsTextField label={tr("새 머신 HTTPS 주소", "New device HTTPS origin")} type="url" maxLength={300} value={runnerOrigin} onChange={(event) => setRunnerOrigin(event.target.value)} autoComplete="off" />
+                  <SettingsTextField label={tr("새 컴퓨터 ID", "New device ID")} maxLength={255} value={runnerId} onChange={(event) => setRunnerId(event.target.value)} autoComplete="off" />
+                  <SettingsTextField label={tr("새 컴퓨터 HTTPS 주소", "New device HTTPS origin")} type="url" maxLength={300} value={runnerOrigin} onChange={(event) => setRunnerOrigin(event.target.value)} autoComplete="off" />
                 </div>
-                <p className="m-0 text-[var(--fg-dim)]">{tr("공유 DB와 Discord 로그인 정보는 새 머신에서만 준비해 주세요. 로컬 금고(예: agent-op)에서 꺼내 ", "Provision shared DB and Discord REST credentials on the new device only. Use your local vault (for example agent-op) to supply ")}<code>DATABASE_URL</code>{tr("과 ", " and ")}<code>AGENTDESK_TOKEN</code>{tr(" 환경 변수로만 넘겨요.", " through the local environment only.")}</p>
+                <p className="m-0 text-[var(--fg-dim)]">{tr("공유 DB와 Discord 로그인 정보는 새 컴퓨터에서만 준비해 주세요. 로컬 금고(예: agent-op)에서 꺼내 ", "Provision shared DB and Discord REST credentials on the new device only. Use your local vault (for example agent-op) to supply ")}<code>DATABASE_URL</code>{tr("과 ", " and ")}<code>AGENTDESK_TOKEN</code>{tr(" 환경 변수로만 넘겨요.", " through the local environment only.")}</p>
                 {command && node.success && origin.success ? (
                   <>
-                    <p className="m-0">{tr("새 머신에서 실행하면 러너가 시작돼요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "Run on the new device to start the runner. It will not overwrite an existing configuration.")}</p>
+                    <p className="m-0">{tr("새 컴퓨터에서 실행하면 러너가 시작돼요. 이미 있는 설정 파일은 덮어쓰지 않아요.", "Run on the new device to start the runner. It will not overwrite an existing configuration.")}</p>
                     <pre className={CODE_CLASS}>{command}</pre>
                     <p className="m-0">{tr("허브 운영자가 확인하고 적용할 설정이에요. 위 명령만으로는 허브의 신뢰 목록이 바뀌지 않아요.", "Forwarding draft for the hub operator to review and apply. Joining does not change the hub's trust list.")}</p>
                     <pre className={CODE_CLASS}>{`cluster:\n  nodes:\n    ${JSON.stringify(node.data)}:\n      trusted_forward_origin: ${origin.data}\n      allow_private_forwarding: true`}</pre>

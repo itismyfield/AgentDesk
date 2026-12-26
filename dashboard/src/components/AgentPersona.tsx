@@ -46,7 +46,7 @@ const STATE_DOT: Record<PersonaState, string> = {
 };
 
 const STATE_LABELS: Record<UiLanguage, Record<PersonaState, string>> = {
-  ko: { idle: "대기", working: "작업 중", waiting: "확인 필요", error: "오류", offline: "오프라인" },
+  ko: { idle: "쉬는 중", working: "작업 중", waiting: "확인 필요", error: "오류", offline: "오프라인" },
   en: { idle: "Idle", working: "Working", waiting: "Needs attention", error: "Error", offline: "Offline" },
   ja: { idle: "待機中", working: "作業中", waiting: "要確認", error: "エラー", offline: "オフライン" },
   zh: { idle: "空闲", working: "工作中", waiting: "待确认", error: "错误", offline: "离线" },

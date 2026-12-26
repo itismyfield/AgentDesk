@@ -132,7 +132,7 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
 
 const rateLimitsResponse = z.object({
   providers: z.array(z.object({
-    provider: z.string(), profile_id: z.string().optional(), stale: z.boolean(), fetched_at: z.number().nullish(),
+    provider: z.string(), profile_id: z.string().optional(), source_profile_id: z.string().nullish(), stale: z.boolean(), fetched_at: z.number().nullish(),
     unsupported: z.boolean().optional(), reason: z.string().nullish(),
     buckets: z.array(z.object({
       name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),

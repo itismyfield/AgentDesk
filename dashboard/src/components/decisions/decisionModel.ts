@@ -1,11 +1,13 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getDecision, listDecisions, type Decision } from "../../api/decisions";
+import { isTestAgent } from "../../lib/agentHelpers";
 import type { DotTone } from "../common/KitPrimitives";
 
 type Tr = (ko: string, en: string) => string;
 
 export const DECISIONS_KEY = ["decisions"] as const;
 export const decisionPath = (id: string) => `/decisions?id=${encodeURIComponent(id)}`;
+export const isTestDecision = ({ agent_id: id }: Pick<Decision, "agent_id">) => isTestAgent({ id });
 
 const LIVE = { refetchOnWindowFocus: true, retry: false, staleTime: 5_000 } as const;
 

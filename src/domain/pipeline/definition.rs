@@ -274,8 +274,8 @@ pub(super) fn option(key: &str, label: impl Into<String>, detail: impl Into<Stri
 }
 
 pub(super) fn stop() -> AskOption {
-    let detail = "이 일감을 실패로 끝내고, 이 일감을 기다리는 일감도 시작하지 않습니다. \
-        나중에 다시 열 수 있습니다.";
+    let detail = "이 일감을 실패로 끝내고, 이 일감을 기다리는 일감도 시작하지 않아요. \
+        나중에 다시 열 수 있어요.";
     option("stop", "중단", detail)
 }
 
@@ -336,13 +336,13 @@ impl OnLimit {
 impl Question {
     pub(super) fn options<'a>(&self, drafts: impl Iterator<Item = &'a String>) -> Vec<AskOption> {
         let picks = drafts.map(|name| {
-            let detail = "이 시안을 골라 다음 단계로 넘깁니다.";
+            let detail = "이 시안을 골라 다음 단계로 넘겨요.";
             option(&format!("pick-{name}"), format!("시안 {name}"), detail)
         });
         let written = self.options.iter().map(|by| {
             let detail = match by.result {
-                ChoiceResult::Pass => "이 단계를 통과시키고 다음 단계로 넘어갑니다.",
-                ChoiceResult::Fail => "이 단계를 떨어뜨리고 정해진 단계로 되돌립니다.",
+                ChoiceResult::Pass => "이 단계를 통과시키고 다음 단계로 넘어가요.",
+                ChoiceResult::Fail => "이 단계를 떨어뜨리고 정해진 단계로 되돌려요.",
             };
             option(&by.key, &by.label, by.detail.as_deref().unwrap_or(detail))
         });

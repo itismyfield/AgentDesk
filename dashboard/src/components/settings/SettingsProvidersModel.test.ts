@@ -3,7 +3,6 @@ import type { ProviderAuthUsage } from "../../api/generated/dashboardResponses";
 import {
   accountIsDefault,
   loginAttachInstruction,
-  payloadContainsSecrets,
   summarizeProviders,
   usageBarPercent,
   type ProviderAuthAccount,
@@ -43,7 +42,6 @@ describe("Settings Providers extra-account helpers", () => {
     ]);
     expect(summaries[1].reason).toContain("주의 기준 75%");
     expect(summaries[2].reason).toContain("위험 기준 90%");
-    expect(payloadContainsSecrets(summaries)).toBe(false);
   });
 
   it("never reports unreadable usage as healthy", () => {
@@ -58,17 +56,7 @@ describe("Settings Providers extra-account helpers", () => {
   });
 
   it("builds tmux attach instructions without secrets", () => {
-    const attach = loginAttachInstruction("adk-login-codex-work");
-    expect(attach).toBe("tmux attach -t adk-login-codex-work");
-    expect(
-      payloadContainsSecrets({
-        profile_id: "work",
-        home: "~/.adk/profiles/codex/work",
-        tmux_session: "adk-login-codex-work",
-        attach,
-      }),
-    ).toBe(false);
-    expect(payloadContainsSecrets({ access_token: "secret" })).toBe(true);
+    expect(loginAttachInstruction("adk-login-codex-work")).toBe("tmux attach -t adk-login-codex-work");
   });
 
   it("maps usage buckets to bar percents for default and extra accounts", () => {

@@ -4,6 +4,7 @@ import type { Project, ProjectItem } from "../../api/projects";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
+import { plainLine } from "../../lib/plainLine";
 import type { Agent } from "../../types";
 import AgentPersona from "../AgentPersona";
 import { Cap, Chip, RowButton, cn } from "../common/KitPrimitives";
@@ -11,7 +12,7 @@ import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { BoardMotion } from "./BoardMotion";
 import { TaskFilterBar, useTaskFilter } from "./TaskFilterBar";
 import { DONE_STAGE, type Board } from "./projectQueries";
-import { isFinished, itemNumber, itemState, needsAttention, newestStageFirst, type BoardStage, type Tr } from "./projectView";
+import { isFinished, itemNumber, itemState, needsAttention, newestStageFirst, waitingLine, type BoardStage, type Tr } from "./projectView";
 
 const PAGE = 20;
 const KIND_COLOR: Record<string, string> = { todo: "var(--fg-faint)", active: "var(--info)", done: "var(--ok)" };
@@ -26,6 +27,8 @@ function BoardCard({ item, selected, controls, onOpen, roster, language, tr }: {
 }) {
   const agent = item.agent && roster?.find((known) => known.id === item.agent?.id);
   const state = itemState(item, tr);
+  const number = itemNumber(item);
+  const why = waitingLine(item);
   const done = isFinished(item);
   return (
     <button
@@ -40,18 +43,16 @@ function BoardCard({ item, selected, controls, onOpen, roster, language, tr }: {
         selected && "border-[var(--accent)] hover:border-[var(--accent)]",
       )}
     >
-      <span className="max-w-full truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)]">{itemNumber(item)}</span>
-      <span className={cn("line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] [word-break:keep-all]", done ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{item.title}</span>
-      {item.waiting ? <span className="line-clamp-2 text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{item.waiting.text}</span> : null}
-      {state || item.pull_request || agent ? (
-        <span className="flex min-w-0 items-center gap-2">
-          {state ? <Chip data-status-chip tone={state.tone} dot={state.tone !== "err"}>{state.text}</Chip> : null}
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[var(--fg-faint)]">
-            {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
-            {agent ? <span title={localeName(language, agent)}><AgentPersona agent={agent} size={20} /></span> : null}
-          </span>
+      {number ? <span className="max-w-full truncate font-mono text-[11px] leading-4 text-[var(--fg-muted)]">{number}</span> : null}
+      <span className={cn("line-clamp-3 text-[13.5px] leading-[19px] [overflow-wrap:anywhere] [word-break:keep-all]", done ? "text-[var(--fg-muted)]" : "text-[var(--fg)]")}>{plainLine(item.title)}</span>
+      {why ? <span title={why} className="line-clamp-2 text-xs leading-4 text-[var(--fg-muted)] [overflow-wrap:anywhere]">{why}</span> : null}
+      <span className="flex min-w-0 items-center gap-2">
+        <Chip data-status-chip tone={state.tone} dot={state.tone !== "err"}>{state.text}</Chip>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[var(--fg-faint)]">
+          {item.pull_request ? <GitPullRequest size={13} role="img" aria-label={tr("PR 있음", "Has a pull request")} /> : null}
+          {agent ? <span title={localeName(language, agent)}><AgentPersona agent={agent} size={20} /></span> : null}
         </span>
-      ) : null}
+      </span>
     </button>
   );
 }
@@ -82,9 +83,11 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
   const filter = useTaskFilter(board.items);
   const [shown, setShown] = useState<Record<string, number>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [everyStage, setEveryStage] = useState(false);
 
   const columns = useMemo(() => columnsOf(project, board, filter.matching, filter.filtered), [project, board, filter.matching, filter.filtered]);
   const placement = useMemo(() => new Map(columns.flatMap((column) => column.items.map((item) => [item.id, column.id] as const))), [columns]);
+  const empty = columns.filter((column) => column.total === 0).length;
   const limit = (column: Column) => shown[column.id] ?? PAGE;
   const more = (column: Column) => {
     setShown((current) => ({ ...current, [column.id]: limit(column) + PAGE }));
@@ -100,7 +103,7 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
         {visible.map((item) => (
           <BoardCard key={item.id} item={item} selected={item.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} language={language} tr={tr} />
         ))}
-        {column.total === 0 ? <Cap className="block px-1 py-2">{tr("작업이 없어요", "No tasks")}</Cap> : null}
+        {column.total === 0 ? <Cap className="block px-1 py-2">{tr("일감이 없어요", "No items")}</Cap> : null}
         {rest > 0 ? (
           <Button variant="ghost" size="sm" onClick={() => more(column)}>{tr(`${Math.min(PAGE, rest)}개 더 보기`, `Show ${Math.min(PAGE, rest)} more`)}</Button>
         ) : null}
@@ -110,13 +113,20 @@ export default function ProjectBoard({ project, board, selectedId, controls, onO
 
   return (
     <div data-testid="project-board" className="grid min-w-0 gap-3">
-      <TaskFilterBar filter={filter} tr={tr} />
+      <TaskFilterBar filter={filter} tr={tr}>
+        {empty ? (
+          <Button variant="ghost" size="sm" aria-expanded={everyStage} onClick={() => setEveryStage(!everyStage)}>
+            {everyStage ? tr("빈 단계 숨기기", "Hide empty stages") : tr(`빈 단계 ${empty}개 보기`, `Show ${empty} empty stages`)}
+          </Button>
+        ) : null}
+      </TaskFilterBar>
+      {empty === columns.length ? <Cap className="block py-8 text-center">{filter.filtered ? tr("맞는 일감이 없어요.", "No item matches.") : tr("아직 일감이 없어요.", "No items yet.")}</Cap> : null}
       <BoardMotion
         placement={placement}
-        viewKey={JSON.stringify([phone, filter.key, shown, open])}
+        viewKey={JSON.stringify([phone, filter.key, shown, open, everyStage])}
         className={phone ? "grid min-w-0 gap-1.5" : "-mx-6 flex min-w-0 items-start gap-3 overflow-x-auto px-6 pb-2"}
       >
-        {columns.map((column) => {
+        {columns.filter((column) => everyStage || column.total > 0).map((column) => {
           const count = <span className="text-xs font-medium text-[var(--fg-muted)] tabular-nums">{column.total}</span>;
           if (phone) {
             return (

@@ -15,21 +15,15 @@ Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, KeyValue, KitCard, R
 } from "../common/KitPrimitives";
 import { formatClock } from "../dashboard/routineModel";
 import {
-AGENT_STATES, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, entryPromptCacheChip, monitorView,
+AGENT_STATES, agentLine, agentName, agentStateLabel, buildSystemRows, describeHealthReasons, monitorView,
 systemNeedsAttention, todoHeaderLink, todoStatus, unlinkedMonitorView,
 type HomeAgent, type HomeAgentState, type HomeHealth, type HomeMementoStatus, type HomeTone, type HomeTurn, type MonitorView,
 type SourceState, type TodoItem, type Tr, type TriageAlert,
 } from "./homeModel";
 import { PROJECTS_PATH } from "../projects/projectView";
-import { loadHealthDetailOnDemand, loadHomeHealth, loadHomeMemento, NO_TOPICS, TURN_TOPICS, useAgentTurns, useLiveRead, type Loaded } from "./useHomeData";
+import { loadHealthDetailOnDemand, useAgentTurns, type Loaded } from "./useHomeData";
 
 const TODO_ROWS = 5;
-const FULL_TOUCH_BUTTON_STYLE = {
-  "--aui-button-clean-h": "44px",
-  "--aui-button-clean-muted": "var(--fg-dim)",
-  width: "100%",
-} as CSSProperties;
-
 const BUTTON_STYLE = {
   "--aui-button-clean-muted": "var(--fg-dim)",
   "--aui-button-clean-surface": "var(--bg-2)",
@@ -144,8 +138,33 @@ export function HomeTodoCard({
         <CardSkeleton label={tr("할 일 불러오는 중", "Loading to-dos")} />
       ) : (
         <>
-          {(alerts.length > 0 || items.length > 0) ? (
+          {total > 0 ? (
             <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
+              {items.slice(0, TODO_ROWS).map((item) => {
+                const assignee = item.agentId ? agentById.get(item.agentId) : undefined;
+                return (
+                  <li key={item.key} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
+                    <RowLink to={item.to} className="min-h-16 flex-1">
+                      <Chip tone={item.tone} className="justify-center sm:min-w-[4.5rem]">{item.chip}</Chip>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm leading-5 font-medium" title={item.title}>{item.title}</span>
+                        <Cap className="mt-0.5 block truncate">{item.detail}</Cap>
+                      </span>
+                      {assignee ? (
+                        <span aria-hidden className="hidden sm:inline-flex">
+                          <AgentPersona agent={assignee} size={24} />
+                        </span>
+                      ) : null}
+                      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
+                    </RowLink>
+                  </li>
+                );
+              })}
+              {hidden > 0 ? (
+                <li className="border-t border-[var(--line-soft)] px-3 py-3 sm:px-4">
+                  <HeaderLink to="/decisions">{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
+                </li>
+              ) : null}
               {alerts.map((alert) => {
                 const reconciling = Boolean(alert.sessionKey && busySessionKeys?.has(alert.sessionKey));
                 return (
@@ -197,32 +216,7 @@ export function HomeTodoCard({
                   </li>
                 );
               })}
-              {items.slice(0, TODO_ROWS).map((item) => {
-                const assignee = item.agentId ? agentById.get(item.agentId) : undefined;
-                return (
-                  <li key={item.key} className="flex min-w-0 items-center border-t border-[var(--line-soft)] first:border-t-0">
-                    <RowLink to={item.to} className="min-h-16 flex-1">
-                      <Chip tone={item.tone} className="justify-center sm:min-w-[4.5rem]">{item.chip}</Chip>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm leading-5 font-medium" title={item.title}>{item.title}</span>
-                        <Cap className="mt-0.5 block truncate">{item.detail}</Cap>
-                      </span>
-                      {assignee ? (
-                        <span aria-hidden className="hidden sm:inline-flex">
-                          <AgentPersona agent={assignee} size={24} />
-                        </span>
-                      ) : null}
-                      <ChevronRight size={16} aria-hidden className="shrink-0 text-[var(--fg-muted)]" />
-                    </RowLink>
-                  </li>
-                );
-              })}
             </ul>
-          ) : null}
-          {hidden > 0 ? (
-            <div className="border-t border-[var(--line-soft)] px-3 py-3 sm:px-4">
-              <HeaderLink to="/decisions">{tr(`${hidden}건 더 보기`, `${hidden} more`)}</HeaderLink>
-            </div>
           ) : null}
           {decisions === "failed" ? <CardNote>{tr("결정을 읽지 못했어요. 결정 화면에서 다시 시도해 주세요.", "Decisions did not load. Try again on the Decisions page.")}</CardNote> : null}
           {projects === "failed" ? <CardNote>{tr("프로젝트 요약을 읽지 못해 할 일 일부는 확인 불가예요.", "Project summaries did not load, so some to-dos are unknown.")}</CardNote> : null}
@@ -232,20 +226,13 @@ export function HomeTodoCard({
   );
 }
 
-export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff, healthTriageShown, tr, className }: {
-  healthState?: Loaded<HomeHealth>;
-  mementoState?: Loaded<HomeMementoStatus | null>;
-  agents?: Agent[];
-  onlyWhenOff?: boolean;
-  healthTriageShown?: boolean;
+export function HomeSystemCard({ healthState: health, mementoState: memento, tr, className }: {
+  healthState: Loaded<HomeHealth>;
+  mementoState: Loaded<HomeMementoStatus | null>;
   tr: Tr;
   className?: string;
 }) {
-  const internalHealth = useLiveRead(loadHomeHealth, TURN_TOPICS, healthState === undefined);
-  const loadMemento = useCallback(() => loadHomeMemento(agents), [agents]);
-  const internalMemento = useLiveRead(loadMemento, NO_TOPICS, mementoState === undefined);
-  const health = healthState ?? internalHealth;
-  const memento = mementoState ?? internalMemento;
+  const [open, setOpen] = useState(false);
   const [reasonsOpen, setReasonsOpen] = useState(false);
   const [freshDetail, setFreshDetail] = useState<HomeHealth | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -258,14 +245,12 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
     tr,
   });
   const settled = health.data !== null || health.failed;
-  const effectiveRows = onlyWhenOff && healthTriageShown ? rows.filter((row) => row.key !== "server") : rows;
-  if (onlyWhenOff && !(settled && systemNeedsAttention(effectiveRows, tr))) return null;
-
+  const trouble = settled && systemNeedsAttention(rows, tr);
   const publicOnly = current?.publicOnly;
   const clock = health.at === null ? null : formatClock(health.at);
+  const checked = clock && (health.failed ? tr(`마지막 확인 ${clock}`, `Last checked ${clock}`) : tr(`${clock} 확인`, `Checked ${clock}`));
   const serverRow = rows.find((row) => row.key === "server");
   const serverDegraded = serverRow?.tone === "warn" || serverRow?.tone === "err";
-  const showReasonsButton = serverDegraded && !(onlyWhenOff && healthTriageShown);
   const reasons = describeHealthReasons(freshDetail ?? current, tr);
 
   const handleToggleReasons = () => {
@@ -282,32 +267,8 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
     });
   };
 
-  return (
-    <SectionCard
-      title={tr("시스템", "System")}
-      aside={(
-        <span className="flex items-center gap-2">
-          {showReasonsButton ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-expanded={reasonsOpen}
-              data-testid="home-system-reasons-toggle"
-              onClick={handleToggleReasons}
-            >
-              {reasonsOpen ? tr("원인 접기", "Hide why") : tr("원인 보기", "Why")}
-            </Button>
-          ) : null}
-          {clock ? (
-            <Cap className="font-display tabular-nums">
-              {health.failed ? tr(`마지막 확인 ${clock}`, `Last checked ${clock}`) : tr(`${clock} 확인`, `Checked ${clock}`)}
-            </Cap>
-          ) : null}
-        </span>
-      )}
-      testId="home-system"
-      className={className}
-    >
+  const details = (
+    <>
       <InspSection as="dl" className="gap-2.5">
         {rows.map((row) => (
           <KeyValue
@@ -324,7 +285,7 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
           </KeyValue>
         ))}
       </InspSection>
-      {showReasonsButton && reasonsOpen ? (
+      {serverDegraded && reasonsOpen ? (
         <HealthReasonList reasons={reasons} tr={tr} loading={loadingDetail} />
       ) : null}
       {publicOnly ? (
@@ -334,17 +295,54 @@ export function HomeSystemCard({ healthState, mementoState, agents, onlyWhenOff,
             : tr("자세한 상태를 읽지 못해 요약만 보여요.", "Detailed status did not load; showing the summary.")}
         </CardNote>
       ) : null}
+    </>
+  );
+  if (!trouble) {
+    return (
+      <KitCard as="section" aria-label={tr("시스템", "System")} data-testid="home-system" className={className}>
+        <RowButton aria-expanded={open} onClick={() => setOpen(!open)} className="min-h-11 gap-2 text-sm">
+          <StatusDot tone={settled ? "ok" : "neutral"} />
+          <span className="min-w-0 flex-1 truncate">
+            {[settled ? tr("모두 정상이에요", "Everything is fine") : tr("상태를 확인하고 있어요", "Checking status"), checked].filter(Boolean).join(" · ")}
+          </span>
+          <ChevronDown size={14} aria-hidden className={cn("shrink-0 text-[var(--fg-muted)] transition-transform motion-reduce:transition-none", open && "rotate-180")} />
+        </RowButton>
+        {open ? details : null}
+      </KitCard>
+    );
+  }
+  return (
+    <SectionCard
+      title={tr("시스템", "System")}
+      aside={(
+        <span className="flex items-center gap-2">
+          {serverDegraded ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-expanded={reasonsOpen}
+              data-testid="home-system-reasons-toggle"
+              onClick={handleToggleReasons}
+            >
+              {reasonsOpen ? tr("원인 접기", "Hide why") : tr("원인 보기", "Why")}
+            </Button>
+          ) : null}
+          {checked ? <Cap className="font-display tabular-nums">{checked}</Cap> : null}
+        </span>
+      )}
+      testId="home-system"
+      className={className}
+    >
+      {details}
     </SectionCard>
   );
 }
 
 const PERSONA: Record<HomeAgentState, PersonaState> = { working: "working", background: "waiting", resting: "idle", noSession: "idle", unknown: "offline" };
 const LEGEND_TONE: Record<HomeAgentState, HomeTone> = { working: "info", background: "neutral", resting: "neutral", noSession: "neutral", unknown: "neutral" };
-const DESKTOP_SHOWN = 7;
 
-function AgentCell({ entry, tr, isKo, now, onOpen }: { entry: HomeAgent; tr: Tr; isKo: boolean; now: number; onOpen: (entry: HomeAgent) => void }) {
+function AgentCell({ entry, tr, isKo, onOpen }: { entry: HomeAgent; tr: Tr; isKo: boolean; onOpen: (entry: HomeAgent) => void }) {
   const line = agentLine(entry, tr, isKo);
-  const cacheChip = entryPromptCacheChip(entry, tr, now);
   return (
     <RowButton className="min-h-14 gap-2.5 py-2.5 sm:py-3" onClick={() => onOpen(entry)}>
       <span aria-hidden className="flex"><AgentPersona agent={entry.agent} state={PERSONA[entry.state]} size={32} /></span>
@@ -352,11 +350,6 @@ function AgentCell({ entry, tr, isKo, now, onOpen }: { entry: HomeAgent; tr: Tr;
         <span className="block truncate text-sm leading-5 font-medium">{agentName(entry.agent, isKo)}</span>
         <Cap className="mt-0.5 block truncate" title={line}>{line}</Cap>
       </span>
-      {cacheChip ? (
-        <Chip tone={cacheChip.expiring ? "warn" : "info"} className="shrink-0 tabular-nums" data-testid={`home-agent-cache-${entry.agent.id}`}>
-          {cacheChip.label}
-        </Chip>
-      ) : null}
     </RowButton>
   );
 }
@@ -394,7 +387,7 @@ function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
                 <Cap className="mt-0.5 block truncate" title={view.label}>{view.label}</Cap>
               </span>
               {view.loop ? (
-                <Chip tone={view.loop.pattern === "contract" ? "err" : "warn"} data-testid={`home-agent-loop-${entry.agent.id}`} title={formatLoopSummary(view.loop, tr)}>{tr("루프 의심", "Looping")}</Chip>
+                <Chip tone={view.loop.pattern === "contract" ? "err" : "warn"} data-testid={`home-agent-loop-${entry.agent.id}`} title={formatLoopSummary(view.loop, tr)}>{tr("같은 일 반복", "Looping")}</Chip>
               ) : null}
               {view.started !== null ? <Cap className="shrink-0 tabular-nums">{formatElapsedCompact(Math.max(0, now - view.started), isKo)}</Cap> : null}
             </RowButton>
@@ -410,11 +403,9 @@ function WorkingAgents({ items, tr, isKo, onOpen, onStopTurn }: {
   );
 }
 
-/** Agents + unlinked lanes, ordered working -> background/stalled -> recent activity, with mobile folded monitors and turn stop. */
 export function HomeAgentsCard({
   entries: everyone,
   turns: externalTurns,
-  isMobile,
   tr,
   isKo,
   onOpenAgent,
@@ -422,7 +413,6 @@ export function HomeAgentsCard({
 }: {
   entries: HomeAgent[];
   turns?: Map<string, HomeTurn>;
-  isMobile: boolean;
   tr: Tr;
   isKo: boolean;
   onOpenAgent: (agent: Agent) => void;
@@ -431,7 +421,6 @@ export function HomeAgentsCard({
   const navigate = useNavigate();
   const retry = useWorkspaceAgentsRetry();
   const [expanded, setExpanded] = useState(false);
-  const cellNow = useNow(30_000);
   const workingAgentIds = useMemo(
     () => everyone.filter((entry) => entry.state === "working" && !entry.agent.id.startsWith("dispatched:")).map((entry) => entry.agent.id),
     [everyone],
@@ -450,15 +439,15 @@ export function HomeAgentsCard({
   const monitored = new Set(monitors.map(({ entry }) => entry.agent.id));
   const entries = everyone.filter((entry) => !monitored.has(entry.agent.id));
   const counts = Object.fromEntries(AGENT_STATES.map((state) => [state, everyone.filter((entry) => entry.state === state).length])) as Record<HomeAgentState, number>;
-  const busy = entries.filter((entry) => entry.state === "working" || entry.state === "background" || entry.stalled).length;
-  const legendStates = AGENT_STATES.filter((state) => counts[state] > 0 || (!isMobile && state !== "unknown"));
-  const legend = isMobile ? (
-    <Cap className="font-display tabular-nums">
-      {legendStates.map((state) => `${agentStateLabel(state, tr)} ${counts[state]}`).join(" · ")}
-    </Cap>
-  ) : (
+  const isBusy = ({ state, stalled }: HomeAgent) => state === "working" || state === "background" || Boolean(stalled);
+  const shown = entries.filter((entry) => expanded || isBusy(entry));
+  const rest = entries.filter((entry) => !isBusy(entry)).length;
+  const restLabel = counts.unknown > 0
+    ? tr(`나머지 ${rest}명 · 상태 확인 불가 ${counts.unknown}명`, `${rest} more · ${counts.unknown} unknown`)
+    : tr(`쉬는 에이전트 ${rest}명`, `${rest} resting`);
+  const legend = (
     <Cap className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
-      {legendStates.map((state) => (
+      {AGENT_STATES.filter((state) => counts[state] > 0).map((state) => (
         <span key={state} className="flex items-center gap-1.5 font-display tabular-nums">
           <StatusDot tone={LEGEND_TONE[state]} />
           {agentStateLabel(state, tr)} {counts[state]}
@@ -475,16 +464,8 @@ export function HomeAgentsCard({
     onOpenAgent(entry.agent);
   }, [navigate, onOpenAgent]);
 
-  const preferred = entries.slice(0, isMobile ? busy : Math.max(DESKTOP_SHOWN, busy));
-  const folds = !retry && (isMobile ? preferred.length < entries.length : entries.length > DESKTOP_SHOWN + 1 && preferred.length < entries.length);
-  const shown = expanded || !folds ? entries : preferred;
-  const rest = entries.length - preferred.length;
-  const toggleLabel = expanded
-    ? tr("접기", "Show less")
-    : isMobile ? tr(`${rest}명 더 보기`, `Show ${rest} more`) : tr(`나머지 ${rest}명`, `${rest} more`);
-
   return (
-    <SectionCard title={tr("에이전트", "Agents")} count={isMobile || retry ? null : everyone.length} aside={retry ? null : legend} testId="home-agents">
+    <SectionCard title={tr("에이전트", "Agents")} count={retry ? null : everyone.length} aside={retry ? null : legend} testId="home-agents">
       {retry && (
         <div className="px-3 py-2 sm:px-4">
           <SectionErrorRetry message={tr("에이전트 목록을 불러오지 못했어요", "Could not load agents")} retryLabel={tr("다시 시도", "Try again")} onRetry={retry} />
@@ -499,62 +480,22 @@ export function HomeAgentsCard({
           onStopTurn={onStopAgentTurn}
         />
       ) : null}
-      {everyone.length === 0 && !retry ? (
-        <CardNote>{tr("등록된 에이전트가 없어요.", "No agents yet.")}</CardNote>
-      ) : entries.length === 0 ? null : isMobile ? (
-        <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
-          {shown.length === 0 && monitors.length === 0 ? (
-            <li className="px-3 py-4 text-sm text-[var(--fg-muted)]">
-              {counts.unknown > 0 ? tr("세션을 읽지 못해 상태는 확인 불가예요.", "Sessions did not load, so states are unknown.") : tr("모두 쉬는 중이에요.", "Everyone is resting.")}
-            </li>
-          ) : null}
+      {everyone.length === 0 && !retry ? <CardNote>{tr("등록된 에이전트가 없어요.", "No agents yet.")}</CardNote> : null}
+      {shown.length > 0 ? (
+        <ul className="m-0 grid list-none grid-cols-1 border-t border-[var(--line-soft)] p-0 min-[900px]:grid-cols-4">
           {shown.map((entry) => (
-            <li key={entry.agent.id} className="border-b border-[var(--line-soft)] last:border-b-0">
-              <AgentCell entry={entry} tr={tr} isKo={isKo} now={cellNow} onOpen={handleOpenEntry} />
+            <li key={entry.agent.id} className="-mb-px min-w-0 border-b border-[var(--line-soft)]">
+              <AgentCell entry={entry} tr={tr} isKo={isKo} onOpen={handleOpenEntry} />
             </li>
           ))}
-          {folds ? (
-            <li className="flex justify-center border-t border-[var(--line-soft)] px-3 py-1.5">
-              <Button
-                variant="ghost"
-                aria-expanded={expanded}
-                onClick={() => setExpanded((value) => !value)}
-                style={FULL_TOUCH_BUTTON_STYLE}
-              >
-                {toggleLabel}
-              </Button>
-            </li>
-          ) : null}
         </ul>
-      ) : (
-        <ul className="m-0 -mr-px -mb-px grid list-none grid-cols-4 border-t border-[var(--line-soft)] p-0">
-          {shown.map((entry) => (
-            <li key={entry.agent.id} className="min-w-0 border-r border-b border-[var(--line-soft)]">
-              <AgentCell entry={entry} tr={tr} isKo={isKo} now={cellNow} onOpen={handleOpenEntry} />
-            </li>
-          ))}
-          {folds ? (
-            <li className="min-w-0 border-r border-b border-[var(--line-soft)]">
-              <RowButton
-                aria-expanded={expanded}
-                onClick={() => setExpanded((value) => !value)}
-                className="min-h-14 gap-2.5 text-sm text-[var(--fg-muted)]"
-              >
-                {expanded ? null : (
-                  <span aria-hidden className="flex">
-                    {entries.slice(preferred.length, preferred.length + 3).map((entry, index) => (
-                      <span key={entry.agent.id} className={index ? "-ml-1.5" : undefined}>
-                        <AgentPersona agent={entry.agent} state={PERSONA[entry.state]} size={24} />
-                      </span>
-                    ))}
-                  </span>
-                )}
-                <span className="break-keep">{toggleLabel}</span>
-              </RowButton>
-            </li>
-          ) : null}
-        </ul>
-      )}
+      ) : null}
+      {rest > 0 ? (
+        <RowButton aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="min-h-11 gap-2 border-t border-[var(--line-soft)] text-sm text-[var(--fg-muted)]">
+          <span className="min-w-0 flex-1 truncate">{restLabel}</span>
+          <ChevronDown size={14} aria-hidden className={cn("shrink-0 transition-transform motion-reduce:transition-none", expanded && "rotate-180")} />
+        </RowButton>
+      ) : null}
     </SectionCard>
   );
 }

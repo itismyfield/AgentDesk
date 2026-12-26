@@ -16,36 +16,13 @@ export function useNotifications(maxItems = 50) {
   const idRef = useRef(0);
 
   const pushNotification = useCallback(
-    (message: string, type: Notification["type"] = "info") => {
-      const id = `n-${++idRef.current}`;
-      setNotifications((prev) => [{ id, message, type, ts: Date.now() }, ...prev].slice(0, maxItems));
+    (message: string, type: Notification["type"] = "info", key?: string) => {
+      const id = key ?? `n-${++idRef.current}`;
+      setNotifications((prev) => [{ id, message, type, ts: Date.now() }, ...prev.filter((shown) => shown.id !== id)].slice(0, maxItems));
       showToast(id, message, type);
       return id;
     },
     [maxItems],
-  );
-
-  const updateNotification = useCallback(
-    (id: string, message: string, type?: Notification["type"]) => {
-      let toastType = type;
-      setNotifications((prev) =>
-        prev.map((notification) =>
-          notification.id === id
-            ? (() => {
-                toastType = toastType ?? notification.type;
-                return {
-                ...notification,
-                message,
-                type: type ?? notification.type,
-                ts: Date.now(),
-                };
-              })()
-            : notification,
-        ),
-      );
-      showToast(id, message, toastType ?? "info");
-    },
-    [],
   );
 
   const dismissNotification = useCallback((id: string) => {
@@ -53,7 +30,7 @@ export function useNotifications(maxItems = 50) {
     toast.dismiss(id);
   }, []);
 
-  return { notifications, pushNotification, updateNotification, dismissNotification } as const;
+  return { notifications, pushNotification, dismissNotification } as const;
 }
 
 const TOAST_TTL_MS = 5000;

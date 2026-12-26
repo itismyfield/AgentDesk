@@ -95,8 +95,8 @@ export function SkillUsageCard({
           <StatsEmpty
             icon={<BarChart3 size={18} />}
             title={loading
-              ? t(msg("스킬 사용량을 불러오는 중입니다.", "Loading skill usage."))
-              : t(msg("표시할 스킬 사용 데이터가 없습니다.", "No skill usage data available."))}
+              ? t(msg("스킬 기록을 불러오는 중이에요", "Loading skill usage."))
+              : t(msg("보여 줄 스킬 기록이 없어요", "No skill usage data available."))}
           />
         ) : (
           <div className="grid grid-cols-1 divide-y divide-[var(--line-soft)] @min-[720px]:grid-cols-2 @min-[720px]:divide-x @min-[720px]:divide-y-0">

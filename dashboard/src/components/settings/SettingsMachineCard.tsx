@@ -67,7 +67,7 @@ function MachineDetail({ node, localId, leaseTtlSeconds, heartbeatSeconds, stale
           <DetailItem label={tr("전달 중인 작업", "Dispatches in transit")}>{node.active_dispatch_count ?? unknown}</DetailItem>
         </DetailList>
       </DetailSection>
-      <DetailSection title={tr("머신 정보", "Device details")}>
+      <DetailSection title={tr("컴퓨터 정보", "Device details")}>
         <DetailList>
           <DetailItem label={tr("장치 ID", "Device ID")}>{node.instance_id}</DetailItem>
           <DetailItem label={tr("환경", "Platform")}>{probe ? `${nodePlatformLabel(probe.os, tr)} / ${probe.arch}` : unknown} · {runtimeModeLabel(probe?.runtime_profile, tr)}</DetailItem>

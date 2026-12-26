@@ -123,10 +123,10 @@ export function StepStatusRail({
   setItemRef: (step: number, node: HTMLDivElement | null) => void;
 }) {
   const statusLabel: Record<StepStatusItem["status"], string> = {
-    complete: isKo ? "완료" : "Complete",
+    complete: isKo ? "끝남" : "Complete",
     active: isKo ? "진행 중" : "Active",
     blocked: isKo ? "보완 필요" : "Needs attention",
-    pending: isKo ? "대기" : "Pending",
+    pending: isKo ? "시작 전" : "Pending",
   };
   const current = items.find((item) => item.status === "active");
   const blocked = items.filter((item) => item.status === "blocked");

@@ -131,7 +131,7 @@ function usageLabels(tr: Tr, rule: ReturnType<typeof autoPauseRule>): Partial<Us
     limits: tr("계정별 한도", "Limits by account"),
     limitReached: tr("한도 도달", "Limit reached"),
     nearLimit: tr("한도에 가까움", "Close to the limit"),
-    danger: hasPauseBelowLimit ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : tr("한도 소진 임박", "Critical limit"),
+    danger: hasPauseBelowLimit ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : tr("한도를 거의 다 썼어요", "Critical limit"),
     notMeasured: tr("측정 안 됨", "Not measured"),
     unlimited: tr("무제한", "Unlimited"),
     pace: (ahead) => ahead === 0 ? tr("페이스와 같음", "on pace")
@@ -141,7 +141,7 @@ function usageLabels(tr: Tr, rule: ReturnType<typeof autoPauseRule>): Partial<Us
       : state === "warn" ? tr(`${title}, ${percent}% 썼어요.`, `${title}, ${percent}% used.`) : tr(`${title}, ${actual} 썼어요.`, `${title}, ${actual} used.`),
     announceDanger: (title, _actual, percent) => hasPauseBelowLimit
       ? tr(`${title}, 자동 진행 멈춤 기준 이상이에요. ${percent}%.`, `${title}, at or past the auto-run pause. ${percent}%.`)
-      : tr(`${title}, 한도 소진이 임박했어요. ${percent}%.`, `${title}, approaching the limit. ${percent}%.`),
+      : tr(`${title}, 한도를 거의 다 썼어요. ${percent}%.`, `${title}, approaching the limit. ${percent}%.`),
   };
 }
 
@@ -162,14 +162,18 @@ export function HomeUsageCard({
   const internalRuntime = useLiveRead(loadRuntimeConfig, NO_TOPICS, runtimeState === undefined);
   const usage = usageState ?? internalUsage;
   const runtime = runtimeState ?? internalRuntime;
-  const rows = buildUsageRows(usage.data ?? [], isKo);
-  const measured = rows.map((row) => row.measuredAt).filter((time): time is number => time !== null);
+  const [showUnused, setShowUnused] = useState(false);
+  const everyRow = buildUsageRows(usage.data ?? [], isKo);
+  const unused = everyRow.filter((row, index) => row.pct === 0
+    && everyRow.some((other, at) => other !== row && other.group === row.group && (other.pct !== 0 || at < index)));
+  const rows = everyRow.filter((row) => showUnused || !unused.includes(row));
+  const measured = everyRow.map((row) => row.measuredAt).filter((time): time is number => time !== null);
   const unknown = tr("확인 불가", "Unknown");
   const measuredLabel = (() => {
     if (measured.length === 0) return unknown;
     const latestClock = formatClock(Math.max(...measured));
     const oldestClock = formatClock(Math.min(...measured));
-    if (rows.some((row) => row.stale && row.measuredAt !== null) && oldestClock !== latestClock) {
+    if (everyRow.some((row) => row.stale && row.measuredAt !== null) && oldestClock !== latestClock) {
       return tr(`${oldestClock}–${latestClock} 측정`, `measured ${oldestClock}–${latestClock}`);
     }
     return tr(`${latestClock} 측정`, `measured ${latestClock}`);
@@ -177,7 +181,7 @@ export function HomeUsageCard({
   const rule = autoPauseRule(runtime.data);
   const meters = [
     { title: tr("계정별 한도", "Limits by account"), rows: rows.filter((row) => !row.displayOnly), rule, scale: pauseMeterScale(rule) },
-    { title: tr("표시 전용 한도", "Display-only limits"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
+    { title: tr("참고용 한도", "For reference"), rows: rows.filter((row) => row.displayOnly), rule: null, scale: {} },
   ];
   const hasRows = Boolean(usage.data && rows.length > 0);
   const ruleText = rule
@@ -232,6 +236,11 @@ export function HomeUsageCard({
               labels={usageLabels(tr, meter.rule)}
             />
           ))}
+          {unused.length > 0 ? (
+            <Button variant="ghost" size="sm" aria-expanded={showUnused} onClick={() => setShowUnused(!showUnused)} className="justify-self-start">
+              {showUnused ? tr("안 쓴 한도 숨기기", "Hide unused limits") : tr(`안 쓴 한도 ${unused.length}개 보기`, `Show ${unused.length} unused limits`)}
+            </Button>
+          ) : null}
           {pauseFooter}
         </InspSection>
       )}

@@ -47,7 +47,6 @@ export default function AgentManagerView({
     handleDeleteAgent,
     handleSaveAgent,
     handleTabChange,
-    includeTests,
     isKo,
     locale,
     openCreateAgent,
@@ -56,7 +55,6 @@ export default function AgentManagerView({
     saving,
     search,
     setAgentModal,
-    setIncludeTests,
     setSearch,
     setSortMode,
     setStatusFilter,
@@ -154,8 +152,6 @@ export default function AgentManagerView({
             setStatusFilter={setStatusFilter}
             sortMode={sortMode}
             setSortMode={setSortMode}
-            includeTests={includeTests}
-            setIncludeTests={setIncludeTests}
             selectedAgentId={selectedAgentId}
             onSelectAgent={selectAgent}
             unlinkedSessions={unlinkedSessions}

@@ -40,12 +40,12 @@ export function machineConnection(
     return {
       tone: known ? "err" : "neutral",
       label: known ? tr("오프라인", "Offline") : tr("상태 미확인", "Status unknown"),
-      detail: tr("이 머신에서 오는 연결 신호가 없어요.", "No current online heartbeat has been confirmed."),
+      detail: tr("이 컴퓨터에서 오는 연결 신호가 없어요.", "No current online heartbeat has been confirmed."),
     };
   }
   if (node.instance_id === localId) return {
     tone: "ok", label: tr("현재 서버", "Current server"),
-    detail: tr("이 대시보드를 띄운 머신이에요.", "This machine serves the API used by this dashboard."),
+    detail: tr("이 대시보드를 띄운 컴퓨터예요.", "This machine serves the API used by this dashboard."),
   };
   const forwarding = node.forwarding_diagnostics;
   if (!forwarding?.configured) return {
@@ -58,7 +58,7 @@ export function machineConnection(
   };
   return {
     tone: "ok", label: tr("연결 확인됨", "Connection verified"),
-    detail: tr("이 서버에서 머신까지 인증과 연결을 확인했어요.", "Authentication and target identity have been verified from the current server."),
+    detail: tr("이 서버에서 그 컴퓨터까지 인증과 연결을 확인했어요.", "Authentication and target identity have been verified from the current server."),
   };
 }
 
@@ -71,13 +71,13 @@ export function machineApiOrigin(value: string | null | undefined): string | nul
 }
 
 const READINESS_REASONS: Record<string, [string, string]> = {
-  node_offline: ["머신이 꺼져 있어요", "Node offline"],
+  node_offline: ["컴퓨터가 꺼져 있어요", "Node offline"],
   node_stale: ["연결 신호가 늦어요", "Node heartbeat stale"],
   execution_evidence_missing: ["실행 검사를 기다려요", "Execution probe pending"],
   execution_evidence_stale: ["실행 검사가 오래됐어요", "Execution probe expired"],
   provider_not_probed: ["아직 검사하지 않았어요", "Provider not probed"],
   provider_cli_unavailable: ["CLI를 실행하지 못해요", "CLI unavailable"],
-  provider_credentials_missing: ["이 머신에 로그인 정보가 없어요", "Local credentials missing"],
+  provider_credentials_missing: ["이 컴퓨터에 로그인 정보가 없어요", "Local credentials missing"],
   intake_poller_stale: ["작업을 받는지 확인이 필요해요", "Intake progress stale"],
   trusted_forward_origin_missing: ["작업을 보낼 주소가 없어요", "Trusted forwarding origin missing"],
   forward_origin_unreachable: ["작업을 보낼 주소에 닿지 않아요", "Forwarding origin unreachable"],

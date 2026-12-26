@@ -325,6 +325,48 @@ fn a_new_commit_behind_the_same_pr_runs_ci_again() {
 }
 
 #[test]
+fn a_stage_shows_only_a_result_that_still_counts_and_whether_it_began() {
+    let mut flow = until(Flow::new("code", 0), "ci");
+    let shown = |flow: &Flow, id: &str| {
+        let views = flow.case.stages(&flow.case.board());
+        let view = views.into_iter().find(|view| view.id == id).unwrap();
+        (view.state, view.attempt, view.started)
+    };
+    assert_eq!(shown(&flow, "precheck"), (json!("passed"), 1, true));
+    flow.case.redo("implement", "", "다시").unwrap();
+    flow.plan();
+    assert_eq!(shown(&flow, "precheck"), (json!("waiting"), 1, true));
+
+    let mut flow = until(Flow::new("code", 0), "ci");
+    assert_eq!(shown(&flow, "deploy"), (json!("waiting"), 0, false));
+    let ci = flow
+        .case
+        .runs
+        .iter_mut()
+        .rfind(|run| run.at("ci", ""))
+        .unwrap();
+    (ci.state, ci.outcome) = (State::Settled, Some(Outcome::Cancelled));
+    (ci.started_at, ci.evidence[TOOL_INTENT]) = (None, json!(false));
+    assert_eq!(shown(&flow, "ci"), (json!("cancelled"), 0, false));
+    let ci = flow
+        .case
+        .runs
+        .iter_mut()
+        .rfind(|run| run.at("ci", ""))
+        .unwrap();
+    ci.evidence[TOOL_INTENT] = json!(true);
+    assert_eq!(shown(&flow, "ci"), (json!("cancelled"), 0, true));
+    let ci = flow
+        .case
+        .runs
+        .iter_mut()
+        .rfind(|run| run.at("ci", ""))
+        .unwrap();
+    (ci.state, ci.outcome, ci.executor) = (State::Consumed, None, Executor::Decision);
+    assert_eq!(shown(&flow, "ci").0, json!("needs_decision"));
+}
+
+#[test]
 fn a_new_commit_that_needs_no_deploy_is_verified_again() {
     let mut flow = Flow::new("code", 0);
     let quiet = json!({"status": "ok", "outputs": {"rollout": {"required": false}}});

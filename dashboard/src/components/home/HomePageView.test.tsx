@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
 import HomePageView from "./HomePageView";
-import { loadHomeHealth, loadHomeRoutines, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
+import { loadHomeHealth, loadHomeRoutines, loadHomeUsage, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
 const setSessionsMock = vi.fn();
 let mockSessions: DispatchedSession[] = [];
@@ -82,7 +82,7 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={vi.fn()} />
+          <HomePageView isKo agents={[]} onOpenAgent={vi.fn()} />
         </MemoryRouter>,
       );
     });
@@ -111,7 +111,7 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={vi.fn()} />
+          <HomePageView isKo agents={[]} onOpenAgent={vi.fn()} />
         </MemoryRouter>,
       );
     });
@@ -148,7 +148,7 @@ describe("HomePageView stale session cleanup", () => {
       const root = createRoot(container);
       const page = () => (
         <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
+          <HomePageView isKo agents={[]} onOpenAgent={() => undefined} />
         </MemoryRouter>
       );
       const stale = () => container.querySelectorAll('[data-testid="home-triage-stale-session"]').length;
@@ -174,7 +174,7 @@ describe("HomePageView stale session cleanup", () => {
     const root = createRoot(container);
     await act(async () => root.render(
       <MemoryRouter>
-        <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={() => undefined} />
+        <HomePageView isKo agents={[]} onOpenAgent={() => undefined} />
       </MemoryRouter>,
     ));
     const rereads = () => fetchSpy.mock.calls.filter(([url]) => String(url).endsWith("/api/dispatched-sessions?view=live")).length;
@@ -196,7 +196,7 @@ describe("HomePageView stale session cleanup", () => {
       name: "Ada",
       name_ko: "아다",
       status: "working",
-      session_info: "검증 실행 중",
+      session_info: "받은 요청 원문",
       cli_provider: "codex",
     } as Agent;
 
@@ -206,14 +206,15 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[workingAgent]} onOpenAgent={vi.fn()} />
+          <HomePageView isKo agents={[workingAgent]} onOpenAgent={vi.fn()} />
         </MemoryRouter>,
       );
     });
 
     const monitorItem = container.querySelector('[data-testid="home-agent-monitor-ada"]');
     expect(monitorItem).toBeTruthy();
-    expect(monitorItem?.textContent).toContain("검증 실행 중");
+    expect(monitorItem?.textContent).toContain("작업 중");
+    expect(container.textContent).not.toContain("받은 요청 원문");
 
     const cancelBtn = Array.from(container.querySelectorAll("button")).find((el) => el.textContent?.trim() === "중단");
     expect(cancelBtn).toBeTruthy();
@@ -222,7 +223,7 @@ describe("HomePageView stale session cleanup", () => {
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(stopAgentTurn).not.toHaveBeenCalled();
 
-    const confirmBtn = Array.from(document.querySelectorAll("button")).find((el) => el.textContent?.trim() === "턴 중단");
+    const confirmBtn = Array.from(document.querySelectorAll("button")).find((el) => el.textContent?.trim() === "응답 중단");
     expect(confirmBtn).toBeTruthy();
     await act(async () => { confirmBtn!.click(); });
 
@@ -230,61 +231,42 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => root.unmount());
   });
 
-  it("hides duplicate HomeSystemCard on mobile when health is degraded and other system rows are healthy, while rendering both on desktop", async () => {
+  it("folds the system card to one line while everything is fine and shows its rows when something is wrong", async () => {
     let queueDepth = 0;
-    useLiveReadMock.mockImplementation((load: unknown) => {
-      if (load === loadHomeHealth) {
-        return {
-          data: {
-            status: "degraded",
-            degraded_reasons: ["turn_presence_unknown:claude:123:none:1:60"],
-            providers: [{ name: "claude", connected: true }],
-            queue_depth: queueDepth,
-          },
-          failed: false,
-          at: 1,
-        };
-      }
-      return { data: null, failed: false, at: 1 };
-    });
-
+    useLiveReadMock.mockImplementation((load: unknown) => ({
+      data: load === loadHomeHealth ? { status: "healthy", providers: [{ name: "claude", connected: true }], queue_depth: queueDepth } : null,
+      failed: false,
+      at: 1,
+    }));
     const container = document.createElement("div");
     const root = createRoot(container);
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo isMobileViewport={true} agents={[]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-
-    expect(container.querySelector('[data-testid="home-triage-health"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="home-system"]')).toBeNull();
-
+    const render = () => act(async () => root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>));
+    const rows = () => container.querySelectorAll('[data-testid="home-system"] dt').length;
+    await render();
+    expect(rows()).toBe(0);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="home-system"] button')!.click());
+    expect(rows()).toBe(4);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="home-system"] button')!.click());
     queueDepth = 4;
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo isMobileViewport={true} agents={[]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-    expect(container.querySelector('[data-testid="home-triage-health"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="home-system"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="home-system-reasons-toggle"]')).toBeNull();
+    await render();
+    expect(rows()).toBe(4);
+    await act(async () => root.unmount());
+  });
 
-    queueDepth = 0;
-    await act(async () => {
-      root.render(
-        <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={vi.fn()} />
-        </MemoryRouter>,
-      );
-    });
-    expect(container.querySelector('[data-testid="home-triage-health"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="home-system"]')).toBeTruthy();
-    expect(container.querySelector('[data-testid="home-system-reasons-toggle"]')).toBeTruthy();
-
+  it("folds limits nobody used but keeps a line per account and every limit it could not read", async () => {
+    const limit = (name: string, used: number | null) => ({ name, limit: 100, used, remaining: used === null ? null : 100 - used, reset: 0 });
+    const usage = [
+      { provider: "claude", profile_id: "default", buckets: [limit("5h", 40), limit("7d", 0), limit("7d Opus", null)], stale: false },
+      { provider: "claude", profile_id: "acct2", buckets: [limit("5h", 0), limit("7d", 0)], stale: false },
+    ];
+    useLiveReadMock.mockImplementation((load: unknown) => ({ data: load === loadHomeUsage ? usage : null, failed: false, at: 1 }));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    await act(async () => root.render(<MemoryRouter><HomePageView isKo agents={[]} onOpenAgent={vi.fn()} /></MemoryRouter>));
+    const shown = () => [...container.querySelectorAll('[data-testid="home-usage"] li [aria-label]')].map((row) => row.getAttribute("aria-label"));
+    expect(shown()).toEqual(["Claude 기본 계정 5시간", "Claude 기본 계정 7일 Opus: 측정 안 됨", "Claude 2번 5시간"]);
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "안 쓴 한도 2개 보기")!.click());
+    expect(shown()).toHaveLength(5);
     await act(async () => root.unmount());
   });
 
@@ -295,7 +277,7 @@ describe("HomePageView stale session cleanup", () => {
     try {
       const page = () => (
         <MemoryRouter>
-          <HomePageView isKo isMobileViewport={false} agents={[]} onOpenAgent={vi.fn()} />
+          <HomePageView isKo agents={[]} onOpenAgent={vi.fn()} />
         </MemoryRouter>
       );
       await act(async () => root.render(page()));
@@ -331,7 +313,7 @@ describe("HomePageView stale session cleanup", () => {
       await act(async () => {
         root.render(
           <MemoryRouter>
-            <HomePageView isKo isMobileViewport={false} agents={[ada]} onOpenAgent={vi.fn()} />
+            <HomePageView isKo agents={[ada]} onOpenAgent={vi.fn()} />
           </MemoryRouter>,
         );
       });

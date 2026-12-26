@@ -129,7 +129,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         setCatalogError(
           t(
             msg(
-              "스킬 카탈로그를 불러오지 못했습니다.",
+              "스킬 목록을 불러오지 못했어요",
               "Unable to load the skill catalog.",
               "スキルカタログを読み込めませんでした。",
               "无法加载技能目录。",
@@ -168,7 +168,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         setAnalyticsError(
           t(
             msg(
-              "토큰 분석을 불러오지 못했습니다.",
+              "토큰 사용량을 불러오지 못했어요",
               "Unable to load token analytics.",
               "トークン分析を読み込めませんでした。",
               "无法加载 Token 分析。",
@@ -207,7 +207,7 @@ export default function StatsPageView({ settings }: StatsPageViewProps) {
         setSkillError(
           t(
             msg(
-              "스킬 랭킹을 불러오지 못했습니다.",
+              "스킬 순위를 불러오지 못했어요",
               "Unable to load skill ranking.",
               "スキルランキングを読み込めませんでした。",
               "无法加载技能排行。",

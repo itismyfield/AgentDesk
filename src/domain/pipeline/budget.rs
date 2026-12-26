@@ -60,8 +60,8 @@ impl Case {
         let needed = match self.needed_usd(board) {
             Ok(needed) => needed,
             Err(place) => {
-                let fix = "금액을 계산할 수 없습니다. 목록을 고친 뒤 다시 계산하세요.";
-                let detail = "고친 목록으로 다시 계산하고, 그래도 안 되면 다시 묻습니다.";
+                let fix = "금액을 계산하지 못했어요. 목록을 고친 뒤 다시 계산하세요.";
+                let detail = "고친 목록으로 다시 계산하고, 그래도 안 되면 다시 물어요.";
                 let options = vec![option("retry", "다시 계산", detail), stop()];
                 return Some(Ask::new(format!("{place}의 {fix}"), options));
             }
@@ -73,12 +73,12 @@ impl Case {
         }
         let item = (need * MARGIN).ceil().max(1.0);
         let mut caps = BTreeMap::from([("item".to_owned(), item)]);
-        let detail = "이 일감만 이 금액까지 쓰고, 예상 금액이 넘으면 다시 묻습니다.";
+        let detail = "이 일감만 이 금액까지 쓰고, 예상 금액이 넘으면 다시 물어요.";
         let label = format!("이번 일감만 {item}달러까지");
         let mut options = vec![option("item", label, detail)];
         if let Some(usd) = self.definition.budget_usd.filter(|usd| *usd >= need) {
             caps.insert("project".to_owned(), usd);
-            let detail = "이 프로젝트의 모든 일감이 각각 이 금액까지 묻지 않고 씁니다.";
+            let detail = "이 프로젝트의 모든 일감이 각각 이 금액까지 묻지 않고 써요.";
             let label = format!("앞으로 일감마다 {usd}달러까지");
             options.push(option("project", label, detail));
         }
@@ -89,7 +89,7 @@ impl Case {
         });
         let listed = listed.collect::<Vec<_>>().join(", ");
         Some(Ask {
-            question: format!("예상 금액은 {need:.2}달러입니다: {listed}"),
+            question: format!("예상 금액은 {need:.2}달러예요: {listed}"),
             options,
             caps,
             ..Ask::default()

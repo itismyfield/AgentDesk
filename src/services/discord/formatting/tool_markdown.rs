@@ -37,25 +37,35 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
 ];
 
 pub fn extract_skill_description(content: &str) -> String {
+    skill_description(content).chars().take(80).collect()
+}
+
+pub fn skill_description(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
 
     if lines.first().map(|l| l.trim()) == Some("---") {
         for (i, line) in lines.iter().enumerate().skip(1) {
             let trimmed = line.trim();
             if trimmed == "---" {
-                for fm_line in &lines[1..i] {
-                    let fm_trimmed = fm_line.trim();
-                    if let Some(desc) = fm_trimmed.strip_prefix("description:") {
-                        let desc = desc.trim();
-                        if !desc.is_empty() {
-                            return desc.chars().take(80).collect();
-                        }
+                let described = |line: &&str| line.starts_with("description:");
+                if let Some(at) = lines[1..i].iter().position(described) {
+                    let first = lines[at + 1]["description:".len()..].trim();
+                    let more = lines[at + 2..i]
+                        .iter()
+                        .take_while(|line| line.is_empty() || line.starts_with([' ', '\t']));
+                    let first = Some(first).filter(|first| !first.starts_with(['>', '|']));
+                    let desc = first.into_iter().chain(more.map(|line| line.trim()));
+                    let desc = desc.collect::<Vec<_>>().join(" ");
+                    let quoted = |by: &char| desc.trim().strip_prefix(*by)?.strip_suffix(*by);
+                    let desc = ['"', '\''].iter().find_map(quoted).unwrap_or(desc.trim());
+                    if !desc.is_empty() {
+                        return desc.to_string();
                     }
                 }
                 for after_line in &lines[(i + 1)..] {
                     let t = after_line.trim().trim_start_matches('#').trim();
                     if !t.is_empty() {
-                        return t.chars().take(80).collect();
+                        return t.to_string();
                     }
                 }
                 break;
@@ -73,7 +83,7 @@ pub fn extract_skill_description(content: &str) -> String {
             found_heading = true;
             continue;
         }
-        return trimmed.chars().take(80).collect();
+        return trimmed.to_string();
     }
 
     if found_heading {
@@ -82,7 +92,7 @@ pub fn extract_skill_description(content: &str) -> String {
             if trimmed.starts_with('#') {
                 let t = trimmed.trim_start_matches('#').trim();
                 if !t.is_empty() {
-                    return t.chars().take(80).collect();
+                    return t.to_string();
                 }
             }
         }
@@ -369,8 +379,24 @@ pub fn format_tool_input(name: &str, input: &str) -> String {
 
 #[cfg(test)]
 mod assignment_redaction_tests {
-    use super::format_tool_input;
+    use super::{format_tool_input, skill_description};
     use crate::domain::tool_text::redact_sensitive_for_placeholder;
+
+    #[test]
+    fn a_skill_is_described_by_its_own_words_not_by_its_file_header() {
+        for (header, shown) in [
+            ("description: 한 줄 설명", "한 줄 설명"),
+            ("description: \"감싼 설명\"", "감싼 설명"),
+            (
+                "description: >-\n  여러 줄에\n  걸친 설명\nmetadata:\n  type: x",
+                "여러 줄에 걸친 설명",
+            ),
+            ("name: ego\nmetadata:\n  type: x", "제목"),
+        ] {
+            let content = format!("---\n{header}\n---\n# 제목\n본문");
+            assert_eq!(skill_description(&content), shown);
+        }
+    }
 
     #[test]
     fn summaries_mask_quoted_and_spaced_assignments_before_display() {

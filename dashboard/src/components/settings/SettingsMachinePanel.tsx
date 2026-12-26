@@ -45,9 +45,9 @@ export function SettingsMachinePanel({ isKo }: { isKo: boolean }) {
   });
 
   return (
-    <section className="min-w-0" data-testid="settings-machine-panel" aria-label={tr("머신", "Machines")}>
+    <section className="min-w-0" data-testid="settings-machine-panel" aria-label={tr("컴퓨터", "Machines")}>
       <SettingsSectionHead
-        title={tr("머신", "Machines")}
+        title={tr("컴퓨터", "Machines")}
         description={summary}
         actions={
           <SettingsAction
@@ -55,23 +55,23 @@ export function SettingsMachinePanel({ isKo }: { isKo: boolean }) {
             disabled={nodes.isFetching}
             onClick={() => void nodes.refetch()}
             icon={<RefreshCw />}
-            aria-label={tr("머신 상태 새로고침", "Refresh machines")}
+            aria-label={tr("컴퓨터 상태 새로고침", "Refresh machines")}
           />
         }
       />
-      {nodes.isPending ? <CardSkeleton label={tr("머신 정보를 불러오는 중…", "Loading machine details…")} rows={2} /> : null}
+      {nodes.isPending ? <CardSkeleton label={tr("컴퓨터 정보를 불러오는 중…", "Loading machine details…")} rows={2} /> : null}
       {nodes.isError ? (
         <SettingsNotice role="alert" tone="err" icon={<AlertTriangle size={15} />} className="mt-3">
           {nodes.data
-            ? tr("머신 상태를 새로 받지 못해 마지막 정보를 보여 줘요. 지금은 조작할 수 없어요.", "Machine refresh failed. Showing the last snapshot; controls are disabled.")
-            : tr("머신 정보를 불러오지 못했어요. 서버 연결을 확인한 뒤 다시 시도해 주세요.", "Unable to load machines. Check the server connection and retry.")}
+            ? tr("컴퓨터 상태를 새로 받지 못해 마지막 정보를 보여 줘요. 지금은 조작할 수 없어요.", "Machine refresh failed. Showing the last snapshot; controls are disabled.")
+            : tr("컴퓨터 정보를 불러오지 못했어요. 서버 연결을 확인한 뒤 다시 시도해 주세요.", "Unable to load machines. Check the server connection and retry.")}
         </SettingsNotice>
       ) : null}
       {cluster && !cluster.enabled ? (
         <SettingsNotice role="status" className="mt-3">{tr("이 컴퓨터 한 대로만 쓰고 있어요.", "This server runs on this computer only.")}</SettingsNotice>
       ) : null}
       {cluster?.enabled && machines.length === 0 ? (
-        <SettingsNotice role="status" className="mt-3">{tr("등록된 머신이 없어요. 머신이 연결 신호를 보내면 여기에 나타나요.", "No registered machines. Connected devices appear here after reporting a heartbeat.")}</SettingsNotice>
+        <SettingsNotice role="status" className="mt-3">{tr("등록된 컴퓨터가 없어요. 컴퓨터가 연결 신호를 보내면 여기에 나타나요.", "No registered machines. Connected devices appear here after reporting a heartbeat.")}</SettingsNotice>
       ) : null}
       {nodes.data?.session_owner_error ? (
         <SettingsNotice role="status" tone="warn" icon={<AlertTriangle size={15} />} className="mt-3">

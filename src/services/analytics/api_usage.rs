@@ -53,6 +53,7 @@ pub struct RateLimitBucket {
 pub struct RateLimitProviderPayload {
     pub provider: String,
     pub profile_id: String,
+    pub source_profile_id: Option<String>,
     #[cfg_attr(feature = "dashboard-ts", ts(as = "Vec<RateLimitBucket>"))]
     pub buckets: Vec<Value>,
     pub fetched_at: i64,
@@ -143,10 +144,12 @@ fn provider_payloads(rows: Vec<sqlx::postgres::PgRow>) -> Vec<Value> {
             .get("reason")
             .and_then(|value| value.as_str())
             .map(str::to_string);
+        let source_profile_id = parsed["source_profile_id"].as_str().map(str::to_string);
 
         providers.push(json!(RateLimitProviderPayload {
             provider,
             profile_id,
+            source_profile_id,
             buckets,
             fetched_at,
             stale: row.get("stale"),

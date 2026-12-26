@@ -20,7 +20,7 @@ const account = z.object({
   usage: z.record(z.string(), usageWindow.nullable()).nullish(),
 });
 const accountsResponse = z.object({
-  hostname: z.string().optional(), fetchedAt: z.string().optional(), usageDataStale: z.boolean().optional(),
+  fetchedAt: z.string().optional(), usageDataStale: z.boolean().optional(),
   staleReason: z.string().nullish(), activeAccountNumber: z.number().nullish(), accounts: z.array(account).optional(),
 });
 export type ClaudeAccount = z.infer<typeof account>;
@@ -44,7 +44,7 @@ export function unmeasuredWindowReason(account: ClaudeAccount, t: TFunction): st
   const st = (account.usageStatus ?? "").toLowerCase();
   if (st === "token_expired" || st === "auth_expired" || st === "relogin_required") return t(msg("인증 만료 · 재로그인 필요", "Sign-in expired · re-authenticate"));
   if (st.includes("err") || st.includes("fail") || st.includes("unavail") || st.includes("rate")) return t(msg("사용량 조회 실패 · 새로고침으로 재확인", "Usage check failed · refresh to retry"));
-  if (!account.active && !account.usage) return t(msg("비활성 슬롯 · 전환하거나 새로고침하면 측정돼요", "Inactive slot · measured on switch or refresh"));
+  if (!account.active && !account.usage) return t(msg("쓰지 않는 계정 · 전환하거나 새로고침하면 측정돼요", "Inactive slot · measured on switch or refresh"));
   return t(msg("최근 호출 없음 · 첫 요청 후 집계돼요", "No recent window activity · measured after first call"));
 }
 
@@ -77,7 +77,7 @@ export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction,
       const measured = windows.some((window) => window.pct !== null);
       return {
         account,
-        name: account.label ?? t(msg(`계정 ${account.number ?? "-"}`, `Account ${account.number ?? "-"}`)),
+        name: account.label.replace(/^#(\d+)$/, t(msg("$1번", "#$1"))),
         windows: measured ? windows : [],
         reason: measured ? null : unmeasuredWindowReason(account, t),
       };
@@ -89,6 +89,16 @@ function limitState(pct: number, warnAt: number, dangerAt: number, pausePct: num
   if (pct >= dangerAt * 100) return { tone: "err", text: pausePct === null ? t(msg("한도에 가까움", "Close to the limit")) : t(msg(`멈춤 기준 ${pausePct}% 이상`, `At or past the ${pausePct}% pause line`)) };
   if (pct >= warnAt * 100) return { tone: "warn", text: t(msg("한도에 가까움", "Close to the limit")) };
   return { tone: "accent", text: null };
+}
+
+function WhyUnread({ t, text }: { t: TFunction; text: string | null }) {
+  if (!text) return null;
+  return (
+    <details className="min-w-0 text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+      <summary className="w-fit cursor-pointer py-1 text-[var(--accent-fg)] pointer-coarse:py-3">{t(msg("못 읽은 까닭 보기", "Why it could not be read"))}</summary>
+      {text}
+    </details>
+  );
 }
 
 export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: TFunction; allowSwitch?: boolean; className?: string }) {
@@ -136,7 +146,7 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
     try {
       await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true }, z.object({ status: z.literal("ok"), switched: z.boolean() }));
       setConfirmAccount(null);
-      setSwitchFeedback({ tone: "ok", message: t(msg(`계정 #${target.number}로 전환했어요.`, `Switched to account #${target.number}.`)) });
+      setSwitchFeedback({ tone: "ok", message: t(msg(`${target.number}번 계정으로 전환했어요.`, `Switched to account #${target.number}.`)) });
       setNonce((v) => v + 1);
     } catch (err) {
       const body = (err instanceof ApiRequestError && typeof err.body === "object" && err.body ? err.body : {}) as { error?: string };
@@ -147,16 +157,16 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
   return (
     <SectionCard title={t(msg("Claude 계정 한도", "Claude account limits", "Claude アカウントの上限", "Claude 账号上限"))} testId="stats-claude-accounts" className={className} aside={
       <span className="ml-auto flex min-w-0 items-center gap-1">
-        {data?.hostname || Number.isFinite(fetchedAt) ? <Cap className="min-w-0 truncate font-display tabular-nums" title={data?.hostname}>{[data?.hostname, Number.isFinite(fetchedAt) ? formatClock(fetchedAt) : null].filter(Boolean).join(" · ")}</Cap> : null}
+        {Number.isFinite(fetchedAt) ? <Cap className="font-display tabular-nums">{formatClock(fetchedAt)}</Cap> : null}
         <span className="-my-3 -mr-1.5 inline-flex">
           <Button variant="ghost" icon={<RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : undefined} />} aria-label={t(msg("Claude 계정 사용량 새로고침", "Refresh Claude accounts", "Claude アカウント使用量を更新", "刷新 Claude 账号用量"))} disabled={busy} style={ICON_BTN_STYLE} onClick={() => setNonce((v) => v + 1)} />
         </span>
       </span>
     }>
       {status === "notInstalled" ? (
-        <CardNote>{t(msg("cswap이 설치되지 않았어요", "cswap is not installed", "cswap がインストールされていません", "尚未安装 cswap"))}{hint || error ? <Cap className="mt-1 block [overflow-wrap:anywhere]">{hint ? `${hint} · ${error ?? ""}` : error}</Cap> : null}</CardNote>
+        <CardNote>{t(msg("계정을 바꾸는 도구(cswap)가 설치되지 않았어요", "cswap is not installed", "cswap がインストールされていません", "尚未安装 cswap"))}<WhyUnread t={t} text={[hint, error].filter(Boolean).join(" · ")} /></CardNote>
       ) : status === "failed" && rows.length === 0 ? (
-        <CardNote>{t(msg("Claude 계정 정보를 불러오지 못했어요", "Unable to load Claude accounts", "Claude アカウント情報を読み込めませんでした", "无法加载 Claude 账号信息"))}{error ? <Cap className="mt-1 block [overflow-wrap:anywhere]">{error}</Cap> : null}</CardNote>
+        <CardNote>{t(msg("Claude 계정 정보를 불러오지 못했어요", "Unable to load Claude accounts", "Claude アカウント情報を読み込めませんでした", "无法加载 Claude 账号信息"))}<WhyUnread t={t} text={error} /></CardNote>
       ) : status === "loading" && rows.length === 0 ? (
         <CardSkeleton label={t(msg("Claude 계정 사용량 불러오는 중", "Loading Claude account usage", "Claude アカウント使用量を読み込み中", "正在加载 Claude 账号用量"))} />
       ) : rows.length === 0 ? (
@@ -164,9 +174,9 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
       ) : (
         <div className="border-t border-[var(--line-soft)]">
           {stale || status === "failed" ? (
-            <p className="m-0 border-b border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--warn)] [overflow-wrap:anywhere] sm:px-4">
-              {t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}{data?.staleReason ?? error ? ` · ${data?.staleReason ?? error}` : ""}
-            </p>
+            <div className="border-b border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--warn)] sm:px-4">
+              {t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}<WhyUnread t={t} text={data?.staleReason ?? error} />
+            </div>
           ) : null}
           <ul aria-label={t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限"))} className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
             {rows.map(({ account, name, windows, reason }) => {
@@ -219,7 +229,7 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
               <StatusDot tone={switchFeedback.tone} />{switchFeedback.message}
             </p>
           ) : null}
-          {pausePct !== null ? <p className="m-0 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--fg-muted)] sm:px-4">{t(msg("자동 진행 멈춤은 공급자 사용량으로 판정해요", "Auto-run pauses are judged by provider usage"))}</p> : null}
+          {pausePct !== null ? <p className="m-0 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--fg-muted)] sm:px-4">{t(msg("자동 진행은 AI 서비스 사용량을 보고 멈춰요", "Auto-run pauses are judged by provider usage"))}</p> : null}
         </div>
       )}
     </SectionCard>

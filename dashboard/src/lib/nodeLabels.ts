@@ -6,9 +6,9 @@ export function nodeRoleLabel(role: string | null | undefined, tr: Translator): 
     case "hub":
     case "leader": return tr("허브", "Hub");
     case "runner":
-    case "worker": return tr("실행 노드", "Runner");
+    case "worker": return tr("실행 컴퓨터", "Runner");
     case "auto": return tr("자동 선택", "Automatic");
-    case "standby": return tr("대기", "Standby");
+    case "standby": return tr("예비", "Standby");
     default: return tr("역할 미확인", "Unknown role");
   }
 }

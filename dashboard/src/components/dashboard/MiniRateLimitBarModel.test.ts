@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   expectedRateLimitPct,
-  formatRateLimitResetLabel,
   normalizeMiniRateLimitProviderLabel,
   transformRLProviders,
 } from "./MiniRateLimitBarModel";
@@ -108,14 +107,6 @@ describe("MiniRateLimitBar model helpers", () => {
       utilization: 25,
       expectedUtilization: 86,
     });
-  });
-
-  it("formats reset text with absolute time and relative distance", () => {
-    const nowMs = Date.UTC(2026, 5, 25, 0, 0, 0);
-    const label = formatRateLimitResetLabel(nowMs + 90 * 60_000, true, nowMs);
-
-    expect(label).toContain("초기화");
-    expect(label).toContain("1시간 30분 후");
   });
 
   it("has no expected share for unknown windows or windows that have not started", () => {

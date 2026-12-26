@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useNotifications } from "../components/NotificationCenter";
 import type { Agent, DispatchedSession } from "../types";
 import { useWorkspace, WorkspaceProvider } from "./WorkspaceContext";
 
@@ -69,6 +70,23 @@ describe("workspace session bootstrap", () => {
     expect(workspace.agentsFailed).toBe(false);
     expect(workspace.agents.map(a => a.id)).toEqual([agent.id]);
     expect(notify).not.toHaveBeenCalled();
+  });
+
+  it("keeps one line of news per agent and none for test agents", async () => {
+    const agent = (id: string, status: string) => ({ id, name: id, status }) as Agent;
+    let shown: string[] = [];
+    const Shell = () => {
+      const { notifications, pushNotification } = useNotifications();
+      shown = notifications.map(({ message }) => message);
+      return <WorkspaceProvider initialAgents={["ada", "bo", "relay-e2e"].map((id) => agent(id, "idle"))} initialSessions={[]} pushNotification={pushNotification} language="ko">{null}</WorkspaceProvider>;
+    };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root.render(<Shell />));
+    for (const [id, status] of [["ada", "working"], ["relay-e2e", "working"], ["ada", "idle"], ["bo", "working"], ["ada", "working"]]) {
+      await act(async () => { window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: { type: "agent_status", payload: agent(id, status) } })); });
+    }
+    expect(shown).toEqual(["ada 일을 시작했어요", "bo 일을 시작했어요"]);
   });
 
   it("retries a missing session list without a toast and then clears the failure", async () => {

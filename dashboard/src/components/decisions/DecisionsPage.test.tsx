@@ -20,6 +20,7 @@ const server = {
   answer: null as null | ((call: Call) => Reply | Promise<Reply>),
   detail: null as null | (() => Reply | Promise<Reply>),
   listFails: false,
+  next: null as string | null,
 };
 let calls: Call[] = [];
 let root: Root;
@@ -36,7 +37,7 @@ function respond(call: Call): Reply | Promise<Reply> {
     if (call.method === "POST") server.authenticated = true;
     return [200, { authenticated: server.authenticated, user: null, expires_at: null }];
   }
-  if (path === "/api/decision-inbox") return server.listFails ? refusal(400, "invalid_query") : [200, { open_count: listed.length, decisions: listed, next_cursor: null }];
+  if (path === "/api/decision-inbox") return server.listFails ? refusal(400, "invalid_query") : [200, { open_count: listed.length, decisions: listed, next_cursor: server.next }];
   if (call.method === "GET" && server.detail) return server.detail();
   if (call.method === "GET") return path.endsWith("/d-1") ? [200, { decision: { ...server.decision, opinions: [] } }] : refusal(404, "decision_not_found");
   if (server.answer) return server.answer(call);
@@ -56,7 +57,7 @@ function choose(ordinals: number[], source: string) {
 
 beforeEach(() => {
   calls = [];
-  Object.assign(server, { decision: decisionFixture(), authenticated: true, answer: null, detail: null, listFails: false });
+  Object.assign(server, { decision: decisionFixture(), authenticated: true, answer: null, detail: null, listFails: false, next: null });
   server.pairing = { ...server.pairing, state: "pending", dm_state: "sent" };
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     const call = { method: init.method ?? "GET", path, body: init.body ? JSON.parse(String(init.body)) : undefined };
@@ -284,4 +285,17 @@ it.each([
   choose(ordinals, "discord");
   await open("/decisions?view=past");
   await until(() => expect(text()).toContain(shown));
+});
+
+it("leaves out what test agents asked and still offers the next page", async () => {
+  server.decision = decisionFixture({ agent_id: "relay-e2e" });
+  await open();
+  await until(() => expect(text()).toContain("기다리는 결정이 없어요"));
+  choose([1], "discord");
+  server.next = "next";
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  await open("/decisions?view=past");
+  await until(() => expect(button("더 보기")).toBeDefined());
+  expect(text()).not.toMatch(/링크 미리보기를 끌까요|지난 결정이 없어요/);
 });
