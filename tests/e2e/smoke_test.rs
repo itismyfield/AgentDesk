@@ -4,16 +4,18 @@
 //! reusing a single agentdesk process per test binary for faster, clearer
 //! failures.
 
+use adk_runtime::db::postgres;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use sqlx::Connection;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Mutex, Once, OnceLock,
+    Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A shared AgentDesk server process reused across smoke tests.
 struct TestServer {
@@ -23,8 +25,8 @@ struct TestServer {
     database: SmokeDatabase,
 }
 
-/// The server refuses to boot without PostgreSQL, so the shared server gets a
-/// database of its own on the same fixture server the lib PG tests use.
+static TEMPLATE: OnceLock<SmokeDatabase> = OnceLock::new();
+
 pub(super) struct SmokeDatabase {
     admin_url: String,
     name: String,
@@ -32,64 +34,92 @@ pub(super) struct SmokeDatabase {
 }
 
 impl SmokeDatabase {
-    pub(super) fn create() -> Self {
-        let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
-            .ok()
-            .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty())
+    pub(super) fn create(upgrade: bool) -> Self {
+        if upgrade {
+            return Self::provision(None);
+        }
+        let template = TEMPLATE.get_or_init(|| {
+            let db = Self::provision(None);
+            let started = Instant::now();
+            let url = db.url.clone();
+            run_db(async move || {
+                let pool = sqlx::PgPool::connect(&url).await.unwrap();
+                let result = postgres::migrate(&pool).await;
+                pool.close().await;
+                result.expect("migrate E2E template");
+            });
+            eprintln!("e2e_db_migrate_us={}", started.elapsed().as_micros());
+            assert_eq!(unsafe { libc::atexit(cleanup_shared_server) }, 0);
+            db
+        });
+        Self::provision(Some(template))
+    }
+
+    fn provision(template: Option<&Self>) -> Self {
+        let started = Instant::now();
+        let base = postgres::postgres_test_database_url_base()
             .expect("PG required but POSTGRES_TEST_DATABASE_URL_BASE unset");
         let base = explicit_fixture_base(&base)
             .unwrap_or_else(|error| panic!("POSTGRES_TEST_DATABASE_URL_BASE: {error}"));
         let admin_db =
             std::env::var("POSTGRES_TEST_ADMIN_DB").unwrap_or_else(|_| "postgres".to_string());
         let name = format!("agentdesk_e2e_smoke_{}", uuid::Uuid::new_v4().simple());
-        let database = Self {
-            admin_url: fixture_database_url(&base, &admin_db),
-            url: fixture_database_url(&base, &name),
+        let admin_url = fixture_database_url(&base, &admin_db);
+        let url = fixture_database_url(&base, &name);
+        let mut sql = format!("CREATE DATABASE \"{name}\"");
+        if let Some(source) = template {
+            sql.push_str(&format!(" TEMPLATE \"{}\"", source.name));
+        }
+        Self::admin(&admin_url, sql).expect("create E2E database");
+        eprintln!("e2e_db_create_us={}", started.elapsed().as_micros());
+        Self {
+            admin_url,
+            url,
             name,
-        };
-        database
-            .admin(format!("CREATE DATABASE \"{}\"", database.name))
-            .expect("failed to create smoke-test database");
-        database
+        }
     }
 
-    pub(super) fn drop_database(&self) {
-        let _ = self.admin(format!(
-            "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
-            self.name
-        ));
+    fn drop_database(&self) {
+        let name = &self.name;
+        let sql = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+        let _ = Self::admin(&self.admin_url, sql);
     }
 
-    /// Runs one statement on its own thread and runtime, because callers sit
-    /// inside a test's runtime or an atexit hook where blocking is not allowed.
-    fn admin(&self, sql: String) -> Result<(), sqlx::Error> {
-        let admin_url = self.admin_url.clone();
-        std::thread::spawn(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("failed to build admin runtime")
-                .block_on(async move {
-                    use sqlx::Connection;
-                    let mut connection = sqlx::PgConnection::connect(&admin_url).await?;
-                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-                        .execute(&mut connection)
-                        .await?;
-                    connection.close().await
-                })
+    fn admin(admin_url: &str, sql: String) -> Result<(), sqlx::Error> {
+        let admin_url = admin_url.to_owned();
+        run_db(async move || {
+            let mut connection = sqlx::PgConnection::connect(&admin_url).await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut connection)
+                .await?;
+            connection.close().await
         })
-        .join()
-        .expect("admin statement thread panicked")
     }
+}
+
+impl Drop for SmokeDatabase {
+    fn drop(&mut self) {
+        self.drop_database();
+    }
+}
+
+fn run_db<T: Send + 'static>(task: impl AsyncFnOnce() -> T + Send + 'static) -> T {
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(task())
+    })
+    .join()
+    .unwrap()
 }
 
 /// The base must name its server like the lib fixtures' (`fixture_target.rs`): sqlx
 /// fills a missing host or port from PGHOST/PGPORT, which could be any server.
 fn explicit_fixture_base(base: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(base).map_err(|error| format!("not a URL: {error}"))?;
-    let host = url.host_str().filter(|host| !host.is_empty());
-    let Some(host) = host else {
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
         return Err("the URL must name a host".to_string());
     };
     if host.starts_with('/') || host.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("%2f")) {
@@ -105,13 +135,12 @@ fn explicit_fixture_base(base: &str) -> Result<url::Url, String> {
 fn fixture_database_url(base: &url::Url, database: &str) -> String {
     let mut url = base.clone();
     url.set_path(&format!("/{database}"));
-    let query: Vec<(String, String)> = base
+    url.set_query(None);
+    let mut query = base
         .query_pairs()
         .filter(|(key, _)| key != "dbname")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
-    url.set_query(None);
-    if !query.is_empty() {
+        .peekable();
+    if query.peek().is_some() {
         url.query_pairs_mut().extend_pairs(query);
     }
     let options: sqlx::postgres::PgConnectOptions = url
@@ -148,14 +177,12 @@ fn fixture_database_url_targets_the_named_database() {
 }
 
 impl TestServer {
-    /// Start an isolated AgentDesk server on a random available port.
     fn start(database: SmokeDatabase) -> Self {
         let port = get_free_port();
-        let temp_dir = create_server_temp_dir();
+        let temp_dir = tempfile::tempdir().expect("server temp dir").keep();
         let data_dir = temp_dir.join("data");
         std::fs::create_dir_all(&data_dir).expect("failed to create data dir");
 
-        // Write a minimal config file.
         let config_path = temp_dir.join("agentdesk.yaml");
         let config_content = format!(
             r#"server:
@@ -252,10 +279,9 @@ database:
 }
 
 static SHARED_SERVER: OnceLock<TestServer> = OnceLock::new();
-static SHARED_SERVER_CLEANUP: Once = Once::new();
 static SHARED_SERVER_STARTS: AtomicUsize = AtomicUsize::new(0);
 static RESOURCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 extern "C" fn cleanup_shared_server() {
     if let Some(server) = SHARED_SERVER.get() {
@@ -266,51 +292,21 @@ extern "C" fn cleanup_shared_server() {
         server.database.drop_database();
         let _ = std::fs::remove_dir_all(&server.temp_dir);
     }
-}
-
-fn shared_server() -> &'static TestServer {
-    SHARED_SERVER.get_or_init(|| {
-        let database = SmokeDatabase::create();
-        SHARED_SERVER_CLEANUP.call_once(|| unsafe {
-            let _ = libc::atexit(cleanup_shared_server);
-        });
-        SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
-        TestServer::start(database)
-    })
-}
-
-async fn suite_lock() -> tokio::sync::MutexGuard<'static, ()> {
-    TEST_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await
-}
-
-fn create_server_temp_dir() -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "agentdesk-e2e-{}-{}",
-        std::process::id(),
-        RESOURCE_COUNTER.fetch_add(1, Ordering::SeqCst)
-    ));
-    if path.exists() {
-        let _ = std::fs::remove_dir_all(&path);
+    if let Some(template) = TEMPLATE.get() {
+        template.drop_database();
     }
-    std::fs::create_dir_all(&path).expect("failed to create server temp dir");
-    path
+}
+
+fn next_resource_id() -> usize {
+    RESOURCE_COUNTER.fetch_add(1, Ordering::SeqCst)
 }
 
 fn next_resource_name(prefix: &str) -> String {
-    format!(
-        "{prefix}-{}",
-        RESOURCE_COUNTER.fetch_add(1, Ordering::SeqCst)
-    )
+    format!("{prefix}-{}", next_resource_id())
 }
 
 fn next_channel_id() -> String {
-    format!(
-        "12345678{:010}",
-        RESOURCE_COUNTER.fetch_add(1, Ordering::SeqCst)
-    )
+    format!("12345678{:010}", next_resource_id())
 }
 
 pub(super) fn get_free_port() -> u16 {
@@ -366,8 +362,11 @@ struct TestContext {
 
 impl TestContext {
     async fn new(prefix: &str) -> Self {
-        let guard = suite_lock().await;
-        let server = shared_server();
+        let guard = TEST_LOCK.lock().await;
+        let server = SHARED_SERVER.get_or_init(|| {
+            SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
+            TestServer::start(SmokeDatabase::create(false))
+        });
         server.wait_ready().await;
         assert_eq!(
             SHARED_SERVER_STARTS.load(Ordering::SeqCst),

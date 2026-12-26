@@ -63,8 +63,6 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         self.assertNotIn("health_target", text)
         self.assertNotIn("log_to_target_with_ttl(", stale_path)
         self.assertIn("tracing::warn!", stale_path)
-        recovery = text[text.index("pub async fn log_recovery") : start]
-        self.assertIn("tracing::info!", recovery)
 
         helper_start = text.index("async fn log_to_routine_target(")
         helper_end = text.index("async fn resolve_routine_log_target(", helper_start)

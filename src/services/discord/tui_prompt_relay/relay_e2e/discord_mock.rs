@@ -560,6 +560,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         return StatusCode::UNAUTHORIZED.into_response();
     };
     state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":bot}));
+    wait_gateway_fixture(&method, path).await;
     if method == Method::GET && request.uri().path() == "/api/v10/gateway" {
         if let Some(reply) = state.gateway_reply.lock().unwrap().clone() {
             if reply.is_null() {

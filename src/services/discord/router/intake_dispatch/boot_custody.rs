@@ -31,7 +31,7 @@ mod retry {
 
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
-    const RECHECK: Duration = Duration::from_secs(2);
+    pub(in crate::services::discord::router) const RECHECK: Duration = Duration::from_secs(2);
     const DISCORD_TIMEOUT: Duration = Duration::from_secs(5);
     type Source = (String, String, ChannelId, MessageId);
     const GENERAL: u8 = 0;
@@ -632,7 +632,7 @@ pub(super) fn watch_transient(
     );
 }
 
-pub(in crate::services::discord::router) use retry::start as watch_source;
+pub(in crate::services::discord::router) use retry::{RECHECK, start as watch_source};
 
 pub(super) fn watch_queued_notices(
     deps: &IntakeDeps<'_>,

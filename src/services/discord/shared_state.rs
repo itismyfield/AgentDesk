@@ -81,8 +81,12 @@ pub struct SessionOverrideState {
     pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
+pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
+
+#[derive(Default)]
 pub struct DispatchRoutingState {
-    pub intake_dedup: dashmap::DashMap<String, (std::time::Instant, bool)>,
+    pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
+    pub cold_intake: super::session_transition::SessionTransitionLocks,
 }
 
 pub fn fast_mode_reset_pending_key(

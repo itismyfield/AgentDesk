@@ -75,7 +75,7 @@ pub(super) async fn handle_text_message(
         let retry_prompt_context = retry_prompt::ingress(reply_context, _queued_drain, durable_reply_context);
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let channel_lookup = adk_runtime::services::discord_http::admitted(channel_id.to_channel(http)).await.ok();
+        let channel_lookup = super::super::super::session_runtime::timed_channel_read(http, channel_id, "intake_turn_channel").await.ok();
         if super::super::super::resolve_is_dm_channel(
             dm_hint,
             matches!(channel_lookup, Some(serenity::Channel::Private(_))),
@@ -529,6 +529,10 @@ pub(super) async fn handle_text_message(
             None
         };
 
+        #[cfg(all(test, unix))]
+        if super::super::intake_dispatch::boot_probe::dispatched(channel_id.get(), user_msg_id.get(), owner.is_some()) {
+            return pre_admission_control::handled_locally(owner).await;
+        }
         #[cfg(unix)]
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));

@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::{
     RoutineAction,
+    execution_mode::PROMPT,
     trigger::{CHECK_OUTPUT_LIMIT, CHECK_TIMEOUT, capture},
 };
 
@@ -16,7 +17,7 @@ const BUILD: &str = "builtin/watch-build";
 const MAIL: &str = "builtin/watch-mail";
 
 pub(super) fn recognizes(script: &str) -> bool {
-    matches!(script, WEB | BUILD | MAIL)
+    matches!(script, PROMPT | WEB | BUILD | MAIL)
 }
 
 pub(super) fn available() -> impl Iterator<Item = &'static str> {
@@ -80,12 +81,26 @@ struct Mail {
     after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+fn prompt_text(input: &Value) -> Result<&str> {
+    let prompt = input["prompt"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| anyhow!("prompt must not be blank"))?;
+    ensure!(prompt.len() <= 8 * 1024, "prompt exceeds 8 KiB");
+    Ok(prompt)
+}
+
 pub async fn prepare(
     script: &str,
     input: Option<Value>,
     wake: bool,
     once: bool,
 ) -> Result<Option<Value>> {
+    if script == PROMPT {
+        let input = input.ok_or_else(|| anyhow!("prompt is required"))?;
+        prompt_text(&input)?;
+        return Ok(Some(json!({"check_input": input})));
+    }
     let builtin = recognizes(script);
     ensure!(
         !script.starts_with("builtin/watch-") || builtin || script.ends_with(".js"),
@@ -233,6 +248,9 @@ async fn read_web(mut url: Url, body: bool) -> Result<(u16, Vec<u8>)> {
 
 pub(super) async fn evaluate(script: &str, name: &str, state: Value) -> Result<RoutineAction> {
     let input = &state["check_input"];
+    if script == PROMPT {
+        return RoutineAction::validate(json!({"action": "agent", "prompt": prompt_text(input)?}));
+    }
     let mut prompt = name.to_owned();
     let met = match script {
         WEB => {

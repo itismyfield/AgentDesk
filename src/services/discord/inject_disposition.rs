@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
 

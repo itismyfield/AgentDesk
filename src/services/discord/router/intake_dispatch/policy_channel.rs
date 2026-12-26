@@ -24,35 +24,26 @@ pub(super) async fn resolve(
     {
         return Ok(id);
     }
-    let deadline = tokio::time::Instant::now() + POLICY_LOOKUP_TIMEOUT;
-    let metadata = tokio::time::timeout_at(
-        deadline,
-        adk_runtime::services::discord_http::admitted(channel.to_channel(deps.http)),
-    )
-    .await
-    .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
-    .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
-    let serenity::Channel::Guild(guild) = metadata else {
+    use crate::services::discord::{session_runtime, settings};
+    let lookup = async {
+        let Some(parent) = session_runtime::intake_parent_id(deps.http, channel, false).await?
+        else {
+            return Ok::<_, serenity::Error>(None);
+        };
+        let name = if settings::has_configured_channel_binding(parent, None) {
+            None
+        } else {
+            session_runtime::resolve_channel_name(deps.http, parent).await?
+        };
+        Ok(Some((parent, name)))
+    };
+    let Some((parent, parent_name)) = tokio::time::timeout(POLICY_LOOKUP_TIMEOUT, lookup)
+        .await
+        .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
+        .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?
+    else {
         return Ok(id);
     };
-    if !matches!(
-        guild.kind,
-        serenity::ChannelType::PublicThread
-            | serenity::ChannelType::PrivateThread
-            | serenity::ChannelType::NewsThread
-    ) {
-        return Ok(id);
-    }
-    let parent = guild
-        .parent_id
-        .ok_or_else(|| dependency("Discord thread has no parent channel".into()))?;
-    let parent_name = tokio::time::timeout_at(
-        deadline,
-        crate::services::discord::session_runtime::resolve_channel_name(deps.http, parent),
-    )
-    .await
-    .map_err(|_| dependency("Discord channel policy lookup timed out".into()))?
-    .map_err(|e| dependency(format!("Discord channel policy lookup failed: {e}")))?;
     if !crate::services::discord::agentdesk_config::thread_inheritance_enabled(
         parent,
         parent_name.as_deref(),
