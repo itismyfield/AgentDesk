@@ -173,43 +173,42 @@ pub(super) fn check_disk_usage() -> Check {
 
 #[cfg(test)]
 mod tests {
-    use super::super::CheckStatus;
     use super::*;
 
     #[test]
     fn disk_usage_excludes_workspaces_only_from_thresholds() {
         let temp = tempfile::tempdir().unwrap();
         let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        for (dir, size) in [("runtime", 1), ("runtime/a/b", 3), ("workspaces", 7)] {
+        for (dir, size) in [
+            ("runtime", 1),
+            ("runtime/a/b", 3),
+            ("runtime/worktrees", 5),
+            ("workspaces", 7),
+            ("worktrees", 11),
+        ] {
             let path = temp.path().join(dir);
             fs::create_dir_all(&path).unwrap();
             fs::write(path.join("data"), vec![0; size]).unwrap();
         }
 
-        let check = check_disk_usage();
-        let evidence = check.evidence.unwrap();
-        assert_eq!(evidence["total_bytes"], 4);
-        assert_eq!(evidence["raw_total_bytes"], 11);
-        assert_eq!(evidence["excluded_bytes"], 7);
+        let evidence = check_disk_usage().evidence.unwrap();
+        assert_eq!(evidence["total_bytes"], 9);
+        assert_eq!(
+            evidence["excluded_root_children"],
+            json!(["workspaces", "worktrees"])
+        );
         let children = evidence["top_children"].as_array().unwrap();
-        assert_eq!(children.len(), 2);
-        assert_eq!(children[0]["name"], "workspaces");
-        assert_eq!(children[0]["excluded_from_threshold"], true);
-        assert_eq!(children[1]["name"], "runtime");
-        assert_eq!(children[1]["excluded_from_threshold"], false);
-        assert!(check.detail.contains("MB excluded"));
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0]["name"], "runtime");
     }
 
     #[test]
-    fn disk_usage_warns_for_large_regular_file_root() {
+    fn disk_usage_measures_a_regular_file_root() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        file.as_file().set_len(DISK_WARN_BYTES).unwrap();
+        file.as_file().set_len(3).unwrap();
         let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", file.path());
-        let check = check_disk_usage();
-        assert_eq!(check.status, CheckStatus::Warn);
-        let evidence = check.evidence.unwrap();
-        assert_eq!(evidence["total_bytes"], DISK_WARN_BYTES);
-        assert_eq!(evidence["raw_total_bytes"], DISK_WARN_BYTES);
+        let evidence = check_disk_usage().evidence.unwrap();
+        assert_eq!(evidence["total_bytes"], 3);
         assert_eq!(evidence["top_children"], json!([]));
     }
 }

@@ -1010,7 +1010,7 @@ mod profile_filter_tests {
                     &output
                 },
                 [
-                    ("slow", |log| {
+                    ("slow", |log: &&std::sync::Mutex<String>| {
                         vec![Check::ok(
                             "slow",
                             CheckGroup::Core,
