@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use adk_discord::services::discord::a2ui::{OPENUI, Surface};
+use adk_discord::services::discord::a2ui::{OPENUI, Phase, Surface};
 use adk_discord::services::discord::turn_presence::activity::choice_window::{
     CHOICE_WINDOWS, ChoiceWindow, admitted_execution,
 };
@@ -236,7 +236,8 @@ impl Card {
         let opened = self.opened.simple();
         let id = |index: &str| format!("{PREFIX}{}:{opened}:{}:{index}", self.nonce, self.revision);
         let closed = self.message == 0 || self.state != State::Open;
-        Ok(json!(surface.render_as(id, closed)?.message))
+        let phase = if closed { Phase::Disabled } else { Phase::Live };
+        Ok(json!(surface.render_as(id, phase)?.message))
     }
 
     fn shows(&self, boot: Uuid, window: &ChoiceWindow, prompt: &Prompt) -> bool {
