@@ -1,34 +1,27 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp } from "lucide-react";
 import { useState } from "react";
 import { refusalReason } from "../../api/decisions";
 import { ApiRequestError } from "../../api/httpClient";
-import { savePipeline, type Pipeline } from "../../api/projects";
+import { savePipeline, type Pipeline, type Project } from "../../api/projects";
 import { formatRelativeTime } from "../../app/shellFormatting";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
-import { IconButton } from "../../kit/free/icon-button-clean";
-import { TextField } from "../../kit/free/text-field-clean";
+import { WorkflowCanvas } from "../../kit/pro/workflow-canvas";
 import { SectionErrorRetry } from "../agent-manager/AgentInfoCardSections";
 import { Cap, CardSkeleton, KitCard } from "../common/KitPrimitives";
 import { ConnectDeviceDialog } from "../decisions/ConnectDeviceDialog";
 import { boardKey, pipelineKey, refreshProject, usePipeline } from "./projectQueries";
 import type { Tr } from "./projectView";
+import { PipelineStageFields } from "./PipelineStageFields";
+import { findChoice, newStage, stagesOf, type Definition, type Editable, type Stage } from "./pipelineDefinition";
+import { graph } from "./pipelineGraph";
 
-type Stage = Record<string, unknown> & { id: string; name: string };
+export { stagesOf } from "./pipelineDefinition";
 
 interface Draft {
-  base: Pipeline;
-  stages: Stage[];
-}
-
-const isStage = (value: unknown): value is Stage => typeof value === "object" && value !== null
-  && typeof (value as Stage).id === "string" && typeof (value as Stage).name === "string";
-
-export function stagesOf(pipeline: Pipeline): Stage[] | null {
-  const stages = (pipeline.definition as { stages?: unknown } | undefined)?.stages;
-  return Array.isArray(stages) && stages.every(isStage) ? stages : null;
+  base: Editable;
+  definition: Definition;
 }
 
 export function useSavedBy(isKo: boolean) {
@@ -39,21 +32,31 @@ export function useSavedBy(isKo: boolean) {
   };
 }
 
-function problemsOf(error: unknown): string[] {
-  const body = error instanceof ApiRequestError ? error.body as { context?: { problems?: unknown } } | undefined : undefined;
-  const problems = body?.context?.problems;
-  return Array.isArray(problems) ? problems.flatMap((problem: { at?: unknown; detail?: unknown }) => [[problem.at, problem.detail].filter((part) => typeof part === "string" && part).join(" — ")]).filter(Boolean) : [];
+function problemsOf(error: unknown, def: Definition) {
+  const body = error instanceof ApiRequestError ? error.body as {
+    context?: { problems?: { at: string; code: string; detail: string }[] };
+  } | undefined : undefined;
+  const errors = new Map<string, string>();
+  for (const { at, code, detail } of body?.context?.problems ?? []) {
+    const stage = def.stages.find(s => at === `stages.${s.id}` || at.startsWith(`stages.${s.id}.`)
+      || (s.run?.agent && at.startsWith(`roles.${s.run.agent}[`)));
+    const id = stage?.id ?? "";
+    const reason = code === "cycle" ? `앞 단계가 서로 물려 시작할 수 없어요. ${detail}` : detail;
+    errors.set(id, [errors.get(id), reason].filter(Boolean).join(" · "));
+  }
+  return errors;
 }
 
 const NEEDS_DEVICE = new Set(["user_session_required", "actor_required"]);
 
-export default function PipelineEditor({ projectId, isKo, tr }: { projectId: string; isKo: boolean; tr: Tr }) {
+export default function PipelineEditor({ projectId, counts, isKo, tr }: { projectId: string; counts: Project["stage_counts"]; isKo: boolean; tr: Tr }) {
   const client = useQueryClient();
   const query = usePipeline(projectId);
   const savedBy = useSavedBy(isKo);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [connecting, setConnecting] = useState<Draft | null>(null);
-  const [notice, setNotice] = useState<{ bad: boolean; text: string; problems?: string[] } | null>(null);
+  const [selected, select] = useState<string>();
+  const [notice, setNotice] = useState<{ bad: boolean; text: string; problems?: Map<string, string> } | null>(null);
 
   const showLatest = () => Promise.all([
     client.invalidateQueries({ queryKey: pipelineKey(projectId) }),
@@ -62,10 +65,10 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
   ]);
 
   const save = useMutation({
-    mutationFn: ({ base, stages }: Draft) => savePipeline(projectId, {
-      definition: { ...base.definition as object, stages },
+    mutationFn: ({ base, definition }: Draft) => savePipeline(projectId, {
+      definition,
       expected_revision: base.revision,
-      reason: tr("대시보드에서 단계 이름·순서 변경", "Stage names or order changed in the dashboard"),
+      reason: tr("대시보드에서 파이프라인 변경", "Pipeline edited in the dashboard"),
     }),
     onSuccess: async (saved) => {
       await showLatest();
@@ -89,7 +92,10 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
         setNotice({ bad: true, text: tr("다른 곳에서 먼저 바꿔 저장하지 않았어요. 아래는 새 정의예요. 확인하고 다시 바꿔 주세요.", "Someone changed it first, so nothing was saved. This is the new definition; please review it and edit again.") });
         return;
       }
-      setNotice({ bad: true, text: tr("저장하지 못했어요.", "Could not save."), problems: problemsOf(error) });
+      const problems = problemsOf(error, tried.definition);
+      const first = [...problems.keys()].find(Boolean);
+      if (first) focusStage(first);
+      setNotice({ bad: true, text: tr("저장하지 못했어요.", "Could not save."), problems });
     },
   });
 
@@ -99,54 +105,58 @@ export default function PipelineEditor({ projectId, isKo, tr }: { projectId: str
   if (!query.data) return failure ?? <KitCard><CardSkeleton label={tr("파이프라인을 불러오는 중", "Loading the pipeline")} /></KitCard>;
 
   const shown = draft?.base ?? query.data;
-  const stages = draft?.stages ?? stagesOf(shown);
-  if (!stages) return <Cap>{tr("이 정의에서 단계를 읽지 못했어요.", "The stages of this definition could not be read.")}</Cap>;
+  const base = shown.definition as Definition;
+  const def = draft?.definition ?? base;
+  const options = shown.options;
+  if (!stagesOf(shown)) return <Cap>{tr("이 정의에서 단계를 읽지 못했어요.", "The stages of this definition could not be read.")}</Cap>;
+  if (!options) return <Cap>{tr("작업 공간의 선택 목록을 불러올 수 없어요.", "Workspace options are unavailable.")}</Cap>;
 
-  const edit = (next: Stage[]) => {
-    setNotice(null);
-    setDraft(JSON.stringify(next) === JSON.stringify(stagesOf(shown)) ? null : { base: shown, stages: next });
-  };
-  const rename = (index: number, name: string) => edit(stages.map((stage, at) => (at === index ? { ...stage, name } : stage)));
-  const move = (index: number, by: -1 | 1) => {
-    const next = [...stages];
-    [next[index], next[index + by]] = [next[index + by], next[index]];
-    edit(next);
+  const focusStage = (id: string) => {
+    select(id);
+    requestAnimationFrame(() => document.querySelector(`[data-stage-id="${CSS.escape(id)}"]`)?.scrollIntoView?.({ block: "center" }));
   };
   const busy = save.isPending;
-  const unnamed = stages.some((stage) => !stage.name.trim());
-
+  const edit = (definition: Definition) => {
+    if (busy) return;
+    setNotice(null);
+    setDraft(JSON.stringify(definition) === JSON.stringify(base) ? null : { base: shown, definition });
+  };
+  const replace = (next: Stage) => edit({ ...def, stages: def.stages.map(s => s.id === next.id ? next : s) });
+  const connect = (from: string, to: string) => {
+    const stage = def.stages.find(s => s.id === to);
+    if (!stage || stage.needs?.includes(from) || stage.judges === from || (stage.needs?.length ?? 0) >= 10) return;
+    replace({ ...stage, needs: [...stage.needs ?? [], from] });
+    focusStage(to);
+  };
+  const add = (id: string, parent?: string) => {
+    const next = newStage(def.stages, findChoice(options.actions, id)!, parent);
+    edit({ ...def, stages: [...def.stages, next] });
+    focusStage(next.id);
+  };
+  const errors = notice?.problems ?? new Map<string, string>();
+  const { rows, before, palette } = graph(def, base, options, counts, errors);
+  const stage = def.stages.find(s => s.id === selected);
+  const unnamed = def.stages.some(s => !s.name.trim());
+  const incomplete = def.stages.some(s => s.pass?.some(g => g.value == null));
   return (
-    <section data-testid="pipeline-editor" aria-label={tr("파이프라인", "Pipeline")} className="grid min-w-0 max-w-2xl gap-3">
+    <section data-testid="pipeline-editor" aria-label={tr("파이프라인", "Pipeline")} className="grid min-w-0 gap-3">
       {failure}
-      <p className="m-0 text-[13px] leading-5 text-[var(--fg-muted)] [word-break:keep-all]">
-        {tr("위에서 아래 순서가 보드에 놓이는 순서예요. 일감은 아직 끝나지 않은 첫 단계의 칸에 놓여요.", "Top to bottom is the order of the board columns. An item sits in the first stage it has not finished.")}
-      </p>
-      <KitCard>
-        <ol className="m-0 list-none p-0">
-          {stages.map((stage, index) => (
-            <li key={stage.id} data-stage-id={stage.id} className="flex min-w-0 items-center gap-2 border-t border-[var(--line-soft)] px-3 py-2 first:border-t-0">
-              <span className="w-5 shrink-0 text-right text-xs text-[var(--fg-muted)] tabular-nums">{index + 1}</span>
-              <div className="min-w-0 flex-1">
-                <TextField size="sm" value={stage.name} disabled={busy} maxLength={60} aria-label={tr(`${index + 1}번째 단계 이름`, `Name of stage ${index + 1}`)} onChange={(event) => rename(index, event.target.value)} />
-              </div>
-              <IconButton variant="ghost" size="sm" icon={<ArrowUp aria-hidden />} disabled={busy || index === 0} label={tr(`${stage.name} 위로`, `Move ${stage.name} up`)} onClick={() => move(index, -1)} />
-              <IconButton variant="ghost" size="sm" icon={<ArrowDown aria-hidden />} disabled={busy || index === stages.length - 1} label={tr(`${stage.name} 아래로`, `Move ${stage.name} down`)} onClick={() => move(index, 1)} />
-            </li>
-          ))}
-        </ol>
-      </KitCard>
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button disabled={!draft || unnamed} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
+      <div className="sticky top-0 z-10 flex min-w-0 flex-wrap items-center gap-2 bg-[var(--bg)] py-2">
+        <Button disabled={!draft || unnamed || incomplete} loading={busy} onClick={() => { if (draft) save.mutate(draft); }}>{tr("저장", "Save")}</Button>
         <Button variant="secondary" disabled={!draft || busy} onClick={() => { setDraft(null); setNotice(null); }}>{tr("되돌리기", "Discard")}</Button>
         <Cap>{tr(`${shown.revision}번째 정의`, `Revision ${shown.revision}`)} · {savedBy(shown, formatRelativeTime(Date.parse(shown.created_at), isKo))}</Cap>
+        <Cap>{tr("아래 점을 다른 상자로 끌어 이어요. 점선은 실패할 때 돌아갈 길이에요.", "Drag the bottom dot to another step. Dashed lines show where failures go.")}</Cap>
+        {unnamed || incomplete ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{unnamed ? "단계 이름을 적어 주세요." : "합격 기준을 적어 주세요."}</p> : null}
+        {notice && <div role={notice.bad ? "alert" : "status"} className="text-[13px] leading-5" style={{ color: notice.bad ? "var(--err-fg)" : "var(--fg-dim)" }}>
+          {notice.text} {errors.get("")}
+        </div>}
       </div>
-      {unnamed ? <p role="alert" className="m-0 text-[13px] text-[var(--err-fg)]">{tr("단계 이름을 비워 둘 수 없어요.", "A stage needs a name.")}</p> : null}
-      {notice ? (
-        <div role={notice.bad ? "alert" : "status"} className="grid gap-1 text-[13px] leading-5" style={{ color: notice.bad ? "var(--err-fg)" : "var(--fg-dim)" }}>
-          <p className="m-0">{notice.text}</p>
-          {notice.problems?.map((problem) => <p key={problem} className="m-0 [overflow-wrap:anywhere]">{problem}</p>)}
-        </div>
-      ) : null}
+      <WorkflowCanvas rows={rows} selected={selected} onSelect={select} onConnect={connect} onAdd={add}
+        palette={def.stages.length < 30 ? palette : []} disabled={busy}>
+        {stage && <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-4 border-none p-0">
+          <PipelineStageFields def={def} base={base} s={stage} options={options} before={before} connect={connect} edit={edit} replace={replace} />
+        </fieldset>}
+      </WorkflowCanvas>
       {connecting ? (
         <ConnectDeviceDialog
           tr={tr}

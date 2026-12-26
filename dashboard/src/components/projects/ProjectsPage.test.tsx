@@ -18,7 +18,25 @@ vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => []
 type Reply = [status: number, body: unknown];
 type Call = { method: string; path: string; body: any };
 
-const stages = () => [{ id: "implement", name: "구현", run: { agent: "x" } }, { id: "review", name: "리뷰", needs: ["implement"] }];
+const stages = () => [
+  { id: "implement", name: "구현", run: { agent: "writer", brief: "설계대로 고쳐요" }, outputs: { doc: "data" }, limit: 3, timeout_min: 90 },
+  { id: "review", name: "리뷰", run: { tool: "verify", with: { checked: true } }, judges: "implement",
+    pass: [{ measure: "errors", op: "<=", value: 4 }], on_fail: "implement", timeout_min: 60 },
+];
+const roles = { writer: [
+  { lane: "build", provider: "claude", model: "a", level: "top" },
+  { lane: "build", provider: "codex", model: "b", effort: "high" },
+  { lane: "build", provider: "agy", model: "c", level: "small" },
+] };
+const choice = (value: string, label: string) => ({ value, label, description: label + " 설명" });
+const options = () => ({
+  actions: [choice("", "에이전트에게 맡기기"), { ...choice("verify", "결과 검사"), measures: [choice("errors", "오류 수"), choice("warnings", "경고 수")] },
+    { ...choice("combine", "합성"), outputs: { video: "data" } }],
+  roles: [{ ...choice("writer", "제작"), models: ["Claude", "Codex", "agy"].map((provider, i) =>
+    ({ ...choice(String(i), provider + " · " + roles.writer[i].model), provider, slot: roles.writer[i].level ?? "기본" })) }],
+  stages: server.stages.map(s => choice(String(s.id), String(s.name))),
+  failures: [choice("default", "실패하면")], operators: [choice("==", "같음"), choice("<=", "이하")], booleans: [],
+});
 const server = { items: [] as ProjectItem[], stages: stages() as Array<Record<string, unknown>>, revision: 3, detail: {} as object, fails: "", put: null as Reply | null, hold: null as Promise<void> | null };
 let calls: Call[] = [];
 let root: Root;
@@ -63,7 +81,7 @@ async function respond({ method, path, body }: Call): Promise<Reply> {
   const written = (revision: number) => ({ id: `r${revision}`, project_id: "p1", revision, actor: "소유자", reason: `이유 ${revision}`, created_at: "2026-12-20T00:00:00Z" });
   if (url.endsWith("/revisions")) return [200, { revisions: [written(server.revision), written(1)] }];
   if (url.endsWith("/revisions/1")) return [200, { pipeline: { ...written(1), definition: { stages: [{ id: "old", name: "옛 단계", run: { tool: "land_pr" } }] } } }];
-  return [200, { pipeline: { ...written(server.revision), definition: { release_after: "merge", stages: server.stages } } }];
+  return [200, { options: options(), pipeline: { ...written(server.revision), definition: { release_after: "implement", roles, stages: server.stages } } }];
 }
 
 const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -173,38 +191,119 @@ it("recovers by itself after a read fails, with no event to wait for", async () 
   expect(calls).toEqual([]);
 });
 
-it("saves stage names and order into the board, keeping every other field of the definition", async () => {
-  await tab("파이프라인");
+const card = (id: string) => container.querySelector<HTMLButtonElement>(`[data-stage-id="${id}"]`)!;
+const combo = (label: string) => container.querySelector<HTMLButtonElement>(`[role="combobox"][aria-label="${label}"]`)!;
+const field = (label: string) => container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+const pick = async (label: string, value: string) => {
+  await click(combo(label));
+  const list = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+  const shown = list.map(el => el.textContent);
+  await click(list.find(el => el.textContent?.includes(value))!);
+  return shown;
+};
+const fill = (label: string, value: string) => act(async () => {
+  const el = field(label);
+  const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const openGraph = async () => { await tab("파이프라인"); await settle(); };
+const savedDefinition = () => calls.find(c => c.method === "PUT")?.body.definition;
+
+it("saves a stage name, brief and threshold while keeping the rest of the definition and board", async () => {
+  await openGraph();
+  expect(card("implement").textContent).toContain("일감 2개");
+  expect(card("implement").textContent).toContain("Claude · Codex · agy");
+  expect(container.querySelectorAll("[data-return]")).toHaveLength(0);
+  await click(card("implement"));
+  expect(container.querySelectorAll("[data-return]")).toHaveLength(1);
+  expect(field("지시문").value).toBe("설계대로 고쳐요");
+  expect(field("시간 제한 (분)").value).toBe("90");
+  expect(combo("맡을 역할").textContent).toContain("제작");
+  expect(combo("하는 일").textContent).toContain("에이전트에게 맡기기");
+  const models = await pick("모델 · 기본", "Codex");
+  expect(models).toEqual(["Claude · a", "Codex · b", "agy · c"].map(label => label + label + " 설명"));
+  await fill("표시 이름", "만들기");
+  await fill("지시문", "바꾸고 확인해요");
+  await click(card("review"));
+  expect(combo("하는 일").textContent).toContain("결과 검사");
+  expect(combo("검사할 결과를 내는 단계").textContent).toContain("만들기");
+  expect(combo("돌아갈 단계").textContent).toContain("만들기");
+  expect(combo("비교").textContent).toContain("이하");
+  expect(field("기준").value).toBe("4");
+  expect(await pick("측정값", "오류 수")).toEqual(["오류 수오류 수 설명", "경고 수경고 수 설명"]);
+  await fill("기준", "2");
+  await click(button("저장"));
   await settle();
-  await act(async () => button("리뷰 위로").click());
-  const name = container.querySelector<HTMLInputElement>('[data-stage-id="implement"] input')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(name, "만들기");
-    name.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await act(async () => button("저장").click());
-  await settle();
-  expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
-    expected_revision: 3,
-    definition: { release_after: "merge", stages: [{ id: "review", name: "리뷰", needs: ["implement"] }, { id: "implement", name: "만들기", run: { agent: "x" } }] },
-  });
+  const [make, check] = stages();
+  expect(calls.find(c => c.method === "PUT")?.body.expected_revision).toBe(3);
+  expect(savedDefinition()).toEqual({ release_after: "implement", roles, stages: [
+    { ...make, name: "만들기", run: { agent: "writer", brief: "바꾸고 확인해요" } },
+    { ...check, pass: [{ measure: "errors", op: "<=", value: 2 }] },
+  ] });
+  expect(container.textContent).toContain("4번째 정의");
   await tab("보드");
   await settle();
   expect(Object.keys(columns())).toEqual(["만들기"]);
-  await act(async () => button("빈 단계 3개 보기").click());
-  expect(Object.keys(columns())).toEqual(["시작 전", "리뷰", "만들기", "끝남"]);
+  await click(button("빈 단계 3개 보기"));
+  expect(Object.keys(columns())).toEqual(["시작 전", "만들기", "리뷰", "끝남"]);
+});
+
+it("adds a registered tool and saves a connection chosen from the stage list", async () => {
+  await openGraph();
+  await click(button("리뷰 뒤에 단계 추가"));
+  expect([...container.querySelectorAll("[data-add-item]")].map(el => el.textContent)).toEqual(["결과 검사결과 검사 설명", "합성합성 설명"]);
+  await click(button("합성"));
+  expect(combo("먼저 끝나야 하는 단계").textContent).toContain("리뷰");
+  await pick("먼저 끝나야 하는 단계", "구현");
+  await click(button("저장"));
+  await settle();
+  expect(savedDefinition().stages[2]).toMatchObject({ name: "합성", run: { tool: "combine" }, needs: ["implement"], outputs: { video: "data" } });
+  expect(card(savedDefinition().stages[2].id).textContent).toContain("합성");
+});
+
+it("shows a refused cycle at the stage from the server, with its draft intact", async () => {
+  await openGraph();
+  server.put = [422, { error: "validation", context: { reason: "pipeline_invalid", problems: [
+    { at: "stages.implement", code: "cycle", detail: "implement -> review -> implement" },
+  ] } }];
+  await click(card("implement"));
+  await pick("앞 단계 추가", "리뷰");
+  await click(card("review"));
+  await click(button("저장"));
+  await settle();
+  expect(savedDefinition().stages[0].needs).toEqual(["review"]);
+  expect(card("implement").querySelector('[role="alert"]')?.textContent).toContain("implement -> review -> implement");
+  expect(card("review").querySelector('[role="alert"]')).toBeNull();
+  expect(combo("먼저 끝나야 하는 단계").textContent).toContain("리뷰");
+  expect(button("저장").disabled).toBe(false);
+});
+
+it("draws both branches from the storyboard and joins them without an edge between peers", async () => {
+  server.stages = [
+    { id: "story", name: "콘티", run: { tool: "write" }, outputs: { scenes: "data" } },
+    { id: "video", name: "영상", run: { tool: "film" }, each: "story.scenes", outputs: { clip: "data" } },
+    { id: "audio", name: "음성", run: { tool: "voice" }, each: "story.scenes", outputs: { voice: "data" } },
+    { id: "join", name: "합성", run: { tool: "combine" }, needs: ["video", "audio"], outputs: { result: "data" } },
+  ];
+  await openGraph();
+  expect(card("video").style.top).toBe(card("audio").style.top);
+  expect(card("video").style.left).not.toBe(card("audio").style.left);
+  expect([...container.querySelectorAll("[data-edge-id]")].map(el => el.getAttribute("data-edge-id")).sort())
+    .toEqual(["audio:join", "story:audio", "story:video", "video:join"]);
 });
 
 it("shows the new definition when someone else saved first", async () => {
   await tab("파이프라인");
   await settle();
-  await act(async () => button("리뷰 위로").click());
+  await click(card("implement"));
+  await fill("표시 이름", "수정 중");
   server.stages = [{ id: "implement", name: "다른 사람이 바꾼 이름" }, { id: "review", name: "리뷰" }];
   server.revision = 4;
   server.put = [409, { error: "conflict", context: { reason: "pipeline_revision_conflict", current_revision: 4 } }];
   await act(async () => button("저장").click());
   await settle();
-  expect([...container.querySelectorAll<HTMLInputElement>("[data-stage-id] input")].map((input) => input.value)).toEqual(["다른 사람이 바꾼 이름", "리뷰"]);
+  expect(field("표시 이름").value).toBe("다른 사람이 바꾼 이름");
   expect(container.querySelector('[role="alert"]')?.textContent).toContain("저장하지 않았어요");
   expect(button("저장").disabled).toBe(true);
 });
@@ -218,7 +317,8 @@ it("opens an earlier definition from the history without touching the current on
   expect(opened.textContent).toContain("이유 1");
   expect(opened.textContent).toContain("옛 단계");
   expect(opened.textContent).toContain("land_pr");
-  expect([...container.querySelectorAll<HTMLInputElement>("[data-stage-id] input")].map((input) => input.value)).toEqual(["구현", "리뷰"]);
+  expect(card("implement").textContent).toContain("구현");
+  expect(card("review").textContent).toContain("리뷰");
   expect(calls.every((call) => call.method === "GET")).toBe(true);
 });
 
