@@ -153,10 +153,9 @@ describe("Slice 1 — sync-ui-kit & CSS @layer kit", () => {
     expect(firstNonEmpty).toBe("@layer theme, base, kit, components, utilities;");
   });
 
-  it("adds provenance header, strips *Demo exports, and wraps <style> CSS in @layer kit across synced kit files", () => {
+  it("strips *Demo exports and wraps <style> CSS in @layer kit across synced kit files", () => {
     const sample = `"use client";\nimport { Check, Trash2 } from "lucide-react";\nexport function Widget() { return <><style href="w">{css}</style><span><Check /></span></>; }\nconst css = \`.aui-w { color: red; }\n.aui-w-demo { padding: 8px; }\`;\nexport type WidgetDemoState = "default";\nexport function WidgetDemo() { return <Trash2 />; }\n`;
-    const out = transformKitSource(sample, "free/widget.tsx", "b6d2ab1");
-    expect(out.startsWith("// Kit provenance: itismyfield/agentdesk-ui-kit@b6d2ab1\n")).toBe(true);
+    const out = transformKitSource(sample, "free/widget.tsx");
     expect(out).toContain("@layer kit {");
     expect(out).not.toContain("WidgetDemo");
     expect(out).not.toContain("Trash2");

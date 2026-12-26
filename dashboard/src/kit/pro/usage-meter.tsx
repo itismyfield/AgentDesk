@@ -1,4 +1,3 @@
-// Kit provenance: itismyfield/agentdesk-ui-kit@982630f
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowLeft, ArrowRight, CalendarDays } from 'lucide-react';
 
@@ -21,10 +20,6 @@ export interface UsageLimit {
   group?: string;
   /** `limits` layout: short line under the row, e.g. when the limit resets. */
   detail?: string;
-  /**
-   * `limits` layout: what even spending would have used by now, in the unit of `used`. A line marks it inside the bar and the
-   * part of the fill past it takes the warning color; `labels.pace` puts the gap in the row title and the spoken value.
-   */
   pace?: number | null;
 }
 export interface UsageDay { label: string; /** null is an unmeasured day, rather than a measured zero. */ value: number | null }
@@ -78,7 +73,6 @@ export interface UsageMeterLabels {
   unmeasuredDay: string;
   /** Accessible name of the limit list. */
   limits: string;
-  /** Row title and spoken suffix of a limit with `pace`: rounded percentage points past it, negative while under it. */
   pace: (ahead: number) => string;
   unlimited: string;
   notMeasured: string;
