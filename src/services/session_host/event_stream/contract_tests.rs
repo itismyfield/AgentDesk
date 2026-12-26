@@ -120,6 +120,60 @@ fn contract_create_naming_and_korean_channel() {
 }
 
 #[test]
+fn same_name_launches_recover_independently_after_a_rename_and_lost_reply() {
+    each(|core| {
+        let host = core.host();
+        let start = |key| {
+            with_spec(key, |spec| {
+                host.create(&CreateSpec {
+                    host_name: "design",
+                    ..*spec
+                })
+            })
+        };
+        let recover = |key| host.find_by_idempotency_key("design", key);
+        let first = start("first").unwrap();
+        let second = start("second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(recover("first").unwrap(), Some(first.clone()));
+        assert_eq!(recover("second").unwrap(), Some(second));
+        core.world().sessions[0].name = "renamed".into();
+        assert_eq!(recover("first").unwrap(), Some(first));
+        core.world().lose_reply = true;
+        assert!(matches!(start("third"), Err(CreateError::Indeterminate(_))));
+        assert!(recover("third").unwrap().is_some());
+        if core.kind() == HostKind::Rex {
+            core.world().sessions[1].block_label = serde_json::json!("first");
+            assert!(matches!(recover("first"), Err(HostError::Protocol(_))));
+        }
+    });
+}
+
+#[test]
+fn korean_thread_and_agy_title_reach_the_host() {
+    each(|core| {
+        with_spec("thread", |spec| {
+            core.host().create(&CreateSpec {
+                host_name: KOREAN,
+                labels: &[("adk_provider", "agy".into())],
+                ..*spec
+            })
+        })
+        .unwrap();
+        let world = core.world();
+        let session = &world.sessions[0];
+        match core.kind() {
+            HostKind::Rex => {
+                assert_eq!(session.name, KOREAN);
+                assert_eq!(session.labels, "Antigravity");
+            }
+            HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
+            HostKind::Herdr => unreachable!(),
+        }
+    });
+}
+
+#[test]
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
