@@ -19,7 +19,7 @@ use super::{
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
-const CHANNEL: u64 = 1_479_000_000_000_059_200;
+const CHANNEL: &str = "design";
 const KOREAN: &str = "개발-방";
 const SOON: Duration = Duration::from_secs(5);
 
@@ -37,13 +37,12 @@ fn argv() -> Vec<String> {
 }
 
 fn with_spec<R>(key: &str, run: impl FnOnce(&CreateSpec<'_>) -> R) -> R {
-    let name = build_hosted_session_name(CHANNEL);
     let labels = [
         ("adk_provider", "claude".to_owned()),
         ("adk_logical", KOREAN.to_owned()),
     ];
     run(&CreateSpec {
-        host_name: &name,
+        host_name: CHANNEL,
         cwd: Path::new("/work/개발-방"),
         argv: &argv(),
         env: &[("AGENTDESK_NOTE".into(), "값".into())],
@@ -93,9 +92,6 @@ fn red_host_kind_osc_and_hosted_session_name() {
 
 #[test]
 fn contract_create_naming_and_korean_channel() {
-    let name = build_hosted_session_name(CHANNEL);
-    assert_eq!(name, "adk-1479000000000059200");
-    assert!(name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     each(|core| {
         let (host, created) = open(core);
         assert!(host.capabilities().create);
@@ -109,7 +105,7 @@ fn contract_create_naming_and_korean_channel() {
         };
         assert_eq!(
             (session.name.as_str(), session.key.as_str()),
-            (&*name, "op-1")
+            (CHANNEL, "op-1")
         );
         assert_eq!(session.argv, serde_json::json!(argv()));
         assert_eq!(session.env["AGENTDESK_NOTE"], "값");
@@ -120,10 +116,57 @@ fn contract_create_naming_and_korean_channel() {
 }
 
 #[test]
+fn same_name_launches_recover_independently_after_a_rename_and_lost_reply() {
+    each(|core| {
+        let host = core.host();
+        let start = |key| with_spec(key, |spec| host.create(spec));
+        let recover = |key| host.find_by_idempotency_key(key);
+        let first = start("first").unwrap();
+        let second = start("second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(recover("first").unwrap(), Some(first.clone()));
+        assert_eq!(recover("second").unwrap(), Some(second));
+        core.world().sessions[0].name = "renamed".into();
+        assert_eq!(recover("first").unwrap(), Some(first));
+        core.world().lose_reply = true;
+        assert!(matches!(start("third"), Err(CreateError::Indeterminate(_))));
+        assert!(recover("third").unwrap().is_some());
+        if core.kind() == HostKind::Rex {
+            core.world().sessions[1].block_label = serde_json::json!("first");
+            assert!(matches!(recover("first"), Err(HostError::Protocol(_))));
+        }
+    });
+}
+
+#[test]
+fn korean_thread_and_agy_title_reach_the_host() {
+    each(|core| {
+        with_spec("thread", |spec| {
+            core.host().create(&CreateSpec {
+                host_name: KOREAN,
+                labels: &[("adk_provider", "agy".into())],
+                ..*spec
+            })
+        })
+        .unwrap();
+        let world = core.world();
+        let session = &world.sessions[0];
+        match core.kind() {
+            HostKind::Rex => {
+                assert_eq!(session.name, KOREAN);
+                assert_eq!(session.labels, "Antigravity");
+            }
+            HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
+            HostKind::Herdr => unreachable!(),
+        }
+    });
+}
+
+#[test]
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
-        let recover = |key| host.find_by_idempotency_key(&build_hosted_session_name(CHANNEL), key);
+        let recover = |key| host.find_by_idempotency_key(key);
         core.world().lose_reply = true;
         let created = with_spec("op-1", |spec| host.create(spec));
         assert!(

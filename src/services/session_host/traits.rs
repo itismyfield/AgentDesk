@@ -44,11 +44,7 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(CreateError::Unsupported)
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        _host_name: &str,
-        _key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
+    fn find_by_idempotency_key(&self, _key: &str) -> Result<Option<CreatedSession>, HostError> {
         Err(HostError::Unsupported(
             self.kind(),
             "find_by_idempotency_key",
