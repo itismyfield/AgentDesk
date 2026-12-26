@@ -72,10 +72,10 @@ pub async fn clear_channel(
             return unavailable();
         };
         let runtime = IdleClear(&http, &shared);
-        if verify_family(runtime, &ids, local).await.is_err() {
+        let Ok(targets) = verify_family(runtime, &ids, local).await else {
             return refusal(StatusCode::CONFLICT, "unverified idle clear");
-        }
-        let result = runtime.run(&ids, &actor).await;
+        };
+        let result = targets.run(runtime, &actor).await;
         return (StatusCode::OK, Json(json!(result)));
     }
     let outcome = registry

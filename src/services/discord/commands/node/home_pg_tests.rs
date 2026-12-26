@@ -248,6 +248,26 @@ mod movement_tests {
         tx.commit().await.unwrap();
     }
 
+    fn register_thread(parent: u64, id: u64) {
+        let other = serde_json::from_value(
+            json!({"id":id.to_string(),"name":"other","type":11,"parent_id":parent.to_string()}),
+        )
+        .unwrap();
+        assert!(crate::services::tui_o::cutover::record_thread_child(
+            &other, true
+        ));
+    }
+
+    async fn assert_only_parent_cleared(pool: &sqlx::PgPool, parent: u64) {
+        let cleared: Vec<String> = sqlx::query_scalar(
+            "SELECT channel_id FROM channel_session_clear_boundaries WHERE clear_generation > 0",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(cleared, [parent.to_string()]);
+    }
+
     async fn placement(pool: &sqlx::PgPool, pick: &NodePickerPending, channel: u64, node: &str) {
         let owner:String=sqlx::query_scalar("SELECT owner_instance_id FROM intake_session_owners WHERE raw_channel_id=$1 AND provider=$2 AND status='active'")
         .bind(channel.to_string()).bind(&pick.provider).fetch_one(pool).await.unwrap();
@@ -481,7 +501,7 @@ mod movement_tests {
     async fn sender_moves_a_thread_known_only_from_its_completed_input_pg() {
         use crate::db::intake_outbox as outbox;
         use crate::services::cluster::intake_router_hook::owner_record::snapshot::tests::Fixture;
-        let (parent, child) = (7930708_u64, 7930709_u64);
+        let (parent, child, empty) = (7930708_u64, 7930709_u64, 7930711_u64);
         let _root = RuntimeRoot::new();
         let _id = local("mac-a");
         let fixture = Fixture::new(&parent.to_string()).await;
@@ -521,6 +541,7 @@ mod movement_tests {
             updated_at: Instant::now(),
         };
         let mut cleared = false;
+        register_thread(parent, empty);
         acquire(pool, parent, "mac-a").await;
         let runtime = IdleClear(&http, &shared);
         assert!(
@@ -536,6 +557,8 @@ mod movement_tests {
         assert!(matches!(result, WriteOutcome::Applied(_)));
         placement(pool, &pick, parent, "mac-b").await;
         placement(pool, &pick, child, "mac-b").await;
+        placement(pool, &pick, empty, "mac-b").await;
+        assert_only_parent_cleared(pool, parent).await;
         fixture.finish().await;
     }
 
@@ -600,20 +623,15 @@ mod movement_tests {
             json!({"provider":"claude","reason":"/node","idle_family":[parent,child]}).to_string();
         let send = || post_to(&app, &path, "100.64.0.5:1234", &headers, &body);
         acquire(&pool, child, B).await;
-        let register = |id: u64| {
-            let other = serde_json::from_value(
-                json!({"id":id.to_string(),"name":"other","type":11,"parent_id":parent.to_string()}),
-            ).unwrap();
-            assert!(cutover::record_thread_child(&other, true));
-        };
         acquire(&pool, 7930710, NODE).await;
-        register(7930710);
+        register_thread(parent, 7930710);
         let (status, reply) = send().await;
         assert_eq!(status.as_u16(), 200, "{reply}");
         assert_eq!(reply, json!({"Ok":[null,null]}));
+        assert_only_parent_cleared(&pool, parent).await;
         assert_eq!(cutover::writer_policy_channel(child), child);
         acquire(&pool, 7930707, B).await;
-        register(7930707);
+        register_thread(parent, 7930707);
         assert_eq!(send().await.0.as_u16(), 409);
         pool.close().await;
         db.drop().await;
