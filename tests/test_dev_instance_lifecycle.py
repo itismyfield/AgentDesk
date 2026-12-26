@@ -876,6 +876,38 @@ class ResourceFixture(unittest.TestCase):
 
 
 class ResourceAuthorityTests(ResourceFixture):
+    def test_hc_launchd_handoff_tracks_and_stops_the_socket_server(self):
+        from tests.test_dev_instance_down import SERVE
+        owner = self.owner()
+        owner._startup = owner.deadline
+        launch = owner._launch
+        servers = []
+
+        def handoff(arguments, **options):
+            launcher = launch([sys.executable, "-c", "pass"], **options)
+            self.assertEqual(launcher.wait(timeout=5), 0)
+            path = options["env"]["HC_SOCKET"]
+            server = subprocess.Popen([sys.executable, "-c", SERVE, path, "700"], **options)
+            servers.append(server)
+            threading.Thread(target=server.wait, daemon=True).start()
+            return launcher
+
+        try:
+            with mock.patch.object(owner, "_launch", side_effect=handoff), mock.patch.object(
+                    resources.host, "launchd_executable", return_value=Path(self.spec["hc_bin"]), create=True):
+                owner._start_hc()
+            server, = servers
+            entry, = owner.witness()["resources"]
+            self.assertEqual((entry["pid"], entry["state"]), (server.pid, "LIVE"))
+            self.assertTrue(owner.close(time.monotonic() + self.spec["stop_grace"]))
+            self.assertEqual(server.poll(), 0)
+            self.assertFalse(any(path.is_socket() for path in self.root.rglob("*")))
+        finally:
+            for server in servers:
+                if server.poll() is None:
+                    server.kill()
+                server.wait(timeout=5)
+
     def test_postgres_server_capacity_covers_both_pools_and_dedicated_leases(self):
         fixture = ResourceFixture()
         self.addCleanup(fixture.doCleanups)

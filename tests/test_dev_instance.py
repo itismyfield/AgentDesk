@@ -460,6 +460,15 @@ allowed_bot_ids: [900003]
         witness["execution_node"] = self.instance_id
         require_preconditions(manifest, witness)
 
+    def test_macos_hc_holder_fits_the_unix_socket_limit(self):
+        from scripts.dev_instance.config import build_config
+        root = Path("/" + "a" * 17) / ".adk/dev/instances" / self.instance_id
+        config = build_config(root, profile(), 18791, 25432, self.instance_id)
+        endpoint, = config["session_hosts"]["herdr_core"]["endpoints"].values()
+        path = Path(endpoint["socket_path"])
+        self.assertTrue(path.is_relative_to(root))
+        self.assertLessEqual(len((str(path) + ".holder.00000000.sock").encode()), 103)
+
     def test_host_declarations_and_child_marker_share_receipt_namespace(self):
         manifest = self.prepare()
         root = self.base / self.instance_id
