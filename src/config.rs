@@ -490,6 +490,18 @@ pub(crate) fn allows_host_defaults() -> bool {
     !test_instance::requested()
 }
 
+pub fn read_secret(name: &str) -> Option<String> {
+    let env = std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned());
+    env.filter(|value| !value.is_empty()).or_else(|| {
+        let root = runtime_root().filter(|_| crate::utils::secret_file::is_valid_bot_name(name))?;
+        crate::utils::secret_file::read_trimmed_token(
+            &crate::runtime_layout::credential_token_path(&root, name),
+        )
+    })
+}
+
 fn env_var_is_present(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
