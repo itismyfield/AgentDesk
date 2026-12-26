@@ -395,3 +395,63 @@ fn append_after_validation_reloads_on_the_existing_worker() {
     assert_eq!(scripted.reads.load(Ordering::SeqCst), 1);
     assert_eq!(ask().0, observed(Activity::Idle, "effort_restart_ended"));
 }
+
+#[test]
+fn stale_stop_failure_is_quiet_until_original_source_resumes() {
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::store::restart_end::TurnFailure;
+    use crate::services::tui_o::writer::restart_end::validated_durable;
+
+    let mut fixture = Fixture::new(8_109_228_651, &[]);
+    let path = &fixture.binding.source.path;
+    let cutoff = append(path, &[prompt("old")]);
+    let mut end = fixture.end("old", cutoff, cutoff);
+    end.failure = Some(TurnFailure { error: None });
+    fixture.store_end(&end);
+    append(
+        path,
+        &[
+            json!({"type":"assistant","isApiErrorMessage":true,"error":"rate_limit",
+        "uuid":"error","message":{"id":"error","content":[{"type":"text","text":"API Error"}]}}),
+        ],
+    );
+    let next = fixture.root.path().join("next.jsonl");
+    std::fs::copy(path, &next).unwrap();
+    let original = std::mem::replace(
+        &mut fixture.binding.source,
+        source_id_for("next", &next).unwrap(),
+    );
+
+    let log = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(log.reopen().unwrap())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let count = |level: &str| {
+        std::fs::read_to_string(log.path())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(level) && line.contains("restart end not applied"))
+            .count()
+    };
+    for _ in 0..2 {
+        assert_eq!(open_id(&mut fold(&fixture)).as_deref(), Some("old"));
+    }
+    assert_eq!(count("WARN"), 0);
+    assert_eq!(count("DEBUG"), 2);
+
+    fixture.binding.source = original;
+    assert_eq!(
+        fold(&fixture).poll(u64::MAX).unwrap().state,
+        TurnState::Idle
+    );
+    assert_eq!(count("WARN"), 0);
+    assert!(
+        validated_durable(vec![end], &[], &fixture.binding)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(count("WARN"), 1);
+}

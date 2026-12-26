@@ -327,7 +327,12 @@ fn verify(
             .iter()
             .any(|event| scope_matches(&end, event, binding))
         {
-            rejected(&end, "binding scope mismatch");
+            let reason = "binding scope mismatch";
+            if same_source(&binding.source, &end.source) {
+                rejected(&end, reason);
+            } else {
+                tracing::debug!(end_id = %end.end_id, reason = %reason, "restart end not applied");
+            }
             continue;
         }
         end.source = binding.source.clone();
