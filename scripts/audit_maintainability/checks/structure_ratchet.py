@@ -1,9 +1,10 @@
 from collections import defaultdict
 from pathlib import PurePosixPath
-import re
 from statistics import median
 
+from ci.rust_test_sources import Inventory
 from generate_inventory_docs import GIANT_FILE_THRESHOLD, split_prod_test_lines
+from rust_sql_inventory import collect_sql, written_tables
 
 
 HUB_PATHS = (
@@ -14,8 +15,6 @@ HUB_PATHS = (
 )
 HUBS = frozenset("::".join(path) for path in HUB_PATHS)
 LOCKS = frozenset({"Mutex", "RwLock", "ReentrantMutex", "DashMap", "DashSet"})
-SQL_WRITE = re.compile(r"\b(?:INSERT\s+INTO|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?)\s+([a-z_][a-z0-9_.]*)"
-                       r"|\bUPDATE\s+(?:ONLY\s+)?([a-z_][a-z0-9_.]*)(?=\s+(?:(?:AS\s+)?\w+\s+)?SET\b|\W*$)")
 TOTALS = {
     "multi-area-tables": "tables written by two or more areas",
     "shared-data-functions": "functions taking SharedData",
@@ -25,7 +24,15 @@ TOTALS = {
 
 
 def new_state():
-    return {"files": {}, "modules": defaultdict(set), "tables": defaultdict(set), "functions": set(), "statics": set()}
+    return {"files": {}, "modules": defaultdict(set), "sources": Inventory(), "functions": set(), "statics": set()}
+
+
+def observe_sources(state, inventory):
+    sources = state["sources"]
+    sources.source_tokens.update(inventory.source_tokens)
+    sources.source_texts.update(inventory.source_texts)
+    for path, modules in inventory.modules.items():
+        sources.modules.setdefault(path, set()).update(modules)
 
 
 def area(path):
@@ -58,12 +65,9 @@ def observe_state(state, path, modules, tokens, source):
         state["modules"][module].add(path)
     values = [token.value for token in tokens]
     for index, token in enumerate(tokens):
-        if token.kind == "string":
-            for match in SQL_WRITE.finditer(token.value):
-                state["tables"][(match[1] or match[2]).removeprefix("public.")].add(area(path))
-        elif token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
+        if token.kind != "ident" or index + 1 >= len(tokens) or tokens[index + 1].kind != "ident":
             continue
-        elif token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
+        if token.value == "fn" and "SharedData" in _parameters(values, tokens, source, index + 2):
             state["functions"].add((path, token.start))
         elif token.value == "static" and source[token.start - 1:token.start] != "'":
             end = next((at for at in range(index, len(values)) if values[at] in ("=", ";")), len(values))
@@ -71,8 +75,11 @@ def observe_state(state, path, modules, tokens, source):
                 state["statics"].add((path, token.start))
 
 
-def measure_state(graph, state):
-    modules, sizes = state["modules"], state["files"]
+def measure_state(graph, state, repo):
+    modules, sizes, tables = state["modules"], state["files"], defaultdict(set)
+    for row in collect_sql(repo, state["sources"])["rows"]:
+        for table in written_tables(row):
+            tables[table].add(area(row["path"]))
     files = lambda nodes: set().union(*(modules.get(node, ()) for node in nodes))
     around = defaultdict(set)
     for edge in graph["edges"]:
@@ -87,12 +94,12 @@ def measure_state(graph, state):
     cycles = [component for component in graph["sccs"] if len(component) > 1]
     return {
         "totals": {
-            "multi-area-tables": sum(len(areas) > 1 for areas in state["tables"].values()),
+            "multi-area-tables": sum(len(areas) > 1 for areas in tables.values()),
             "shared-data-functions": len(state["functions"]),
             "locked-statics": len(state["statics"]),
             "largest-cycle-files": max((len(files(component)) for component in cycles), default=0),
         },
-        "tables": {table: sorted(areas) for table, areas in sorted(state["tables"].items()) if len(areas) > 1},
+        "tables": {table: sorted(areas) for table, areas in sorted(tables.items()) if len(areas) > 1},
         "largest_cycle_modules": max(map(len, cycles), default=0),
         "discord_two_hop": {"modules": median(counts or [0]), "lines": median(lines or [0])},
     }

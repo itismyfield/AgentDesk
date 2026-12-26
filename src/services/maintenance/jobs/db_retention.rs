@@ -47,7 +47,6 @@ impl RetentionReport {
     }
 }
 
-const OUTBOX_RETENTION_DAYS: i32 = 7;
 const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30;
 const SKILL_USAGE_RETENTION_DAYS: i32 = 90;
 const TURNS_RETENTION_DAYS: i32 = 90;
@@ -60,12 +59,7 @@ const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90;
 const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365;
 const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
 const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
-const WINDOWS: [(&str, &str, i32); 3] = [
-    (
-        "message_outbox",
-        "sent_at IS NOT NULL AND sent_at < NOW() - ($1::INT || ' days')::INTERVAL AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
-        OUTBOX_RETENTION_DAYS,
-    ),
+const WINDOWS: [(&str, &str, i32); 2] = [
     (
         "turn_lifecycle_events",
         CREATED_AT,
@@ -90,6 +84,9 @@ async fn db_retention_pass(
 
     yield_to_foreground(&should_yield).await;
     retain_session_transcripts(pool, &mut report).await?;
+    yield_to_foreground(&should_yield).await;
+    let sent = crate::db::message_outbox::delete_sent(pool).await?;
+    report.record("message_outbox", "delete", sent);
     for (table, aged, days) in WINDOWS {
         yield_to_foreground(&should_yield).await;
         retain_table_by_where(pool, &mut report, table, aged, days).await?;

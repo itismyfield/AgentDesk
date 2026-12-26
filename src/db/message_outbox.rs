@@ -1,4 +1,4 @@
-use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::postgres::{PgArguments, PgQueryResult, PgRow};
 use sqlx::query::QueryScalar;
 use sqlx::{PgConnection, PgPool, Postgres};
 
@@ -238,6 +238,16 @@ pub async fn hold(
     .execute(pool)
     .await?;
     Ok(held.rows_affected() == 1)
+}
+
+pub async fn delete_sent(pool: &PgPool) -> Result<PgQueryResult, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM message_outbox
+          WHERE sent_at < NOW() - INTERVAL '7 days'
+            AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
+    )
+    .execute(pool)
+    .await
 }
 
 pub(crate) async fn delete_expired(pool: &PgPool) -> Result<(u64, u64, u64), sqlx::Error> {

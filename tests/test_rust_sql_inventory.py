@@ -125,6 +125,16 @@ class RustSqlInventory(unittest.TestCase):
             ["SELECT 3"], ["SELECT 4, 5"],
         ])
 
+    def test_a_caller_behind_a_glob_import_adds_its_sql(self):
+        code = '''mod retention {
+                fn purge(table: &str) { sqlx::query(&format!("DELETE FROM {table}")); }
+                fn own() { purge("turns"); }
+                mod caps { use super::*; fn run() { purge("audit_logs"); } }
+                mod other { use super::*; fn purge(table: &str) {} fn run() { purge("unrelated"); } }
+            }'''
+        rows = json.loads(self.run_cli(code).stdout)["rows"]
+        self.assertEqual([row.get("sqls") for row in rows], [["DELETE FROM audit_logs", "DELETE FROM turns"]])
+
     def test_postgres_statement_boundaries(self):
         code = r'''fn f() {
             sqlx::query(r#"/* ; /* ; */ */ WITH a AS (SELECT $1) SELECT ';'';', E'\' ;', ";", $$;$$, $t$;$$$t$; -- ;"#);

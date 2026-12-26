@@ -95,6 +95,8 @@ def _call_expressions(source, *, raw=None):
 def _crate(root, repo, coverage, external, local_crates, occurrences=None, reference_expressions=False,
            *, manifest_dir=None, structure=None):
     inv = walk(root, repo, production=True, manifest_dir=manifest_dir)
+    if structure is not None:
+        structure_ratchet.observe_sources(structure, inv)
     root, repo = root.resolve(), repo.resolve()
     rel_root = root.relative_to(repo).as_posix()
     node = lambda names: "::".join((rel_root, "crate", *names))
@@ -601,7 +603,7 @@ def analyze(repo: Path, *, occurrence_projection: list[dict] | None = None,
                     if owner in public:
                         public[owner].setdefault("members", set()).add((item, kind, name))
         graph["structure"] = structure_ratchet.measure(graph, structure["hub_routes"])
-        graph["structure"] |= structure_ratchet.measure_state(graph, structure)
+        graph["structure"] |= structure_ratchet.measure_state(graph, structure, repo_path)
         graph["structure"]["public"] = structure_public.surface(public)
         graph["structure"]["giants"] = structure_ratchet.giant_files(structure["files"])
     return graph

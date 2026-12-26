@@ -27,6 +27,8 @@ SQL_PART = re.compile(
 QUOTED = {"'": re.compile(r"(?:[^']|'')*'"), '"': re.compile(r'(?:""|[^"])*"'),
           "E'": re.compile(r"(?:\\.|''|[^'\\])*'", re.S)}
 COMMENT = re.compile(r"/\*|\*/")
+WRITE = re.compile(r"\b(?:(?:INSERT|MERGE) INTO|DELETE FROM|TRUNCATE(?: TABLE)?|"
+                   r"(?<!FOR )(?<!KEY )(?<!DO )(?<!THEN )UPDATE) (?:ONLY )?(?:\w+ \. )?(\w+)", re.I)
 
 
 def _sql_parts(sql):
@@ -74,12 +76,17 @@ def classify_sql(sql):
     if not head or depth:
         raise ValueError("empty or unterminated SQL statement")
     if batch:
-        return dict(kind="unsupported_kind", reason="SQL batch")
+        return dict(kind="unsupported_kind", reason="SQL batch", statement=sql)
     if head in UTILITY:
-        return dict(kind="unsupported_kind", reason=f"utility: {head}")
+        return dict(kind="unsupported_kind", reason=f"utility: {head}", statement=sql)
     if head not in PREPARABLE:
         raise ValueError("unknown SQL statement kind")
     return dict(kind="literal", sql=sql)
+
+
+def written_tables(row):
+    texts = row.get("sqls") or [row.get("sql") or row.get("statement") or ""]
+    return {match[1].lower() for sql in texts for match in WRITE.finditer(" ".join(_sql_parts(sql)))}
 
 
 class Unresolved(ValueError):
@@ -409,9 +416,12 @@ class Shapes:
         return result
 
     def absolute(self, names, source, at):
-        resolved = resolve(names, source.metadata[at][0], source.aliases,
-                           module=source.module, exports=self.exports)
-        return {tuple(resolved), (*source.qualified(at, "")[:-1], *resolved)}
+        scope, own, paths = source.metadata[at][0], source.qualified(at, names[0]), [names]
+        declared = [row[0] for row in source.fns.get(names[0], [])] + source.consts.get(names[0], [])
+        if len(names) == 1 and own not in {source.qualified(row, names[0]) for row in declared}:
+            paths += [(*path, *names) for within, path in source.aliases.globs if scope[:len(within)] == within]
+        found = [resolve(path, scope, source.aliases, module=source.module, exports=self.exports) for path in paths]
+        return {tuple(path) for path in found} | {(*own[:-1], *path) for path in found}
 
     def declared(self, kind, names, source, at, method=False):
         local = getattr(source, kind).get(names[-1], []) if len(names) == 1 else []
@@ -557,7 +567,7 @@ class Shapes:
 
     def built(self, source, position):
         """SQL text of one path from ``QueryBuilder::new`` to its first ``build``."""
-        self.sql, self.binds = None, 0
+        self.sql, self.binds, self.origin = None, 0, (source.path, position)
         function = self.enclosing(source, position)
         while not any(value.startswith("build") and source.values[n - 1] == "."
                       for n, value in enumerate(source.values[function[1]:source.matched[function[1]]], function[1])):
@@ -607,6 +617,10 @@ class Shapes:
             elif token.value == "QueryBuilder" and "new" in {t.value for t, _ in items[i:i + 8]} and _is(items, i + 1, "::"):
                 opening = next(n for n in range(i, len(items)) if _is(items, n, "("))
                 end = _group(items, opening)
+                if (source.path, at) != self.origin:
+                    frame.pop(self.binding(items, i, None), None)
+                    i = end + 1
+                    continue
                 self.sql = self.text(items[opening + 1:end], source, at, {})
                 frame[self.binding(items, i)] = None
                 i = self.chain(items, end + 1, source, frame, None)
@@ -617,11 +631,11 @@ class Shapes:
             else:
                 i += 1
 
-    def binding(self, items, i):
-        while i and not _is(items, i, "="):
+    def binding(self, items, i, unbound="query"):
+        while i and not _is(items, i, "=") and not _is(items, i, ";"):
             i -= 1
-        if not i:
-            return "query"
+        if not _is(items, i, "="):
+            return unbound
         while _is(items, i, "=") or items[i][0].value in {"<", ">", "Postgres", "QueryBuilder", ":"}:
             i -= 1
         return items[i][0].value
@@ -789,9 +803,9 @@ def sql_calls(path, view, module, exports, shapes):
         yield site | result
 
 
-def collect_sql(root):
+def collect_sql(root, inventory=None):
     root = root.resolve()
-    inventory = production_inventory(root)
+    inventory = inventory or production_inventory(root)
     idents = {p: {t.value for t in ts if t.kind == "ident"}
               for p, ts in inventory.source_tokens.items() if ts is not None}
     pending, names, views, exports = set(idents), CALLS | {"sqlx"}, {}, {}
