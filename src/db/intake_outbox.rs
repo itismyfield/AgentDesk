@@ -200,34 +200,6 @@ pub async fn exhausted_notice_sent(
     .await
 }
 
-pub async fn list_recent_rows(
-    pool: &PgPool,
-    channel_id_filter: Option<&str>,
-    limit: i64,
-) -> Result<Vec<IntakeOutboxRow>, sqlx::Error> {
-    let limit = limit.max(1);
-    if let Some(channel) = channel_id_filter {
-        sqlx::query_as(
-            "SELECT * FROM intake_outbox
-             WHERE channel_id = $1
-             ORDER BY created_at DESC
-             LIMIT $2",
-        )
-        .bind(channel)
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    } else {
-        sqlx::query_as(
-            "SELECT * FROM intake_outbox
-             ORDER BY created_at DESC
-             LIMIT $1",
-        )
-        .bind(limit)
-        .fetch_all(pool)
-        .await
-    }
-}
 #[cfg(test)]
 mod migration_pg_tests {
     use crate::db::intake_outbox_force_fail::{ForceFailError, force_fail_and_retry_as_new};

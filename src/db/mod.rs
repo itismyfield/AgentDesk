@@ -23,7 +23,6 @@ pub mod imsg_reply;
 pub mod intake_outbox;
 pub mod intake_outbox_delivery_proof;
 pub(crate) mod intake_outbox_dispatch_stamp;
-pub mod intake_outbox_dispatched_audit;
 pub mod intake_outbox_force_fail;
 pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;

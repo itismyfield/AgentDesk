@@ -47,8 +47,8 @@ python3 "$ROOT/scripts/toolchain_update.py" approve \
 ```
 
 Applying is a separate human invocation. It requires the literal safe-window confirmation and then
-independently fails closed unless `agentdesk status --json` reports zero working/active-dispatch
-sessions, the queue has no non-terminal live status, neither `cargo` nor `rustc` is running, and no
+independently fails closed unless the health API is reachable, `agentdesk api GET /api/dispatched-sessions`
+returns an empty working-session list, neither `cargo` nor `rustc` is running, and no
 `deploy-release.sh` process exists. Current/latest versions are re-probed before mutation; any
 mismatch with the approved draft is treated as a stale draft and blocks apply. The full safe-window
 check runs again immediately before every destructive command to close the preflight-to-mutation

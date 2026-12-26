@@ -428,7 +428,7 @@ Every subcommand, nested subcommand, flag, and positional argument is generated
 from the clap definitions in `src/cli/args.rs`: see
 [docs/generated/cli-reference.md](docs/generated/cli-reference.md) (regenerate
 with `python3 scripts/generate_cli_reference.py`; CI fails when it drifts).
-`agentdesk --help` and `agentdesk <command> --help` print the same information
+`agentdesk --help` and `agentdesk <command> --help` show public commands and their arguments
 at runtime.
 
 Frequently used entry points:
@@ -437,12 +437,12 @@ Frequently used entry points:
 agentdesk dcserver                               # Start Discord control plane
 agentdesk init                                   # Interactive setup wizard
 agentdesk doctor [--fix] [--profile quick|deep|security]
-agentdesk status                                 # Runtime health summary
+agentdesk dashboard                              # Open the dashboard or print its URL over SSH
 agentdesk herdr status                           # Herdr session host state
 agentdesk send --target channel:<ID> --content <TEXT>
 agentdesk decision ask --json-file <FILE>        # Store a decision request
 agentdesk api GET /api/health                    # Call any API endpoint
-agentdesk deploy                                 # Build workspace + promote to release
+scripts/deploy-release.sh                        # Approved release workflow
 ```
 
 `agentdesk send` posts to `/api/discord/send` on the local Full server. Use
@@ -460,10 +460,9 @@ server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn
 it posts to `/api/agents/{id}/handoff` instead, without an announcement.
 Both modes honor `--channel-kind` and `--no-prefix`.
 
-`agentdesk force-kill --session-key <KEY>` posts to
-`/api/sessions/{key}/force-kill` on the same server and preserves Herdr executions.
+To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified Herdr execution.
 
-If the server is unreachable, all three commands print one error line to
+If the server is unreachable, `send` and `send-to-agent` print one error line to
 stderr and exit with status 1. None falls back to direct database or Discord access.
 
 Use the same HTTP API for agent records from the CLI:
@@ -483,7 +482,7 @@ or PostgreSQL. For managed workspace and channel setup, use
 
 ## API Overview
 
-Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [generated route inventory](docs/generated/route-inventory.md) maps routes to their implementation. Key groups:
+Use `/api/docs` on a running Full server or `agentdesk guide api` offline. The [generated route inventory](docs/generated/route-inventory.md) maps routes to their implementation. Key groups:
 
 | Group | Endpoints | Description |
 |-------|-----------|-------------|

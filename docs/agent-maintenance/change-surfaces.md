@@ -389,15 +389,7 @@ or a replacement's stale nonce cannot acknowledge another execution's output.
 - active_callsite_coverage: n/a.
 - invariants: LaunchAgent plist and runtime layout are generated only — see
   the matrix in `docs/source-of-truth.md`.
-- allowed_changes: `bugfix` only, except per #5071 T2-W B3a-1,
-  `src/cli/intake_outbox.rs` may host the DB-row-read-only `dispatched-audit`
-  feature and `src/cli/args.rs`, `src/cli/run.rs`, and `src/cli/mod.rs` may
-  contain its purely mechanical clap registration, dispatch arm, and module
-  registration. `config::load` may harden secret-bearing config-file permissions
-  via `utils::secret_file::audit_or_harden_secret_file` and create
-  `config.data.dir`.
-  That exception does not permit feature growth in any giant on this surface;
-  the PG-cutover retention plan remains owned by #1239.
+- allowed_changes: `bugfix` only; the PG-cutover retention plan remains owned by #1239.
 
 ### `runtime_core`
 

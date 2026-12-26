@@ -101,27 +101,6 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
     })
 }
 
-pub async fn audit_runtime_config(
-    root: &Path,
-    loaded: LoadedRuntimeConfig,
-    dry_run: bool,
-) -> Result<AuditRunOutcome, String> {
-    crate::config::session_hosts::audit_tui_hosts(&loaded.config)
-        .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
-    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run);
-    let deadline = crate::utils::bridge_deadline::current();
-    let pool = audit_db_agents_with(&audit.config, &mut audit.report, deadline, || {
-        crate::db::postgres::connect(&audit.config)
-    })
-    .await;
-    let audit = finish_audit(audit);
-    persist_report(pool.as_ref(), &audit.report).await;
-    if let Some(pool) = pool {
-        pool.close().await;
-    }
-    Ok(audit)
-}
-
 pub fn audit_and_reconcile_config_only(
     root: &Path,
     config: Config,
@@ -346,36 +325,6 @@ mod db_agent_drift_tests {
             memory_group: None,
             claude: Default::default(),
         }
-    }
-
-    #[tokio::test]
-    async fn expired_roster_deadline_returns_a_completed_audit_warning() {
-        let root = tempfile::tempdir().unwrap();
-        let mut config = Config::default();
-        config.database.enabled = true;
-        let _deadline =
-            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
-        let outcome = audit_runtime_config(
-            root.path(),
-            LoadedRuntimeConfig {
-                config,
-                path: runtime_layout::config_file_path(root.path()),
-                existed: true,
-            },
-            true,
-        )
-        .await
-        .expect("a roster deadline must not abort the config audit");
-        assert!(outcome.config.database.enabled);
-        assert_eq!(outcome.report.status, "warn");
-        assert_eq!(outcome.report.storage.synced_agents, None);
-        assert_eq!(outcome.report.warnings_count, 1);
-        assert_eq!(
-            outcome.report.warnings,
-            [
-                "Failed to load agents from PostgreSQL during config audit: bridge deadline passed before async bridge started; legacy fallback disabled"
-            ]
-        );
     }
 
     #[tokio::test]
@@ -659,12 +608,12 @@ mod config_secret_write_tests {
             };
             assert_eq!([endpoint(41), endpoint(42)], expected);
             assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
-            let audited = audit_runtime_config(root, loaded, true).await;
+            let audited = crate::config::session_hosts::audit_tui_hosts(&loaded.config);
             if missing {
                 let error = audited.unwrap_err();
                 assert!(error.contains("default_endpoint is required for unassigned Claude or Codex TUI channels: {41}"), "{error}");
             } else {
-                assert!(audited.unwrap().report.dry_run);
+                audited.unwrap();
             }
         }
         for (default, explicit, tmux, message) in [

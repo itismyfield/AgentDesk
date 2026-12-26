@@ -192,8 +192,8 @@ failure.
    ```
 2. **Remove the agent block from `agentdesk.yaml`**: open the file, delete
    the entry under `agents:` whose `id:` matches the new agent. (Validated
-   by `agentdesk config audit --dry-run`.)
-   The audit checks TUI host coverage: every remaining Claude or Codex TUI
+   by `agentdesk config validate config/agentdesk.yaml`.)
+   Check TUI host coverage as well: every remaining Claude or Codex TUI
    channel needs a Herdr endpoint. See the [Herdr host selection runbook](agent-maintenance/herdr-runbook.md#11-실행-선택).
 3. **Remove the prompt destination**:
    `rm -rf config/agents/<agent_id>/`
