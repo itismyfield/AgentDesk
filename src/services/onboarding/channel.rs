@@ -2,8 +2,6 @@ use axum::{Json, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-#[cfg(test)]
-use crate::app_state::AppState;
 use crate::error::{AppError, AppResult};
 
 use super::{
@@ -419,6 +417,7 @@ fn resolve_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_state::AppState;
 
     fn request() -> CompleteBody {
         serde_json::from_value(json!({

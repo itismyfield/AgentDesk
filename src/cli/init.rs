@@ -4,6 +4,7 @@ use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::args::{EmitLaunchdPlistArgs, finish, reject_input};
 #[cfg(target_os = "macos")]
@@ -757,17 +758,18 @@ mod launchd_plist_tests {
     }
 }
 
-fn service(program: &str, args: &[&str]) -> Result<(), String> {
-    let result = std::process::Command::new(program).args(args).output();
-    if result.is_ok_and(|r| r.status.success()) {
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn run_service_command(command: &mut Command) -> Result<(), String> {
+    if command.output().is_ok_and(|r| r.status.success()) {
         Ok(())
     } else {
-        Err(program.into())
+        Err(command.get_program().to_string_lossy().into_owned())
     }
 }
 
 #[cfg(target_os = "macos")]
 fn install_service(home: &Path, bin: &Path) -> Result<(), String> {
+    let service = |args: &[&str]| run_service_command(Command::new("launchctl").args(args));
     let domain = dcserver::current_launchd_domain().ok_or("launchd")?;
     let label = dcserver::AGENTDESK_DCSERVER_LAUNCHD_LABEL;
     let path = home
@@ -785,13 +787,14 @@ fn install_service(home: &Path, bin: &Path) -> Result<(), String> {
     init::write_with_backup(&path, &plist).map_err(|e| e.to_string())?;
     let file = path.to_str().ok_or("plist")?;
     if dcserver::is_launchd_job_loaded(label) {
-        service("launchctl", &["bootout", &domain, file])?;
+        service(&["bootout", &domain, file])?;
     }
-    service("launchctl", &["bootstrap", &domain, file])
+    service(&["bootstrap", &domain, file])
 }
 
 #[cfg(target_os = "linux")]
 fn install_service(home: &Path, agentdesk_bin: &Path) -> Result<(), String> {
+    let service = |args: &[&str]| run_service_command(Command::new("systemctl").args(args));
     let service_name = "agentdesk-dcserver";
     let root_dir =
         crate::config::runtime_root().unwrap_or_else(|| home.join(".adk").join("release"));
@@ -822,18 +825,16 @@ fn install_service(home: &Path, agentdesk_bin: &Path) -> Result<(), String> {
 
     let unit_path = user_systemd.join(format!("{service_name}.service"));
     init::write_with_backup(&unit_path, &unit_content).map_err(|e| e.to_string())?;
-    service("systemctl", &["--user", "daemon-reload"])?;
-    service("systemctl", &["--user", "enable", "--now", service_name])
+    service(&["--user", "daemon-reload"])?;
+    service(&["--user", "enable", "--now", service_name])
 }
 
 #[cfg(target_os = "windows")]
 fn install_service(_home: &Path, bin: &Path) -> Result<(), String> {
+    let service = |args: &[&str]| run_service_command(Command::new("nssm").args(args));
     let name = "AgentDeskDcserver";
     if !super::dcserver::is_windows_service_installed() {
-        service(
-            "nssm",
-            &["install", name, &bin.to_string_lossy(), "dcserver"],
-        )?;
+        service(&["install", name, &bin.to_string_lossy(), "dcserver"])?;
     }
     for (key, file) in [
         ("AppStdout", "dcserver.stdout.log"),
@@ -843,9 +844,9 @@ fn install_service(_home: &Path, bin: &Path) -> Result<(), String> {
             .ok_or("root")?
             .join("logs")
             .join(file);
-        service("nssm", &["set", name, key, &path.to_string_lossy()])?;
+        service(&["set", name, key, &path.to_string_lossy()])?;
     }
-    service("nssm", &["start", name])
+    service(&["start", name])
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

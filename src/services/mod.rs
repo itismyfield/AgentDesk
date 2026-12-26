@@ -136,6 +136,13 @@ mod onboarding_tests {
             load_agent_setup_config(root.path()).unwrap()
         };
         let (mut config, path, _) = save().await;
+        assert!(
+            config
+                .discord
+                .bots
+                .values()
+                .all(|bot| bot.auth.allowed_channel_ids.is_none())
+        );
         let input = AgentSetupConfigInput {
             agent_id: "developer".into(),
             provider: "codex".into(),
@@ -148,12 +155,9 @@ mod onboarding_tests {
             ensure_agent_setup_config(&mut config, &input),
             AgentSetupConfigMutation::Created
         );
-        let other = &config.discord.bots["provider_2"].auth.allowed_channel_ids;
-        assert!(!other.as_ref().is_some_and(|ids| ids.contains(&202)));
-        let ids = &config.discord.bots["provider"].auth.allowed_channel_ids;
-        assert!(
-            ids.as_ref()
-                .is_none_or(|ids| ids.is_empty() || ids.contains(&202))
+        assert_eq!(
+            config.discord.bots["provider"].auth.allowed_channel_ids,
+            None
         );
         config
             .discord
@@ -162,17 +166,22 @@ mod onboarding_tests {
             .unwrap()
             .auth
             .allowed_channel_ids = Some(vec![303]);
+        config
+            .discord
+            .bots
+            .get_mut("provider_2")
+            .unwrap()
+            .auth
+            .allowed_channel_ids = Some(vec![]);
         crate::config::save_to_path(&path, &config).unwrap();
         let (saved, _, _) = save().await;
-        let allowed = saved.discord.bots["provider"]
-            .auth
-            .allowed_channel_ids
-            .as_ref()
-            .unwrap();
-        assert!([101, 202, 303].iter().all(|id| allowed.contains(id)));
+        assert_eq!(
+            saved.discord.bots["provider"].auth.allowed_channel_ids,
+            Some(vec![101, 303])
+        );
         assert_eq!(
             saved.discord.bots["provider_2"].auth.allowed_channel_ids,
-            Some(vec![101])
+            Some(vec![])
         );
         pool.close().await;
         fixture.drop().await;

@@ -1691,7 +1691,7 @@ fn write_agentdesk_config(
     channels: &[ResolvedChannelMapping],
 ) -> Result<(), String> {
     use crate::services::channel_roles::config_projection::{
-        binding_provider, find_channel_binding, role_projection_from_channel,
+        find_channel_binding, role_projection_from_channel,
     };
     use std::num::NonZeroU64;
     let path = onboarding_config_path(root);
@@ -1753,20 +1753,13 @@ fn write_agentdesk_config(
     let mut upsert = |secondary, token: &str, provider: &str| {
         let discord = &mut config.discord;
         let bot = discord.upsert_provider_bot(secondary, token, provider);
-        let ids = bot.auth.allowed_channel_ids.get_or_insert_default();
-        ids.extend_from_slice(&requested);
-        let kind = ProviderKind::from_str(provider);
-        for agent in &config.agents {
-            for (key, channel) in agent.channels.iter() {
-                if binding_provider(agent, key, channel) == kind
-                    && let Some(id) = channel.channel_id().and_then(|id| id.parse().ok())
-                {
-                    ids.push(id);
-                }
-            }
+        if let Some(ids) = &mut bot.auth.allowed_channel_ids
+            && !ids.is_empty()
+        {
+            ids.extend_from_slice(&requested);
+            ids.sort_unstable();
+            ids.dedup();
         }
-        ids.sort_unstable();
-        ids.dedup();
     };
     upsert(false, &body.token, provider);
     if let Some(token) = normalized_optional_text(body.provider_token_2.as_deref()) {

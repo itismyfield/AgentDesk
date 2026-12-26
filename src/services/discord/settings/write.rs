@@ -121,41 +121,32 @@ fn patch_bot_settings_yaml(
 
     let discord = yaml_child(&mut document, "discord");
     if let Some(owner_id) = owner_id_to_set {
+        expected.discord.owner_id = Some(owner_id);
         yaml_set(discord, "owner_id", serde_yaml::to_value(owner_id)?);
     }
 
-    let bot = yaml_child(yaml_child(discord, "bots"), bot_name);
-    yaml_set(
-        bot,
-        "provider",
-        serde_yaml::to_value(settings.provider.as_str())?,
-    );
-    match settings.agent.as_deref() {
-        Some(agent) => yaml_set(bot, "agent", serde_yaml::to_value(agent)?),
-        None => yaml_remove(bot, "agent"),
-    }
-
-    let auth = crate::config::DiscordBotAuthConfig {
-        allowed_channel_ids: Some(settings.allowed_channel_ids.clone()),
-        require_mention_channel_ids: Some(settings.require_mention_channel_ids.clone()),
-        allowed_user_ids: Some(settings.allowed_user_ids.clone()),
-        allowed_tools: Some(normalize_allowed_tools(&settings.allowed_tools)),
-        allow_all_users: Some(settings.allow_all_users),
-        allowed_bot_ids: Some(settings.allowed_bot_ids.clone()),
-    };
-    yaml_set(bot, "auth", serde_yaml::to_value(&auth)?);
-
-    if let Some(owner_id) = owner_id_to_set {
-        expected.discord.owner_id = Some(owner_id);
-    }
-    let bot = expected
+    let saved = expected
         .discord
         .bots
         .get_mut(bot_name)
         .ok_or_else(|| anyhow::anyhow!("configured bot missing"))?;
-    bot.provider = Some(settings.provider.as_str().to_string());
-    bot.agent = settings.agent.clone();
-    bot.auth = auth;
+    saved.provider = Some(settings.provider.as_str().to_string());
+    saved.agent = settings.agent.clone();
+    let auth = &mut saved.auth;
+    auth.require_mention_channel_ids = Some(settings.require_mention_channel_ids.clone());
+    auth.allowed_user_ids = Some(settings.allowed_user_ids.clone());
+    auth.allowed_tools = Some(normalize_allowed_tools(&settings.allowed_tools));
+    auth.allow_all_users = Some(settings.allow_all_users);
+    auth.allowed_bot_ids = Some(settings.allowed_bot_ids.clone());
+
+    let bot = yaml_child(yaml_child(discord, "bots"), bot_name);
+    yaml_set(bot, "provider", serde_yaml::to_value(&saved.provider)?);
+    match saved.agent.as_deref() {
+        Some(agent) => yaml_set(bot, "agent", serde_yaml::to_value(agent)?),
+        None => yaml_remove(bot, "agent"),
+    }
+    yaml_set(bot, "auth", serde_yaml::to_value(auth)?);
+
     let rendered = serde_yaml::to_string(&document)?;
     check_round_trip(&expected, &rendered)?;
     Ok(rendered)
@@ -624,11 +615,48 @@ mod yaml_write_back_secret_tests {
 
     const BOT_TOKEN: &str = "discord-bot-secret";
 
-    fn settings_with_new_allowlist() -> DiscordBotSettings {
+    fn settings_with_mention_requirement() -> DiscordBotSettings {
         DiscordBotSettings {
-            allowed_channel_ids: vec![4242],
+            require_mention_channel_ids: vec![4242],
             ..DiscordBotSettings::default()
         }
+    }
+
+    #[test]
+    fn settings_save_keeps_channel_added_by_agent_setup() {
+        use crate::services::discord::agentdesk_config::{
+            AgentSetupConfigInput, AgentSetupConfigMutation, ensure_agent_setup_config,
+        };
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let path = crate::runtime_layout::config_file_path(root.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!("{FIXTURE}      auth: {{allowed_channel_ids: [101]}}\n"),
+        )
+        .unwrap();
+        let mut settings = load_bot_settings(BOT_TOKEN);
+        assert_eq!(settings.allowed_channel_ids, [101]);
+        let mut config = crate::config::load_from_path(&path).unwrap();
+        let input = AgentSetupConfigInput {
+            agent_id: "developer".into(),
+            provider: "claude".into(),
+            channel_id: "202".into(),
+            prompt_file: "developer.md".into(),
+            workspace: "workspaces/developer".into(),
+            display: None,
+        };
+        assert_eq!(
+            ensure_agent_setup_config(&mut config, &input),
+            AgentSetupConfigMutation::Created
+        );
+        crate::config::save_to_path(&path, &config).unwrap();
+        settings.require_mention_channel_ids.push(101);
+        settings.try_save_bot_settings(BOT_TOKEN).unwrap();
+        let saved = crate::config::load_from_path(&path).unwrap();
+        let auth = &saved.discord.bots["main"].auth;
+        assert_eq!(auth.require_mention_channel_ids, Some(vec![101]));
+        assert_eq!(auth.allowed_channel_ids, Some(vec![101, 202]));
     }
 
     #[test]
@@ -638,7 +666,7 @@ mod yaml_write_back_secret_tests {
         fs::write(&path, FIXTURE).expect("write fixture");
         let _config_env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
 
-        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist())
+        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement())
             .expect("write-back should succeed");
 
         let reloaded = crate::config::load_from_path(&path).expect("reload written yaml");
@@ -649,9 +677,9 @@ mod yaml_write_back_secret_tests {
             .expect("bot entry survives the write-back");
 
         assert_eq!(
-            bot.auth.allowed_channel_ids,
+            bot.auth.require_mention_channel_ids,
             Some(vec![4242]),
-            "the write-back must actually apply the new allowlist"
+            "the write-back must apply the new mention requirement"
         );
         assert_eq!(
             reloaded.server.auth_token.as_deref(),
@@ -676,7 +704,7 @@ mod yaml_write_back_secret_tests {
         .expect("write fixture");
         let _config_env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
 
-        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist())
+        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement())
             .expect("write-back should succeed");
 
         let rendered = fs::read_to_string(&path).expect("read written yaml");
@@ -700,7 +728,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         .expect("write fixture");
         let _config_env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
 
-        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist())
+        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement())
             .expect("write-back should succeed");
 
         let rendered = fs::read_to_string(&path).expect("read written yaml");
@@ -724,7 +752,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         let path = dir.path().join("agentdesk.yaml");
         fs::write(&path, original).unwrap();
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
-        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist()).unwrap();
+        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement()).unwrap();
         let rendered = fs::read_to_string(path).unwrap();
         let raw: serde_yaml::Value = serde_yaml::from_str(&rendered).unwrap();
         let before: serde_yaml::Value = serde_yaml::from_str(original).unwrap();
@@ -747,7 +775,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         assert_eq!(actual.discord.bots.len(), 1);
         assert_eq!(actual.discord.bots["123"].token.as_deref(), Some(BOT_TOKEN));
         assert_eq!(
-            actual.discord.bots["123"].auth.allowed_channel_ids,
+            actual.discord.bots["123"].auth.require_mention_channel_ids,
             Some(vec![4242])
         );
     }
@@ -769,7 +797,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
                 "https://example.invalid/decimal"
             );
             assert_eq!(
-                actual.discord.bots["main"].auth.allowed_channel_ids,
+                actual.discord.bots["main"].auth.require_mention_channel_ids,
                 Some(vec![4242])
             );
         }
@@ -783,7 +811,8 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         fs::write(&path, &original).unwrap();
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
         assert!(
-            persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist()).is_err()
+            persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement())
+                .is_err()
         );
         assert_eq!(fs::read_to_string(path).unwrap(), original);
     }
@@ -801,12 +830,12 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         let original = format!("{FIXTURE}database:\n  password: 0x1234\nshared_prompt: 1e3\n");
         let mut expected: crate::config::Config = serde_yaml::from_str(&original).unwrap();
         let actual = round_trip(&original);
-        let settings = settings_with_new_allowlist();
+        let settings = settings_with_mention_requirement();
         let bot = expected.discord.bots.get_mut("main").unwrap();
         bot.provider = Some(settings.provider.as_str().to_string());
         bot.agent = settings.agent.clone();
         bot.auth = crate::config::DiscordBotAuthConfig {
-            allowed_channel_ids: Some(settings.allowed_channel_ids),
+            allowed_channel_ids: bot.auth.allowed_channel_ids.take(),
             require_mention_channel_ids: Some(settings.require_mention_channel_ids),
             allowed_user_ids: Some(settings.allowed_user_ids),
             allowed_tools: Some(normalize_allowed_tools(&settings.allowed_tools)),
@@ -833,7 +862,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
         fs::write(&path, FIXTURE).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &path);
-        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_new_allowlist()).unwrap();
+        persist_bot_auth_to_yaml_checked(BOT_TOKEN, &settings_with_mention_requirement()).unwrap();
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -897,7 +926,7 @@ relay_authority_dial_from_a_newer_binary: enforce\n"
                 expected,
                 "main",
                 None,
-                &settings_with_new_allowlist()
+                &settings_with_mention_requirement()
             )
             .is_err()
         );

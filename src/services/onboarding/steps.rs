@@ -28,15 +28,14 @@ const RETRY: &str = "Check the runtime directory and retry the same input";
 const STORAGE: &str = "Check PostgreSQL credentials and connectivity, then retry";
 
 fn database_error(error: postgres::PgConnectFailure) -> Reply {
-    let message = error.to_string();
-    let reason = if message.contains("authentication failed") {
-        "Authentication failed"
-    } else if message.contains("does not exist") {
-        "Database or user does not exist"
-    } else if message.contains("refused") {
-        "Connection refused"
-    } else {
-        "Connection failed"
+    use postgres::PgConnectFailureKind::*;
+    let reason = match error.kind() {
+        Authentication => "Authentication failed",
+        MissingDatabase => "Database does not exist",
+        ConnectionRefused => "Connection refused",
+        PoolTimedOut => "Connection timed out",
+        SchemaAhead => "Database schema is newer than this binary",
+        Other => "Connection failed",
     };
     failed("database", &format!("{reason}. {STORAGE}"))
 }
@@ -238,10 +237,10 @@ fn resume(
     }
     for slot in [Some(bot), second].into_iter().flatten() {
         slot.token.as_ref()?;
-        let allowed = slot.auth.allowed_channel_ids.as_ref()?;
+        let allowed = slot.auth.allowed_channel_ids.as_deref().unwrap_or_default();
         for c in &state.channels {
             let id = c.channel_id.parse().ok()?;
-            allowed.contains(&id).then_some(())?;
+            (allowed.is_empty() || allowed.contains(&id)).then_some(())?;
         }
     }
     let utility = crate::credential::read_utility_bot_token;
@@ -551,12 +550,14 @@ mod tests {
     fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
         let secret = format!("private-{}", now_unix_ms());
         for (cause, expected) in [
-            ("authentication failed", "Authentication failed"),
-            ("database does not exist", "does not exist"),
+            (
+                sqlx::Error::Io(std::io::ErrorKind::ConnectionRefused.into()),
+                "Connection refused",
+            ),
+            (sqlx::Error::PoolTimedOut, "Connection timed out"),
         ] {
-            let (code, reply) = database_error(postgres::PgConnectFailure::other(format!(
-                "{cause} password={secret}"
-            )));
+            let (code, reply) =
+                database_error(postgres::PgConnectFailure::from_sqlx(&secret, cause));
             assert_eq!(code, 1);
             assert!(reply["action"].as_str().unwrap().contains(expected));
             assert!(!reply.to_string().contains(&secret));
@@ -607,12 +608,10 @@ mod tests {
                 .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
             assert_eq!(reply.agents_created, Some(1));
             let config = saved_config().unwrap();
-            let allowed = config.discord.bots["provider"]
-                .auth
-                .allowed_channel_ids
-                .as_ref()
-                .unwrap();
-            assert!([101, 102].iter().all(|id| allowed.contains(id)));
+            assert_eq!(
+                config.discord.bots["provider"].auth.allowed_channel_ids,
+                None
+            );
             let state = load_onboarding_completion_state(root.path())
                 .unwrap()
                 .unwrap();
