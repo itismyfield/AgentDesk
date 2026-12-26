@@ -2677,7 +2677,6 @@ fn a_refused_terminal_says_the_engine_stays_and_moves_when_asked_again_pg() {
 #[test]
 fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedCasOutcome, HostedLookup, HostedLookupKey, external, load_hosted_execution_pg,
         test_support,
     };
     use crate::services::discord::internal_api;
@@ -2726,39 +2725,21 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
         .await;
     }
 
-    async fn adopt(node: &Node, root: &std::path::Path) {
+    async fn retired_external(node: &Node, root: &std::path::Path) {
         let managed = serde_json::from_value(raw(node).await).unwrap();
         let transcript = root.join("adopted.jsonl");
         std::fs::write(&transcript, "{}\n").unwrap();
-        let external = test_support::externally_owned(&managed, &transcript, SELECTOR);
-        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
-            .bind(&node.key)
-            .bind(serde_json::to_value(&external).unwrap())
-            .execute(&node.pool)
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO intake_session_owners (provider,raw_channel_id,owner_instance_id,generation,status) VALUES ($1,$2,$3,1,'active')")
-            .bind(&external.owner.provider)
-            .bind(&external.owner.channel_id)
-            .bind(&external.location.unwrap().execution_node)
-            .execute(&node.pool)
-            .await
-            .unwrap();
+        let mut external = test_support::externally_owned(&managed, &transcript, SELECTOR);
+        external.state = herdr::HostedState::Retired;
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution=$2, status='disconnected' WHERE session_key=$1",
+        )
+        .bind(&node.key)
+        .bind(serde_json::to_value(&external).unwrap())
+        .execute(&node.pool)
+        .await
+        .unwrap();
     }
-
-    async fn unbind(node: &Node) {
-        let key = HostedLookupKey::SessionKey(&node.key);
-        let HostedLookup::Found(row) = load_hosted_execution_pg(&node.pool, key).await else {
-            panic!("the adopted row is unreadable");
-        };
-        let mut tx = node.pool.begin().await.unwrap();
-        let outcome = external::retire_external_on_tx(&mut tx, &row, herdr::EXECUTION)
-            .await
-            .unwrap();
-        assert_eq!(outcome, HostedCasOutcome::Written);
-        tx.commit().await.unwrap();
-    }
-
     const CASE: &str = "ADK_GLOBAL_STOP_RETURN_TEST_CASE";
     let Ok(case) = std::env::var(CASE) else {
         let mut failed = Vec::new();
@@ -2907,7 +2888,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
 
         if case == "external" {
             let turn = RunningTurn::start(&node.shared, &root, CHANNEL, target).await;
-            adopt(&node, &root).await;
+            retired_external(&node, &root).await;
             crate::db::global_stop::stop(&node.pool, None)
                 .await
                 .unwrap();
@@ -2918,7 +2899,6 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
                 test_turn::active(&node.shared, channel()).await.is_none()
             })
             .await;
-            unbind(&node).await;
             let left = raw(&node).await;
             let logs = tempfile::NamedTempFile::new().unwrap();
             let sink = logs.reopen().unwrap();

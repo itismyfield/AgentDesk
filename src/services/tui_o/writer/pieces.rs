@@ -12,7 +12,6 @@ use super::turn_summary::TurnSummaryRun;
 use crate::domain::tool_summary::code_mode::ShownUploads;
 use crate::services::agent_protocol::claude_record::{ClaudeRecord, OpenPrompts};
 use crate::services::cluster::attachment_transfer::materialize::is_channel_upload;
-use crate::services::session_host::adopted::parent_of;
 use crate::services::tui_o::shadow::identity::{
     RecordFact, UnitContent, classify_with_version, codex_announced_body, codex_async_key,
     codex_async_question,
@@ -90,7 +89,6 @@ pub struct UnitDeriver {
     restart: super::restart_end::Projection,
     pub(super) boot_backlog: Option<super::restart_end::BootBacklog>,
     source: Option<SourceId>,
-    child: bool,
     classifier_prompts: HashMap<Option<SourceId>, OpenPrompts>,
     upload_reads: HashMap<String, (Option<SourceId>, ShownUploads)>,
     started_bodies: HashSet<UnitKey>,
@@ -128,7 +126,6 @@ impl UnitDeriver {
             restart: super::restart_end::Projection::default(),
             boot_backlog: None,
             source: None,
-            child: false,
             classifier_prompts: HashMap::new(),
             upload_reads: HashMap::new(),
             started_bodies: HashSet::new(),
@@ -258,7 +255,6 @@ impl UnitDeriver {
     pub(crate) fn enter_source(&mut self, source: &SourceId) {
         if self.source.as_ref() != Some(source) {
             self.source = Some(source.clone());
-            self.child = parent_of(self.channel, source).is_some();
         }
         if let Some(summary) = &mut self.summary {
             summary.enter(&source.path);
@@ -336,7 +332,7 @@ impl UnitDeriver {
         {
             *facts = classify_with_version(self.provider, value, version);
         }
-        let origin = if self.notices.enabled() && !self.child && needs_origin(record) {
+        let origin = if self.notices.enabled() && needs_origin(record) {
             notice_origin()
         } else {
             Err("input notice candidate absent".into())
@@ -345,11 +341,7 @@ impl UnitDeriver {
         let binding_origin = || notice_origin().ok();
         let derived =
             self.derive_parsed(record, version, (logical_session, binding_origin), parsed);
-        let derived = if self.child {
-            derived
-        } else {
-            self.scope(derived, source, record, origin)
-        };
+        let derived = self.scope(derived, source, record, origin);
         if let Some(coords) = &mut self.owed_coords {
             for (key, index) in derived.iter().filter_map(owed_coord_key) {
                 let coord = SettledCoord::new(source.clone(), record.start..record.end);
@@ -594,9 +586,6 @@ impl UnitDeriver {
                 boundary @ (RecordFact::Prompt(..)
                 | RecordFact::TurnStart(..)
                 | RecordFact::Idle(..)) => {
-                    if self.child {
-                        continue;
-                    }
                     if let Some(cards) = &mut self.cards {
                         out.extend(cards.close_turn());
                     }
@@ -623,8 +612,11 @@ impl UnitDeriver {
                 }
             }
         }
-        let parent_summary = self.summary.as_mut().filter(|_| !self.child);
-        if let Some(run) = parent_summary.and_then(TurnSummaryRun::current_thoughts) {
+        if let Some(run) = self
+            .summary
+            .as_mut()
+            .and_then(TurnSummaryRun::current_thoughts)
+        {
             let codex_commentary = self.provider == ShadowProvider::Codex
                 && value["type"] == "response_item"
                 && value["payload"]["role"] == "assistant"

@@ -493,12 +493,8 @@ async fn blocked_input_says_it_will_run_and_runs_once_when_unblocked() {
 }
 
 #[cfg(unix)]
-async fn adopt_and_unbind(pool: &sqlx::PgPool, thread: ChannelId) {
-    use crate::db::dispatched_sessions::hosted_execution::external::{
-        AdoptRow, adopt_external_pg, load_external_by_thread_pg,
-    };
+async fn retired_external_thread(pool: &sqlx::PgPool, thread: ChannelId) {
     use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
-    use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
 
     let raw = thread.to_string();
     let nonce = format!("{thread:0>32}");
@@ -509,27 +505,9 @@ async fn adopt_and_unbind(pool: &sqlx::PgPool, thread: ChannelId) {
     let mut owner = test_support::owner(&raw);
     owner.runtime_root = root.display().to_string();
     owner.logical_key = format!("AgentDesk-claude-ops-t{raw}");
-    let bound = test_support::record(&owner, &nonce, HostedState::Bound);
-    let mut record = test_support::externally_owned(&bound, &transcript, &sid);
-    record.location.as_mut().unwrap().pane_id = format!("pane-{raw}");
-    let row = AdoptRow {
-        session_key: &format!("claude/hash/test-node:{raw}"),
-        agent_id: None,
-        cwd: "/work",
-        record: &record,
-    };
-    adopt_external_pg(pool, row, async { Ok(()) })
-        .await
-        .unwrap()
-        .unwrap();
-    let adopted = load_external_by_thread_pg(pool, &raw)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        retire_external(pool, &adopted, &nonce, "unbound").await,
-        Ok(true)
-    );
+    let retired = test_support::record(&owner, &nonce, HostedState::Retired);
+    let record = test_support::externally_owned(&retired, &transcript, &sid);
+    test_support::insert_session(pool, &record).await;
 }
 
 #[cfg(unix)]
@@ -552,8 +530,8 @@ async fn permanently_refused_input_is_told_once_and_not_recovered_pg() {
     }
     let _enforce = fx.root.set_value("ADK_INTAKE_ROUTING_MODE", "enforce");
     let [unbound, unrecorded, attachment] = [1, 2, 3].map(|n| ChannelId::new(8_620_100 + n));
-    adopt_and_unbind(&pool, unbound).await;
-    adopt_and_unbind(&pool, unrecorded).await;
+    retired_external_thread(&pool, unbound).await;
+    retired_external_thread(&pool, unrecorded).await;
     let unwritable = completed_turn_ledger::ledger_path(&fx.provider, unrecorded.get()).unwrap();
     std::fs::create_dir_all(unwritable).unwrap();
 

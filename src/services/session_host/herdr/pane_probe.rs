@@ -11,9 +11,7 @@ use super::provenance::{self, ProcessStart, StartIdentity};
 use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
 use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
 use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
-use crate::services::tui_prompt_dedupe::binding_context::{
-    SpawnNonceMarker, context_names_execution, stored_spawn_nonce,
-};
+use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
 
 pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
@@ -223,21 +221,6 @@ impl ProcessOs for HostOs {
     }
 }
 
-impl ServerWitness {
-    pub fn identity_text(&self) -> String {
-        let start = start_text(self.start);
-        format!("{}#{}#{start}", self.socket.display(), self.pid)
-    }
-}
-
-pub(crate) fn stored_nonce_exists(logical_key: &str) -> Result<bool, EvidenceGap> {
-    match stored_spawn_nonce(logical_key) {
-        SpawnNonceMarker::Absent => Ok(false),
-        SpawnNonceMarker::Known(_) => Ok(true),
-        SpawnNonceMarker::Unreadable => Err(EvidenceGap::NonceMissing),
-    }
-}
-
 enum ActiveRecord {
     Absent,
     Unattributed,
@@ -371,8 +354,6 @@ fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
 pub(crate) struct ProbeRequest<'a> {
     pub provider: &'a str,
     pub nonce: &'a str,
-    pub external: bool,
-    pub root_may_run_it: bool,
     pub launched_at: SystemTime,
     pub witness: &'a ServerWitness,
     pub window: Duration,
@@ -524,10 +505,7 @@ fn attempt(
         binding_nonce: request.nonce.to_string(),
         root: stamp(root, root_start),
         provider_process: stamp(provider, provider_start),
-        provenance: match request.external {
-            true => format!("external_adoption:ppid+env;exec={exec}"),
-            false => format!("herdr_launch:ppid+env;exec={exec}"),
-        },
+        provenance: format!("herdr_launch:ppid+env;exec={exec}"),
     })
 }
 
@@ -537,9 +515,6 @@ fn candidate(
     request: &ProbeRequest,
 ) -> Result<(u32, u32), EvidenceGap> {
     let (root, listed) = from_server(reading, request.witness)?;
-    if request.root_may_run_it && listed == [root] {
-        return Ok((root, root));
-    }
     root_child(root, listed, os).map(|provider| (root, provider))
 }
 
@@ -620,14 +595,6 @@ fn check_environment(
         .iter()
         .filter_map(|entry| entry.strip_prefix(CONTEXT_ENV))
         .collect();
-    if request.external {
-        return match paths.as_slice() {
-            [] => Ok(()),
-            _ => Err(EvidenceGap::OtherNonce(
-                "an AgentDesk binding context".into(),
-            )),
-        };
-    }
     let path = match paths.as_slice() {
         [] => return Err(EvidenceGap::NonceMissing),
         [path] => Path::new(path),

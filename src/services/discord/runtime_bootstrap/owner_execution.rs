@@ -96,7 +96,6 @@ pub(in crate::services::discord) async fn prepare(
     let Some(kind) = tui_kind(provider) else {
         return;
     };
-    seed_external(&snapshot, provider, kind, pool).await;
     let channels: Vec<_> = snapshot
         .proactive_channels()
         .into_iter()
@@ -147,42 +146,6 @@ fn tui_kind(provider: &ProviderKind) -> Option<RuntimeHandoffKind> {
     }
 }
 
-async fn seed_external(
-    snapshot: &crate::services::tui_o::channel_policy::BootChannels,
-    provider: &ProviderKind,
-    kind: RuntimeHandoffKind,
-    pool: Option<&sqlx::PgPool>,
-) {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, external};
-    use crate::services::session_host::{adopted, registry};
-    let (Some(pool), Some(local)) = (pool, snapshot.configured_id()) else {
-        return;
-    };
-    let read_pool = snapshot.execution_read_pool(pool);
-    let read_at = adopted::revision();
-    let read = external::list_external_pg(&read_pool, &["bound"]);
-    let Ok(Ok(rows)) = read_with_deadline("owner_execution.external", read).await else {
-        return;
-    };
-    let bound: Vec<_> = rows
-        .into_iter()
-        .filter_map(|row| match row.record {
-            HostedRecord::Known(record) => Some(*record),
-            _ => None,
-        })
-        .filter(|record| {
-            record.owner.provider == provider.as_str() && record.owner.owner_node == local
-        })
-        .collect();
-    adopted::retain_bound(provider.as_str(), read_at, &bound);
-    for record in bound {
-        snapshot.adopt_external_thread(&record, kind);
-        if adopted::by_nonce(provider.as_str(), &record.execution_nonce).is_none() {
-            adopted::register(record, registry::adopted_pane, pool);
-        }
-    }
-}
-
 #[cfg(all(test, unix))]
 mod child_view_tests;
 #[cfg(test)]
@@ -229,8 +192,8 @@ async fn read_authority(
              SELECT raw_channel_id, owner_instance_id, generation FROM intake_session_owners
              WHERE provider = $1 AND status = 'active' AND raw_channel_id = ANY($2::TEXT[])
          )
-         SELECT c.ch, m.channel_id IS NOT NULL OR (h.home_instance_id IS NOT NULL AND o.generation IS NOT NULL)
-                  OR x.record -> 'ownership' IS NOT NULL, x.record -> 'ownership' IS NOT NULL,
+         SELECT c.ch, m.channel_id IS NOT NULL OR (h.home_instance_id IS NOT NULL AND o.generation IS NOT NULL),
+                x.record -> 'ownership' IS NOT NULL,
                 o.owner_instance_id, o.generation, x.record
          FROM UNNEST($2::TEXT[], $3::TEXT[]) AS c(ch, policy)
          LEFT JOIN managed m ON m.channel_id = c.ch
@@ -296,34 +259,19 @@ fn remember_installed(
     }
 }
 
-async fn proven_external(channels: &[u64]) -> std::collections::HashSet<u64> {
-    let mut proven = std::collections::HashSet::new();
-    for &channel in channels {
-        if let Some(record) = crate::services::session_host::adopted::by_channel(channel)
-            && crate::services::session_host::adopted::standing(&record)
-                .await
-                .is_ok()
-        {
-            proven.insert(channel);
-        }
-    }
-    proven
-}
-
 fn settled(
     snapshot: &crate::services::tui_o::channel_policy::BootChannels,
     provider: &ProviderKind,
     channel: u64,
     local: &str,
     authority: &Authority,
-    proven: &std::collections::HashSet<u64>,
 ) -> bool {
     let view = snapshot.execution(channel);
+    if authority.external {
+        return view.is_some_and(|view| view.refuses_execution());
+    }
     let Some((executor, generation)) = &authority.owner else {
-        return match view {
-            Some(view) => authority.external && view.refuses_execution(),
-            None => !authority.managed,
-        };
+        return view.is_none() && !authority.managed;
     };
     if !authority.managed && executor == local {
         return view.is_none();
@@ -344,7 +292,6 @@ fn settled(
         .get(&(provider.as_str().into(), channel))
         .is_some_and(|held| std::sync::Weak::ptr_eq(held, &Arc::downgrade(permit)))
         && authority.binding.as_ref() == Some(&permit.session_ref)
-        && (!authority.external || proven.contains(&channel))
         && permit.executor == local
         && permit.generation == *generation
         && permit.gate().current().epoch().is_some()
@@ -386,11 +333,10 @@ impl Settled {
         else {
             return false;
         };
-        let proven = proven_external(&channels).await;
         if channels.len() != self.0.len()
             || !channels.iter().all(|&channel| {
                 self.0.get(&channel).is_some_and(|authority| {
-                    settled(&snapshot, provider, channel, &local, authority, &proven)
+                    settled(&snapshot, provider, channel, &local, authority)
                 })
             })
         {
@@ -424,9 +370,6 @@ pub(super) async fn refresh(
     let Some(snapshot) = cutover::boot_snapshot() else {
         return Some(Settled::default());
     };
-    if let Some(kind) = tui_kind(provider) {
-        seed_external(&snapshot, provider, kind, pool).await;
-    }
     let Some(channels) = local_channels(&snapshot, provider) else {
         return Some(Settled::default());
     };
@@ -442,13 +385,12 @@ pub(super) async fn refresh(
         }
         _ => None,
     };
-    let proven = proven_external(&channels).await;
     let stable = |channel| {
         authority
             .as_ref()
             .and_then(|all| all.get(&channel))
             .zip(local.as_ref().ok())
-            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row, &proven))
+            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row))
     };
     let mut changed = Vec::new();
     for channel in channels {
