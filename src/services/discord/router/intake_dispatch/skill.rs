@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 
 use super::{IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_text_intake};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(crate) async fn dispatch_skill_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,

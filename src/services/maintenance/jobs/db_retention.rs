@@ -47,7 +47,6 @@ impl RetentionReport {
     }
 }
 
-const OUTBOX_RETENTION_DAYS: i32 = 7;
 const TURN_LIFECYCLE_RETENTION_DAYS: i32 = 30;
 const SKILL_USAGE_RETENTION_DAYS: i32 = 90;
 const TURNS_RETENTION_DAYS: i32 = 90;
@@ -60,12 +59,7 @@ const CHECKPOINT_EVENT_RETENTION_DAYS: i32 = 90;
 const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365;
 const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
 const CREATED_AT: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL";
-const WINDOWS: [(&str, &str, i32); 3] = [
-    (
-        "message_outbox",
-        "sent_at IS NOT NULL AND sent_at < NOW() - ($1::INT || ' days')::INTERVAL AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
-        OUTBOX_RETENTION_DAYS,
-    ),
+const WINDOWS: [(&str, &str, i32); 2] = [
     (
         "turn_lifecycle_events",
         CREATED_AT,
@@ -90,6 +84,9 @@ async fn db_retention_pass(
 
     yield_to_foreground(&should_yield).await;
     retain_session_transcripts(pool, &mut report).await?;
+    yield_to_foreground(&should_yield).await;
+    let sent = crate::db::message_outbox::delete_sent(pool).await?;
+    report.record("message_outbox", "delete", sent);
     for (table, aged, days) in WINDOWS {
         yield_to_foreground(&should_yield).await;
         retain_table_by_where(pool, &mut report, table, aged, days).await?;
@@ -651,6 +648,69 @@ mod tests {
             "fresh skill_usage row must survive"
         );
 
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn a_transcript_keeps_the_confirmed_duration_of_an_archived_turn_pg() {
+        use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, measure_turn_receipt, record_turn_receipt,
+        };
+        use adk_runtime::services::transcript_view::list_transcripts_pg;
+        use chrono::SubsecRound;
+
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+            "agentdesk_db_retention_duration",
+            "db_retention archived turn duration",
+        )
+        .await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query("INSERT INTO agents (id, name) VALUES ('reader', 'Reader')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let confirmed_at = (chrono::Utc::now() - chrono::Duration::days(91)).trunc_subsecs(0);
+        let started_at = (confirmed_at - chrono::Duration::seconds(5)).to_rfc3339();
+        for (turn_id, late_duration_ms) in [("measured-late", Some(9_000)), ("unmeasured", None)] {
+            let receipt = TurnReceipt {
+                turn_id,
+                channel_id: "1",
+                agent_id: None,
+                provider: "antigravity",
+                session_key: None,
+                started_at: Some(&started_at),
+                consumed_origin_ids: &[],
+                outcome: TerminalOutcome::Completed,
+                confirmed_at,
+            };
+            record_turn_receipt(&pool, &receipt).await.unwrap();
+            measure_turn_receipt(&mut pool.acquire().await.unwrap(), &receipt)
+                .await
+                .unwrap();
+            let entry = PersistSessionTranscript {
+                turn_id,
+                session_key: None,
+                channel_id: Some("1"),
+                agent_id: Some("reader"),
+                provider: Some("antigravity"),
+                user_message: "question",
+                assistant_message: "answer",
+                events: &[],
+                duration_ms: late_duration_ms,
+                turn_started_at_millis: None,
+            };
+            assert!(persist_turn_db(Some(&pool), entry).await.unwrap());
+        }
+        let durations = async || {
+            let listed = list_transcripts_pg(&pool, "reader", 10, None);
+            let listed = listed.await.unwrap().into_iter();
+            listed.map(|view| view.duration_ms).collect::<Vec<_>>()
+        };
+        assert_eq!(durations().await, [Some(5_000); 2]);
+        db_retention_job(&pool).await.unwrap();
+        assert_eq!(durations().await, [Some(5_000); 2]);
         pool.close().await;
         db.drop().await;
     }

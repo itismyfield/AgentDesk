@@ -10,10 +10,7 @@ mod submitted {
         pub(super) held: Option<super::input_hold::Own>,
     }
 }
-#[cfg(not(any(test, feature = "test-support")))]
 pub(super) use submitted::Submitted;
-#[cfg(any(test, feature = "test-support"))]
-pub use submitted::Submitted;
 
 pub(super) fn submit<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,

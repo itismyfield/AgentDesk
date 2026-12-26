@@ -10,7 +10,7 @@ use super::config::{
     build_model_picker_components_from_snapshot, build_model_picker_embed_from_snapshot,
     effective_model_snapshot, remember_model_picker_pending,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 struct ModelPickerView {
     override_model: Option<String>,

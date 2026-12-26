@@ -205,7 +205,7 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
     let (reads, mut observed) = tokio::sync::mpsc::unbounded_channel();
     let (during_retry, source, arrived) = (cut.clone(), path.clone(), follower.clone());
     let answer = move |_: &str| {
-        if arrived.load(Ordering::SeqCst) > 0 {
+        if arrived.load(Ordering::SeqCst) == 1 {
             during_retry
                 .lock()
                 .unwrap()
@@ -243,6 +243,7 @@ async fn watched_queue(channel: u64) -> ((std::path::PathBuf, String), u64) {
         .await
         .unwrap();
     assert!(outcome.enqueued, "{:?}", outcome.persistence_error);
+    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     follower.store(2, Ordering::SeqCst);
     await_within(
         async {

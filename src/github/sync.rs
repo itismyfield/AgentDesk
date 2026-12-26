@@ -386,17 +386,12 @@ async fn replace_open_issues(
     let labels: Vec<_> = labels.collect();
     let db = |error: sqlx::Error| format!("replace open issue snapshot: {error}");
     let mut tx = pool.begin().await.map_err(db)?;
-    let claimed = sqlx::query(
-        "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
-         WHERE kv_meta.value::TIMESTAMPTZ < EXCLUDED.value::TIMESTAMPTZ",
-    )
-    .bind(format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}"))
-    .bind(read_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true))
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
-    if claimed.rows_affected() == 0 {
+    let key = format!("{OPEN_ISSUES_REFRESHED_AT_KEY}{repo_id}");
+    let refreshed_at = read_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    if !crate::db::postgres::shared_config::advance_kv_meta_time(&mut *tx, &key, &refreshed_at)
+        .await
+        .map_err(db)?
+    {
         return Ok(());
     }
     sqlx::query("DELETE FROM github_open_issues WHERE repo_id = $1 AND issue_number <> ALL($2)")

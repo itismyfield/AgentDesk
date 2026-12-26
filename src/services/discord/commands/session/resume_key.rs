@@ -2,11 +2,11 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::adk_session;
 #[cfg(unix)]
 use crate::services::discord::session_locator;
 use crate::services::discord::shared_data::SharedData;
-use crate::services::provider::ProviderKind;
 
 #[cfg(unix)]
 async fn hosted_resume_key(

@@ -1074,24 +1074,42 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn atomic_publication_syncs_the_fully_written_temp_file() {
-        use crate::services::discord::runtime_store::parent_sync_probe::SYNCED;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("destination");
         std::fs::write(&path, b"old").unwrap();
         SYNCED_TEMPS.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
-        SYNCED.with(|synced| *synced.borrow_mut() = Some(Vec::new()));
         let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
         let synced = SYNCED_TEMPS
             .with(|synced| synced.borrow_mut().take())
             .unwrap();
-        let parents = SYNCED.with(|synced| synced.borrow_mut().take()).unwrap();
         result.unwrap();
         assert_eq!(
             synced,
             vec![(b"published".len() as u64, true)],
             "the temp file is synced whole and before its rename"
         );
-        assert_eq!(parents, [dir.path().to_path_buf()]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"published");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_publication_reports_a_failed_sync_of_the_directory_it_wrote_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("queue");
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("destination");
+        let set_mode = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set_mode(0o300);
+        let result = publish_atomic_file(&path, b"published", "ordered hook relay request");
+        set_mode(0o700);
+        let error = result.unwrap_err();
+        assert!(
+            error.starts_with("sync ordered hook relay request parent: "),
+            "{error}"
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"published");
     }
 

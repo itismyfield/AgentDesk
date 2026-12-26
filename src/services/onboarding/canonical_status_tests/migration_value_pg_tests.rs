@@ -24,7 +24,7 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
         resolution: ChannelResolutionKind::ProvidedId,
     };
 
-    persist_onboarding_pg(&pool, &body, "codex", &[mapping])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
         .await
         .expect("the onboarding agent write must satisfy agents_status_known_check");
     let stored: String =
@@ -78,7 +78,7 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     }))
     .expect("onboarding body");
 
-    persist_onboarding_pg(&pool, &body, "codex", &[])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[])
         .await
         .expect("persist onboarding");
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM kv_meta WHERE key = ANY($1)")
@@ -163,7 +163,7 @@ async fn onboarding_completion_skips_department_writes_pg() {
         resolution: ChannelResolutionKind::ProvidedId,
     };
 
-    persist_onboarding_pg(&pool, &body, "codex", &[mapping])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
         .await
         .expect("persist onboarding");
 

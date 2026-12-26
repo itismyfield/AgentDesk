@@ -514,10 +514,8 @@ pub(crate) fn launch_on<T: Seat>(
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
             let binding_current = || {
-                log.as_ref().map_or(binding.is_none(), |path| {
-                    matches!(events::records_strict_at(path), Ok(Ok(records))
+                matches!(events::records_strict_at(&log), Ok(Ok(records))
                     if bound_event(&records, &owner) == binding.as_ref())
-                })
             };
             owns_marker
                 && parked.as_ref().is_none_or(|prior| {

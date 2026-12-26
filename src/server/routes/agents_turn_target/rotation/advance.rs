@@ -122,12 +122,9 @@ pub(in crate::server) async fn advance_all(
                 waiting = true;
                 continue;
             }
-            Ok(Step::Done) => sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .execute(pool)
-                .await
-                .map(drop)
-                .map_err(|error| error.to_string()),
+            Ok(Step::Done) => {
+                crate::db::postgres::shared_config::delete_kv_meta(pool, &[&key]).await
+            }
             Ok(Step::Failed { error, attempts }) => {
                 tracing::warn!(key, error, attempts, "session rotation failed");
                 waiting |= attempts < MAX_ATTEMPTS;
