@@ -210,6 +210,7 @@ pub(crate) fn personal(state: AppState) -> ApiRouter {
 
 pub(crate) fn project_runs(state: AppState) -> ApiRouter {
     let routes = Router::new()
+        .route("/project-timeline", get(projects::runs::timeline))
         .route("/project-runs", get(projects::runs::list))
         .route("/project-runs/{run}", get(projects::runs::get))
         .route("/project-runs/{run}/result", post(projects::runs::submit))

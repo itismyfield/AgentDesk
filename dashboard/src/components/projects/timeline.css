@@ -1,0 +1,75 @@
+.project-time .aui-workflow-run-timeline-label {
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.project-time:not(.stage-time) .aui-workflow-run-timeline-label b { display: block; }
+.stage-time .aui-workflow-run-timeline-label b { margin-right: 8px; }
+.project-time .aui-workflow-run-timeline-name {
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.project-time .aui-workflow-run-timeline-name > .aui-workflow-run-timeline-status { flex: none; }
+.project-time .aui-workflow-run-timeline-head > .aui-workflow-run-timeline-muted:empty,
+.project-time .aui-workflow-run-timeline-planned,
+.project-time .aui-workflow-run-timeline-detail > p { display: none; }
+.project-time .aui-workflow-run-timeline-detail ol li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+}
+.project-time .aui-workflow-run-timeline-detail .aui-workflow-run-timeline-key { margin-top: 5px; }
+.project-time .aui-workflow-run-timeline-detail li > .aui-workflow-run-timeline-status { grid-column: 2; }
+.project-time .aui-workflow-run-timeline-detail li > .aui-workflow-run-timeline-muted { grid-column: 3; grid-row: 1; }
+.project-time .aui-workflow-run-timeline-detail > .aui-workflow-run-timeline-btn { margin-top: 8px; }
+.project-time .aui-workflow-run-timeline-legend li:has([data-kind="lookup"]) { order: 1; }
+.project-time .aui-workflow-run-timeline-legend li:has(:is([data-kind="record"], [data-kind="action"])) { order: 2; }
+.project-time .aui-workflow-run-timeline-legend li:has([data-kind="wait"]) { order: 3; }
+.project-time .aui-workflow-run-timeline-legend li:has([data-kind="approval"]) { order: 4; }
+.project-time [data-kind="wait"]:not([data-status="needs-you"]) {
+  background: repeating-linear-gradient(90deg, var(--x-faint) 0 3px, transparent 3px 5px);
+  height: 2px;
+  top: 6px;
+  border-radius: 0;
+}
+.project-time .aui-workflow-run-timeline-key[data-kind="wait"] { width: 12px; }
+.project-time [data-kind="lookup"]:not([data-status="failed"]) {
+  background: repeating-linear-gradient(135deg, var(--x-accent) 0 3px, var(--x-bg3) 3px 6px);
+}
+.project-time [data-kind="action"]:not([data-status="failed"]) {
+  background: color-mix(in srgb, var(--x-ok) 12%, transparent);
+  border: 1.5px solid var(--x-ok);
+}
+.project-time .aui-workflow-run-timeline-track .aui-workflow-run-timeline-phase[data-status="failed"] {
+  background: repeating-linear-gradient(90deg, var(--x-err) 0 3px, var(--x-bg3) 3px 5px);
+}
+.workspace-time .aui-workflow-run-timeline-track { height: 22px; }
+.workspace-time .aui-workflow-run-timeline-phase[data-kind] { top: auto; border-radius: 0; }
+.workspace-time .aui-workflow-run-timeline-legend li { align-items: baseline; }
+.workspace-time [data-kind]:is([data-kind="agent"], [data-kind="lookup"], [data-kind="record"]) {
+  background: var(--x-accent);
+  border-radius: 0;
+}
+.workspace-time [data-kind="agent"] { height: 6px; }
+.workspace-time [data-kind="lookup"] { height: 12px; }
+.workspace-time [data-kind="record"] { height: 18px; }
+.workspace-time .aui-workflow-run-timeline-key[data-kind="agent"] { height: 3px; }
+.workspace-time .aui-workflow-run-timeline-key[data-kind="lookup"] { height: 6px; }
+.workspace-time .aui-workflow-run-timeline-key[data-kind="record"] { height: 9px; }
+@container (min-width: 561px) {
+  .project-time .aui-workflow-run-timeline-axis,
+  .project-time.aui-workflow-run-timeline .aui-workflow-run-timeline-run {
+    grid-template-columns: minmax(0, min(36%, 360px)) minmax(0, 1fr);
+  }
+}
+@container (max-width: 850px) {
+  .project-time .aui-workflow-run-timeline-axis > span:last-child > span:nth-child(even),
+  .project-time .aui-workflow-run-timeline-axis > span:last-child > span:nth-child(n+4) { display: none; }
+  .project-time .aui-workflow-run-timeline-axis > span:last-child > span:nth-child(3) { transform: translateX(-55%); }
+}
+@container (min-width: 851px) {
+  .project-time .aui-workflow-run-timeline-axis > span:last-child > span:last-child:not(:first-child) { transform: translateX(-50%); }
+}

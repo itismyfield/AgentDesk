@@ -102,3 +102,10 @@ export function changeProject(p: Project, change: ProjectChange) {
     }), "ProjectItemActionResponse");
   }
 }
+
+export type TimelineItem = Wire.ProjectTimelineItem;
+export async function projectTimeline(scope: { project: string } | { workspace: string }, from: number, to: number, signal: AbortSignal) {
+  const params = new URLSearchParams({ ...scope, from: new Date(from).toISOString(), to: new Date(to).toISOString() });
+  const result = await request(`/api/project-timeline?${params}`, { ...QUIET, signal }, "ProjectTimelineResponse");
+  return result.items;
+}
