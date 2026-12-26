@@ -6,7 +6,7 @@ use adk_discord::services::discord::a2ui::OPENUI;
 
 fn sample() -> Surface {
     Surface::publication(&json!({"version":"1.0","createSurface":{
-        "surfaceId":"report","catalogId":OPENUI,"dataModel":{"selected":[]},
+        "surfaceId":"report","catalogId":OPENUI,"oneShot":false,"dataModel":{"selected":[]},
         "components":[
             {"id":"root","component":"Card","accent_color":123,"children":["h","f","ctx","inner","table","a","b","s"]},
             {"id":"h","component":"Header","text":"Title","separator":true},
@@ -176,12 +176,28 @@ impl Fixture {
         .is_some()
     }
     async fn recover(&self) -> Result<(), Error> {
+        self.deliver().await.map(drop)
+    }
+    async fn deliver(&self) -> Result<bool, Error> {
         super::super::internal_api::with_scoped_for_tests(
             self.port,
             Some(self.pool.clone()),
             resume(&self.pool, &self.http, &self.token),
         )
         .await
+    }
+    async fn pick(&self, revision: i64, index: usize, values: &[&str]) {
+        let mut select = self.click(revision, index);
+        select.data.kind = Kind::StringSelect {
+            values: values.iter().map(|v| v.to_string()).collect(),
+        };
+        let accepted = accept(&self.pool, &select, "claude", |_, _| true).await;
+        assert!(accepted.unwrap().is_some());
+        self.recover().await.unwrap();
+    }
+    fn parts(&self) -> Vec<Value> {
+        let card = &self.mock.lock().unwrap().edits.last().unwrap()["components"][0];
+        card["components"].as_array().unwrap().clone()
     }
     async fn check(&self, state: &str, displayed: i64, status: &str) {
         let actual: (String, i64, String) = sqlx::query_as(
@@ -280,39 +296,21 @@ async fn reusable_card_second_action_uses_new_revision() {
         assert!(f.press(rev, idx).await);
         f.recover().await.unwrap();
         assert!(!f.press(0, 1).await);
+        let shown = json!(f.parts()).to_string();
+        assert!(shown.contains(&format!("a2c:{}:{}:2", f.token, rev + 1)));
         let m = f.mock.lock().unwrap();
         assert_eq!(
             m.inputs[idx - 1]["origin_id"],
             format!("a2ui:{}:r{}:{idx}", f.token, rev + 1)
         );
-        assert!(
-            m.edits[idx - 1]
-                .to_string()
-                .contains(&format!("a2c:{}:{}:2", f.token, rev + 1))
-        );
     }
     f.mock.lock().unwrap().delivery = Some((Code::OK, json!({"delivery":"queued"})));
-    let mut select = f.click(2, 3);
-    select.data.kind = Kind::StringSelect {
-        values: vec!["Y".into()],
-    };
-    assert!(
-        accept(&f.pool, &select, "claude", |_, _| true)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    f.recover().await.unwrap();
-    {
-        let m = f.mock.lock().unwrap();
-        assert!(m.inputs[2]["text"].as_str().unwrap().contains("select"));
-        assert!(
-            m.edits[2]
-                .to_string()
-                .contains(&format!("a2c:{}:3:3", f.token))
-        );
-        assert!(m.edits[2].to_string().contains("\"default\":true"));
-    }
+    f.pick(2, 3, &["Y"]).await;
+    let shown = json!(f.parts()).to_string();
+    assert!(shown.contains(&format!("a2c:{}:3:3", f.token)));
+    assert!(shown.contains("\"default\":true"));
+    let sent = f.mock.lock().unwrap().inputs[2]["text"].to_string();
+    assert!(sent.contains("select"));
     f.finish().await;
 }
 
@@ -337,7 +335,7 @@ async fn card_restart_after_cas_before_http_pg() {
         let m = f.mock.lock().unwrap();
         assert!(m.inputs.iter().all(|input| input == &m.inputs[0]));
         assert_eq!(m.inputs[0]["channel_id"], "42");
-        let parts = &m.edits[0]["components"][0]["components"];
+        let parts = &m.edits.last().unwrap()["components"][0]["components"];
         assert_eq!(parts[7]["accessory"]["disabled"], true);
         assert_eq!(parts[9]["components"][0]["disabled"], true);
         assert_eq!(parts[11]["components"][0]["disabled"], true);
@@ -356,10 +354,121 @@ async fn card_unknown_does_not_mint_new_origin_pg() {
         assert!(f.press(0, 1).await);
         f.mock.lock().unwrap().delivery = Some((Code::ACCEPTED, response));
         assert!(f.recover().await.is_err());
-        f.check("unknown", 0, "active").await;
+        f.check("unknown", 1, "active").await;
         f.recover().await.unwrap();
         assert!(!f.press(1, 2).await);
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+        let parts = f.parts();
+        let line = &parts.last().unwrap()["content"];
+        assert_eq!(line, "전달을 확인하지 못함 · A");
+        assert_eq!(parts[9]["components"][0]["disabled"], true);
+        f.finish().await;
+    }
+}
+
+fn question() -> Value {
+    json!({"version":"1.0","createSurface":{"surfaceId":"ask","catalogId":OPENUI,"dataModel":{"chosen":[]},
+        "components":[{"id":"root","component":"Card","children":["pick","send"]},
+            {"id":"pick","component":"Select","variant":"multipleSelection","submitOnSelect":false,
+                "value":{"@path":"/chosen"},"options":[{"label":"고를 것이 있을 때","value":"v-choice"},
+                {"label":"숫자 비교와 추이","value":"v-trend"},{"label":"늘","value":"v-always"}]},
+            {"id":"send","component":"Button","child":"label","action":{"event":{"name":"send"}}},
+            {"id":"label","component":"Text","text":"보내기"}]}})
+}
+
+#[tokio::test]
+async fn default_card_closes_after_one_delivery_and_names_the_choice_pg() {
+    let f = fixture_for(question()).await;
+    f.pick(0, 0, &["v-choice", "v-trend"]).await;
+    f.check("idle", 1, "active").await;
+    assert!(f.press(1, 1).await);
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    f.mock.lock().unwrap().hold = Some((entered.clone(), release.clone()));
+    let waiting = async {
+        entered.notified().await;
+        while f.mock.lock().unwrap().edits.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        let parts = f.parts();
+        assert_eq!(parts[1]["components"][0]["label"], "보내는 중");
+        assert_eq!(parts[1]["components"][0]["disabled"], true);
+        assert!(!f.press(1, 1).await && !f.press(2, 1).await);
+        release.notify_one();
+    };
+    let (sent, ()) = await_within(async { tokio::join!(f.deliver(), waiting) }, WAIT_CAP).await;
+    assert!(sent.unwrap());
+    f.check("confirmed", 2, "closed").await;
+    assert!(!f.press(2, 1).await);
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
+    let parts = f.parts();
+    assert_eq!(parts[0]["components"][0]["disabled"], true);
+    assert_eq!(parts[1]["components"][0]["label"], "보냄");
+    assert_eq!(parts[1]["components"][0]["disabled"], true);
+    let line = "보냄 · 고를 것이 있을 때, 숫자 비교와 추이";
+    assert_eq!(parts[2]["content"], line);
+    assert_eq!(f.mock.lock().unwrap().sent.len(), 1);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn card_posted_before_the_default_stays_reusable_pg() {
+    let f = fixture_for(question()).await;
+    sqlx::query("UPDATE discord_chat_cards SET snapshot=$1")
+        .bind(Surface::publication(&question()).unwrap().snapshot())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for revision in 0..2 {
+        assert!(f.press(revision, 1).await);
+        assert!(f.deliver().await.unwrap());
+        f.check("confirmed", revision + 1, "active").await;
+    }
+    assert_eq!(f.mock.lock().unwrap().inputs.len(), 2);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn refused_card_is_revived_only_when_input_was_never_admitted_pg() {
+    use crate::db::imsg_reply::{AdmissionIdentity, reserve_admission_for_source};
+    for admitted in [false, true] {
+        let f = fixture_for(question()).await;
+        assert!(f.press(0, 1).await);
+        let origin = format!("a2ui:{}:r1:1", f.token);
+        if admitted {
+            let identity = AdmissionIdentity {
+                origin_id: &origin,
+                agent_id: "relay",
+                channel_id: "42",
+                person_id: 9,
+                request_hash: "v2:card",
+            };
+            let reserved = reserve_admission_for_source(&f.pool, &identity, "external").await;
+            assert!(reserved.unwrap());
+        }
+        f.mock.lock().unwrap().delivery = Some((
+            Code::FORBIDDEN,
+            json!({"ok":false,"error":"author_not_allowed"}),
+        ));
+        let outcome = f.deliver().await;
+        let button = f.parts()[1]["components"][0].clone();
+        let line = f.parts()[2]["content"].clone();
+        f.mock.lock().unwrap().delivery = None;
+        if admitted {
+            assert!(outcome.is_err());
+            f.check("unknown", 1, "active").await;
+            assert_eq!(button["disabled"], true);
+            assert_eq!(line, "전달을 확인하지 못함 · 보내기");
+            assert!(!f.press(1, 1).await);
+        } else {
+            assert!(!outcome.unwrap());
+            f.check("idle", 1, "active").await;
+            assert!(button.get("disabled").is_none());
+            assert_eq!(button["label"], "보내기");
+            assert_eq!(line, "보내지 못함: 입력 권한이 없습니다");
+            assert!(f.press(1, 1).await);
+            assert!(f.deliver().await.unwrap());
+            f.check("confirmed", 2, "closed").await;
+        }
         f.finish().await;
     }
 }
@@ -389,6 +498,7 @@ async fn recovery_during_inflight_delivery_keeps_click_confirmed_pg() {
         let (click, ()) =
             await_within(async { tokio::join!(f.recover(), overlap) }, WAIT_CAP).await;
         assert!(click.is_ok(), "delivered click reported failure: {click:?}");
+        f.recover().await.unwrap();
         f.check("confirmed", 1, "active").await;
         f.finish().await;
     }
@@ -404,6 +514,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
         f.check("confirmed", 0, "active").await;
         f.mock.lock().unwrap().patch = Some(code);
         f.recover().await.unwrap();
+        let edits = f.mock.lock().unwrap().edits.len();
         f.recover().await.unwrap();
         if code == Code::OK {
             f.check("confirmed", 1, "active").await;
@@ -411,7 +522,7 @@ async fn confirmed_card_edit_retries_without_redelivery_pg() {
             f.check("confirmed", 0, "closed").await;
         }
         assert_eq!(f.mock.lock().unwrap().inputs.len(), 1);
-        assert_eq!(f.mock.lock().unwrap().edits.len(), 2);
+        assert_eq!(f.mock.lock().unwrap().edits.len(), edits);
         f.finish().await;
     }
 }

@@ -1,4 +1,4 @@
-use super::{CATALOG, Control, Surface, SurfaceError};
+use super::{CATALOG, Control, Phase, Surface, SurfaceError};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
@@ -245,7 +245,7 @@ fn oversize_surface_posts_fallback() {
 fn korean_two_column_table_uses_mobile_labels() {
     let card=Surface::publication(&json!({"version":"1.0","createSurface":{"surfaceId":"report","catalogId":super::OPENUI,
         "components":[{"id":"root","component":"Table","headers":["ID","상태"],"rows":[["A","완료"],["항목","OK"]]}]}})).unwrap();
-    let rendered = card.card("t", 0, false).unwrap();
+    let rendered = card.card("t", 0, Phase::Live).unwrap();
     let msg = &rendered.message.components[0]["components"][0]["content"];
     assert_eq!(
         msg,
@@ -266,7 +266,7 @@ fn modal_card(fields: Value, parent: Value) -> Result<Surface, SurfaceError> {
     }
     let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
         "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}))?;
-    surface.card("t", 0, false)?;
+    surface.card("t", 0, Phase::Live)?;
     Surface::publication(&surface.snapshot())
 }
 
@@ -281,7 +281,7 @@ fn select(id: &str, count: usize) -> Value {
 fn modal_select_fields_become_card_menus() {
     let comment = json!({"id":"comment","label":"내용"});
     let kinds = |surface: &Surface| {
-        let card = surface.card("t", 0, false).unwrap();
+        let card = surface.card("t", 0, Phase::Live).unwrap();
         let mut kinds = Vec::new();
         for part in card.message.components[0]["components"].as_array().unwrap() {
             let inner = part["components"].as_array().into_iter().flatten();
@@ -302,7 +302,7 @@ fn modal_select_fields_become_card_menus() {
     ] {
         let form = modal_card(json!([select("reason", 2), comment]), parent.clone()).unwrap();
         assert_eq!(kinds(&form), mixed);
-        let controls = form.card("t", 0, false).unwrap().controls;
+        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
         let modal = controls.values().find_map(|control| match control {
             Control::Modal { data, .. } => Some(data),
             _ => None,
@@ -343,7 +343,7 @@ fn modal_select_rejects_invalid_forms() {
         let surface = Surface::publication(&json!({"version":"1.0","createSurface":{
             "surfaceId":"survey","catalogId":super::OPENUI,"components":nodes}}));
         assert!(
-            surface.and_then(|s| s.card("t", 0, false)).is_err(),
+            surface.and_then(|s| s.card("t", 0, Phase::Live)).is_err(),
             "{component}"
         );
     }
@@ -360,7 +360,7 @@ fn modal_select_choices_reach_submission() {
         json!({"many":[],"one":null}),
         json!({"many":["0","2"],"one":null}),
     ] {
-        let controls = form.card("t", 0, false).unwrap().controls;
+        let controls = form.card("t", 0, Phase::Live).unwrap().controls;
         assert!(controls.values().any(|control| matches!(control,
             Control::Modal { selections, ready: true, .. } if json!(selections) == expected)));
         form.activate(0, Some(&["0".to_owned(), "2".to_owned()]))
@@ -429,4 +429,30 @@ fn button_preserves_explicit_context() {
 #[test]
 fn button_without_picker_defaults_to_empty_context() {
     assert_eq!(click_card_button(None, json!({"name":"go"})), json!({}));
+}
+
+#[test]
+fn sent_line_names_only_the_choices_the_control_sends() {
+    let button = |context: Value| {
+        json!({"id":"go","component":"Button","child":"label",
+            "action":{"event":{"name":"go","context":context}}})
+    };
+    let form = json!({"id":"go","component":"Modal","title":"의견","label":"보내기",
+        "fields":[{"id":"note","label":"내용"}]});
+    for (control, line) in [
+        (button(json!({"picked":{"@path":"/a"}})), "보냄 · 하나"),
+        (button(json!({"all":{"@path":"/"}})), "보냄 · 하나, 둘"),
+        (button(json!({"kind":"fixed"})), "보냄 · 보내기"),
+        (form, "보냄 · 보내기"),
+    ] {
+        let card = Surface::publication(&json!({"version":"1.0","createSurface":{
+            "surfaceId":"survey","catalogId":super::OPENUI,"dataModel":{"a":["v"],"ab":["v"]},
+            "components":[{"id":"root","component":"Column","children":["a","ab","go"]},
+                {"id":"a","component":"Select","value":{"@path":"/a"},"options":[{"label":"하나","value":"v"}]},
+                {"id":"ab","component":"Select","value":{"@path":"/ab"},"options":[{"label":"둘","value":"v"}]},
+                {"id":"label","component":"Text","text":"보내기"},control]}}));
+        let sent = card.and_then(|c| c.card("t", 1, Phase::Pressed("보냄", 2)));
+        let card = &sent.unwrap().message.components[0]["components"];
+        assert_eq!(card.as_array().unwrap().last().unwrap()["content"], line);
+    }
 }
