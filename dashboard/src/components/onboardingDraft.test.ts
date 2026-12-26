@@ -1,11 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
-  agentToServerDraft,
+  agentToServerDraft, readOnboardingDraft, writeOnboardingDraft,
   isMeaningfulOnboardingDraft,
   normalizeOnboardingDraft,
   pickPreferredOnboardingDraft,
-  restoreServerDraftTokens,
+  restoreServerDraftLocation,
   serverDraftToLocalDraft,
   type OnboardingDraft,
 } from "./onboardingDraft";
@@ -39,6 +39,28 @@ function makeDraft(overrides: Partial<OnboardingDraft> = {}): OnboardingDraft {
 }
 
 describe("onboardingDraft", () => {
+  it("resumes browser drafts without credentials, approvals or old validation", () => {
+    let stored = "";
+    vi.stubGlobal("window", { localStorage: {
+      getItem: () => stored, setItem: (_: string, value: string) => { stored = value; },
+    } });
+    try {
+      const token = "temporary-value";
+      writeOnboardingDraft(makeDraft({
+        step: 3, confirmRerunOverwrite: true, commandToken: token, notifyToken: token,
+        providerBots: [{ provider: "codex", token, botInfo: { valid: true } }],
+        providerStatuses: { codex: { installed: true, logged_in: true } },
+      }));
+      expect(stored).not.toContain(token);
+      expect(readOnboardingDraft()).toMatchObject({
+        step: 3, confirmRerunOverwrite: false, commandToken: "", notifyToken: "",
+        providerBots: [{ provider: "codex", token: "", botInfo: null }], providerStatuses: {},
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("prefers the newer server draft when restoring", () => {
     const localDraft = makeDraft({
       updatedAtMs: 10,
@@ -126,62 +148,14 @@ describe("onboardingDraft", () => {
     }
   });
 
-  describe("restoreServerDraftTokens", () => {
-    const emptyStatus = { owner_id: null, guild_id: null };
-
-    it("restores tokens from the local draft when the newer server draft is redacted", () => {
-      // #3440 codex round 3 [High]: server newer but tokens cleared, local older
-      // but holds the raw tokens — must NOT blank them out, and status (None per
-      // slot in prod) is no help.
-      const localDraft = makeDraft({
-        updatedAtMs: 10,
-        providerBots: [{ provider: "claude", token: "local-cmd-token", botInfo: null }],
-        commandToken: "local-announce",
-        notifyToken: "local-notify",
-      });
-      const serverDraft = makeDraft({
-        updatedAtMs: 20,
-        providerBots: [{ provider: "claude", token: "", botInfo: null }],
-        commandToken: "",
-        notifyToken: "",
-      });
-
-      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus);
-
-      expect(restored.providerBots[0].token).toBe("local-cmd-token");
-      expect(restored.commandToken).toBe("local-announce");
-      expect(restored.notifyToken).toBe("local-notify");
-      // Inputs are not mutated.
-      expect(serverDraft.providerBots[0].token).toBe("");
-    });
-
-    it("keeps non-empty server tokens and only fills the gaps", () => {
-      const localDraft = makeDraft({
-        providerBots: [
-          { provider: "claude", token: "local-1", botInfo: null },
-          { provider: "codex", token: "local-2", botInfo: null },
-        ],
-      });
-      const serverDraft = makeDraft({
-        providerBots: [
-          { provider: "claude", token: "server-keeps", botInfo: null },
-          { provider: "codex", token: "", botInfo: null },
-        ],
-      });
-
-      const restored = restoreServerDraftTokens(serverDraft, localDraft, emptyStatus);
-
-      expect(restored.providerBots[0].token).toBe("server-keeps");
-      expect(restored.providerBots[1].token).toBe("local-2");
-    });
-
+  describe("restoreServerDraftLocation", () => {
     it("keeps credentials empty when only the redacted server draft is available", () => {
       const serverDraft = makeDraft({
         providerBots: [{ provider: "claude", token: "", botInfo: null }],
         commandToken: "",
       });
 
-      const restored = restoreServerDraftTokens(serverDraft, null, { guild_id: "42", owner_id: null });
+      const restored = restoreServerDraftLocation(serverDraft, { guild_id: "42", owner_id: null });
 
       expect(restored.providerBots[0].token).toBe("");
       expect(restored.commandToken).toBe("");

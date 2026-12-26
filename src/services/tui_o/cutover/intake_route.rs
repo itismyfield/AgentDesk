@@ -45,7 +45,13 @@ pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, boo
         if boot.kind(channel)? != provider_kind(provider)? {
             return None;
         }
-        boot.configured_home(channel)
+        let (policy, home, routed) = boot.configured_home(channel)?;
+        Some(
+            match crate::services::session_host::thread_host::selected_home(policy) {
+                Some(selected) => (policy, selected, true),
+                None => (policy, home, routed),
+            },
+        )
     })
 }
 
@@ -447,13 +453,6 @@ impl Observed {
     pub(super) fn hold(self) -> Result<(), &'static str> {
         self.judge().map(drop)
     }
-}
-
-pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
-    let seen = Observed::now(provider, channel);
-    seen.writer == WriterState::Starting
-        && super::owned_kind(channel).is_some()
-        && seen.wait() == Some(TransientIntake::WriterStarting)
 }
 
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {

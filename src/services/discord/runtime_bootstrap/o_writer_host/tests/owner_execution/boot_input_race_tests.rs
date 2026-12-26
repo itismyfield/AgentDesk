@@ -1,7 +1,9 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::services::discord::{mailbox_snapshot, queue_io};
-use crate::services::turn_orchestrator::Intervention;
+use crate::services::turn_orchestrator::{
+    Intervention, PendingQueueItem, pending_queue_item_to_intervention,
+};
 use crate::test_support::wait::poll_within;
 
 const CAP: Duration = Duration::from_secs(5);
@@ -12,13 +14,18 @@ fn channel(f: &Fixture) -> serenity::ChannelId {
 fn one_original(f: &Fixture) -> Intervention {
     let disk = f.disk();
     assert_eq!(disk.len(), 1);
-    assert_eq!(disk[0].message_id.get(), f.message);
+    assert_eq!(disk[0].message_id, f.message);
     assert_eq!(disk[0].text, "one boot original");
-    assert_eq!(
-        disk[0].source_message_ids,
-        [serenity::MessageId::new(f.message)]
-    );
-    disk.into_iter().next().unwrap()
+    assert_eq!(disk[0].source_message_ids, [f.message]);
+    intervention(disk.into_iter().next().unwrap())
+}
+
+fn intervention(item: PendingQueueItem) -> Intervention {
+    pending_queue_item_to_intervention(
+        item,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    )
 }
 
 fn source_generations(item: &Intervention) -> Vec<serde_json::Value> {
@@ -33,11 +40,9 @@ async fn one_effect(f: &Fixture) {
     poll_within(
         async || {
             let mailbox = mailbox_snapshot(&f.shared, channel(f)).await;
-            (f.effects.load(Ordering::SeqCst) > 0
-                && mailbox.intervention_queue.is_empty()
-                && mailbox.pending_user_dispatch.is_none())
-            .then_some(())
-            .ok_or_else(|| "the original has not run".into())
+            (f.effects.load(Ordering::SeqCst) > 0 && !mailbox.holds_input())
+                .then_some(())
+                .ok_or_else(|| "the original has not run".into())
         },
         CAP,
         "run the original once the writer is ready",
@@ -79,7 +84,7 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             }
             assert!(f.disk().is_empty());
             f.release.add_permits(1);
-            done.post_enqueue_snapshots(0, 1, CAP).await;
+            done.requests_processed(1, CAP).await;
             assert!(host::process_readiness().accepts(f.channel));
             assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             release.add_permits(1);
@@ -120,10 +125,12 @@ async fn writer_boot_same_canonical_live_redelivery_keeps_one_original_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
-    scenario(
+    scenario_with(
         "race_tests::writer_boot_original_survives_new_runtime_queue_restore_pg",
         73_369_534,
         "mac-a",
+        None,
+        false,
         |f| {
             Box::pin(async move {
                 f.live(ProviderKind::Claude).await.unwrap();
@@ -137,6 +144,8 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 let pool = old.pg_pool.as_ref().unwrap().clone();
                 let (restored_registry, restored) =
                     runtime(&pool, ProviderKind::Claude, f.channel, "gateway").await;
+                #[cfg(unix)]
+                native_boot(&restored);
                 assert_eq!(old.token_hash, restored.token_hash);
                 assert!(
                     restored
@@ -145,7 +154,7 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                         .set(old.http.cached_serenity_ctx.get().unwrap().clone())
                         .is_ok()
                 );
-                let permit = execution::read(&pool, "claude", f.channel, "mac-a", || Ok(false))
+                let permit = execution::read(&pool, "claude", f.channel, "mac-a")
                     .await
                     .unwrap()
                     .unwrap();
@@ -196,13 +205,20 @@ async fn writer_boot_original_survives_new_runtime_queue_restore_pg() {
                 )
                 .await;
                 assert!(!restored.channel_restart_recovery_pending(channel(f)));
-                let snapshot = mailbox_snapshot(&restored, channel(f)).await;
-                assert_eq!(snapshot.intervention_queue.len(), 1);
-                let actual = &snapshot.intervention_queue[0];
+                let actual = restored
+                    .mailbox(channel(f))
+                    .v2_request(|slot| {
+                        let items = &slot.as_ref().ok_or("owner absent")?.snapshot.items;
+                        assert_eq!(items.len(), 1);
+                        Ok(items[0].clone())
+                    })
+                    .await
+                    .unwrap();
+                let actual = intervention(actual);
                 assert_eq!(actual.message_id, original.message_id);
                 assert_eq!(actual.text, original.text);
                 assert_eq!(actual.source_message_ids, original.source_message_ids);
-                assert_eq!(source_generations(actual), source_generations(&original));
+                assert_eq!(source_generations(&actual), source_generations(&original));
                 assert_eq!(actual.pending_uploads, original.pending_uploads);
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                 f.shared = restored;
@@ -232,7 +248,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                 f.live(ProviderKind::Claude).await.unwrap();
                 one_original(f);
                 f.shared.register_restart_recovery([
-                    (id, RestartWork::Queue),
+                    (id, RestartWork::Owner),
                     (id, RestartWork::History),
                 ]);
                 let http = f
@@ -249,7 +265,7 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
                     &ProviderKind::Claude,
                 )
                 .await;
-                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Queue));
+                assert!(!f.shared.restart_work_in_scope(id, RestartWork::Owner));
                 assert!(f.shared.channel_restart_recovery_pending(id));
 
                 f.release.add_permits(1);
@@ -279,61 +295,28 @@ async fn writer_boot_ready_before_last_recovery_part_releases_original_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue_pg() {
+async fn writer_boot_ready_normal_local_admits_once_before_effect_pg() {
     scenario(
-        "race_tests::writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue_pg",
-        73_369_535,
-        "mac-a",
-        |f| {
+        "race_tests::writer_boot_ready_normal_local_admits_once_before_effect_pg",
+        73_369_535, "mac-a", |f| {
             Box::pin(async move {
                 let done = KickoffCompletion::install(channel(f));
                 f.release.add_permits(1);
-                done.post_enqueue_snapshots(0, 1, CAP).await;
-                assert_eq!(
-                    for_input_placement("claude", f.channel).await,
-                    IntakeRoute::Gateway
-                );
-                let path =
-                    crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
-                assert!(!path.exists());
-                let (checkpoints, effects, message) =
-                    (f.checkpoints.clone(), f.effects.clone(), f.message);
-                let effect_override = boot_probe::override_boot_effect_for_tests(move |request| {
-                    assert_eq!(request.user_msg_id.get(), message);
-                    assert_eq!(
-                        checkpoints.load(Ordering::SeqCst),
-                        1,
-                        "normal Local keeps the gate's checkpoint before the provider boundary"
-                    );
-                    assert!(!path.exists(), "normal Local must not gain a new queue hop");
-                    effects.fetch_add(1, Ordering::SeqCst);
-                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-                });
-                let checkpoint = f.checkpoints.clone();
-                let deps = crate::services::discord::router::IntakeDeps {
-                    http: &f.discord.http,
-                    cache: None,
-                    ctx_for_chained_dispatch: None,
-                    shared: &f.shared,
-                    token: "test-token",
-                };
-                queue_io::input_owner::ingress::ADOPTS
-                    .scope(
-                        false,
-                        boot_probe::dispatch_boot_gate_for_tests(&deps, f.request(), move || {
-                            checkpoint.fetch_add(1, Ordering::SeqCst);
-                        }),
-                    )
-                    .await
-                    .unwrap();
+                done.requests_processed(1, CAP).await;
+                assert_eq!(for_input_placement("claude", f.channel).await, IntakeRoute::Gateway);
+                let _generation = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+                f.live(ProviderKind::Claude).await.unwrap();
+                one_effect(f).await;
+                let path = crate::services::discord::input_queue_path_for_test(&f.shared, f.channel);
+                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                assert_eq!(saved["version"], 2);
+                assert!(saved["items"].as_array().unwrap().is_empty());
+                assert_eq!(saved["admission_receipts"].as_array().unwrap().len(), 1);
                 assert_eq!(f.effects.load(Ordering::SeqCst), 1);
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
-                assert!(f.disk().is_empty());
-                drop(effect_override);
             })
         },
-    )
-    .await;
+    ).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -362,19 +345,13 @@ async fn writer_boot_v2_active_front_is_held_before_busy_branch_and_resumes_once
                         old_message,
                     )
                     .await;
-                queue_io::input_owner::ingress::ADOPTS
-                    .scope(true, f.live(ProviderKind::Claude))
-                    .await
-                    .unwrap();
+                f.live(ProviderKind::Claude).await.unwrap();
                 assert_eq!(
                     queue_io::input_owner::ingress::installed(&mailbox).await,
                     Ok(true)
                 );
                 done.owner_boot_holds(f.message, 1, CAP).await;
-                queue_io::input_owner::ingress::ADOPTS
-                    .scope(true, f.live(ProviderKind::Claude))
-                    .await
-                    .unwrap();
+                f.live(ProviderKind::Claude).await.unwrap();
                 done.owner_boot_holds(f.message, 2, CAP).await;
                 let (snapshot, outstanding) = mailbox
                     .v2_request(|slot| {

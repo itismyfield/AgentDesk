@@ -88,7 +88,7 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs:101`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:289,348,480,488,516,635`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:306,314`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:160`
+- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:160` (removed, #9307)
 - `src/services/discord/session_idle_cleanup.rs:512`
 - `src/services/tui_o/ownership/execution.rs:211,265`
 - `migrations/postgres/0080_intake_outbox_provider.sql:20,29,41,64`
@@ -117,7 +117,7 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/discord/commands/session_owner.rs:180`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:294,372,431,449,463,595,690,709`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:329`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:166,168`
+- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:166` (removed, #9307; lines 166, 168)
 - `src/services/message_outbox.rs:631`
 - `src/services/tui_o/ownership/execution.rs:213`
 

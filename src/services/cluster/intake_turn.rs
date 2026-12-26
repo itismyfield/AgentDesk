@@ -54,7 +54,6 @@ pub struct IntakeRequest {
     pub channel_id: ChannelId,
     pub user_msg_id: MessageId,
     pub source_message_ids: Vec<MessageId>,
-    pub busy_followup_retry_user_msg_id: MessageId,
     pub request_owner: UserId,
     pub request_owner_name: String,
     pub user_text: String,

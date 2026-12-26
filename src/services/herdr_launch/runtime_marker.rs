@@ -15,7 +15,7 @@ pub(super) fn clear_fresh(
         return Ok(());
     }
     session_host::with_tmux_source_authority(&owner.logical_key, |_| {
-        clear_owned(&owner.logical_key, nonce, fence, "codex_tui").map(|_| ())
+        clear_owned(&owner.logical_key, nonce, fence, "codex_tui", false).map(|_| ())
     })
 }
 
@@ -27,6 +27,14 @@ pub async fn clear_retired(record: &HostedExecution) -> Result<bool, String> {
 }
 
 pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, String> {
+    clean(owner, nonce, false).await
+}
+
+pub async fn release(record: &HostedExecution) -> Result<bool, String> {
+    clean(&record.owner, &record.execution_nonce, true).await
+}
+
+async fn clean(owner: &HostedOwner, nonce: &str, release: bool) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
         "claude" => "claude_tui",
@@ -36,7 +44,7 @@ pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, Stri
     tokio::task::spawn_blocking(move || {
         let fence = RuntimeHintFence::acquire(&logical)?;
         session_host::with_tmux_source_authority(&logical, |_| {
-            clear_owned(&logical, &nonce, &fence, runtime)
+            clear_owned(&logical, &nonce, &fence, runtime, release)
         })
     })
     .await
@@ -70,6 +78,7 @@ fn clear_owned(
     nonce: &str,
     fence: &RuntimeHintFence,
     runtime: &str,
+    release: bool,
 ) -> Result<bool, String> {
     fence.validate(logical)?;
     let mut markers = Vec::new();
@@ -81,14 +90,18 @@ fn clear_owned(
             markers.push((path, bytes));
         }
     }
+    let has_runtime = !markers.is_empty();
+    let spawn = PathBuf::from(session_host::session_temp_path(logical, "spawn_nonce"));
+    if release && let Some(bytes) = read_runtime(&spawn)? {
+        markers.push((spawn.clone(), bytes));
+    }
     if markers.is_empty() {
         return Ok(false);
     }
     let owned = || {
         !nonce.is_empty()
-            && session_host::read_host_kind_marker(logical).names_a_session_host()
-            && std::fs::read_to_string(session_host::session_temp_path(logical, "spawn_nonce"))
-                .is_ok_and(|stored| stored.trim() == nonce)
+            && (!has_runtime || session_host::read_host_kind_marker(logical).names_a_session_host())
+            && std::fs::read_to_string(&spawn).is_ok_and(|stored| stored.trim() == nonce)
     };
     if !owned() {
         return Err("runtime marker execution or host differs".into());
@@ -104,7 +117,7 @@ fn clear_owned(
     for (path, _) in markers {
         std::fs::remove_file(path).map_err(|error| format!("remove runtime marker: {error}"))?;
     }
-    Ok(true)
+    Ok(has_runtime)
 }
 
 #[cfg(all(test, unix))]

@@ -128,30 +128,32 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 let mailbox = shared.mailbox(channel);
                 let queued = [(channel.get() + 2, "first"), (channel.get() + 3, "second")];
                 let generation = discord::runtime_store::process_generation();
-                mailbox
-                    .replace_queue(
-                        queued
-                            .iter()
-                            .map(|&(id, text)| Intervention {
-                                author_id: UserId::new(7),
-                                author_is_bot: false,
-                                message_id: MessageId::new(id),
-                                queued_generation: generation,
-                                source_message_ids: vec![MessageId::new(id)],
-                                source_message_queued_generations: Vec::new(),
-                                source_text_segments: Vec::new(),
-                                text: text.into(),
-                                mode: InterventionMode::Soft,
-                                created_at: std::time::Instant::now(),
-                                reply_context: None,
-                                has_reply_boundary: false,
-                                merge_consecutive: false,
-                                pending_uploads: Vec::new(),
-                            })
-                            .collect(),
-                        discord::queue_persistence_context(shared, provider, channel),
+                for &(id, text) in &queued {
+                    let item = Intervention {
+                        author_id: UserId::new(7),
+                        author_is_bot: false,
+                        message_id: MessageId::new(id),
+                        queued_generation: generation,
+                        source_message_ids: vec![MessageId::new(id)],
+                        source_message_queued_generations: Vec::new(),
+                        source_text_segments: Vec::new(),
+                        text: text.into(),
+                        mode: InterventionMode::Soft,
+                        created_at: std::time::Instant::now(),
+                        reply_context: None,
+                        has_reply_boundary: false,
+                        merge_consecutive: false,
+                        pending_uploads: Vec::new(),
+                    };
+                    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                        &mailbox,
+                        channel,
+                        item,
+                        &shared.queue_persistence_context(provider),
                     )
-                    .await;
+                    .await
+                    .unwrap();
+                }
                 case.token.cancelled.store(true, Ordering::Release);
                 discord::increment_global_active(shared, "cancelled Herdr fixture");
                 if *provider == Claude {
@@ -245,12 +247,24 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 if let Some(current) = after.cancel_token {
                     assert!(Arc::ptr_eq(&current, &expected), "{evidence:?}");
                 }
-                let custody: Vec<_> = after
-                    .intervention_queue
-                    .iter()
-                    .map(|item| (item.source_message_ids[0].get(), item.text.as_str()))
-                    .collect();
-                assert_eq!(custody, queued, "{evidence:?}");
+                let custody = mailbox
+                    .v2_request(|slot| {
+                        Ok(slot
+                            .as_ref()
+                            .unwrap()
+                            .snapshot
+                            .items
+                            .iter()
+                            .map(|item| (item.source_message_ids[0], item.text.clone()))
+                            .collect::<Vec<_>>())
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    custody,
+                    queued.map(|(id, text)| (id, text.to_owned())),
+                    "{evidence:?}"
+                );
                 assert_eq!(
                     kickoff.started_requests(),
                     usize::from(released),

@@ -408,8 +408,7 @@ async fn o_home_change_removal_fences_worker_before_gateway_return_pg() {
     done(&f, forwarded(&f, &ctx).await).await;
     drop(first);
     let _boot = home_boot(&f.channel, None);
-    let observed =
-        execution::read_observation(&f.pool, "claude", 8486014, "mac-a", || Ok(false)).await;
+    let observed = execution::read_observation(&f.pool, "claude", 8486014, "mac-a").await;
     assert!(observed.is_err());
     use crate::services::tui_o::cutover;
     cutover::boot_snapshot()
@@ -421,7 +420,7 @@ async fn o_home_change_removal_fences_worker_before_gateway_return_pg() {
     let pending = forwarded(&f, &ctx).await;
     finish_switch(&f, pending, "mac-b", "mac-a").await;
     assert_eq!(
-        execution::read(&f.pool, "claude", 8486014, "mac-a", || Ok(false))
+        execution::read(&f.pool, "claude", 8486014, "mac-a")
             .await
             .unwrap()
             .unwrap()

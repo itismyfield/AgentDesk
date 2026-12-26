@@ -1,7 +1,8 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::Mutex;
+use std::time::Instant;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde::{Deserialize, Serialize};
@@ -9,86 +10,18 @@ use serde::{Deserialize, Serialize};
 use super::recovery_known_ids::RecoveryKnownIdArm;
 use super::runtime_store;
 use crate::domain::provider::ProviderKind;
+use crate::services::tui_prompt_dedupe::terminal_sources::memory_terminals;
+pub use crate::services::tui_prompt_dedupe::terminal_sources::{
+    InjectionOutcome, MEMORY_TTL, note_terminal, terminal,
+};
 
-pub(crate) const MEMORY_CAP: usize = 512;
-pub const MEMORY_TTL: Duration = Duration::from_secs(15 * 60);
 pub(crate) const DISK_CAP: usize = 2048;
 pub const DISK_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InjectionOutcome {
-    Observed,
-    Unconfirmed,
-}
-
-impl InjectionOutcome {
-    fn arm(self) -> RecoveryKnownIdArm {
-        match self {
-            Self::Observed => RecoveryKnownIdArm::InjectedObserved,
-            Self::Unconfirmed => RecoveryKnownIdArm::InjectedUnconfirmed,
-        }
+fn recovery_arm(outcome: InjectionOutcome) -> RecoveryKnownIdArm {
+    match outcome {
+        InjectionOutcome::Observed => RecoveryKnownIdArm::InjectedObserved,
+        InjectionOutcome::Unconfirmed => RecoveryKnownIdArm::InjectedUnconfirmed,
     }
-}
-
-#[derive(Default)]
-struct SourceTable {
-    terminal: HashMap<u64, (ChannelId, InjectionOutcome, Instant)>,
-    order: VecDeque<(u64, Instant)>,
-}
-
-fn fresh(at: Instant, now: Instant) -> bool {
-    now.saturating_duration_since(at) < MEMORY_TTL
-}
-
-impl SourceTable {
-    fn prune(&mut self, now: Instant) {
-        while let Some(&(id, at)) = self.order.front() {
-            if fresh(at, now) && self.terminal.len() <= MEMORY_CAP {
-                break;
-            }
-            self.order.pop_front();
-            if self.terminal.get(&id).is_some_and(|entry| entry.2 == at) {
-                self.terminal.remove(&id);
-            }
-        }
-    }
-
-    fn fresh_terminal(&self, message: u64, now: Instant) -> Option<InjectionOutcome> {
-        let entry = self.terminal.get(&message);
-        entry
-            .filter(|entry| fresh(entry.2, now))
-            .map(|entry| entry.1)
-    }
-}
-
-static TABLE: OnceLock<Mutex<HashMap<String, SourceTable>>> = OnceLock::new();
-
-fn lock_table(
-    table: &Mutex<HashMap<String, SourceTable>>,
-) -> std::sync::MutexGuard<'_, HashMap<String, SourceTable>> {
-    table
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-pub fn note_terminal(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    message: Option<MessageId>,
-    outcome: InjectionOutcome,
-    now: Instant,
-) {
-    let Some(message) = message else {
-        return;
-    };
-    let mut tables = lock_table(TABLE.get_or_init(Default::default));
-    let table = tables.entry(provider.as_str().to_string()).or_default();
-    let id = message.get();
-    if table.terminal.insert(id, (channel, outcome, now)).is_some() {
-        table.order.retain(|slot| slot.0 != id);
-    }
-    table.order.push_back((id, now));
-    table.prune(now);
 }
 
 pub async fn record_observed(provider: &ProviderKind, channel: ChannelId, message: MessageId) {
@@ -101,31 +34,6 @@ pub async fn record_observed(provider: &ProviderKind, channel: ChannelId, messag
         Ok(Err(error)) => tracing::warn!(%error, "injected input not recorded"),
         Err(error) => tracing::warn!(%error, "injected input record panicked"),
     }
-}
-
-pub fn terminal(
-    provider: Option<&ProviderKind>,
-    message: MessageId,
-    now: Instant,
-) -> Option<InjectionOutcome> {
-    let live = |table: &mut SourceTable| {
-        table.prune(now);
-        table.fresh_terminal(message.get(), now)
-    };
-    find(provider, live)
-}
-
-fn find<T>(
-    provider: Option<&ProviderKind>,
-    mut pick: impl FnMut(&mut SourceTable) -> Option<T>,
-) -> Option<T> {
-    let mut tables = lock_table(TABLE.get()?);
-    let found = match provider {
-        Some(provider) => tables.get_mut(provider.as_str()).and_then(&mut pick),
-        None => tables.values_mut().find_map(&mut pick),
-    };
-    tables.retain(|_, table| !table.terminal.is_empty());
-    found
 }
 
 pub fn promote_thread(provider: &ProviderKind, message: MessageId, now: Instant) -> bool {
@@ -148,22 +56,6 @@ pub fn taken(provider: &ProviderKind, message: MessageId, now_ms: i64, now: Inst
     entries
         .iter()
         .any(|entry| entry.message_id == message.get() && live(entry))
-}
-
-fn memory_terminals(provider: &ProviderKind, now: Instant) -> Vec<(u64, InjectionOutcome)> {
-    let Some(table) = TABLE.get() else {
-        return Vec::new();
-    };
-    let mut tables = lock_table(table);
-    let Some(table) = tables.get_mut(provider.as_str()) else {
-        return Vec::new();
-    };
-    table.prune(now);
-    let live = table
-        .terminal
-        .iter()
-        .filter(|(_, entry)| fresh(entry.2, now));
-    live.map(|(id, entry)| (*id, entry.1)).collect()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -265,7 +157,7 @@ pub(in crate::services::discord) fn scan_view_at(
 impl InjectedView {
     pub fn merge(&self, arms: &mut HashMap<u64, RecoveryKnownIdArm>, known: &mut HashSet<u64>) {
         for (id, outcome) in &self.terminal {
-            arms.entry(*id).or_insert(outcome.arm());
+            arms.entry(*id).or_insert(recovery_arm(*outcome));
             known.insert(*id);
         }
     }

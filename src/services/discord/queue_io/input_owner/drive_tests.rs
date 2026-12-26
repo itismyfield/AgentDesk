@@ -588,7 +588,7 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
 #[tokio::test(start_paused = true)]
 async fn held_watch_warns_once_and_reports_probe_totals() {
     use crate::services::claude_tui::busy_inject::Screen;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use crate::test_support::wait::{WAIT_CAP, await_within, recv_within};
     use std::sync::atomic::AtomicBool;
     use tracing::{Event, Level, Subscriber, field};
     use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
@@ -620,7 +620,7 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
 
     let _root = TestRuntimeRootGuard::with_isolated_config();
     let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_799;
+    let channel = 7_272_753;
     let mailbox = owner(&registry, channel, 1).await;
     let logs = Arc::new(Mutex::new(Vec::new()));
     crate::logging::test_capture::pin_callsite_interest();
@@ -631,11 +631,18 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
     let ready = Arc::new(AtomicBool::new(false));
     let delivered = Arc::new(AtomicUsize::new(0));
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let (reserved, mut reservations) = tokio::sync::mpsc::unbounded_channel();
+    let pause = Arc::new(Mutex::new(None));
+    let recheck = pause.clone();
     let (pane, submissions) = (ready.clone(), delivered.clone());
     let answer = move |_: &str| {
         if pane.load(Ordering::SeqCst) {
             submissions.fetch_add(1, Ordering::SeqCst);
             return Completion::Submitted;
+        }
+        if let Some(resume) = recheck.lock().unwrap().take() {
+            reserved.send(()).unwrap();
+            recv_within(&resume, WAIT_CAP);
         }
         let (pane, read) = (pane.clone(), read.clone());
         let probe = Box::new(move || {
@@ -662,6 +669,15 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
         notice: None,
     }));
     await_within(passes.recv(), WAIT_CAP).await.unwrap();
+    let (release, resume) = std::sync::mpsc::channel();
+    *pause.lock().unwrap() = Some(resume);
+    await_within(reservations.recv(), WAIT_CAP).await.unwrap();
+    super::super::held_watch::advance_to_next_look(channel).await;
+    release.send(()).unwrap();
+    {
+        let logs = logs.lock().unwrap();
+        assert!(logs.is_empty(), "blocked recheck ended the hold: {logs:?}");
+    }
     await_within(reads.recv(), WAIT_CAP).await.unwrap();
     tokio::time::advance(Duration::from_secs(121)).await;
     let more_blocked_reads = 3;
@@ -809,41 +825,6 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
         }
         assert_eq!(*seen.lock().unwrap(), after, "{policy:?}");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn identical_migrated_inputs_are_each_handed_on_once() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_709;
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join("claude/input-owner-drive");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{channel}.json"));
-    let twin = original(channel, 0);
-    std::fs::write(&path, serde_json::to_string(&[&twin, &twin]).unwrap()).unwrap();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let handed = Arc::new(AtomicUsize::new(0));
-    let h = handed.clone();
-    let answer = move |_: &str| {
-        h.fetch_add(1, Ordering::SeqCst);
-        Completion::Submitted
-    };
-    let none = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
-    let drive = Arc::new(Drive {
-        shutdown: None,
-        notice: None,
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: handoff(mailbox.clone(), channel, none, answer),
-        settled: None,
-    });
-    wake(drive);
-    let after = settled(&mailbox).await;
-    assert!(after["items"].as_array().unwrap().is_empty(), "{after}");
-    assert_eq!(handed.load(Ordering::SeqCst), 2, "{after}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

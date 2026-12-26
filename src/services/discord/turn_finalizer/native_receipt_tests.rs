@@ -1788,11 +1788,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     let frames = root.join("unused-registry.json");
     let old = receipt_fixture(&owner, &older, &frames).await;
     slot_rows(&mut transcript);
-    let baseline = probe::owner_wakes(channel);
     let completion = probe::KickoffCompletion::install(channel);
     discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
-    assert_eq!(probe::owner_wakes(channel), baseline);
+    let baseline = probe::owner_wakes(channel);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     absorption_rows(&mut transcript, &pasted_frame());
@@ -3410,6 +3409,79 @@ impl RunningTurn {
             transcript,
             capture,
         }
+    }
+
+    pub(in crate::services::discord) async fn adopt(
+        shared: &Arc<SharedData>,
+        root: &Path,
+        channel: u64,
+    ) -> Self {
+        use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
+        use sha2::{Digest, Sha256};
+        let owner = active_owner(shared, channel).await;
+        let (id, ticket) = poll_within(
+            async || {
+                let store = owner.lock().await;
+                store
+                    .settlement()
+                    .attempts()
+                    .filter(|(_, attempt)| attempt.phase.may_have_sent())
+                    .filter(|(_, attempt)| attempt.phase.source().is_some())
+                    .find_map(|(id, _)| Some((id.clone(), store.native_ticket(id)?)))
+                    .ok_or_else(|| "no sent input holds a bound source".to_string())
+            },
+            WAIT_CAP,
+            "the running turn's native custody",
+        )
+        .await
+        .unwrap();
+        let source = ticket.source.as_ref().unwrap();
+        let transcript = File::options()
+            .append(true)
+            .open(&source.transcript)
+            .unwrap();
+        let mut capture = SupplyCapture::resume_at_scope(
+            &ticket,
+            &root.join("writer"),
+            true,
+            (0, hex::encode(Sha256::digest(b""))),
+            source.file[0],
+            (
+                source.target["owner"].as_str().unwrap(),
+                source.target["execution_nonce"].as_str().unwrap(),
+            ),
+            |event| {
+                let log = ChannelBindingLog::new(channel, event.provider);
+                log.binding_events_since(channel, 0).unwrap()
+            },
+        );
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+        Self {
+            owner,
+            id,
+            transcript,
+            capture,
+        }
+    }
+
+    pub(in crate::services::discord) async fn cancelled(mut self, shared: &Arc<SharedData>) {
+        let (owner, id, capture) = (&self.owner, &self.id, &mut self.capture);
+        poll_within(
+            async || {
+                native_poll(capture, shared).await;
+                let store = owner.lock().await;
+                let phase = &store.settlement().attempt(id).unwrap().phase;
+                matches!(phase, AttemptPhase::Retired { .. })
+                    .then_some(())
+                    .ok_or_else(|| format!("{phase:?}"))
+            },
+            WAIT_CAP,
+            "the aborted turn retires",
+        )
+        .await
+        .unwrap();
+        retired(owner, id, ResultKind::Cancelled).await;
     }
 
     pub(in crate::services::discord) async fn settling(mut self, shared: &Arc<SharedData>) {

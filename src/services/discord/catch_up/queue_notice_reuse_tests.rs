@@ -27,7 +27,7 @@ async fn sweep(
         .join(format!("{channel_id}.json"));
     let handle = fx.shared.mailbox(channel_id);
     handle
-        .v2_adopt(path, fx.shared.token_hash.clone())
+        .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
         .await
         .unwrap();
     let restart = &fx.shared.restart.reconcile_done;
@@ -103,6 +103,11 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     let fx = Fixture::new().await;
     let channel = ChannelId::new(7_800_105);
     let legacy = ChannelId::new(channel.get() + 2);
+    #[cfg(unix)]
+    let _ready = crate::services::discord::health::HerdrReadyChannel::claude_many(&[
+        channel.get(),
+        legacy.get(),
+    ]);
     let (checkpoint, missed, live) = (id(1, 400), id(2, 120), id(3, 10));
     let (old, new) = (id(4, 125), id(5, 15));
     let generation = discord::runtime_store::generation_path().unwrap();
@@ -117,7 +122,7 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
         .join(format!("{channel}.json"));
     let handle = fx.shared.mailbox(channel);
     handle
-        .v2_adopt(path, fx.shared.token_hash.clone())
+        .v2_adopt(path, format!("claude/{}", fx.shared.token_hash))
         .await
         .unwrap();
     let previous = set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
@@ -165,9 +170,8 @@ async fn boot_checkpoint_holds_live_input_before_the_scan_and_recovers_older_inp
     assert_eq!(state["items"].as_array().unwrap().len(), 2);
     assert_eq!(state["items"][0]["message_id"], missed.get());
     assert_eq!(state["items"][1]["message_id"], live.get());
-    let queued = discord::mailbox_snapshot(&fx.shared, legacy)
-        .await
-        .intervention_queue;
+    let queued =
+        crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, legacy).await;
     assert_eq!(
         queued
             .iter()

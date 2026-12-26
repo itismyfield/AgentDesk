@@ -24,14 +24,7 @@ fn verdict(outcome: &MailboxEnqueueOutcome) -> EnqueueVerdict {
     }
     let absorbed = matches!(
         outcome.refusal_reason,
-        Some(
-            R::AlreadyActiveTurn
-                | R::AbsorbedByActiveTurn
-                | R::ClaimedSinceObservation
-                | R::SourceIdAlreadyQueued
-                | R::SourceIdPendingOrActive
-                | R::LastItemDedup
-        )
+        Some(R::ClaimedSinceObservation | R::SourceIdAlreadyQueued | R::SupersededByClear)
     );
     if outcome.enqueued || absorbed {
         EnqueueVerdict::Retained

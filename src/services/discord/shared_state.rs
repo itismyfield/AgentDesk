@@ -6,7 +6,7 @@ pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
+pub use router_ports::{PortFuture, PromoteBlockedFuture, RouterPorts};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -31,6 +31,21 @@ type CatchUpRetrySweep = for<'a> fn(
 pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
 #[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
+
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+pub struct IdleClear<'a>(
+    pub &'a Arc<poise::serenity_prelude::Http>,
+    pub &'a Arc<SharedData>,
+);
+
+#[cfg(unix)]
+impl IdleClear<'_> {
+    pub async fn run(self, channels: &[u64], actor: &str) -> super::native_owners::IdleResult {
+        let owners = self.1.restart.native_channel_owners.get().ok_or(false)?;
+        (owners.clear_ports().ok_or(false)?.idle)(self.0, self.1, channels, actor).await
+    }
+}
 
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
@@ -83,8 +98,16 @@ pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
 
 #[derive(Default)]
 pub struct DispatchRoutingState {
+    admissions: dashmap::DashMap<u64, Arc<tokio::sync::RwLock<()>>>,
     pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
     pub cold_intake: super::session_transition::SessionTransitionLocks,
+}
+
+impl DispatchRoutingState {
+    pub fn admission_gate(&self, channel: u64) -> Arc<tokio::sync::RwLock<()>> {
+        let parent = crate::services::tui_o::cutover::writer_policy_channel(channel);
+        self.admissions.entry(parent).or_default().clone()
+    }
 }
 
 pub fn fast_mode_reset_pending_key(
@@ -264,7 +287,6 @@ impl ShutdownReader {
 pub enum RestartWork {
     History,
     Queue,
-    Dispatch,
     Owner,
 }
 

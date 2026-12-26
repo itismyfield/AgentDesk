@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 
-mod tailnet_peer;
+pub(super) mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
 #[cfg_attr(test, derive(ts_rs::TS))]

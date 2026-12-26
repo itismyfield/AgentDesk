@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(unix)]
 use crate::services::discord::runtime_bootstrap::test_fixture::queued_intervention as item;
 
+#[cfg(unix)]
 use crate::services::turn_orchestrator::QueuePersistenceContext;
 
 #[cfg(unix)]
@@ -191,8 +193,9 @@ fn c2b_sigterm_isolation_child() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
+async fn c2_sigterm_preserves_owner_queue_and_checkpoints_through_both_drains() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let temp = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -201,43 +204,58 @@ async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
     );
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Codex;
-    let legacy = ChannelId::new(6_325_591);
-    shared
-        .mailboxes
-        .handle(legacy)
-        .replace_queue(
-            vec![item(legacy.get() + 10, "shutdown input")],
-            QueuePersistenceContext::new(&provider, &shared.token_hash, None),
+    let channel = ChannelId::new(6_325_591);
+    let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+    let mailbox = shared.mailboxes.handle(channel);
+    for id in [channel.get() + 10, channel.get() + 11] {
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel,
+            item(id, "shutdown input"),
+            &persistence,
         )
-        .await;
-    shared.last_message_ids.insert(legacy, legacy.get() + 30);
-    let queue_path = |channel: ChannelId| {
-        runtime_store::runtime_root().unwrap().join(format!(
-            "discord_pending_queue/codex/{}/{}.json",
-            shared.token_hash,
-            channel.get()
-        ))
-    };
+        .await
+        .unwrap();
+    }
+    shared.last_message_ids.insert(channel, channel.get() + 30);
+    let (path, _) = crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     let checkpoint = runtime_store::last_message_root()
         .unwrap()
         .join("codex")
-        .join(format!("{}.txt", legacy.get()));
-    std::fs::remove_file(queue_path(legacy)).unwrap();
-
+        .join(format!("{}.txt", channel.get()));
+    let before = std::fs::read(&path).unwrap();
+    let original_ids = [channel.get() + 10, channel.get() + 11];
+    let snapshot = crate::services::turn_orchestrator::read_channel_queue(
+        &provider,
+        &shared.token_hash,
+        channel,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        snapshot
+            .items
+            .iter()
+            .map(|item| item.message_id)
+            .collect::<Vec<_>>(),
+        original_ids
+    );
+    let corrupt = b"{invalid v2 bytes";
     let drains = persist_sigterm_state(&shared, &provider, || {
-        assert!(
-            queue_path(legacy).exists(),
-            "initial queue snapshot missing"
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(
             std::fs::read_to_string(&checkpoint).unwrap().trim(),
-            (legacy.get() + 30).to_string()
+            (channel.get() + 30).to_string()
         );
-        std::fs::remove_file(queue_path(legacy)).unwrap();
-        shared.last_message_ids.insert(legacy, legacy.get() + 31);
+        std::fs::write(&path, corrupt).unwrap();
+        shared.last_message_ids.insert(channel, channel.get() + 31);
         assert!(
-            !queue_path(legacy).exists(),
-            "final snapshot ran before the second drain"
+            crate::services::turn_orchestrator::read_channel_queue(
+                &provider,
+                &shared.token_hash,
+                channel,
+            )
+            .is_err()
         );
     })
     .await;
@@ -248,11 +266,33 @@ async fn c2_sigterm_persists_initial_and_final_queue_and_checkpoint() {
             "{:?}",
             drain.persistence_errors
         );
-        assert_eq!(drain.queued_count, 1);
+        assert_eq!(drain.queued_count, 2);
     }
-    assert!(queue_path(legacy).exists(), "final queue snapshot missing");
+    assert_eq!(std::fs::read(&path).unwrap(), corrupt);
+    assert!(
+        crate::services::turn_orchestrator::read_channel_queue(
+            &provider,
+            &shared.token_hash,
+            channel,
+        )
+        .is_err()
+    );
+    let held = mailbox
+        .v2_request(|slot| {
+            Ok(slot
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .items
+                .iter()
+                .map(|item| item.message_id)
+                .collect::<Vec<_>>())
+        })
+        .await
+        .unwrap();
+    assert_eq!(held, original_ids);
     assert_eq!(
         std::fs::read_to_string(checkpoint).unwrap().trim(),
-        (legacy.get() + 31).to_string()
+        (channel.get() + 31).to_string()
     );
 }

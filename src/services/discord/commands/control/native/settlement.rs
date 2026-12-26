@@ -102,7 +102,15 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(shared, channel, &owner, existing_only, audit, apply_memory);
+    let settlement = settle(
+        shared,
+        channel,
+        &owner,
+        existing_only,
+        audit,
+        apply_memory,
+        false,
+    );
     Some(Box::pin(settlement).await)
 }
 
@@ -287,13 +295,14 @@ fn exact_audit_target(fence: &ClearFence) -> Result<Option<(i64, Option<&str>)>,
     Ok(row.map(|row| (row, fence.host.as_ref().map(|host| host.locator.as_str()))))
 }
 
-async fn settle(
+pub(in super::super) async fn settle(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     owner: &ChannelOwner,
     existing_only: bool,
     mut audit: Option<&mut dyn Checkpoint>,
     apply_memory: ApplyMemory,
+    idle_only: bool,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
@@ -321,6 +330,14 @@ async fn settle(
     let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let mut state = owner.lock().await;
+    if idle_only
+        && state
+            .settlement()
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+    {
+        return Err("clear in progress".into());
+    }
     if existing_only
         && let Some(clear) = state
             .settlement()
@@ -338,9 +355,6 @@ async fn settle(
             .try_snapshot()
             .await
             .map_err(|error| format!("{error:?}"))?;
-        if !current.intervention_queue.is_empty() {
-            return Err("native clear has an unadopted in-memory original".into());
-        }
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
@@ -542,6 +556,17 @@ async fn settle(
             && !(fence.cancel_after_host() && current.cancel_token.is_some())
         {
             return Err("native clear overlaps an unconfirmed launch".into());
+        }
+        if idle_only
+            && (current.v2_queue != Some((0, false))
+                || fence.episode.is_some()
+                || !fence.targets.originals.is_empty()
+                || !fence.targets.markers.is_empty()
+                || !fence.targets.reservations.is_empty()
+                || current.pending_user_dispatch.is_some()
+                || current.cancel_token.is_some())
+        {
+            return Err("channel no longer idle".into());
         }
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {

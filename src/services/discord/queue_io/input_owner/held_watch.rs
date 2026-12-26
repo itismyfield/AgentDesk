@@ -428,14 +428,14 @@ async fn run_watch(drive: Arc<Drive>, runner: u64) {
 async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {
     let channel = drive.channel;
     let leads = drive.mailbox.v2_request(move |slot| {
-        let front = slot.as_ref().and_then(|owner| owner.front());
-        Ok(front.is_some_and(|(_, front)| {
-            front.message_id == message
+        let front = slot.as_ref().and_then(|owner| owner.front_state());
+        Ok(front.is_some_and(|front| {
+            front.source.0 == message
                 && watches().get(&channel).is_some_and(|watch| {
                     watch.generation == generation
                         && watch
                             .queued_generation
-                            .is_none_or(|queued| queued == front.queued_generation)
+                            .is_none_or(|queued| queued == front.source.1)
                 })
         }))
     });

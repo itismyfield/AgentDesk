@@ -43,7 +43,7 @@ fn name(value: &str) -> Result<CString, StoreError> {
     }
     CString::new(value).map_err(|_| StoreError::Open)
 }
-fn private_file(file: &File) -> Result<(), StoreError> {
+pub fn private_file(file: &File) -> Result<(), StoreError> {
     let meta = file.metadata().map_err(|_| StoreError::Read)?;
     // SAFETY: geteuid has no preconditions.
     if !meta.is_file()

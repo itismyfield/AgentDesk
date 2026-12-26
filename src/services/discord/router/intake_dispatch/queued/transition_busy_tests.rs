@@ -1,9 +1,11 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HerdrReadyChannel;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::router::intake_dispatch::upload_take::pause_upload_take;
+use crate::services::discord::router::message_handler::OwnerTurn;
 use crate::services::discord::router::{IntakeExecution, message_handler::IntakeDeps};
-use crate::services::discord::{self as discord, DiscordSession, SharedData, queue_dispatch};
+use crate::services::discord::{self as discord, DiscordSession, SharedData};
 use crate::services::turn_orchestrator::{
     InterventionMode, SourceMessageQueuedGeneration, SourceMessageTextSegment,
 };
@@ -12,6 +14,16 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+fn local_admission_config_after_shared_test_env_lock(
+    root: &std::path::Path,
+) -> crate::config::TestEnvVarGuard {
+    crate::config::test_env_lock::assert_shared_test_env_lock_held();
+    let config = crate::runtime_layout::config_file_path(root);
+    std::fs::create_dir_all(config.parent().expect("config dir")).expect("create config dir");
+    std::fs::write(&config, "server: {}\ndata: {dir: data}\n").expect("write config");
+    crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &config)
+}
 
 fn item(id: u64) -> Intervention {
     Intervention {
@@ -90,7 +102,7 @@ impl Fixture {
             "ADK_INTAKE_ROUTING_MODE",
             "disabled".as_ref(),
         );
-        let config = super::local_admission_config_after_shared_test_env_lock(root.path());
+        let config = local_admission_config_after_shared_test_env_lock(root.path());
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let herdr = HerdrReadyChannel::codex(channel);
@@ -118,7 +130,9 @@ impl Fixture {
         let task = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
         shared
             .core
             .lock()
@@ -150,50 +164,40 @@ impl Fixture {
         }
     }
     async fn enqueue(&self, intervention: Intervention) {
-        let result = discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-            discord::mailbox_enqueue_intervention(
-                &self.shared,
-                &self.provider,
-                self.channel,
-                intervention,
-            ),
-        )
-        .await;
-        assert!(result.enqueued && result.persistence_error.is_none());
-    }
-    async fn take(&self) -> queue_dispatch::MailboxTakeNextSoftOutcome {
-        discord::idle_queue_take_next_soft_if_ready(&self.shared, &self.provider, self.channel)
+        let mailbox = self.shared.mailbox(self.channel);
+        let persistence =
+            discord::queue_persistence_context(&self.shared, &self.provider, self.channel);
+        mailbox
+            .v2_ensure_channel(&persistence, self.channel)
             .await
+            .unwrap();
+        let input = ingress::original(&self.provider, self.channel, None, &intervention).unwrap();
+        assert!(matches!(
+            input.admit(&mailbox).await,
+            discord::queue_io::input_owner::admission::Admission::Accepted(_)
+        ));
     }
-    async fn admit(
-        &self,
-        taken: &queue_dispatch::MailboxTakeNextSoftOutcome,
-    ) -> AdmittedQueuedIntake {
-        let intervention = taken.intervention.as_ref().unwrap();
-        match admit_queued_intake(
-            &self.deps(),
-            self.provider.clone(),
-            self.channel,
-            intervention,
-            intervention.author_id,
-            "owner".into(),
-            false,
-            false,
-            taken.dispatch_lease.clone(),
-        )
-        .await
-        {
-            QueuedAdmissionDisposition::Admitted(admitted) => admitted,
-            _ => panic!("real queued local admission required"),
-        }
-    }
-    async fn ids(&self) -> Vec<u64> {
-        discord::mailbox_snapshot(&self.shared, self.channel)
+    async fn items(&self) -> Vec<Intervention> {
+        let now = (std::time::SystemTime::now(), Instant::now());
+        self.shared
+            .mailbox(self.channel)
+            .v2_request(move |slot| {
+                Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .cloned()
+                    .map(|item| {
+                        crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                            item, now.0, now.1,
+                        )
+                    })
+                    .collect())
+            })
             .await
-            .intervention_queue
-            .iter()
-            .map(|i| i.message_id.get())
-            .collect()
+            .unwrap()
     }
 }
 
@@ -232,13 +236,9 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     original.has_reply_boundary = true;
     f.enqueue(original.clone()).await;
     f.enqueue(item(8_001_003)).await;
-    let taken = f.take().await;
-    assert_eq!(
-        taken.intervention.as_ref().map(|item| item.message_id),
-        Some(original.message_id)
-    );
-    assert!(taken.dispatch_lease.is_some());
-    let admitted = f.admit(&taken).await;
+    let (owner, rejected) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let previous = owner.front().clone();
+    assert_eq!(previous.1.message_id, original.message_id.get());
     let held = f
         .shared
         .session_transition_locks
@@ -247,7 +247,13 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
         .await;
     let (entered, release) = pause_upload_take(f.channel);
     let deps = f.deps();
-    let finish = finish_admitted_queued_intake(&deps, admitted);
+    let finish = start_owner_front(
+        &deps,
+        (f.provider.clone(), f.channel),
+        &original,
+        "owner".into(),
+        owner,
+    );
     let arrivals = async {
         entered.await.unwrap();
         f.shared
@@ -259,7 +265,6 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
             .unwrap()
             .pending_uploads
             .push("U2".into());
-        crate::services::turn_orchestrator::test_support::fail_queue_saves(f.channel, 1);
         release.send(()).unwrap();
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
@@ -267,20 +272,18 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     })
     .await
     .expect("busy must finish");
-    let previous = Arc::downgrade(taken.dispatch_lease.as_ref().unwrap());
-    drop(taken);
+    assert!(matches!(result.unwrap(), IntakeExecution::Deferred));
+    assert!(rejected.await.unwrap().unwrap_err().proof().no_key());
+    let items = f.items().await;
     assert_eq!(
-        f.ids().await,
-        [8_001_002, 8_001_003],
-        "restore preserves the original front"
+        items
+            .iter()
+            .map(|item| item.message_id.get())
+            .collect::<Vec<_>>(),
+        [8_001_002, 8_001_003]
     );
-    assert!(
-        matches!(result.unwrap(), IntakeExecution::Deferred),
-        "busy must return literal Deferred"
-    );
-    let snapshot = discord::mailbox_snapshot(&f.shared, f.channel).await;
-    let restored = &snapshot.intervention_queue[0];
-    assert_eq!(restored.pending_uploads, ["U", "Q"]);
+    let restored = &items[0];
+    assert_eq!(restored.pending_uploads, ["Q"]);
     assert_eq!(restored.source_message_ids, original.source_message_ids);
     assert_eq!(
         restored
@@ -323,82 +326,26 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease_pg() {
     assert_eq!(restored.has_reply_boundary, original.has_reply_boundary);
     assert_eq!(restored.merge_consecutive, original.merge_consecutive);
     assert_eq!(restored.queued_generation, original.queued_generation);
-    assert_eq!(restored.created_at, original.created_at);
-    assert!(snapshot.pending_user_dispatch.is_none());
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel
-        )
-        .is_none()
-    );
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
-    assert_eq!(
-        disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
-        [8_001_002, 8_001_003]
-    );
-    assert_eq!(disk[0].pending_uploads, ["U", "Q"]);
-    assert_eq!(disk[0].source_message_ids, original.source_message_ids);
-    assert_eq!(
-        disk[0]
-            .source_text_segments
-            .iter()
-            .map(|s| (s.message_id, &s.text))
-            .collect::<Vec<_>>(),
-        original
-            .source_text_segments
-            .iter()
-            .map(|s| (s.message_id, &s.text))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        disk[0]
-            .source_message_queued_generations
-            .iter()
-            .map(|g| (
-                g.message_id,
-                g.queued_generation,
-                g.enqueued_at_epoch_us,
-                g.preserve_on_cancel
-            ))
-            .collect::<Vec<_>>(),
-        original
-            .source_message_queued_generations
-            .iter()
-            .map(|g| (
-                g.message_id,
-                g.queued_generation,
-                g.enqueued_at_epoch_us,
-                g.preserve_on_cancel
-            ))
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(disk[0].author_id, original.author_id);
-    assert_eq!(disk[0].author_is_bot, original.author_is_bot);
-    assert_eq!(disk[0].text, original.text);
-    assert_eq!(disk[0].reply_context, original.reply_context);
-    assert_eq!(disk[0].has_reply_boundary, original.has_reply_boundary);
-    assert_eq!(disk[0].merge_consecutive, original.merge_consecutive);
-    assert!(
-        disk[0]
-            .created_at
-            .elapsed()
-            .abs_diff(original.created_at.elapsed())
-            < Duration::from_secs(1)
-    );
+    let persistence = discord::queue_persistence_context(&f.shared, &f.provider, f.channel);
+    let (file, _) = crate::services::turn_orchestrator::v2_queue(&persistence, f.channel).unwrap();
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let on_disk = &raw["items"][0];
+    assert_eq!(on_disk["pending_uploads"], serde_json::json!(["Q"]));
+    assert_eq!(on_disk["queued_generation"], original.queued_generation);
+    assert!(!file.with_extension("dispatch").exists());
     assert_eq!(
         f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
+        ["U", "U2"]
     );
     drop(held);
-    let next = f.take().await;
-    assert_eq!(next.intervention.unwrap().message_id, original.message_id);
-    assert!(!previous.ptr_eq(&Arc::downgrade(next.dispatch_lease.as_ref().unwrap())));
+    let (owner, _) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    assert_eq!(owner.front().1.message_id, previous.1.message_id);
+    assert_eq!(
+        owner.front().1.queued_generation,
+        previous.1.queued_generation
+    );
+    owner.complete_locally().await;
+    assert_eq!(f.items().await.len(), 1);
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
@@ -408,51 +355,95 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     let f = Fixture::new(8_091_401).await;
     let original = item(8_091_402);
     f.enqueue(original.clone()).await;
-    let taken = f.take().await;
-    assert_eq!(
-        taken.intervention.as_ref().map(|item| item.message_id),
-        Some(original.message_id)
-    );
-    assert!(taken.dispatch_lease.is_some());
-    let admitted = f.admit(&taken).await;
     let handle = f.shared.mailbox(f.channel);
+    let persistence = discord::queue_persistence_context(&f.shared, &f.provider, f.channel);
+    let (owner, rejected) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let front = owner.front().clone();
+    let winner = Arc::new(crate::services::provider::CancelToken::new());
     assert!(
         handle
-            .try_start_turn(
-                Arc::new(crate::services::provider::CancelToken::new()),
-                UserId::new(99),
-                MessageId::new(8_091_499),
-            )
+            .try_start_turn(winner.clone(), UserId::new(99), MessageId::new(8_091_499))
             .await
     );
-    let outcome = finish_admitted_queued_intake(&f.deps(), admitted)
-        .await
-        .unwrap();
-    assert!(matches!(outcome, IntakeExecution::Deferred));
-    assert_eq!(f.ids().await, [original.message_id.get()]);
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel,
-        )
-        .is_some(),
-        "owner return keeps durable marker"
-    );
-    let ctx = queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel);
-    handle.finish_turn(ctx.clone()).await;
-    let next = f.take().await;
-    assert_eq!(next.intervention.unwrap().message_id, original.message_id);
-    assert!(
-        handle
-            .try_start_turn(
+    let claim = handle
+        .try_start_owner_front(
+            (
                 Arc::new(crate::services::provider::CancelToken::new()),
                 original.author_id,
-                original.message_id,
-            )
-            .await
+            ),
+            front.clone(),
+            persistence.clone(),
+        )
+        .await;
+    assert!(!claim.started);
+    owner.hold_before_submit("turn_claim_lost").await;
+    assert!(rejected.await.unwrap().unwrap_err().proof().no_key());
+    assert_eq!(f.items().await.len(), 1);
+    assert_eq!(
+        f.items().await[0].queued_generation,
+        original.queued_generation
     );
-    handle.finish_turn(ctx).await;
-    assert!(f.take().await.intervention.is_none());
+    let (file, _) = crate::services::turn_orchestrator::v2_queue(&persistence, f.channel).unwrap();
+    assert!(!file.with_extension("dispatch").exists());
+    assert!(Arc::ptr_eq(
+        &handle.cancel_token().await.unwrap().unwrap(),
+        &winner
+    ));
+    handle.finish_turn(persistence.clone()).await;
+    let (next, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    assert_eq!(next.front().1.message_id, front.1.message_id);
+    next.complete_locally().await;
+    assert_eq!(settled.await.unwrap(), Ok(()));
+    assert!(f.items().await.is_empty());
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+#[tokio::test]
+async fn an_input_that_already_ran_elsewhere_leaves_the_queue_to_the_next_one_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_092_600).await;
+    let (ran, waiting) = (item(8_092_601), item(8_092_602));
+    f.enqueue(ran.clone()).await;
+    f.enqueue(waiting.clone()).await;
+    crate::db::replay_disposition::tests::receipt_on(
+        f.shared.pg_pool.as_ref().unwrap(),
+        &f.channel.to_string(),
+        f.provider.as_str(),
+        &[&ran.message_id.to_string()],
+        "started_unclassified",
+    )
+    .await
+    .unwrap();
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let deps = f.deps();
+    let at = (f.provider.clone(), f.channel);
+    let started = start_owner_front(&deps, at, &ran, "owner".into(), owner).await;
+    assert!(matches!(started.unwrap(), IntakeExecution::Executed));
+    assert_eq!(settled.await.unwrap(), Ok(()));
+    let left: Vec<_> = f.items().await.iter().map(|item| item.message_id).collect();
+    assert_eq!(left, [waiting.message_id]);
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
+#[tokio::test]
+async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_pg() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_092_700).await;
+    let waiting = item(8_092_701);
+    f.enqueue(waiting.clone()).await;
+    sqlx::query("ALTER TABLE turns RENAME TO turns_unreadable")
+        .execute(f.shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+    let transitions = f.shared.session_transition_locks.lock(f.channel);
+    let _busy = transitions.lock_owned().await;
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let deps = f.deps();
+    let at = (f.provider.clone(), f.channel);
+    let started = start_owner_front(&deps, at, &waiting, "owner".into(), owner).await;
+    assert!(matches!(started.unwrap(), IntakeExecution::Deferred));
+    assert!(settled.await.unwrap().unwrap_err().proof().no_key());
+    let left: Vec<_> = f.items().await.iter().map(|item| item.message_id).collect();
+    assert_eq!(left, [waiting.message_id]);
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }

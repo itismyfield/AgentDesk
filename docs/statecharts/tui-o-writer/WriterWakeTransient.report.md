@@ -34,12 +34,12 @@ stateDiagram-v2
 
 Recovered V2 queues resume notice cleanup for the busy head and each claimed follower, and for the original released after an acknowledged permanent writer refusal. Discord's missing-channel and forbidden responses end cleanup with a durable `DeleteUnavailable` outcome. A notice may remain visible when Discord denies deletion. The TLC model assumes access to the notice.
 | `TransientStartupFailed` | `host_channel` in `src/services/tui_o/writer/host.rs` records the failure, then `retry` in `src/services/discord/router/intake_dispatch/boot_custody.rs` logs it and wakes the held input. |
-| `TransientRefuse` | `src/services/discord/router/intake_dispatch/queued.rs:145` (V1), `:365` (V2), and `src/services/discord/router/intake_dispatch/notice.rs:116` for the acknowledged refusal. |
-| `TransientClaim` | `src/services/discord/router/intake_dispatch/queued.rs:93`, `:409` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:204` |
+| `TransientRefuse` | `fail_unstartable_front` in `src/services/discord/router/intake_dispatch/queued.rs`, and `src/services/discord/router/intake_dispatch/notice.rs:116` for the acknowledged refusal. |
+| `TransientClaim` | `start_owner_front` in `src/services/discord/router/intake_dispatch/queued.rs` and `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:204` |
 
 | Intake observation | Transient evidence | Custody and retry |
 | --- | --- | --- |
-| Routed-source and replay preflight, `src/services/discord/router/intake_dispatch/admission.rs:119` | Typed SQLx connection, pool acquire timeout, PostgreSQL statement timeout (`57014`), lock timeout (`55P03`) or shutdown error | Live V1/V2 enqueue. A V1 drain restores the claimed head and a V2 drain retains the admission ticket. |
+| Routed-source and replay preflight, `src/services/discord/router/intake_dispatch/admission.rs:119` | Typed SQLx connection, pool acquire timeout, PostgreSQL statement timeout (`57014`), lock timeout (`55P03`) or shutdown error | Live V2 enqueue. A V2 drain retains the admission ticket. |
 | O writer readiness, `src/services/discord/router/intake_dispatch/admission.rs:172` | Gateway lease `Unknown`, temporary execution-owner reads including initial PG timeout, or a selected local O writer before registration or readiness | Same queue custody, then re-read readiness. Lease and writer wakeups use the existing queue claims. |
 | Cluster placement recheck, `src/services/cluster/intake_router_hook/o_input.rs:14` | Same O readiness evidence at the second observation, or a typed connection failure in fallback or execution-policy reads | The routing outcome carries the reason into the same queue custody. The next drain reruns placement. |
 

@@ -1,8 +1,7 @@
 use crate::services::cluster::attachment_transfer::uploads::Upload;
-use crate::services::discord::queue_persistence_context;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ChannelMailboxRegistry, DispatchLease, QueuePersistenceContext,
-    load_channel_pending_dispatch_marker, load_channel_pending_queue_for_tests,
+    ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
+    read_channel_queue, v2_queue,
 };
 
 use super::super::Node;
@@ -16,42 +15,67 @@ const RECEIPT: [&str; 4] = ["plain", "other-token", "re-inflow", "published-erro
 
 type Item = (u64, String, Vec<u64>, usize, u64);
 
-fn view(items: &[Intervention]) -> Vec<Item> {
-    let item = |i: &Intervention| {
-        let sources = i.source_message_ids.iter().map(|id| id.get()).collect();
-        let uploads = i.pending_uploads.len();
-        (
-            i.message_id.get(),
-            i.text.clone(),
-            sources,
-            uploads,
-            i.queued_generation,
-        )
-    };
-    items.iter().map(item).collect()
+fn view(items: &[PendingQueueItem]) -> Vec<Item> {
+    items
+        .iter()
+        .map(|i| {
+            (
+                i.message_id,
+                i.text.clone(),
+                i.source_message_ids.clone(),
+                i.pending_uploads.len(),
+                i.queued_generation,
+            )
+        })
+        .collect()
 }
 
 async fn actor(handle: &ChannelMailboxHandle) -> (Vec<Item>, Option<u64>) {
-    let snapshot = handle.snapshot().await;
-    let reserved = snapshot.pending_user_dispatch.map(|id| id.get());
-    (view(&snapshot.intervention_queue), reserved)
+    handle
+        .v2_request(|slot| {
+            Ok(slot.as_ref().map_or((vec![], None), |owner| {
+                (
+                    view(&owner.snapshot.items),
+                    owner
+                        .snapshot
+                        .head_injection
+                        .as_ref()
+                        .map(|head| head.original.message_id),
+                )
+            }))
+        })
+        .await
+        .unwrap()
 }
 
 fn on_disk(token: &str) -> (Vec<Item>, Option<u64>) {
-    let (queue, _) = load_channel_pending_queue_for_tests(&ProviderKind::Claude, token, channel());
-    let marker = load_channel_pending_dispatch_marker(&ProviderKind::Claude, token, channel());
-    (view(&queue), marker.map(|(item, _)| item.message_id.get()))
+    read_channel_queue(&ProviderKind::Claude, token, channel())
+        .unwrap()
+        .map_or((vec![], None), |snapshot| {
+            (
+                view(&snapshot.items),
+                snapshot
+                    .head_injection
+                    .as_ref()
+                    .map(|head| head.original.message_id),
+            )
+        })
 }
 
 async fn restarted(token: &str) -> Vec<Item> {
-    let registry = ChannelMailboxRegistry::default();
-    let handle = registry.handle(channel());
+    let handle = ChannelMailboxRegistry::default().handle(channel());
     let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
-    let hydrated = handle
-        .try_hydrate_pending_queue_from_disk(persistence)
-        .await;
-    assert!(hydrated.unwrap().persistence_error.is_none());
-    view(&handle.snapshot().await.intervention_queue)
+    let (path, namespace) = v2_queue(&persistence, channel()).unwrap();
+    handle.v2_adopt(path, namespace).await.unwrap();
+    actor(&handle).await.0
+}
+
+fn pending(id: u64, text: &str) -> PendingQueueItem {
+    serde_json::from_value(json!({
+        "author_id":7,"message_id":id,"source_message_ids":[id],"channel_id":CHANNEL,
+        "queued_generation":5,"text":text
+    }))
+    .unwrap()
 }
 
 fn assert_purged(reply: &Value, ids: &[u64], row: &str) {
@@ -63,61 +87,34 @@ fn assert_purged(reply: &Value, ids: &[u64], row: &str) {
     );
 }
 
-fn mergeable(id: u64, text: &str) -> Intervention {
-    Intervention {
-        merge_consecutive: true,
-        ..intervention(id, text)
-    }
-}
-
-async fn running(rig: &herdr::P11TerminationRig, metadata: bool) -> Node {
+async fn running(rig: &herdr::P11TerminationRig, _metadata: bool) -> Node {
     let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
-    if metadata {
-        published_snapshot_with_metadata(&node.shared.token_hash);
-    }
     node.start(51, "turn-a").await;
-    let context = queue_persistence_context(&node.shared, &ProviderKind::Claude, channel());
-    let queue = vec![mergeable(61, test_queue::ORIGINAL)];
-    node.shared
-        .mailbox(channel())
-        .replace_queue(queue, context)
-        .await;
+    test_queue::queue_original(&node.shared, channel()).await;
     node
 }
 
-async fn arrive(shared: &Arc<SharedData>, row: &str) -> Option<Arc<DispatchLease>> {
+async fn arrive(shared: &Arc<SharedData>, row: &str) {
     let mailbox = shared.mailbox(channel());
-    let context = queue_persistence_context(shared, &ProviderKind::Claude, channel());
-    let replace = |edit: fn(&mut Intervention)| {
-        let mut item = mergeable(61, test_queue::ORIGINAL);
-        edit(&mut item);
-        mailbox.replace_queue(vec![item], context.clone())
-    };
-    match row {
-        "new-item" => Node::enqueue(shared, 62, "late input").await,
-        "merged" => {
-            let late = mailbox.enqueue(mergeable(62, "late merged input"), context.clone());
-            assert!(late.await.merged, "the late input joins the captured item");
-        }
-        "upload" => {
-            let upload =
-                |item: &mut Intervention| item.pending_uploads = vec![Upload::Local("late".into())];
-            replace(upload).await;
-        }
-        "generation" => replace(|item| item.queued_generation += 1).await,
-        "reservation" => {
-            let taken = mailbox.take_next_soft(context.clone()).await;
-            let id = taken.intervention.map(|item| item.message_id.get());
-            assert_eq!(
-                id,
-                Some(61),
-                "the captured item moved to the dispatch reservation"
-            );
-            return taken.dispatch_lease;
-        }
-        _ => unreachable!("unknown row {row}"),
+    if row == "reservation" {
+        mailbox
+            .v2_reserve_head_for_tests("new-reservation", false)
+            .await
+            .unwrap();
+        return;
     }
-    None
+    let mut item = pending(62, "late input");
+    match row {
+        "new-item" => {}
+        "merged" => item.merge_consecutive = true,
+        "upload" => item.pending_uploads = vec![Upload::Local("late".into())],
+        "generation" => item.queued_generation += 1,
+        _ => unreachable!(),
+    }
+    mailbox
+        .v2_admit_ticket(item, format!("late-{row}"))
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -139,9 +136,9 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
                 channel(),
                 Box::new(move || {
                     async move {
-                        let lease = arrive(&shared, row).await;
+                        arrive(&shared, row).await;
                         let late = actor(&shared.mailbox(channel())).await;
-                        *probe_seen.lock().unwrap() = Some((late, lease));
+                        *probe_seen.lock().unwrap() = Some(late);
                         probe_flag.store(true, Ordering::SeqCst);
                     }
                     .boxed()
@@ -152,7 +149,7 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
                 flag.load(Ordering::SeqCst),
                 "{row}: input arrived after the capture"
             );
-            let (late, _lease) = seen.lock().unwrap().take().unwrap();
+            let late = seen.lock().unwrap().take().unwrap();
             let kept = actor(&node.shared.mailbox(channel())).await;
             assert_eq!(kept, late, "{row}: the actor keeps the late queue: {reply}");
             assert_eq!(on_disk(&token), late, "{row}: so does its own file");
@@ -170,7 +167,7 @@ fn e07_snapshot_purge_refuses_late_durable_input_pg() {
                 "{row}: {reply}"
             );
             let restored: Vec<u64> = restarted(&token).await.iter().map(|item| item.0).collect();
-            let live: Vec<u64> = late.0.iter().map(|item| item.0).chain(late.1).collect();
+            let live: Vec<u64> = late.0.iter().map(|item| item.0).collect();
             assert_eq!(
                 restored, live,
                 "{row}: a restart restores the queue and any reservation"
@@ -210,8 +207,9 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                                 OTHER_TOKEN,
                                 None,
                             );
-                            let queue = vec![intervention(99, "the other actor's input")];
-                            handle.replace_queue(queue, theirs).await;
+                            let (path, namespace) = v2_queue(&theirs, channel()).unwrap();
+                            handle.v2_adopt(path, namespace).await.unwrap();
+                            handle.v2_admit_ticket(pending(99,"the other actor's input"), "other".into()).await.unwrap();
                             *probe_other.lock().unwrap() = Some((registry, handle));
                             probe_flag.store(true, Ordering::SeqCst);
                         }
@@ -219,11 +217,13 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                     }),
                 ),
                 "re-inflow" => {
+                    let original = shared.mailbox(channel()).v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items[0].clone())).await.unwrap();
                     crate::services::turn_cancel_queue_guard::set_pre_record_probe_for_test(
                         channel(),
                         Box::new(move || {
                             async move {
-                                Node::enqueue(&shared, 61, "the same message sent again").await;
+                                let handle = shared.mailbox(channel());
+                                let _ = handle.v2_admit_ticket(original, "test-original".into()).await;
                                 Node::enqueue(&shared, 63, "input after the purge").await;
                                 probe_flag.store(true, Ordering::SeqCst);
                             }
@@ -235,8 +235,8 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                     channel(),
                     Box::new(move || {
                         async move {
-                            use crate::services::turn_orchestrator::checked_purge as purge;
-                            purge::fail_next_publication_for_test(channel());
+                            let handle = shared.mailbox(channel());
+                            handle.v2_request(|slot| { slot.as_mut().unwrap().fault = crate::services::turn_orchestrator::queued_head::v2::Fault::AfterRename; Ok(()) }).await.unwrap();
                             probe_flag.store(true, Ordering::SeqCst);
                         }
                         .boxed()
@@ -265,7 +265,7 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                     assert_eq!(status, StatusCode::OK, "{row}: {reply}");
                     let (queue, _) = actor(&mailbox).await;
                     let ids: Vec<u64> = queue.iter().map(|item| item.0).collect();
-                    assert_eq!(ids, [61, 63], "{row}: input after the purge stays");
+                    assert_eq!(ids, [63], "{row}: input after the purge stays");
                     assert_eq!(on_disk(&token).0, queue, "{row}");
                     assert_eq!(
                         reply["queue_dead_lettered_message_ids"],
@@ -274,21 +274,8 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
                     );
                 }
                 _ => {
-                    assert_eq!(
-                        termination(status, &reply),
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            result("retired", "retired")
-                        ),
-                        "{row}: {reply}"
-                    );
-                    let context = &reply["context"];
-                    assert_eq!(
-                        context["queue_dead_lettered_message_ids"],
-                        json!([61]),
-                        "{reply}"
-                    );
-                    assert_ne!(context["queue_loss_recorded"], json!(true), "{reply}");
+                    assert_eq!(status, StatusCode::OK, "{row}: {reply}");
+                    assert_purged(&reply, &[61], row);
                     assert_eq!(actor(&mailbox).await, (vec![], None), "{row}");
                     assert_eq!(on_disk(&token), (vec![], None), "{row}");
                 }
@@ -326,16 +313,6 @@ fn e07_snapshot_purge_records_exact_receipt_pg() {
         }
         assert_eq!(rows, RECEIPT.len());
     });
-}
-
-fn published_snapshot_with_metadata(token: &str) {
-    let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-    let dir = root.join("claude").join(token);
-    std::fs::create_dir_all(&dir).unwrap();
-    let source = json!({"message_id": 1, "queued_generation": 1});
-    let terminal = json!({"primary": 1, "queued_generation": 1, "sources": [source]});
-    let snapshot = json!({"version": 1, "items": [], "terminal_identities": [terminal]});
-    std::fs::write(dir.join(format!("{CHANNEL}.json")), snapshot.to_string()).unwrap();
 }
 
 #[path = "http_force_hydrate_tests.rs"]

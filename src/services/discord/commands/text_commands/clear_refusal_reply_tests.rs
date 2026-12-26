@@ -87,8 +87,14 @@ impl Rig {
         let persistence =
             QueuePersistenceContext::new(&ProviderKind::Claude, &self.shared.token_hash, None);
         let mailbox = self.shared.mailbox(id);
-        let enqueued = mailbox.enqueue(input(queued), persistence).await;
-        assert!(enqueued.enqueued, "the fixture input is queued");
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            id,
+            input(queued),
+            &persistence,
+        )
+        .await
+        .unwrap();
         let core = live_core(&self.pool, id).await;
         self.tmux.take_calls();
         let fence = self.clear_fence(id).await;
@@ -167,10 +173,7 @@ async fn assert_cleared(
     );
     drop(core);
     let mailbox = rig.shared.mailbox(channel.id).snapshot().await;
-    assert!(
-        mailbox.intervention_queue.is_empty(),
-        "the queue is discarded"
-    );
+    assert!(mailbox.queue_depth() == 0, "the queue is discarded");
     assert_ne!(
         rig.clear_fence(channel.id).await,
         channel.fence,

@@ -670,7 +670,7 @@ host_parity:
     verdict: 같음
     owner: '활성 채널 턴의 계약. 걸린 턴은 별도 행. 자식 host 판정 #8118, 사람 입력 보존 실기 #8120'
     evidence: '`src/services/discord/commands/stop.rs:84,98`, `src/services/discord/commands/control.rs`의 `cmd_stop`·`run_stop`, `src/server/routes/domains/runtime.rs:123`.
-      부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
+      부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`'
   - feature_id: cancel-stop
     scope: '`/stop` 걸린 턴 해제'
     tmux: 취소된 토큰이 남으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작
@@ -768,7 +768,7 @@ host_parity:
     herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
-    evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:189,210`,
+    evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`,
       `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
   - feature_id: reset-clear
     scope: Herdr 서버 재시작 뒤 빈 셸 잔류
@@ -857,7 +857,7 @@ host_parity:
     verdict: 다름
     owner: '#8118 O/H, #7583 host 판정. 임의 child 삭제 권한 추가 없음'
     evidence: '`src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`,
-      `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
+      `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`'
   - feature_id: dm
     scope: DM 대화 퇴역·채널 알림 분리
     tmux: DM 대화 진입 없음. 소유자 멘션은 채널 발신

@@ -2163,7 +2163,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         "the unified list must answer: {all}"
     );
 
-    let (mailboxes, _) = shared.queue_fixture_parts();
+    let (mailboxes, queue_token) = shared.queue_fixture_parts();
     let (user_a, user_b) = (854_000_000_000_000_001, 854_000_000_000_000_002);
     let mut turns = Vec::new();
     for (channel, user, message) in [(8_540_001, user_a, 11), (8_540_002, user_b, 21)] {
@@ -2189,9 +2189,18 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         merge_consecutive: false,
         pending_uploads: Vec::new(),
     };
-    let queued = vec![waiting(user_a, 31), waiting(user_b, 32)];
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-    turns[1].replace_queue(queued, persistence).await;
+    let queued = [waiting(user_a, 31), waiting(user_b, 32)];
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, queue_token, None);
+    for item in queued {
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &turns[1],
+            ChannelId::new(8_540_002),
+            item,
+            &persistence,
+        )
+        .await
+        .unwrap();
+    }
 
     let register = async |fields: Value| {
         let mut body = json!({"script_ref": "daily.js", "schedule": "@every 5m"});
@@ -2464,9 +2473,16 @@ impl StopNode {
                 .handle(ChannelId::new(8_540_001));
             let started = mailbox.try_start_turn(turn.clone(), UserId::new(1), MessageId::new(11));
             assert!(started.await);
-            let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-            let waiting = vec![human(31, 1, "waits through the stop")];
-            mailbox.replace_queue(waiting, persistence).await;
+            let persistence =
+                QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+            crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                &mailbox,
+                ChannelId::new(8_540_001),
+                human(31, 1, "waits through the stop"),
+                &persistence,
+            )
+            .await
+            .unwrap();
         }
 
         let interrupts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
@@ -2763,7 +2779,8 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
-        Intervention, InterventionMode, load_channel_pending_queue_checked, save_channel_queue,
+        ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+        read_channel_queue,
     };
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -2792,9 +2809,25 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     };
     let (_, token) = shared.queue_fixture_parts();
     let claude = ProviderKind::Claude;
-    save_channel_queue(&claude, token, channel, &[waiting], None).unwrap();
-    let kept = || load_channel_pending_queue_checked(&claude, token, channel);
-    assert_eq!(kept().unwrap().0.len(), 1);
+    let registry = ChannelMailboxRegistry::default();
+    let old = registry.handle(channel);
+    let persistence = QueuePersistenceContext::new(&claude, token, None);
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &old,
+        channel,
+        waiting,
+        &persistence,
+    )
+    .await
+    .unwrap();
+    registry.remove_fixture_for_test(channel);
+    assert!(shared.mailbox_peek(channel).is_none());
+    let kept = || {
+        read_channel_queue(&claude, token, channel)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(kept().items.len(), 1);
 
     let body = json!({
         "action": "stop", "scope": "requester", "requester_user_id": user.to_string(),
@@ -2803,7 +2836,7 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     let (status, _, stopped) =
         conditional_request(&app, "POST", path, "127.0.0.1:1", &body.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
-    assert!(kept().unwrap().0.is_empty(), "{stopped}");
+    assert!(kept().items.is_empty(), "{stopped}");
     assert_eq!(
         stopped["results"],
         json!([{"id": "input:8540001:33", "result": "cancelled_before_start"}])

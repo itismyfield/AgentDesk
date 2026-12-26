@@ -948,12 +948,12 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             match case {
                 IdleScanCase::PendingInput => {
                     use crate::services::turn_orchestrator::queued_head::root_test_support::{human, queue};
+                    use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
                     let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
                     let mailbox = shared.mailbox(channel);
                     let writer = mailbox.clone();
                     crate::services::discord::herdr_terminate::probe_after_fence(Box::new(move || Box::pin(async move {
-                        let queued = writer.enqueue(human(31, 1, "waiting"), persistence).await;
-                        assert!(queued.enqueued);
+                        admit_v2_fixture(&writer, channel, human(31, 1, "waiting"), &persistence).await.unwrap();
                     })));
                     scan.set_hosted_port(Some(registry));
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
@@ -1931,8 +1931,7 @@ fn an_adopted_thread_has_no_permit_until_its_server_is_proven_pg() {
                 find_pane,
                 &pool
             ));
-            let read =
-                || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE, || Ok(true));
+            let read = || execution::read_observation(&pool, "claude", THREAD, EXTERNAL_NODE);
 
             let active = ExternalPane::talks_in(&root, SID);
             assert!(matches!(read().await, Ok(Some(_))));
@@ -2199,7 +2198,7 @@ fn adopted_parent_child_output_exactly_once() {
 
             let row = load_external_by_thread_pg(&pool, &THREAD.to_string()).await.unwrap().unwrap();
             assert!(adopted::register(record.clone(), session_host::herdr_registry::adopted_pane, &pool));
-            let permit = execution::read_observation(&pool, "claude", THREAD, NODE, || Ok(true))
+            let permit = execution::read_observation(&pool, "claude", THREAD, NODE)
                 .await.ok().flatten().unwrap();
             let source = adopted::source_id(&record.external().unwrap().parent);
             let io = TestHost::new([(THREAD, source)]);

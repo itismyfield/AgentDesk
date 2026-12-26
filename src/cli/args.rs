@@ -24,15 +24,16 @@ pub(crate) enum Commands {
     /// Write an isolated instance credential from stdin
     #[command(hide = true)]
     DevInstance(super::dev_instance::DevInstanceArgs),
-    /// Run the initial setup wizard
-    Init,
+    #[command(about = "Inspect or apply setup as JSON without a running server")]
+    Onboarding {
+        #[arg(long, help = "Read JSON from a private file or - for stdin")]
+        input: Option<PathBuf>,
+    },
     #[command(about = "Configure a runner on an existing cluster")]
     Cluster {
         #[command(subcommand)]
         action: super::cluster_join::ClusterAction,
     },
-    /// Re-run the configuration wizard
-    Reconfigure,
     /// Emit a launchd plist using the canonical Rust renderer
     #[command(hide = true)]
     EmitLaunchdPlist(EmitLaunchdPlistArgs),
@@ -280,8 +281,8 @@ fn root_command() -> clap::Command {
     let mut groups = [String::new(), String::new()];
     for sub in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
         let group = match sub.get_name() {
-            "dcserver" | "init" | "cluster" | "reconfigure" | "restart-dcserver" | "dashboard"
-            | "doctor" | "guide" | "config" | "herdr" => 0,
+            "dcserver" | "onboarding" | "cluster" | "restart-dcserver" | "dashboard" | "doctor"
+            | "guide" | "config" | "herdr" => 0,
             _ => 1,
         };
         use std::fmt::Write;
@@ -300,6 +301,18 @@ Options:
 {{options}}",
         groups[0], groups[1]
     ))
+}
+
+pub(super) fn reject_input() -> ! {
+    finish(crate::services::onboarding::steps::invalid(
+        "input",
+        "Use --input - or a private 0600 JSON file",
+    ))
+}
+
+pub(super) fn finish((code, reply): crate::services::onboarding::steps::Reply) -> ! {
+    println!("{reply}");
+    std::process::exit(code)
 }
 
 pub(crate) fn parse() -> ParseOutcome {
@@ -323,6 +336,13 @@ pub(crate) fn parse() -> ParseOutcome {
             }
             let has_args = std::env::args().count() > 1;
             if has_args {
+                if std::env::args_os()
+                    .skip(1)
+                    .find(|v| v != "--json")
+                    .is_some_and(|v| v == "onboarding")
+                {
+                    reject_input();
+                }
                 super::dev_instance::reject_argument_error();
                 error.print().ok();
                 std::process::exit(1);
@@ -1126,9 +1146,8 @@ mod tests {
         let expected = vec![
             "dcserver",
             "dev-instance",
-            "init",
+            "onboarding",
             "cluster",
-            "reconfigure",
             "emit-launchd-plist",
             "restart-dcserver",
             "discord-sendfile",
