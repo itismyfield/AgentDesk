@@ -1294,6 +1294,8 @@ async fn a_refused_save_leaves_the_revision_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_replaced_model_stays_offered_while_its_lane_is_registered_pg() {
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(lock);
     let mut source = serde_yaml::from_str(FIXTURE).unwrap();
     world::also_codex(&mut source);
     let site = Site::of(&source).await;
