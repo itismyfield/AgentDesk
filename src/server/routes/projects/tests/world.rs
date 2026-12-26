@@ -65,6 +65,7 @@ struct Typed {
 }
 
 pub(super) struct Turn {
+    pub session: Option<crate::db::projects::runs::ThreadSession>,
     pub origin: String,
     pub metadata: Value,
     pub provider: String,
@@ -152,7 +153,15 @@ impl RoutineBotHttpPort for Bots {
                 "the thread is busy"
             );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
+            let session = crate::db::projects::runs::thread_session(
+                &self.pool,
+                (request.channel_id, request.parent_channel_id),
+                ("lab-agent", &request.provider),
+                Some(&request.origin_id),
+            )
+            .await?;
             let turn = Turn {
+                session,
                 metadata: request.metadata(),
                 origin: request.origin_id,
                 provider: request.provider,
@@ -696,6 +705,21 @@ impl World {
         Server(Some(runtime))
     }
 
+    pub fn repository(&self) -> TestEnvVarGuard {
+        let path = self.tools.path().join("repo");
+        std::fs::create_dir(&path).unwrap();
+        for args in [
+            "init -b main",
+            "config user.name tester",
+            "config user.email test@example.org",
+            "commit --allow-empty -m base",
+            "remote add origin https://github.com/Owner/Repo.git",
+        ] {
+            git(&path, args);
+        }
+        TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_REPO_DIR", &path)
+    }
+
     pub async fn project(&self, id: &str, writer: Value) {
         self.shaped(id, writer, |_| ()).await;
     }
@@ -1019,4 +1043,18 @@ impl World {
         sync_projects_with_adapter(&self.site.pool, workspaces, None, &github).await;
         github.calls.into_inner().unwrap()
     }
+}
+
+pub(super) fn git(path: impl AsRef<std::path::Path>, args: &str) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(path)
+        .args(args.split_whitespace())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
 }
