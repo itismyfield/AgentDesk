@@ -1,7 +1,7 @@
 use serde::Serialize;
 use sqlx::PgPool;
 
-use crate::github::{self, CreatedIssue};
+use crate::github::{self, CreatedIssue, issue_format::PreparedIssue};
 use crate::services::issue_announcements::{
     IssueAnnouncementCreate, IssueAnnouncementCreated, IssueCompletionEvent, IssueCompletionKind,
     complete_issue_announcement_pg, create_issue_announcement_pg,
@@ -19,26 +19,17 @@ pub struct GitHubIssueCreateRequest {
     pub origin: String,
     pub mode: IssueCreationMode,
     pub repo: String,
-    pub title: String,
-    pub body: String,
-    pub labels: Vec<String>,
+    issue: PreparedIssue,
     pub announcement: IssueAnnouncementSync,
 }
 
 impl GitHubIssueCreateRequest {
-    pub fn new(
-        origin: impl Into<String>,
-        repo: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
-    ) -> Self {
+    pub fn new(origin: impl Into<String>, repo: impl Into<String>, issue: PreparedIssue) -> Self {
         Self {
             origin: origin.into(),
             mode: IssueCreationMode::Standard,
             repo: repo.into(),
-            title: title.into(),
-            body: body.into(),
-            labels: Vec::new(),
+            issue,
             announcement: IssueAnnouncementSync::disabled("announcement sync not configured"),
         }
     }
@@ -46,8 +37,7 @@ impl GitHubIssueCreateRequest {
     pub fn github_only(
         origin: impl Into<String>,
         repo: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
+        issue: PreparedIssue,
         reason: impl Into<String>,
     ) -> Self {
         let reason = reason.into();
@@ -55,16 +45,9 @@ impl GitHubIssueCreateRequest {
             origin: origin.into(),
             mode: IssueCreationMode::GithubOnly,
             repo: repo.into(),
-            title: title.into(),
-            body: body.into(),
-            labels: Vec::new(),
+            issue,
             announcement: IssueAnnouncementSync::disabled(reason),
         }
-    }
-
-    pub fn with_labels(mut self, labels: Vec<String>) -> Self {
-        self.labels = normalize_labels(&labels);
-        self
     }
 
     pub fn with_announcement(mut self, announcement: IssueAnnouncementSync) -> Self {
@@ -172,17 +155,7 @@ pub async fn create_github_issue_with_side_effects(
     if !github::gh_available() {
         return Err(IssueCreationError::GhUnavailable);
     }
-    let result = if request.labels.is_empty() {
-        github::create_issue(&request.repo, &request.title, &request.body).await
-    } else {
-        github::create_issue_with_labels(
-            &request.repo,
-            &request.title,
-            &request.body,
-            &request.labels,
-        )
-        .await
-    };
+    let result = github::create_issue(&request.repo, &request.issue).await;
     finish_creation(pool, request, result.map_err(IssueCreationError::GitHub)).await
 }
 
@@ -198,7 +171,7 @@ async fn finish_creation(
         origin: request.origin,
         mode: request.mode,
         issue,
-        applied_labels: request.labels,
+        applied_labels: request.issue.labels().to_vec(),
         announcement,
     })
 }
@@ -247,7 +220,7 @@ async fn sync_issue_announcement(
             repo: request.repo.clone(),
             issue_number: issue.number,
             issue_url: issue.url.clone(),
-            title: request.title.clone(),
+            title: request.issue.title().to_owned(),
             agent_id: options.agent_id.as_deref().and_then(trim_non_empty),
             announcement_channel_id: options
                 .announcement_channel_id
@@ -269,7 +242,7 @@ async fn sync_issue_announcement(
                     IssueCompletionEvent {
                         repo: request.repo.clone(),
                         issue_number: issue.number,
-                        title: Some(request.title.clone()),
+                        title: Some(request.issue.title().to_owned()),
                         kind: IssueCompletionKind::Closed,
                         pr_number: None,
                         pr_url: None,
@@ -321,13 +294,6 @@ pub async fn resolve_known_agent_id_pg(
     Ok(exists)
 }
 
-fn normalize_labels(labels: &[String]) -> Vec<String> {
-    labels
-        .iter()
-        .filter_map(|label| trim_non_empty(label))
-        .collect()
-}
-
 fn trim_non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -336,6 +302,19 @@ fn trim_non_empty(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn prepared(labels: Vec<String>) -> PreparedIssue {
+        github::issue_format::IssueDraft {
+            title: "Centralize issue creation".into(),
+            background: "Background".into(),
+            content: vec!["Create an issue".into()],
+            dod: vec!["It works".into()],
+            labels,
+            ..Default::default()
+        }
+        .prepare()
+        .unwrap()
+    }
 
     fn created() -> Result<CreatedIssue, IssueCreationError> {
         Ok(CreatedIssue {
@@ -348,10 +327,8 @@ mod tests {
         let request = GitHubIssueCreateRequest::new(
             "api_github_issues_create",
             "itismyfield/AgentDesk",
-            "Centralize issue creation",
-            "body",
+            prepared(vec![" agent:td ".to_string(), String::new()]),
         )
-        .with_labels(vec![" agent:td ".to_string(), String::new()])
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {
                 agent_id: Some("td".to_string()),
@@ -380,8 +357,7 @@ mod tests {
         let request = GitHubIssueCreateRequest::github_only(
             "meeting_issue_creation",
             "itismyfield/AgentDesk",
-            "Meeting action item",
-            "body",
+            prepared(vec![]),
             reason,
         );
 
@@ -400,8 +376,7 @@ mod tests {
         let request = GitHubIssueCreateRequest::new(
             "api_github_issues_create",
             "itismyfield/AgentDesk",
-            "Centralize issue creation",
-            "body",
+            prepared(vec![]),
         )
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {
@@ -423,8 +398,7 @@ mod tests {
         let request = GitHubIssueCreateRequest::new(
             "api_github_issues_create",
             "itismyfield/AgentDesk",
-            "Centralize issue creation",
-            "body",
+            prepared(vec![]),
         )
         .with_announcement(IssueAnnouncementSync::enabled(
             IssueAnnouncementSyncOptions {

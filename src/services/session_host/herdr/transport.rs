@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::contract::{
-    HerdrOutcome, HerdrTransport, HerdrTransportError, ServerHello, ServerWitness, Witnessed,
-    WriteAdmission,
+    HERDR_IO_TIMEOUT, HerdrOutcome, HerdrTransport, HerdrTransportError, ServerHello,
+    ServerWitness, Witnessed, WriteAdmission,
 };
 use super::model::{HERDR_PROTOCOL, HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::observe::{self, RestoreUnverified};
@@ -32,7 +32,7 @@ pub struct HerdrSocketConfig {
 impl Default for HerdrSocketConfig {
     fn default() -> Self {
         Self {
-            io_timeout: Duration::from_secs(2),
+            io_timeout: HERDR_IO_TIMEOUT,
             read_deadline: Duration::from_secs(5),
             retry_backoff: Duration::from_millis(200),
             max_frame_bytes: MAX_FRAME_BYTES,

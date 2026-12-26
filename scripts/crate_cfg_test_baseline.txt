@@ -4,7 +4,6 @@
 ["src/config/session_hosts/approval_store.rs", "cfg-test-statement", "# [ cfg ( test ) ] if FAIL_CLEANUP_SYNC . with ( | fault | fault . replace ( false ) ) { return Err ( std : : io : : Error : : other ( \"injected marker cleanup sync failure\" , ) ) ; }", "site", 1]
 ["src/config/session_hosts/approval_store.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static FAIL_CLEANUP_SYNC : std : : cell : : Cell < bool > = const { std : : cell : : Cell : : new ( false ) } ; }", "site", 1]
 ["src/config/test_env.rs", "cfg-test-item", "# [ cfg ( test ) ] fn probe_root_config_isolation ( prior_present : bool , owning : bool )", "site", 1]
-["src/db/dispatched_sessions.rs", "cfg-test-item", "# [ cfg ( test ) ] async fn upsert_claude_selector_session ( pool : & sqlx : : PgPool , session_key : & str , claude_session_id : Option < & str > , raw_provider_session_id : Option < & str > , )", "site", 1]
 ["src/db/fixture_target.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn config_base_is_representable ( parsed_base : & ParsedFixtureUrl ) - > Result < ( ) , String >", "site", 1]
 ["src/db/intake_outbox.rs", "cfg-test-item", "# [ cfg ( test ) ] use worker_status : : confirm_claim ;", "site", 1]
 ["src/db/intake_outbox/worker_status.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) async fn confirm_claim ( tx : & mut Transaction < ' _ , Postgres > , id : i64 , claim_owner : & str , ) - > Result < Option < IntakeOutboxRow > , sqlx : : Error >", "site", 1]

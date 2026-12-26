@@ -246,15 +246,6 @@ impl RoutineStore {
         .map_err(|e| anyhow!("list paused routines (auto_resumable={auto_resumable}): {e}"))
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
-        let Some(placement) = self.run_placement(routine_id, None).await? else {
-            return Ok(None);
-        };
-        self.claim_placed_run_now(routine_id, &placement, None)
-            .await
-    }
-
     pub async fn claim_placed_run_now(
         &self,
         routine_id: &str,
@@ -294,11 +285,8 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|bindings| match placement.choice.provider.as_deref() {
-                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
-                            .filter(|kind| kind.is_supported())
-                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
-                        None => bindings.primary_channel(),
+                    .and_then(|bindings| {
+                        bindings.selected_channel(placement.choice.provider.as_deref())
                     })
                     .as_deref()
                     .and_then(snowflake);

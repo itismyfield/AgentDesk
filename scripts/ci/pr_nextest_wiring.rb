@@ -153,10 +153,8 @@ module PrNextestWiring
   }.freeze
 
   def self.check_shared_sccache(main, pr, fake, errors)
-    [main, fake].each do |workflow|
-      mode = "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}"
-      errors << "only main may write remote sccache" unless workflow.dig("env", "SCCACHE_GHA_RW_MODE") == mode
-    end
+    mode = "${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'READ_WRITE' || 'READ_ONLY' }}"
+    errors << "only main scripts may write remote sccache" unless [main, fake].map { |workflow| workflow.dig("env", "SCCACHE_GHA_RW_MODE") } == [mode, "READ_ONLY"]
     [[main, %w[scripts]], [pr, %w[scripts]], [fake, %w[test]]].each do |workflow, ids|
       ids.each do |id|
         job = workflow.fetch("jobs", {}).fetch(id, {})
@@ -246,7 +244,7 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "2642ebce717d49ba3f63650443218cfb105964d587018f3fcd7d825da80c7526",
+        "job_timeout_minutes" => 60, "job_sha256" => "e305278cbbec7689e47adbadf4d1863c4841e4dc449f12052b67c30fedf4b863", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify compiled Rust test inventory" => {
             "commands" => [

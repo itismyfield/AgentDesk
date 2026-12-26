@@ -1,8 +1,5 @@
 use sqlx::PgPool;
 
-use super::provider_session_claim::{lock_provider_session, provider_session_bound_elsewhere_pg};
-use crate::domain::provider::ProviderKind;
-
 #[derive(sqlx::FromRow)]
 pub struct ProviderSessionIds {
     pub channel_id: Option<String>,
@@ -71,58 +68,6 @@ pub(super) async fn load_for_hosted_execution_pg(
     .fetch_optional(pool)
     .await
     .map_err(|error| error.to_string())
-}
-
-fn exclusive_provider_session(provider: Option<&ProviderKind>) -> bool {
-    matches!(provider, Some(ProviderKind::Claude | ProviderKind::Codex))
-}
-
-pub async fn rebind_session_provider_by_id_pg(
-    pool: &PgPool,
-    session_id: i64,
-    target_cwd: &str,
-    target_session_id: &str,
-    provider: Option<&ProviderKind>,
-) -> Result<Option<u64>, String> {
-    let failed = |error: sqlx::Error| format!("rebind session #{session_id} provider: {error}");
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await
-        .map_err(failed)?;
-    lock_provider_session(&mut tx, target_session_id)
-        .await
-        .map_err(failed)?;
-    if exclusive_provider_session(provider)
-        && provider_session_bound_elsewhere_pg(
-            &mut *tx,
-            Some(session_id),
-            provider,
-            target_session_id,
-        )
-        .await
-        .map_err(failed)?
-    {
-        return Ok(None);
-    }
-    let result = sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE id = $1 AND hosted_execution -> 'ownership' IS NULL",
-    )
-    .bind(session_id)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(failed)?;
-    tx.commit().await.map_err(failed)?;
-    Ok(Some(result.rows_affected()))
 }
 
 #[derive(sqlx::FromRow)]
