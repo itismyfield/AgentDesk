@@ -84,7 +84,7 @@ struct Fixture {
     _env: crate::config::TestEnvVarGuard,
     _routing: crate::config::TestEnvVarGuard,
     _config: crate::config::TestEnvVarGuard,
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -154,7 +154,7 @@ impl Fixture {
             _env: env,
             _routing: routing,
             _config: config,
-            _root: root,
+            root,
         }
     }
     fn deps(&self) -> IntakeDeps<'_> {
@@ -774,7 +774,8 @@ async fn queued_before_self_delivery_routes_at_the_front_then_starts_once_pg() {
         "tui_o":{"writer":{"all_tui":true}}
     }))
     .unwrap();
-    let _boot = force_boot(BootChannels::validate(&config).unwrap());
+    let boot = BootChannels::reboot_from_store_for_test(&config, f.root.path()).unwrap();
+    let _boot = force_boot(boot);
     let (owner, _settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
     let at = (f.provider.clone(), f.channel);
     let _ = start_owner_front(&f.deps(), at, &raw, "operator".into(), owner).await;
