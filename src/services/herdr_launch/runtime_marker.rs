@@ -2,11 +2,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedOwner, HostedState};
+use crate::domain::host_observation::session_host_name;
 use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use tc::runtime_hint_fence::RuntimeHintFence;
 
 pub(crate) const HOST_KIND_TEMP_EXT: &str = "host_kind";
+
+#[derive(Clone, Copy)]
+pub enum Release {
+    Moved,
+    Detaching,
+    Detached,
+}
 
 pub(super) fn clear_fresh(
     owner: &HostedOwner,
@@ -32,14 +40,18 @@ pub(super) async fn clear(owner: &HostedOwner, nonce: &str) -> Result<bool, Stri
     clean(owner, nonce, None).await
 }
 
-pub async fn release(record: &HostedExecution) -> Result<bool, String> {
-    clean(&record.owner, &record.execution_nonce, Some("spawn_nonce")).await
+pub async fn release(record: &HostedExecution, phase: Release) -> Result<bool, String> {
+    if record.state != HostedState::Retired {
+        return Err("host marker release requires a retired execution".into());
+    }
+    let host = session_host_name(record.persisted_host()).ok_or("unknown execution host")?;
+    clean(&record.owner, &record.execution_nonce, Some((host, phase))).await
 }
 
-pub(crate) async fn clean(
+async fn clean(
     owner: &HostedOwner,
     nonce: &str,
-    extra: Option<&'static str>,
+    release: Option<(&'static str, Release)>,
 ) -> Result<bool, String> {
     let runtime = match owner.provider.as_str() {
         "codex" => "codex_tui",
@@ -50,7 +62,7 @@ pub(crate) async fn clean(
     tokio::task::spawn_blocking(move || {
         let fence = RuntimeHintFence::acquire(&logical)?;
         session_host::with_tmux_source_authority(&logical, |_| {
-            clear_owned(&logical, &nonce, &fence, runtime, extra)
+            clear_owned(&logical, &nonce, &fence, runtime, release)
         })
     })
     .await
@@ -73,7 +85,7 @@ fn clear_owned(
     nonce: &str,
     fence: &RuntimeHintFence,
     runtime: &str,
-    extra: Option<&'static str>,
+    release: Option<(&'static str, Release)>,
 ) -> Result<bool, String> {
     fence.validate(logical)?;
     let path = |ext| PathBuf::from(session_host::session_temp_path(logical, ext));
@@ -81,13 +93,12 @@ fn clear_owned(
     let legacy = session_host::legacy_tmp_session_path(logical, ext);
     let mut paths = vec![(path(ext), runtime), (legacy.into(), runtime)];
     paths.dedup();
-    if let Some(ext) = extra {
-        let expected = match ext {
-            HOST_KIND_TEMP_EXT => "herdr",
-            "spawn_nonce" => nonce,
-            _ => return Err("unknown marker".into()),
-        };
-        paths.push((path(ext), expected));
+    let spawn = path("spawn_nonce");
+    if let Some((host, phase)) = release {
+        paths.push((path(HOST_KIND_TEMP_EXT), host));
+        if matches!(phase, Release::Detaching) {
+            paths.push((spawn.clone(), nonce));
+        }
     }
     let mut markers = Vec::new();
     let mut has_runtime = false;
@@ -103,10 +114,17 @@ fn clear_owned(
     if markers.is_empty() {
         return Ok(false);
     }
-    let spawn = path("spawn_nonce");
+    let owned = if matches!(release, Some((_, Release::Detached))) {
+        let legacy = session_host::legacy_tmp_session_path(logical, "spawn_nonce");
+        !has_runtime
+            && read_runtime(&spawn)?.is_none()
+            && read_runtime(Path::new(&legacy))?.is_none()
+    } else {
+        std::fs::read_to_string(spawn).is_ok_and(|stored| stored.trim() == nonce)
+    };
     if nonce.is_empty()
         || (has_runtime && !session_host::read_host_kind_marker(logical).names_a_session_host())
-        || !std::fs::read_to_string(spawn).is_ok_and(|stored| stored.trim() == nonce)
+        || !owned
         || markers.iter().any(|(path, bytes)| {
             !read_runtime(path).is_ok_and(|current| current.as_deref() == Some(bytes.as_slice()))
         })
@@ -117,7 +135,7 @@ fn clear_owned(
     for (path, _) in markers {
         std::fs::remove_file(path).map_err(|error| format!("remove runtime marker: {error}"))?;
     }
-    Ok(has_runtime)
+    Ok(true)
 }
 
 #[cfg(all(test, unix))]

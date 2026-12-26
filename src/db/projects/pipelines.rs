@@ -54,8 +54,11 @@ pub(super) async fn current(conn: &mut PgConnection, project: &Project) -> Resul
 
 pub async fn history(pool: &PgPool, project: &str) -> Result<Vec<Revision>> {
     let rows: Vec<Json<Revision>> = sqlx::query_scalar(
-        "SELECT to_jsonb(r) - 'definition' FROM project_pipeline_revisions r
-         WHERE project_id = $1 ORDER BY revision DESC",
+        "SELECT (to_jsonb(r) - 'definition') || jsonb_build_object('reason',
+             concat_ws(E'\n', r.reason, (SELECT string_agg(payload->>'reason', E'\n' ORDER BY seq)
+                 FROM project_events WHERE project_id=$1 AND kind='rule_declined'
+                 AND payload->'revision'=to_jsonb(r.revision))))
+         FROM project_pipeline_revisions r WHERE project_id = $1 ORDER BY revision DESC",
     )
     .bind(project)
     .fetch_all(pool)
@@ -143,11 +146,24 @@ pub async fn save_locked(
     })
 }
 
-type Edit = (Value, Value, Option<i64>);
+pub(super) const PASSED: &str = "WITH passed AS (
+    SELECT r.*, EXISTS (
+        SELECT 1 FROM stage_runs d JOIN decision_requests q ON q.stage_run_id=d.id
+        JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
+        JOIN jsonb_array_elements($1::jsonb->'stages') s ON s->>'id'=d.stage_id
+        WHERE d.item_uid=r.item_uid AND d.pipeline_revision_id=$3 AND d.kind='work'
+          AND s->>'judges'=original->>'judges' AND d.outcome IN ('passed','failed')
+          AND d.input->'refs'=r.input->'refs' HAVING bool_and(d.outcome='failed')) AS bad
+    FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
+    JOIN jsonb_array_elements($1::jsonb->'stages') original ON original->>'id'=r.stage_id
+    WHERE original ? 'judges' AND r.pipeline_revision_id=$3 AND r.kind='work' AND r.outcome='passed'
+      AND i.eval IS NULL AND i.project_id=$4)";
+
+type Edit = (Value, Value, Option<Vec<i64>>);
 pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) -> Result<Vec<Edit>> {
-    Ok(sqlx::query_as(
-        "WITH changes AS (
+    let sql = format!("{PASSED}, changes AS (
             SELECT edit, pos, path, $1::jsonb #> path AS before, edit->'value' AS val,
+                edit->>'path' ~ '^/stages/[0-9]+/run/brief$' AND $1 #> path[1:2] -> 'run' ? 'agent' AS brief,
                 $1 #> path[1:2] AS stage, $1 #> path[1:4] AS gate
             FROM jsonb_array_elements(CASE WHEN jsonb_typeof($2::jsonb)='array' THEN $2 ELSE '[]' END) WITH ORDINALITY p(edit,pos)
             CROSS JOIN LATERAL (SELECT string_to_array(substr(edit->>'path',2),'/') AS path) k
@@ -156,25 +172,29 @@ pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) ->
               AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
         )
         SELECT jsonb_build_object('path',edit->'path','reason',edit->'reason','value',val,'before',before,
-                    'brief',edit->>'path' ~ '^/stages/[0-9]+/run/brief$' AND stage->'run' ? 'agent'),
+                    'brief',brief,'stage',stage->'id'),
                CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
-               CASE WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'
+               CASE WHEN brief THEN (
+                  SELECT ARRAY[(payload->>'bad')::bigint-(payload->>'false_pass')::bigint,
+                               (payload->>'false_fail')::bigint, (payload->>'samples')::bigint]
+                  FROM project_events WHERE project_id=$4 AND kind='rule_evaluated'
+                    AND payload->>'batch'=edit->>'batch' AND payload->>'unanswered'='0')
+               WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'
                     AND jsonb_typeof(val)='number' AND jsonb_typeof(before)='number'
                     AND (gate->>'op'='>=' AND val>before OR gate->>'op'='<=' AND val<before)
                THEN (
-                  SELECT nullif(count(*),0) FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid
-                  CROSS JOIN LATERAL (SELECT r.verdict->'report'->'measures'->(gate->>'measure') AS x) m
-                  WHERE r.pipeline_revision_id=$3 AND r.stage_id=stage->>'id' AND r.kind='work'
-                    AND r.outcome='passed' AND i.eval IS NULL AND i.project_id=$4
+                  SELECT ARRAY[count(*) FILTER (WHERE bad), count(*) FILTER (WHERE NOT bad)]
+                  FROM passed r CROSS JOIN LATERAL (SELECT r.verdict->'report'->'measures'->(gate->>'measure') AS x) m
+                  WHERE r.stage_id=stage->>'id'
                     AND CASE WHEN jsonb_typeof(x)='number' THEN CASE WHEN gate->>'op'='>='
                         THEN x::float8 < val::float8 ELSE x::float8 > val::float8 END ELSE true END
-                  HAVING bool_and(coalesce(jsonb_typeof(x)='number',false) AND EXISTS (
-                      SELECT 1 FROM stage_runs d JOIN decision_requests q ON q.stage_run_id=d.id
-                      JOIN decision_input_events e ON e.request_id=q.request_id AND e.kind='selection'
-                      JOIN jsonb_array_elements($1->'stages') s ON s->>'id'=d.stage_id
-                      WHERE d.item_uid=r.item_uid AND d.pipeline_revision_id=$3 AND d.kind='work'
-                        AND s->>'judges'=stage->>'judges' AND d.outcome IN ('passed','failed')
-                        AND d.input->'refs'=r.input->'refs' HAVING bool_and(d.outcome='failed')))
-               ) END FROM changes ORDER BY pos")
-        .bind(&base.definition).bind(edits).bind(base.id).bind(&base.project_id).fetch_all(db).await?)
+                  HAVING bool_and(coalesce(jsonb_typeof(x)='number',false))
+               ) END FROM changes ORDER BY pos");
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(&base.definition)
+        .bind(edits)
+        .bind(base.id)
+        .bind(&base.project_id)
+        .fetch_all(db)
+        .await?)
 }
