@@ -110,7 +110,7 @@ def _crashed_keeper_owner(owner):
                 and str(uuid.UUID(owner['nonce'])) == owner['nonce']
                 and type(owner.get('keeper_pid')) is int and owner['keeper_pid'] > 1
                 and type(owner.get('resources')) is list
-                and sorted(child['kind'] for child in owner['resources']) in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])
+                and sorted(child['kind'] for child in owner['resources']) in (['hc', 'postgres'], ['hc', 'postgres', 'tmux'])
                 and all(type(child['pid']) is int and child['pid'] > 1 for child in owner['resources'])
                 and not lifecycle._pid_alive(owner['keeper_pid']))
     except (KeyError, TypeError, ValueError):
@@ -126,9 +126,16 @@ def _terminate_resources(root, owner, deadline):
         grace = min(5, max(.01, deadline-time.monotonic()))
         if child['kind'] == 'postgres':
             lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
-        elif child['kind'] in ('tmux', 'herdr') and lifecycle._pid_alive(child['pid']):
+        elif child['kind'] in ('tmux', 'hc') and lifecycle._pid_alive(child['pid']):
             panes = resources._descendants(child['pid'])
-            lifecycle.terminate_owned_pid(root, child['pid'], grace)
+            if child['kind'] == 'hc':
+                daemon = dict(pid=child['pid'], start_identity=owner.get('hc', {}).get('start_identity'))
+                if not Path(lifecycle._process_root(child['pid'])).is_relative_to(root):
+                    raise lifecycle.CleanupPending(None)
+                host.stop_hc(root / 'runtime/herdr/socket', daemon, deadline)
+                _wait_gone(child['pid'], deadline)
+            else:
+                lifecycle.terminate_owned_pid(root, child['pid'], grace)
             for pane in panes:
                 _wait_gone(pane, deadline)
         else:
@@ -206,6 +213,13 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
+        if owner and _crashed_keeper_owner(owner):
+            hc = next(child['pid'] for child in owner['resources'] if child['kind'] == 'hc')
+            if lifecycle._pid_alive(hc):
+                start = owner.get('hc', {}).get('start_identity')
+                if host.process_start(hc) != start:
+                    raise lifecycle.CleanupPending(None)
+                resources.witness_holders(root, dict(pid=hc, start_identity=start), sockets)
         manifest = validate(base, instance_id, ambient, check_ports=False, live_sockets=sockets, check_head=False,
                             allow_missing_directories=True, teardown=True)
         relative_sockets = {Path(path).relative_to(root).parts: token for path, token in sockets.items()}

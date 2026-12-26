@@ -105,6 +105,10 @@ def _open_parent(root: Path, relative: str | Path, private=False) -> tuple[int, 
         raise InstanceError("instance child directory is invalid") from None
 
 
+def hc_holder_socket(path, hc):
+    return path.parent == hc.parent and re.fullmatch(r"socket\.holder\.[0-9a-f]{8}\.sock", path.name)
+
+
 def _socket_witnesses(root, live_sockets):
     """The caller proves child ownership before supplying these exact socket identities."""
     if live_sockets is None:
@@ -116,11 +120,11 @@ def _socket_witnesses(root, live_sockets):
     try:
         declaration = json.loads(read_regular_text(root / "manifest.json"))
         port = declaration["postgres"]["port"]
-        herdr = Path(declaration["hosts"]["herdr"]["socket"])
-        if type(port) is not int or port not in range(25432, 25448) or herdr != root / "runtime/herdr/socket":
+        hc = Path(declaration["hosts"]["herdr"]["socket"])
+        if type(port) is not int or port not in range(25432, 25448) or hc != root / "runtime/herdr/socket":
             raise ValueError()
         allowed = {root / "postgres/socket" / f".s.PGSQL.{port}", root / f".s.PGSQL.{port}",
-                   herdr, Path(str(herdr) + "-client.sock"), root / "runtime/keeper.sock",
+                   hc, root / "runtime/keeper.sock",
                    root / "runtime/tmux/socket"}
         result = {}
         for value, identity in live_sockets.items():
@@ -128,7 +132,8 @@ def _socket_witnesses(root, live_sockets):
             if path == root / "runtime/tmux/socket" and declaration["hosts"]["tmux"]["socket"] != str(path):
                 raise ValueError()
             pane = path.parent == root / "tmp/cc-socks" and re.fullmatch(r"[1-9][0-9]*\.sock", path.name)
-            if (path not in allowed and not pane) or type(identity) is not tuple or len(identity) != 2 \
+            holder = hc_holder_socket(path, hc) and str(hc) in live_sockets
+            if (path not in allowed and not pane and not holder) or type(identity) is not tuple or len(identity) != 2 \
                     or any(type(item) is not int or item < 0 for item in identity):
                 raise ValueError()
             relative = path.relative_to(root)

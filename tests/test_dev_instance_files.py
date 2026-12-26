@@ -178,10 +178,10 @@ class InstanceLiveFilesTests(unittest.TestCase):
             files.validate_tree(self.root, live_sockets={path: (identity[0], identity[1] + 1)})
         self.assertTrue(path.is_socket())
 
-    def test_only_declared_pg_herdr_and_keeper_paths_are_allowed(self):
+    def test_only_declared_pg_hc_and_keeper_paths_are_allowed(self):
         paths = [self.bind(relative) for relative in
                  ("postgres/socket/.s.PGSQL.25432", ".s.PGSQL.25432", "runtime/herdr/socket",
-                  "runtime/herdr/socket-client.sock", "runtime/keeper.sock")]
+                  "runtime/keeper.sock")]
         witnesses = dict(paths)
         self.positive(files.validate_tree, self.root, live_sockets=witnesses)
         wrong, identity = self.bind("postgres/socket/.s.PGSQL.25433")
@@ -417,23 +417,23 @@ class InstanceLiveFilesTests(unittest.TestCase):
         tmux = self.base / "tmux"
         tmux.touch(mode=0o700)
         value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 3, "pg_pool": 4, "pg_reserve": 1}
-        for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
+        for key in ("postgres_bin", "initdb_bin", "psql_bin", "hc_bin"):
             path = self.base / key
             path.write_text("#!/bin/sh\nexit 0\n")
             os.chmod(path, 0o700)
             value[key] = str(path)
         self.assertEqual(function(value), value)
-        variants = [{**value, "extra": "unknown"}, {key: item for key, item in value.items() if key != "herdr_bin"}]
+        variants = [{**value, "extra": "unknown"}, {key: item for key, item in value.items() if key != "hc_bin"}]
         for key, bad in [("postgres_bin", "postgres"), ("max_aux", 2), ("pg_pool", 5), ("pg_reserve", 0),
                          ("startup_timeout", True), ("startup_timeout", 601), ("startup_timeout", 10**1000),
                          ("startup_timeout", float("nan")), ("startup_timeout", float("inf")),
-                         ("herdr_bin", "bad\0path"),
+                         ("hc_bin", "bad\0path"),
                          ("stop_grace", 0), ("stop_grace", 31)]:
             variants.append({**value, key: bad})
         for variant in variants:
             with self.subTest(variant=variant), self.assertRaises(files.InstanceError):
                 function(variant)
-        binary = Path(value["herdr_bin"])
+        binary = Path(value["hc_bin"])
         os.chmod(binary, 0o600)
         with self.assertRaises(files.InstanceError):
             function(value)
@@ -441,7 +441,7 @@ class InstanceLiveFilesTests(unittest.TestCase):
         alias = self.base / "binary-link"
         alias.symlink_to(binary)
         with self.assertRaises(files.InstanceError):
-            function({**value, "herdr_bin": str(alias)})
+            function({**value, "hc_bin": str(alias)})
 
 
 
