@@ -20,8 +20,6 @@ import nextest_archives  # noqa: E402
 BUILD = "Archive, list, compare and plan"
 PHASES = {
     "rust_build": [BUILD],
-    "base_compare": ["Compare tests with the comparison base"],
-    "pg15_owner_proof": ["PostgreSQL 15 exact owner proof"],
     "lint": ["just lint"],
     "scripts": ["Run script checks"],
     "relay_authority_mutations": ["Require relay-authority mutations to be killed"],
@@ -58,11 +56,10 @@ class RunnerMemoryWiring(unittest.TestCase):
         else:
             self.assertEqual(names[1], NAMES[0])
         self.assertEqual(names[-2:], NAMES[-2:])
-        if job_id in ("lint", "pg15_owner_proof"):
+        if job_id == "lint":
             saved, uploaded = [names.index(name) for name in CHECKPOINT]
             self.assertEqual(saved + 1, uploaded)
-            first = "just lint" if job_id == "lint" else "Reuse archived lib test binary"
-            self.assertLess(uploaded, names.index(first))
+            self.assertLess(uploaded, names.index("just lint"))
             self.assertEqual(names.count(CHECKPOINT[0]), 1)
             self.assertEqual(names.count(CHECKPOINT[1]), 1)
         else:
