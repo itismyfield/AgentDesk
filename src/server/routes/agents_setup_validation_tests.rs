@@ -673,11 +673,15 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
         std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
         std::fs::write(prompt, "prompt").unwrap();
     }
+    await_within(check_overlapping_deletes(&agents), WAIT_CAP).await;
+    agents.close().await;
+}
+
+async fn check_overlapping_deletes(agents: &Definitions) {
     let single = agents.db.connect_and_migrate_with_max_connections(1);
     let single = await_within(single, WAIT_CAP).await;
     let state = pg_route_state(single.clone(), None);
     let mut channel = 400;
-    let mut undone = Vec::new();
     for route in ["setup", "duplicate", "onboarding"] {
         let _commands = (route == "onboarding").then(|| onboarding_commands(agents.root.path()));
         for turns in 0.. {
@@ -702,35 +706,38 @@ async fn a_delete_during_a_setup_duplicate_or_onboarding_is_not_undone_pg() {
                     break;
                 }
             }
-            let mut deleted = Vec::new();
-            for id in [old, new.clone()] {
-                if agents.delete(&id).await.is_ok() {
-                    deleted.push(id);
-                }
-            }
+            assert_eq!(agents.delete(&old).await.unwrap(), StatusCode::OK, "{old}");
+            let new_exists = match agents.delete(&new).await {
+                Ok(StatusCode::OK) => false,
+                Err(error) if finished.is_none() && error.status() == StatusCode::NOT_FOUND => true,
+                result => panic!("{new}: unexpected delete result {result:?}"),
+            };
             drop(connection);
             let overlapped = finished.is_none();
             let status = match finished {
                 Some(status) => status,
                 None => await_within(request, WAIT_CAP).await,
             };
+            assert!(status.is_success(), "{new}: {status}");
             let (config, rows) = (agents.config().agents, agents.rows().await);
-            deleted.retain(|id| {
-                config.iter().any(|agent| agent.id == *id)
-                    || rows.iter().any(|row| row[0] == id.as_str())
-            });
-            undone.extend(deleted);
-            if !status.is_success() {
-                undone.push(format!("{new}: {status}"));
+            for (id, expected) in [(old, false), (new, new_exists)] {
+                assert_eq!(
+                    config.iter().any(|agent| agent.id == id),
+                    expected,
+                    "config: {id}"
+                );
+                assert_eq!(
+                    rows.iter().any(|row| row[0] == id.as_str()),
+                    expected,
+                    "DB: {id}"
+                );
             }
             if !overlapped {
                 break;
             }
         }
     }
-    assert_eq!(undone, Vec::<String>::new());
     await_within(single.close(), WAIT_CAP).await;
-    agents.close().await;
 }
 
 #[tokio::test]
