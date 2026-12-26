@@ -47,17 +47,22 @@ fn is_powershell_script(_path: &str) -> bool {
 }
 
 fn gh_path() -> Option<String> {
-    if let Some(override_path) = std::env::var_os(GH_PATH_OVERRIDE_ENV).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(override_path).to_string_lossy().to_string());
-    }
-
-    static GH_PATH: OnceLock<Option<String>> = OnceLock::new();
-    GH_PATH
-        .get_or_init(|| resolve_binary_with_login_shell("gh"))
-        .clone()
+    gh_path_with(std::env::var_os(GH_PATH_OVERRIDE_ENV), || {
+        resolve_binary_with_login_shell("gh")
+    })
 }
 
-fn gh_command() -> Result<std::process::Command, String> {
+fn gh_path_with(
+    override_path: Option<std::ffi::OsString>,
+    resolve: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    override_path
+        .filter(|p| !p.is_empty())
+        .map(|path| PathBuf::from(path).to_string_lossy().into_owned())
+        .or_else(resolve)
+}
+
+pub(crate) fn gh_command() -> Result<std::process::Command, String> {
     let gh = gh_path().ok_or_else(|| "gh CLI is not available".to_string())?;
     let powershell = cfg!(windows) && is_powershell_script(&gh);
     let mut command = runtime_command(if powershell { "pwsh" } else { gh.as_str() })
@@ -298,6 +303,15 @@ pub struct RepoRow {
 #[cfg(all(test, unix))]
 mod gh_command_tests {
     use super::*;
+
+    #[test]
+    fn gh_missing_then_installed_is_resolved_again() {
+        assert!(gh_path_with(None, || None).is_none());
+        assert_eq!(
+            gh_path_with(None, || Some("/fixture/gh".into())).as_deref(),
+            Some("/fixture/gh")
+        );
+    }
 
     #[test]
     fn relative_gh_override_spawns_by_absolute_path() {

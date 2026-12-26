@@ -5,7 +5,7 @@ import type {
   OnboardingResumeState,
   ProviderStatus,
 } from "../onboardingDraft";
-import { providerCliName, providerInstallHint, providerLoginCommand } from "./providerConfig";
+import { providerCliName } from "./providerConfig";
 import { TEMPLATES } from "./templates";
 import type {
   ChecklistItem,
@@ -25,6 +25,7 @@ interface BuildOnboardingWizardDerivedArgs {
   providerBotsReady: boolean;
   completionChecklist: CompletionChecklistItem[] | null;
   completionReady: boolean;
+  requiredProgramsReady: boolean;
   customAgentsReady: boolean;
   hasExistingSetup: boolean;
   hasSelectedGuild: boolean;
@@ -66,10 +67,10 @@ export function buildOnboardingWizardDerived({
   providerBotsReady,
   completionChecklist,
   completionReady,
+  requiredProgramsReady,
   customAgentsReady,
   hasExistingSetup,
   hasSelectedGuild,
-  isKo,
   newChannelCount,
   notifyReady,
   notifyToken,
@@ -129,19 +130,26 @@ export function buildOnboardingWizardDerived({
   const step2Checklist: ChecklistItem[] = uniqueProviders.map((provider) => {
     const status = providerStatuses[provider];
     const installed = Boolean(status?.installed);
-    const loggedIn = Boolean(status?.installed && status?.logged_in);
+    const loggedIn = Boolean(status?.installed && status?.logged_in && status?.install && status?.login);
     return {
       key: provider,
       label: tr(`${providerCliName(provider)} 준비`, `${providerCliName(provider)} ready`),
       ok: installed && loggedIn,
-      detail: !status
+      detail: !status?.install || !status.login
         ? tr("아직 확인하지 않았어요. ‘다시 확인’을 눌러 주세요.", "Not checked yet. Re-run the provider check.")
         : installed && loggedIn
           ? tr("설치와 로그인을 모두 확인했어요.", "CLI installation and login are both confirmed.")
           : !installed
-            ? providerInstallHint(provider, isKo)
-            : `${tr("로그인 필요:", "Login required:")} ${providerLoginCommand(provider)}`,
+            ? `${tr("설치:", "Install:")} ${status.install.value}`
+            : `${tr("로그인 필요:", "Login required:")} ${status.login}`,
     };
+  });
+
+  step2Checklist.push({
+    key: "required-programs",
+    label: tr("필수 프로그램 준비", "Required programs ready"),
+    ok: requiredProgramsReady,
+    detail: requiredProgramsReady ? tr("준비됐어요.", "Ready.") : tr("2단계에서 PostgreSQL과 터미널 엔진을 확인해 주세요.", "Check PostgreSQL and the terminal engine in Step 2."),
   });
 
   const step3Checklist: ChecklistItem[] = [
