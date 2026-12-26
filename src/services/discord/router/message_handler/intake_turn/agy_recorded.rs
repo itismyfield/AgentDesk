@@ -3635,7 +3635,7 @@ mod tests {
         };
         let projection = AgyProjection(shared.clone());
         let leases = ChannelLeases::from_shared(shared.clone());
-        let recovery = recover_custody(
+        let recovery = Box::pin(recover_custody(
             root,
             channel.get(),
             (
@@ -3648,7 +3648,7 @@ mod tests {
             &checked,
             &leases,
             &projection,
-        );
+        ));
         let finish = async {
             released.await;
             assert!(
