@@ -110,9 +110,8 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         return Ok(());
     }
     let channel = ctx.channel_id();
-    let provider =
-        super::config::effective_provider_for_channel(&data.shared, channel, &data.provider, None)
-            .await;
+    let (provider, _) =
+        super::config::channel_target(&data.shared, channel, &data.provider, None).await;
     let mailbox = super::super::mailbox_snapshot(&data.shared, channel).await;
     let persisted = data
         .shared

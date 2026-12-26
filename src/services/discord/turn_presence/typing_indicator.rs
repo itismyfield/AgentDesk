@@ -41,9 +41,7 @@ impl TypingTransport for SerenityTypingTransport {
     }
 
     async fn broadcast_typing(&self, channel_id: ChannelId) -> Result<(), String> {
-        adk_runtime::services::discord_http::admitted(channel_id.broadcast_typing(&self.http))
-            .await
-            .map_err(|error| error.to_string())
+        adk_runtime::services::discord_http::typing(&self.http, channel_id).await
     }
 }
 

@@ -551,7 +551,7 @@ fn six_hour_idle_cleanup_settles_a_rowless_turn_on_a_confirmed_end_pg() {
             .mailbox(channel)
             .age_active_turn_for_test(std::time::Duration::from_secs(6 * 3600))
             .await;
-        sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours' WHERE session_key = $1")
+        sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - interval '7 hours', active_turn_nonce = 'finished-turn' WHERE session_key = $1")
             .bind(&node.key).execute(&node.pool).await.unwrap();
         let policy = HostedIdlePolicy {
             local_execution_enabled: |record| record.owner.owner_node == herdr::NODE,

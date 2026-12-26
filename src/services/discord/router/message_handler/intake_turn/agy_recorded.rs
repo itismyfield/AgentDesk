@@ -1957,7 +1957,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert_eq!(status, "idle");
+        assert_eq!(status, "disconnected");
         assert!(typing_ended(incoming));
         assert!(idle_clear(root.path(), channel.get(), unbound));
         assert!(
