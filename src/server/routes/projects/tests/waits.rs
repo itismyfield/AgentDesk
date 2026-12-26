@@ -359,6 +359,27 @@ async fn a_sent_pre_thread_limit_is_resumed_on_upgrade_pg() {
 }
 
 #[tokio::test]
+async fn an_unanswered_first_review_before_implementation_is_asked_again_pg() {
+    let mut world = manual_limits().await;
+    let server = world.serve(SOON);
+    world.shaped("code", headless(), |body| {
+        strict(body);
+        let stages = &mut body["pipeline"]["stages"];
+        stages.as_array_mut().unwrap().push(json!({"id":"implement","name":"구현",
+            "needs":["land"],"run":{"agent":"writer","brief":"구현한다"},"outputs":{"commit":"commit"}}));
+    }).await;
+    world.add("code", "fix", "제목").await;
+    let turn = world.turn().await;
+    world.leave(&turn).await;
+    world.waits("code", "fix", "retry_after").await;
+    assert_eq!(
+        world.site.get(&turn.run()).await["run"]["outcome"],
+        "errored"
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn an_owner_turn_that_ended_without_a_choice_is_asked_again_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
