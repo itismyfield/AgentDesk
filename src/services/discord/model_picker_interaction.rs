@@ -9,12 +9,8 @@ use crate::services::provider::ProviderKind;
 
 use super::commands::ProviderSettingsExt;
 use super::commands::channel_settings::{SettingOutcome, SettingOutcome::*, SettingResult, Target};
-use super::picker_components::{ephemeral_reply, selected_string_value};
+use super::picker_components::{ephemeral_reply, private_followup, selected_string_value};
 use super::{Data, Error, check_auth};
-
-pub(super) fn build_model_picker_close_response() -> serenity::CreateInteractionResponse {
-    serenity::CreateInteractionResponse::Acknowledge
-}
 
 pub(super) fn build_model_picker_saved_response(
     content: impl Into<String>,
@@ -25,19 +21,6 @@ pub(super) fn build_model_picker_saved_response(
             .embeds(Vec::new())
             .components(Vec::new()),
     )
-}
-
-async fn close_model_picker_interaction(
-    ctx: &serenity::Context,
-    component: &serenity::ComponentInteraction,
-) -> Result<(), Error> {
-    component
-        .create_response(ctx, build_model_picker_close_response())
-        .await?;
-    let _ =
-        adk_runtime::services::discord_http::admitted(component.message.delete(&ctx.http)).await;
-
-    Ok(())
 }
 
 fn model_picker_save_result_response(
@@ -254,10 +237,6 @@ pub(super) async fn handle_model_picker_interaction(
     };
 
     if Instant::now().duration_since(state_snapshot.updated_at) > Duration::from_secs(30 * 60) {
-        data.shared
-            .overrides
-            .model_picker_pending
-            .remove(&message_id);
         return ephemeral_reply(ctx, component, EXPIRED).await;
     }
 
@@ -279,6 +258,9 @@ pub(super) async fn handle_model_picker_interaction(
         .await;
     }
 
+    component
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
     let provider = data
         .shared
         .settings_provider(target_channel_id, &data.provider)
@@ -287,7 +269,7 @@ pub(super) async fn handle_model_picker_interaction(
     let notice = match action {
         super::commands::ModelPickerAction::Select => {
             let Some(selected) = selected_string_value(&component.data.kind) else {
-                return ephemeral_reply(ctx, component, UNSUPPORTED).await;
+                return private_followup(ctx, component, UNSUPPORTED).await;
             };
 
             let pending_model = if is_default_picker_value(&selected) {
@@ -296,7 +278,7 @@ pub(super) async fn handle_model_picker_interaction(
                 let validated = match validated_model(provider.clone(), selected).await? {
                     Ok(model) => model,
                     Err(message) => {
-                        return ephemeral_reply(ctx, component, message).await;
+                        return private_followup(ctx, component, message).await;
                     }
                 };
                 Some(validated)
@@ -336,14 +318,24 @@ pub(super) async fn handle_model_picker_interaction(
             if result.is_ok() {
                 super::commands::clear_model_picker_pending(&data.shared, message_id);
             }
-            component
-                .create_response(ctx, model_picker_save_result_response(result))
-                .await?;
+            match model_picker_save_result_response(result) {
+                serenity::CreateInteractionResponse::UpdateMessage(edit) => {
+                    ctx.http
+                        .edit_original_interaction_response(&component.token, &edit, vec![])
+                        .await?;
+                }
+                serenity::CreateInteractionResponse::Message(reply) => {
+                    ctx.http
+                        .create_followup_message(&component.token, &reply, vec![])
+                        .await?;
+                }
+                _ => unreachable!(),
+            }
             return Ok(());
         }
         super::commands::ModelPickerAction::Cancel => {
             super::commands::clear_model_picker_pending(&data.shared, message_id);
-            close_model_picker_interaction(ctx, component).await?;
+            component.delete_response(ctx).await?;
             return Ok(());
         }
     };
@@ -370,13 +362,11 @@ pub(super) async fn handle_model_picker_interaction(
     )
     .await?;
     component
-        .create_response(
+        .edit_response(
             ctx,
-            serenity::CreateInteractionResponse::UpdateMessage(
-                serenity::CreateInteractionResponseMessage::new()
-                    .embed(embed)
-                    .components(components),
-            ),
+            serenity::EditInteractionResponse::new()
+                .embed(embed)
+                .components(components),
         )
         .await?;
     Ok(())

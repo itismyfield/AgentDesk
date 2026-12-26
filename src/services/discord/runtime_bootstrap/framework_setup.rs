@@ -13,30 +13,11 @@ pub(super) async fn run_bot_framework_setup(
     reconcile: Arc<ReconcileBarrier>,
 ) -> Result<Data, Error> {
     let commands = &framework.options().commands;
-    let cmd_names: std::collections::HashSet<String> =
-        commands.iter().map(|c| c.name.to_string()).collect();
-    let _ = shared_for_migrate
-        .known_slash_commands
-        .set(cmd_names.clone());
-    sync_slash_commands(
-        crate::config::test_instance::requested(),
-        commands,
-        |commands| async move {
-            for guild in &ready.guilds {
-                if let Err(e) =
-                    admitted(poise::builtins::register_in_guild(ctx, commands, guild.id)).await
-                {
-                    tracing::warn!(
-                        "  ⚠ Failed to register commands in guild {}: {}",
-                        guild.id,
-                        e
-                    );
-                }
-            }
-            audit_or_prune_global_slash_commands(ctx, cmd_names).await;
-        },
-    )
-    .await;
+    if !commands.is_empty() {
+        for guild in &ready.guilds {
+            register_commands(ctx, guild.id, commands).await;
+        }
+    }
     tracing::info!("  ✓ Bot connected");
     shared_for_migrate
         .bot_connected
@@ -129,59 +110,24 @@ async fn sync_slash_commands<'a, F: Future<Output = ()>>(
     }
 }
 
-async fn audit_or_prune_global_slash_commands(
+pub(super) async fn register_commands(
     ctx: &serenity::Context,
-    current_guild_command_names: std::collections::HashSet<String>,
+    guild: serenity::GuildId,
+    commands: &[poise::Command<Data, Error>],
 ) {
-    let globals = match admitted(serenity::Command::get_global_commands(ctx)).await {
-        Ok(commands) => commands,
-        Err(error) => {
-            tracing::warn!("failed to list global slash commands for pruning: {error}");
-            return;
-        }
-    };
-
-    if globals.is_empty() {
-        return;
-    }
-
-    let prune_enabled = crate::utils::env_flag("AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS", false);
-
-    for command in globals {
-        let command_name = command.name.clone();
-        if current_guild_command_names.contains(&command_name) {
-            tracing::info!(
-                command = %command_name,
-                command_id = command.id.get(),
-                "global slash command duplicates a guild command"
-            );
-            continue;
-        }
-        if !prune_enabled {
-            tracing::warn!(
-                command = %command_name,
-                command_id = command.id.get(),
-                "stale global slash command detected; set AGENTDESK_PRUNE_GLOBAL_SLASH_COMMANDS=1 to delete"
-            );
-            continue;
-        }
-        if let Err(error) =
-            admitted(serenity::Command::delete_global_command(ctx, command.id)).await
-        {
-            tracing::warn!(
-                command = %command_name,
-                command_id = command.id.get(),
-                error = %error,
-                "failed to delete stale global slash command"
-            );
-        } else {
-            tracing::info!(
-                command = %command_name,
-                command_id = command.id.get(),
-                "deleted stale global slash command; guild commands remain authoritative"
-            );
-        }
-    }
+    sync_slash_commands(
+        crate::config::test_instance::requested(),
+        commands,
+        |commands| async move {
+            if admitted(poise::builtins::register_in_guild(ctx, commands, guild))
+                .await
+                .is_err()
+            {
+                tracing::warn!(%guild, "Discord command registration failed");
+            }
+        },
+    )
+    .await;
 }
 
 #[cfg(test)]

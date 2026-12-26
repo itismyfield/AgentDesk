@@ -45,7 +45,11 @@ pub(super) async fn build(
     let parent = if is_dm {
         None
     } else {
-        super::super::super::resolve_thread_parent(&ctx.serenity_context().http, channel).await
+        super::super::super::resolve_thread_parent(
+            &ctx.data().shared.provider_http(ctx.serenity_context()),
+            channel,
+        )
+        .await
     };
     let is_thread = parent.is_some();
     let PromptBinding {

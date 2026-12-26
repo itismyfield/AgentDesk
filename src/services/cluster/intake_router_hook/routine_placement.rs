@@ -43,8 +43,6 @@ pub(super) async fn resolve_channel(
         .and_then(|p| p.home_instance_id)
     };
     let ctx = Placement {
-        nodes: Default::default(),
-        agent: Default::default(),
         mode: IntakeRoutingMode::Enforce,
         provider,
         channel_id: channel,
@@ -52,9 +50,7 @@ pub(super) async fn resolve_channel(
         leader_instance_id: gateway,
         node_override_instance_id: home.as_deref(),
         preserve_on_cancel: true,
-        has_nonportable_uploads: false,
-        attachments: false,
-        message: None,
+        ..Default::default()
     };
     Ok(match resolve_target(pool, &ctx, !new_thread).await {
         Ok((_, Destination::Remote(target, ..)))
@@ -72,4 +68,36 @@ pub(super) async fn resolve_channel(
         }) => Some(gateway.into()),
         _ => None,
     })
+}
+
+pub async fn command_target(
+    pool: &PgPool,
+    provider: &str,
+    gateway: Option<String>,
+    [channel, policy]: [poise::serenity_prelude::ChannelId; 2],
+    [hosted, chosen, home]: [Option<String>; 3],
+) -> Result<Option<String>, IntakeBlockedReason> {
+    let enforced = effective_intake_routing_config().mode_is_enforce();
+    if hosted.is_none() && home.is_none() && !enforced {
+        return Ok(gateway);
+    }
+    let node = hosted.or(chosen).or(home);
+    let ctx = Placement {
+        mode: IntakeRoutingMode::Enforce,
+        provider,
+        channel_id: &channel.to_string(),
+        policy_channel_id: &policy.to_string(),
+        leader_instance_id: gateway.as_deref().unwrap_or_default(),
+        node_override_instance_id: node.as_deref(),
+        command: true,
+        ..Default::default()
+    };
+    match resolve_target(pool, &ctx, enforced).await {
+        Ok((_, Destination::Remote(node, ..))) => Ok(Some(node)),
+        Err(IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::OverrideUnavailable { .. },
+        }) => Ok(None),
+        Err(IntakeRouterDecision::Blocked { reason }) => Err(reason),
+        _ => Ok(gateway),
+    }
 }

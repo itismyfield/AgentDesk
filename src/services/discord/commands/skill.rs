@@ -2,7 +2,8 @@ use crate::services::discord::text_reply;
 use poise::serenity_prelude as serenity;
 
 use super::super::outbound::confirmation::send_command_confirmation_message;
-use super::super::router::{IntakeDeps, SourceDisposition, dispatch_skill_intake};
+use super::super::queue_io::transport::QueueTransport;
+use super::super::router::{SourceDisposition, dispatch_skill_intake};
 use super::super::{Context, Error, auto_restore_session, channel_runs_turn, check_auth};
 use crate::domain::provider::ProviderKind;
 
@@ -189,14 +190,8 @@ async fn dispatch_confirmed_skill(
     prompt: String,
 ) -> Result<(), Error> {
     let data = ctx.data();
-    let serenity_ctx = ctx.serenity_context();
-    let deps = IntakeDeps {
-        http: &serenity_ctx.http,
-        cache: Some(&serenity_ctx.cache),
-        ctx_for_chained_dispatch: Some(serenity_ctx),
-        shared: &data.shared,
-        token: &data.token,
-    };
+    let transport = QueueTransport::for_command(data, ctx.serenity_context());
+    let deps = transport.intake_deps(&data.shared);
     let disposition = dispatch_skill_intake(
         &deps,
         data.provider.clone(),

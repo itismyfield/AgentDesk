@@ -116,6 +116,36 @@ pub(crate) async fn routine_gateway_for_test(
         .unwrap()
 }
 
+impl health::HealthRegistry {
+    pub(crate) fn start_command_bot(
+        self: &Arc<Self>,
+        cluster: &crate::services::cluster::node_registry::ClusterRuntime,
+        config: &crate::config::Config,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if !command_bot_enabled() {
+            return None;
+        }
+        let Some(guild) = config
+            .onboarding
+            .effective_guild_id(&config.discord)
+            .and_then(|s| s.trim().parse::<serenity::GuildId>().ok())
+        else {
+            tracing::error!("Command gateway requires a configured guild");
+            return None;
+        };
+        let bot = gateway_runtime::CommandBot::new(self.clone(), cluster.clone(), guild);
+        Some(task_supervisor::spawn_observed(
+            "command_gateway",
+            bot.start(),
+        ))
+    }
+}
+
+fn command_bot_enabled() -> bool {
+    crate::utils::env_flag("AGENTDESK_COMMAND_BOT", false)
+        && !crate::config::test_instance::requested()
+}
+
 pub(super) fn discord_gateway_intents() -> serenity::GatewayIntents {
     serenity::GatewayIntents::GUILDS
         | serenity::GatewayIntents::GUILD_MESSAGES

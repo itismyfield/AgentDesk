@@ -3,44 +3,7 @@ use super::*;
 const ATTACHMENT_FOOTER_PREFIX: &str = "📎 전문은 첨부 파일 참고";
 
 pub async fn send_long_message_ctx(ctx: Context<'_>, text: &str) -> Result<(), Error> {
-    if !needs_multiple_messages(text) {
-        tracing::debug!(
-            target: "discord::chunker",
-            path = "send_long_message_ctx",
-            chunk_index = 0usize,
-            byte_len = text.len(),
-            total_chunks = 1usize,
-            "discord send single"
-        );
-        text_reply::say(ctx, text).await?;
-        return Ok(());
-    }
-
-    let chunks = split_message(text);
-    let total = chunks.len();
-    for (i, chunk) in chunks.iter().enumerate() {
-        tracing::debug!(
-            target: "discord::chunker",
-            path = "send_long_message_ctx",
-            chunk_index = i,
-            byte_len = chunk.len(),
-            total_chunks = total,
-            "discord send chunk"
-        );
-        if i == 0 {
-            text_reply::say(ctx, chunk).await?;
-        } else {
-            tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-            super::super::http::dispatch_channel_message(
-                &ctx.serenity_context().http,
-                ctx.channel_id(),
-                serenity::CreateMessage::new().content(chunk),
-            )
-            .await?;
-        }
-    }
-
-    Ok(())
+    send_long_message_reply_ctx(ctx, text).await
 }
 
 pub fn long_message_reply_builders(text: &str) -> Vec<(usize, poise::CreateReply)> {

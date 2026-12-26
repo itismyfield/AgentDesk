@@ -25,6 +25,8 @@ struct SidecarPending {
     device: Option<String>,
     allowed_devices: Vec<String>,
     owner: serenity::UserId,
+    channel: serenity::ChannelId,
+    provider: crate::services::provider::ProviderKind,
     updated_at: Instant,
 }
 
@@ -33,17 +35,20 @@ static SIDECAR_PENDING: LazyLock<dashmap::DashMap<serenity::MessageId, SidecarPe
 
 pub(in crate::services::discord) fn remember_sidecar_pending(
     message_id: serenity::MessageId,
-    owner: serenity::UserId,
+    ctx: super::Context<'_>,
     mac: Option<String>,
     allowed_devices: Vec<String>,
 ) {
+    SIDECAR_PENDING.retain(|_, entry| entry.updated_at.elapsed() <= SIDECAR_PENDING_TTL);
     SIDECAR_PENDING.insert(
         message_id,
         SidecarPending {
             mac,
             device: None,
             allowed_devices,
-            owner,
+            owner: ctx.author().id,
+            channel: ctx.channel_id(),
+            provider: ctx.data().provider.clone(),
             updated_at: Instant::now(),
         },
     );
@@ -430,9 +435,14 @@ pub(super) async fn handle_sidecar_interaction(
         .strip_prefix("sidecar:")
         .unwrap_or("");
 
-    let Some((owner, updated_at)) = SIDECAR_PENDING
+    let Some(owner) = SIDECAR_PENDING
         .get(&message_id)
-        .map(|entry| (entry.owner, entry.updated_at))
+        .filter(|entry| {
+            entry.channel == component.channel_id
+                && entry.provider == data.provider
+                && entry.updated_at.elapsed() <= SIDECAR_PENDING_TTL
+        })
+        .map(|entry| entry.owner)
     else {
         return ephemeral_reply(
             ctx,
@@ -441,16 +451,6 @@ pub(super) async fn handle_sidecar_interaction(
         )
         .await;
     };
-
-    if Instant::now().duration_since(updated_at) > SIDECAR_PENDING_TTL {
-        SIDECAR_PENDING.remove(&message_id);
-        return ephemeral_reply(
-            ctx,
-            component,
-            "이 Sidecar 패널이 만료됐습니다. `/sidecar`를 다시 실행하세요.",
-        )
-        .await;
-    }
 
     if owner != user_id {
         return ephemeral_reply(ctx, component, "패널을 연 사용자만 조작할 수 있습니다.").await;
@@ -468,15 +468,15 @@ pub(super) async fn handle_sidecar_interaction(
                 return ephemeral_reply(ctx, component, "등록되지 않은 Sidecar 호스트입니다.")
                     .await;
             }
+            component
+                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+                .await?;
             if let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id) {
                 state.mac = Some(mac.clone());
                 state.device = None;
                 state.allowed_devices.clear();
                 state.updated_at = Instant::now();
             }
-            component
-                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-                .await?;
             let devices = list_sidecar_devices_on(&mac).await;
             {
                 let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id) else {
@@ -497,6 +497,9 @@ pub(super) async fn handle_sidecar_interaction(
             Ok(())
         }
         "device" => {
+            component
+                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+                .await?;
             if let Some(value) = selected_string_value(&component.data.kind)
                 && let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id)
                 && state.allowed_devices.contains(&value)
@@ -504,9 +507,6 @@ pub(super) async fn handle_sidecar_interaction(
                 state.device = Some(value);
                 state.updated_at = Instant::now();
             }
-            component
-                .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
-                .await?;
             Ok(())
         }
         "connect" | "disconnect" => {

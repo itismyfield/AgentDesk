@@ -15,22 +15,30 @@ pub(in crate::services::discord) async fn query_deadline(ctx: Context<'_>) -> In
     if let Some(budget) = ctx.invocation_data::<InvocationBudget>().await {
         return budget.deadline;
     }
-    let age = match ctx {
-        poise::Context::Application(app) => Duration::from_millis(
-            chrono::Utc::now()
-                .timestamp_millis()
-                .saturating_sub(app.interaction.id.created_at().timestamp_millis())
-                .max(0) as u64,
-        ),
-        poise::Context::Prefix(_) => Duration::ZERO,
-    };
-    let deadline = Instant::now() + Duration::from_millis(2300).saturating_sub(age);
+    let deadline = interaction_deadline(match ctx {
+        poise::Context::Application(app) => Some(app.interaction.id),
+        poise::Context::Prefix(_) => None,
+    });
     ctx.set_invocation_data(InvocationBudget {
         deadline,
         routed: None,
     })
     .await;
     deadline
+}
+
+pub(in crate::services::discord) fn interaction_deadline(
+    id: Option<poise::serenity_prelude::InteractionId>,
+) -> Instant {
+    let age = id.map_or(Duration::ZERO, |id| {
+        Duration::from_millis(
+            chrono::Utc::now()
+                .timestamp_millis()
+                .saturating_sub(id.created_at().timestamp_millis())
+                .max(0) as u64,
+        )
+    });
+    Instant::now() + Duration::from_millis(2300).saturating_sub(age)
 }
 
 pub(in crate::services::discord) async fn routed_name(ctx: Context<'_>) -> Option<String> {
@@ -46,13 +54,16 @@ pub(in crate::services::discord) async fn mark_routed(ctx: Context<'_>, name: Op
 }
 
 pub(super) async fn authorized(ctx: Context<'_>) -> bool {
-    check_auth(
+    let deadline = query_deadline(ctx).await;
+    let check = check_auth(
         ctx.author().id,
         &ctx.author().name,
         &ctx.data().shared,
         &ctx.data().token,
-    )
-    .await
+    );
+    tokio::time::timeout_at(deadline.into(), check)
+        .await
+        .unwrap_or(false)
 }
 
 pub(super) async fn complete(

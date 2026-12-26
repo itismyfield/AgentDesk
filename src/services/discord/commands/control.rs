@@ -605,7 +605,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
     {
         log_command_received!(ctx.channel_id().get(), user_name, "/clear");
 
-        let http = ctx.serenity_context().http.clone();
+        let http = ctx.data().shared.provider_http(ctx.serenity_context());
         let report = match clear_audit::ClearCommand::Slash
             .run(
                 &http,
