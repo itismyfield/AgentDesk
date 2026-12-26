@@ -88,6 +88,7 @@ GET/HEAD/OPTIONS 이외의 요청은 `Sec-Fetch-Site: cross-site`이거나 Origi
 한다. 그 밖의 호출자는 경로·본문을 읽기 전에 403(`caller_not_allowed`)을 받는다. 그
 다음에 author가 대상 봇의 owner·allowed_user_ids인지 본다. 같은 호스트의 iMessage
 브리지는 토큰 없이 loopback으로 이를 증명한다.
+- 노드 간 `POST /api/internal/approved-input`은 종류와 번호만 받아 공유 DB에서 유효한 카드 누름·넘겨받기 완료 기록을 해당 채널 소유 노드가 한 번 차지하고 작성자 권한을 확인한다.
 
 같은 PostgreSQL을 쓰는 노드로 `turn/deliver` 요청을 재시도할 때는 같은
 `origin_id`와 함께 에이전트, 대상 채널과 provider, `author_discord_user_id`,

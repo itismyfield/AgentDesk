@@ -1941,6 +1941,13 @@
   },
   {
     "category": "ops",
+    "description": "Notify the channel owner of a card press or completed handoff. Send kind (a2ui_card or handoff) and id (origin ID). The owner reads the approved input from the shared database. HTTP 204 does not confirm delivery.",
+    "method": "POST",
+    "path": "/api/internal/approved-input",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
     "description": "Identity and session-forwarding protocol probe. Accepts loopback or configured Bearer proof, and direct Tailscale-range peers when no server token is configured. The sender checks the advertised node identity; this route does not expose runner administration.",
     "method": "GET",
     "path": "/api/internal/node-probe",
