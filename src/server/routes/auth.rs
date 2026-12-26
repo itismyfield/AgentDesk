@@ -240,6 +240,7 @@ pub async fn auth_middleware(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HumanInputCaller {
+    CompletedHandoff,
     LocalProcess,
     ServerToken,
 }

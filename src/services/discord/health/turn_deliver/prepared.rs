@@ -73,8 +73,10 @@ impl HealthRegistry {
         let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
         let verified_recorded = if let Some(writer) = writer {
             let actual = agy_input::ready(&request.provider, channel, logical_channel);
-            if !matches!(request.source.as_str(), "imessage" | "a2ui_card")
-                || actual.as_ref() != Some(writer)
+            if !matches!(
+                request.source.as_str(),
+                "imessage" | "a2ui_card" | "handoff"
+            ) || actual.as_ref() != Some(writer)
                 || thread.is_some_and(|thread| {
                     !thread.parent_consistent() || thread.parent_id() != writer.logical_channel
                 })
