@@ -1,6 +1,6 @@
 use crate::db::dispatched_sessions::hosted_execution::{
-    self as hosted, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedObservation, HostedRecord,
+    self, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedObservation,
+    HostedRecord,
 };
 use crate::services::discord::session_termination::http_force::Expected;
 use crate::services::hosted_launch::{
@@ -316,7 +316,8 @@ pub(crate) fn unbound(rig: &hosted::P11TerminationRig, node: &Node) -> Expected 
 }
 
 async fn observed(pool: &sqlx::PgPool, key: &str) -> (HostedObservation, HostedExecution) {
-    let lookup = hosted::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
+    let lookup =
+        hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let HostedLookup::Found(observed) = lookup else {
         panic!("{lookup:?}");
     };
@@ -343,11 +344,11 @@ fn successor_launched(
             test_turn::finish_naturally(&shared, channel(), 51, "turn-a", &a).await;
             let (row, record) = observed(&pool, &key).await;
             let (owner, nonce) = (&record.owner, &record.execution_nonce);
-            let retired = hosted::retire_pg(&pool, &row, owner, nonce).await;
+            let retired = hosted_execution::retire_pg(&pool, &row, owner, nonce).await;
             assert_eq!(retired, Ok(HostedCasOutcome::Written));
             let b = launch_successor(&pool, &record).await;
             let (row, _) = observed(&pool, &key).await;
-            let bound = hosted::bind_pg(&pool, &row, owner, &b).await;
+            let bound = hosted_execution::bind_pg(&pool, &row, owner, &b).await;
             assert_eq!(bound, Ok(HostedCasOutcome::Written));
             let marker = json!({"session_key": key, "status": "turn_active", "provider": "claude",
                 "channel_id": CHANNEL.to_string(), "turn_start_nonce": "turn-b"});
