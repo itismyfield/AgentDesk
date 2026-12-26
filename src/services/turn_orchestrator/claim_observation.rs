@@ -1,6 +1,3 @@
-//! Claim-epoch CAS: a catch-up enqueue replays the claim observation of the snapshot
-//! that classified it, so the actor refuses work a later claim may have spoken for.
-
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,14 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dashmap::DashMap;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-/// Claims retained after an observation. More claims than this since a
-/// snapshot refuses its enqueue rather than guessing what was evicted.
 pub const RECENT_CLAIMS_CAP: usize = 64;
 
-/// Incarnation 0 is never minted, so a defaulted observation always refuses.
 static NEXT_INCARNATION: AtomicU64 = AtomicU64::new(1);
-/// Bumped when a purge tombstones a channel's actor, so a no-actor snapshot
-/// does not trust a fresh actor when an intermediate one may have claimed.
 static PURGE_EPOCHS: LazyLock<DashMap<ChannelId, u64>> = LazyLock::new(DashMap::new);
 
 fn purge_epoch(channel_id: ChannelId) -> u64 {
@@ -26,17 +18,13 @@ pub(super) fn note_purge(channel_id: ChannelId) {
     *PURGE_EPOCHS.entry(channel_id).or_insert(0) += 1;
 }
 
-/// What a snapshot proved about the claims made so far on its channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimObservation {
-    /// The snapshot read this actor after `claim_seq` claims.
     Actor { incarnation: u64, claim_seq: u64 },
-    /// No actor existed; any actor spawned later saw every claim since.
     NoActor { minted: u64, purge_epoch: u64 },
 }
 
 impl Default for ClaimObservation {
-    /// Proves nothing (actor unreachable, synthetic snapshot): always refuses.
     fn default() -> Self {
         Self::Actor {
             incarnation: 0,
@@ -47,7 +35,6 @@ impl Default for ClaimObservation {
 
 impl ClaimObservation {
     pub(super) fn no_actor(channel_id: ChannelId) -> Self {
-        // Epoch first: a purge between the two reads can only make it refuse.
         let purge_epoch = purge_epoch(channel_id);
         let minted = NEXT_INCARNATION.load(Ordering::SeqCst);
         Self::NoActor {
@@ -57,8 +44,6 @@ impl ClaimObservation {
     }
 }
 
-/// Per-actor claim history: each claim bumps `seq` and records the primary +
-/// absorbed ids, so a rebind or re-mint is covered like a first claim.
 pub(super) struct ClaimLog {
     incarnation: u64,
     purge_epoch: u64,
@@ -67,7 +52,6 @@ pub(super) struct ClaimLog {
 }
 
 impl Default for ClaimLog {
-    /// An unbound log (unit-test state) behaves as a purged channel's actor.
     fn default() -> Self {
         Self {
             incarnation: NEXT_INCARNATION.fetch_add(1, Ordering::SeqCst),
@@ -79,7 +63,6 @@ impl Default for ClaimLog {
 }
 
 impl ClaimLog {
-    /// The log of a freshly spawned actor for `channel_id`.
     pub(super) fn spawned(channel_id: ChannelId) -> Self {
         let purge_epoch = purge_epoch(channel_id);
         Self {
@@ -103,7 +86,6 @@ impl ClaimLog {
         }
     }
 
-    /// Whether a claim after `observed` may have spoken for any of `sources`.
     pub(super) fn claimed_since(&self, observed: ClaimObservation, sources: &[MessageId]) -> bool {
         let since = match observed {
             ClaimObservation::Actor {
@@ -122,8 +104,6 @@ impl ClaimLog {
         let Some(&(oldest, _)) = self.recent.front() else {
             return true;
         };
-        // Past the retained window an evicted claim may overlap, so refuse; the retry reclassifies
-        // from a fresh snapshot, so this only delays while >CAP claims land before each enqueue.
         oldest > since + 1
             || (self.recent.iter())
                 .any(|(seq, ids)| *seq > since && ids.iter().any(|id| sources.contains(id)))

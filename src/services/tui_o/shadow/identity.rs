@@ -1,15 +1,10 @@
-//! Transcript identity rules: which records carry output units, how each unit is keyed,
-//! and which records open or close a turn. Changes to keys, seals or turn boundaries require `IDENTITY_VERSION`.
-
 use serde_json::Value;
 
 use super::{ShadowProvider, THINKING_LABEL_VERSION, UnitKind};
 use crate::services::discord::response_sanitizer::is_standalone_tui_response_chrome;
-// Variant values only: the write-zero allowlist audits these two, not ProviderKind's methods.
 use crate::services::provider::ProviderKind::{Claude as ClaudeKind, Codex as CodexKind};
 use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
 
-/// Visible assistant prose, preserving the block's text and excluding signatures and blank thinking.
 pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     match block.get("type").and_then(serde_json::Value::as_str) {
         Some("text") => block.get("text").and_then(serde_json::Value::as_str),
@@ -21,33 +16,24 @@ pub fn visible_assistant_block_text(block: &serde_json::Value) -> Option<&str> {
     }
 }
 
-/// What a unit would post; `Excluded` units are recorded but never posted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitContent {
     Payload(String),
-    /// Text before a tool call, with the same split and seal as Payload.
     Progress(String),
     Thinking(String),
     PayloadIfStarted(String),
     Excluded(&'static str),
 }
 
-/// One thing a transcript record tells the derive step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordFact {
-    /// An output unit: native key, kind and what it would post.
     Unit(String, UnitKind, UnitContent),
-    /// Output-shaped record without a supported identity; it is never sealed.
     Blocked(String),
     UnplacedResumeChrome,
-    /// A unit whose sealing record has not been captured yet.
     Announced(String, UnitKind),
-    /// Native user input; `true` when the row itself may open a turn.
     Prompt(bool, String),
-    /// Assistant row; after an idle boundary it opens an autonomous turn.
     Assistant,
     TurnStart(Option<String>),
-    /// Idle observation (strict E or native completion); it carries no turn authority.
     Idle(Option<String>),
 }
 
@@ -55,7 +41,6 @@ pub fn classify(provider: ShadowProvider, record: &Value) -> Vec<RecordFact> {
     classify_with_version(provider, record, super::IDENTITY_VERSION)
 }
 
-/// Classifies replay using the identity version stored with the frame.
 pub fn classify_with_version(
     provider: ShadowProvider,
     record: &Value,
@@ -67,7 +52,6 @@ pub fn classify_with_version(
     }
 }
 
-/// Row identity used for turn openers and closers.
 pub fn row_key(record: &Value) -> Option<String> {
     str_at(record, "uuid").map(str::to_owned)
 }
@@ -86,7 +70,6 @@ pub(crate) mod claude_response {
 }
 
 fn claude(record: &Value, identity_version: u32) -> Vec<RecordFact> {
-    // Strict E wins over any other reading of the row, e.g. an interrupt marker user row.
     if claude_turn_end(record) {
         return vec![RecordFact::Idle(None)];
     }
@@ -121,7 +104,6 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
         Some(blocks) if !blocks.is_empty() => blocks,
         _ => return vec![blocked("assistant row without content blocks")],
     };
-    // Locally synthesized rows such as API errors have no block index; the row uuid keys them.
     let api_error = record.get("isApiErrorMessage") == Some(&Value::Bool(true));
     let synthetic = api_error || str_at(message, "model") == Some("<synthetic>");
     let resumed = synthetic && !api_error;
@@ -161,7 +143,6 @@ fn claude_blocks(record: &Value, identity_version: u32) -> Vec<RecordFact> {
         let at = index.map(|index| index.checked_add(position));
         let native_key = match (str_at(message, "id"), at, row_key(record)) {
             (Some(id), Some(Some(at)), _) => format!("{id}:{at}"),
-            // A uuid keys only one unit, so a synthetic row with several blocks stays unplaced.
             (_, None, Some(uuid)) if synthetic && blocks.len() == 1 => uuid,
             (_, None, Some(uuid))
                 if !uuid.trim().is_empty()
@@ -186,8 +167,6 @@ thread_local! {
     static V3_RULE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// While held, this thread classifies Claude rows by the v3 rule, which blocked every assistant
-/// row not holding exactly one block, so tests can build the store a v3 writer stopped on.
 #[cfg(test)]
 pub(crate) struct V3Rule(());
 
@@ -211,7 +190,6 @@ thread_local! {
     static V5_RULE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Captures a store using the old thinking-skip rule without creating thinking ledger entries.
 #[cfg(any(test, feature = "test-support"))]
 pub struct V5Rule(());
 
@@ -230,8 +208,6 @@ impl Drop for V5Rule {
     }
 }
 
-/// A cold resume writes a synthetic non-error row holding only TUI chrome; Legacy strips it, so it
-/// is not posted. API error rows always post.
 fn claude_body(resumed: bool, block: &Value) -> UnitContent {
     let text = visible_assistant_block_text(block).unwrap_or("");
     if resumed && is_standalone_tui_response_chrome(text) {
@@ -240,7 +216,6 @@ fn claude_body(resumed: bool, block: &Value) -> UnitContent {
     payload(text)
 }
 
-/// Claude's top-level compaction marker, including the underscored spelling.
 pub fn record_is_compact_summary(record: &Value) -> bool {
     ["isCompactSummary", "is_compact_summary"]
         .into_iter()
@@ -259,7 +234,6 @@ fn claude_user(record: &Value, identity_version: u32) -> Vec<RecordFact> {
             let is_result = |item: &&Value| str_at(item, "type") == Some("tool_result");
             let results = items.iter().filter(is_result).map(claude_tool_result);
             let mut facts: Vec<RecordFact> = results.collect();
-            // A row made only of tool results is not user input and opens no turn.
             if native && !items.iter().all(|item| is_result(&item)) {
                 let texts: Vec<&str> = items
                     .iter()
@@ -273,7 +247,6 @@ fn claude_user(record: &Value, identity_version: u32) -> Vec<RecordFact> {
     }
 }
 
-/// Each `tool_result` keeps its native key and historical seal; the writer excludes its body.
 fn claude_tool_result(item: &Value) -> RecordFact {
     let Some(id) = str_at(item, "tool_use_id").filter(|id| !id.is_empty()) else {
         return blocked("tool_result without tool_use_id");
@@ -307,9 +280,7 @@ fn codex(record: &Value, identity_version: u32) -> Vec<RecordFact> {
         (Some("response_item"), Some(item_type)) => codex_item(payload, item_type),
         (Some("event_msg"), Some("task_started")) => Some(RecordFact::TurnStart(turn_id)),
         (Some("event_msg"), Some("task_complete")) => Some(RecordFact::Idle(turn_id)),
-        // An abort without a turn id cannot be tied to the parent turn, so only a named one closes.
         (Some("event_msg"), Some("turn_aborted")) => turn_id.map(|id| RecordFact::Idle(Some(id))),
-        // `item_completed` usually precedes the response_item it mirrors: it announces, never seals.
         (Some("event_msg"), Some("item_completed")) => payload
             .get("item")
             .filter(|item| str_at(item, "type") == Some("AgentMessage"))
@@ -337,7 +308,6 @@ fn codex_item(item: &Value, item_type: &str) -> Option<RecordFact> {
             None => return Some(blocked("assistant message with non-text content")),
         },
         ("message", Some("user")) => {
-            // Native input keeps its text items even beside non-text items such as images.
             let parts = item
                 .get("content")
                 .and_then(Value::as_array)
@@ -456,7 +426,6 @@ fn codex_text(item: &Value) -> Option<String> {
         .map(|texts| texts.concat())
 }
 
-/// Tool calls post their name and raw input until the writer fixes a richer rendering.
 fn tool_call(item: &Value, input_fields: &[&str]) -> UnitContent {
     let name = str_at(item, "name").unwrap_or("");
     match input_fields.iter().find_map(|field| item.get(*field)) {
@@ -527,8 +496,6 @@ mod tests {
         }
     }
 
-    /// Only a synthetic non-error row that is nothing but resume chrome is excluded; API errors
-    /// (even chrome-worded), chrome followed by an answer and model text still post under their keys.
     #[test]
     fn claude_synthetic_resume_chrome_alone_is_excluded() {
         use super::{RecordFact, UnitContent, classify};
@@ -580,8 +547,6 @@ mod tests {
         }
     }
 
-    /// The session tool list Codex writes in a new session yields nothing, while any other unknown
-    /// response item of the same shape still blocks.
     #[test]
     fn codex_tool_list_yields_nothing_and_unknown_items_still_block() {
         use super::{RecordFact, classify};
@@ -598,7 +563,6 @@ mod tests {
         assert_eq!(unknown, [blocked]);
     }
 
-    /// A rollout's configuration update, with placeholder values, carries no answer text.
     #[test]
     fn codex_configuration_update_yields_nothing() {
         let line = r#"{"timestamp":"<ts>","ordinal":0,"type":"response_item","payload":{"type":"configuration_update","reasoning":{"effort":"<effort>"}},"metadata":{"history_sequence":0,"sampled_through_sequence":0,"client_authored":false,"harness_authored_configuration":true}}"#;
@@ -643,7 +607,6 @@ mod tests {
         };
         let started = state_after(&[event("task_started", Some("parent"))]);
         assert_eq!(started, open("parent"));
-        // An unnamed abort, a child turn's abort and a foreign one leave the parent running.
         for closer in [None, Some("child"), Some("foreign")] {
             let state = state_after(&[event("turn_aborted", closer)]);
             assert_eq!(state, open("parent"), "abort {closer:?}");

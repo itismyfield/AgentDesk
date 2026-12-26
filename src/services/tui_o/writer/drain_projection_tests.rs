@@ -1,6 +1,3 @@
-//! What a Herdr-configured channel's actor publishes that it still owes, and the POSTs its writers
-//! count as running, both as a drain of the channel's home reads them.
-
 use super::super::super::actor::{Demand, Owing, Undelivered, spawn_projecting};
 use super::*;
 
@@ -8,7 +5,6 @@ fn herdr_configured() -> crate::config::session_hosts::ForcedSessionHosts {
     crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(CHANNEL, "mac-mini")])
 }
 
-/// What a poll publishes for the single read each test makes, stamped with that read's number.
 fn owes(owed: usize, prepared: usize, uncaptured: usize, binding_pending: usize) -> Undelivered {
     Undelivered {
         owed,
@@ -21,7 +17,6 @@ fn owes(owed: usize, prepared: usize, uncaptured: usize, binding_pending: usize)
     }
 }
 
-/// The counts the actor published, without its per-source capture positions.
 fn counts(owed: &watch::Receiver<Option<Undelivered>>) -> Option<Undelivered> {
     owed.borrow().clone().map(|owed| Undelivered {
         captured: Vec::new(),
@@ -29,7 +24,6 @@ fn counts(owed: &watch::Receiver<Option<Undelivered>>) -> Option<Undelivered> {
     })
 }
 
-/// Runs the actor publishing what it owes while its demand is wanted; the stop sender ends it.
 pub(super) fn spawn_owing(
     writer: Writer,
     bindings: Arc<FakeBindings>,
@@ -57,7 +51,6 @@ pub(super) fn spawn_owing(
     (stop, task.expect("enabled"), owed, demand)
 }
 
-/// `startup_log` for a channel other than `CHANNEL`.
 fn startup_log_on(writer: &mut Writer, channel: u64) -> Arc<FakeBindings> {
     let bindings = Arc::new(FakeBindings::new());
     let sources: Vec<SourceId> = writer.store().cursors().map(|c| c.source.clone()).collect();
@@ -70,8 +63,6 @@ fn startup_log_on(writer: &mut Writer, channel: u64) -> Arc<FakeBindings> {
     bindings
 }
 
-/// A confirmed turn-mode channel's actor answers the carried-turn close only while asked,
-/// with each source's real capture and the debts the close requires to be zero.
 #[tokio::test(start_paused = true)]
 async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     let channel = 7_533_201;
@@ -107,8 +98,6 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
         "captured through the end"
     );
 
-    // The last reply and its end land before the actor's next poll: the published capture is
-    // behind them, so no close can stand on it.
     append(&path, &row("m1", "last"));
     let end = std::fs::metadata(&path).unwrap().len();
     let stale = owed.borrow().clone().unwrap();
@@ -118,8 +107,6 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     assert_eq!(caught.captured, vec![(path.clone(), file, end)]);
     assert_eq!(harness.port.posts(), ["last"]);
 
-    // A line still being written is read past by the file length but not captured: the actor
-    // publishes where its capture stands, never the length.
     let torn = row("m2", "torn");
     let (head, tail) = torn.split_at(torn.len() / 2);
     append(&path, head);
@@ -143,7 +130,6 @@ async fn actual_actor_uncaptured_end_cannot_close_carried_turn() {
     halt(stop, task).await;
 }
 
-/// A bind not applied yet keeps `binding_pending`, so no capture can be read as complete.
 #[tokio::test(start_paused = true)]
 async fn unapplied_binding_cannot_publish_close_proof() {
     let channel = 7_533_204;

@@ -12,8 +12,6 @@ use super::{
 
 pub const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
-/// Uses the crate-wide environment lock so root-mutating tests share one guard.
-/// Retains `.lock()` for existing callers.
 pub(crate) struct SharedEnvLock;
 
 impl SharedEnvLock {

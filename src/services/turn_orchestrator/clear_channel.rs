@@ -1,6 +1,3 @@
-//! The mailbox `Clear` arm: release the active turn, drain the queue, its head and
-//! reservation, and report every discarded inbound id.
-
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::{
@@ -30,16 +27,11 @@ pub(super) enum ActivePolicy {
     Preserve,
 }
 
-/// What a clear could not write: each write runs again once after a failure.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClearPersistence {
-    /// Writes whose retry landed.
     pub retried: Vec<&'static str>,
-    /// Writes that failed twice; a restart may restore what they would have removed.
     pub failed: Vec<&'static str>,
-    /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
-    /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
 }
 
@@ -84,7 +76,6 @@ pub(super) fn clear_channel_state(
     result
 }
 
-/// The IDs a running turn holds, which a `Preserve` clear keeps.
 pub(super) fn running_turn_ids(
     active: Option<MessageId>,
     absorbed: &[MessageId],

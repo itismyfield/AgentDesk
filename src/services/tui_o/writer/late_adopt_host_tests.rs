@@ -1,5 +1,3 @@
-//! Late binding, transient refusal, rotation and live OFF use the actual managed host.
-
 use super::*;
 use crate::config::Config;
 use crate::services::tui_o::channel_policy;
@@ -25,7 +23,6 @@ pub(super) fn config(foreign: bool) -> Config {
     .unwrap()
 }
 
-/// Never installs a state by hand: seed the actual temporary store through production code.
 pub(super) fn seed(harness: &Harness, foreign: bool) -> test_override::ChannelsGuard {
     let config = config(foreign);
     let snapshot = BootChannels::validate(&config)
@@ -271,7 +268,6 @@ async fn late_claude_first_output_after_failed_first_session() {
     }
 }
 
-/// Startup binds of `sources` in order, each `old` naming the one before, as restarts log them.
 fn startup_binds(f: &Late, sources: &[SourceId]) {
     let mut log = Vec::new();
     for (index, source) in sources.iter().enumerate() {
@@ -297,7 +293,6 @@ fn startup_binds(f: &Late, sources: &[SourceId]) {
     p5_log(f.harness._runtime.path(), CHANNEL, &log);
 }
 
-/// A delivered transcript of its own, as one restart left it.
 fn delivered_elsewhere(f: &Late, name: &str, session: &str) -> SourceId {
     let path = f.harness._runtime.path().join(format!("{name}.jsonl"));
     std::fs::write(
@@ -308,8 +303,6 @@ fn delivered_elsewhere(f: &Late, name: &str, session: &str) -> SourceId {
     source_id_for(session, &path).unwrap()
 }
 
-/// A log of `rows` restarts logged before this process: one new transcript each, the second with
-/// an empty session id, the current one last with Legacy's frontier at its end.
 fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
     let mut sources: Vec<SourceId> = (1..rows)
         .map(|index| {
@@ -403,7 +396,6 @@ async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_
         "every earlier transcript starts at its end"
     );
     handle.stop_and_join().await.unwrap();
-    // A restart over the committed store posts neither history nor the delivered body again.
     let _restarted = seed(&f.harness, false);
     assert_eq!(adoption(CHANNEL), Adoption::Committed);
     let handle = f.start();

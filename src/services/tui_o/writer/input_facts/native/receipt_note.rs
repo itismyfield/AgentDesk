@@ -1,4 +1,3 @@
-//! Names the first step that kept a turn's native membership receipt from being recorded.
 use super::{Registration, SourceBinding, Ticket};
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -29,7 +28,6 @@ pub fn held(
     }
 }
 
-/// Registrations of the channel still waiting for their first membership receipt.
 pub(crate) fn pending(channel: u64, registrations: &[Registration]) -> Vec<&Registration> {
     let waiting = |r: &&Registration| r.ticket.source.is_some() && r.receipts.is_empty();
     (registrations.iter())
@@ -38,7 +36,6 @@ pub(crate) fn pending(channel: u64, registrations: &[Registration]) -> Vec<&Regi
         .collect()
 }
 
-/// A hold with no candidate yet belongs to every turn still waiting for its receipt.
 pub(crate) fn held_pending(
     channel: u64,
     registrations: &[Registration],
@@ -50,7 +47,6 @@ pub(crate) fn held_pending(
     }
 }
 
-/// A waiting ticket naming this transcript's path but not its binding can never get a candidate here.
 pub(crate) fn unbound(binding: &SourceBinding, registrations: &[Registration], devices: &[u64]) {
     let mut combined = Vec::new();
     for r in pending(binding.channel_id, registrations) {

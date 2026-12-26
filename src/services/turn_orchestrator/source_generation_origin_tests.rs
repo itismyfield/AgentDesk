@@ -9,7 +9,6 @@ use std::sync::MutexGuard;
 
 const CHANNEL: u64 = 7_240_201;
 const SOURCE: &str = r#"{"message_id":17,"queued_generation":71,"enqueued_at_epoch_us":1700000000000000,"preserve_on_cancel":true}"#;
-// The pre-origin serializer's complete field order and omission rules, without a schema upgrade.
 const ITEM: &str = r#"{"author_id":3,"author_is_bot":false,"message_id":17,"created_at_wall_time_ms":1700000000000,"queued_generation":71,"source_message_ids":[17],"source_message_queued_generations":[{"message_id":17,"queued_generation":71,"enqueued_at_epoch_us":1700000000000000,"preserve_on_cancel":true}],"text":"first body","reply_context":null,"has_reply_boundary":false,"merge_consecutive":true,"channel_id":7240201,"channel_name":null,"override_channel_id":null}"#;
 
 struct Root {

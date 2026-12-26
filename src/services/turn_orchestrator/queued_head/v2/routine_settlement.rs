@@ -14,8 +14,6 @@ impl Owner {
         })
     }
 
-    /// Commits the approval before the leaf can send a key, so recovery can distinguish a
-    /// previously approved writer from a bootstrap that never received permission.
     pub(super) fn approve_routine_first_key(
         &mut self,
         key: &AttemptRef,
@@ -90,7 +88,6 @@ impl SnapshotV2 {
 }
 
 impl ChannelMailboxHandle {
-    /// Remove a still-unreserved routine front and persist the refusal under its exact ticket.
     pub async fn reject_queued_routine(
         &self,
         (front, number): ((Option<String>, PendingQueueItem), u64),

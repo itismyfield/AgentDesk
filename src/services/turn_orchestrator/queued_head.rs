@@ -9,7 +9,6 @@ pub struct SourceIdentity {
     pub queued_generation: u64,
 }
 
-/// The primary, its generation and every source in order; terminal checks use the sources alone.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QueueIdentity {
     pub primary: u64,
@@ -97,8 +96,6 @@ impl NativeQueueClear {
     }
 }
 
-/// Reserved: no paste has started. MayHaveSent: a paste may have reached the pane. Unknown: it may
-/// have, and nothing resolves that on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeadPhase {
@@ -207,7 +204,6 @@ pub(super) fn route_v2(
     v2::control::route(state, msg)
 }
 
-/// A turn claim never starts ahead of a reserved or unresolved head, nor over an unreadable record.
 pub(super) fn blocks_claims(
     state: &mut ChannelMailboxState,
     (channel_id, persistence): (ChannelId, Option<&QueuePersistenceContext>),

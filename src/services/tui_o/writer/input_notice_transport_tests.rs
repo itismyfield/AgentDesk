@@ -10,7 +10,6 @@ use crate::services::tui_o::writer::pieces::PieceWork;
 use crate::services::tui_o::writer::test_support::*;
 use sha2::{Digest, Sha256};
 
-/// Without `freeze`, no migration is recorded, as before the released build froze its cohort.
 pub(crate) fn materialized_notice_in(
     harness: &Harness,
     native_key: &str,
@@ -69,7 +68,6 @@ pub(crate) fn materialized_notice_in(
         store
             .append_ledger(LedgerEntry::InputNotice {
                 entry: Box::new(NoticeEntry::MigrationStarted {
-                    // Frozen before this binding, so the notice is new.
                     snapshot: MigrationSnapshot {
                         sources: Vec::new(),
                         binding_checkpoint: events.last().unwrap().seq - 1,

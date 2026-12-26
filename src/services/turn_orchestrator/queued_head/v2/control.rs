@@ -1,5 +1,3 @@
-//! While an actor holds a V2 owner, every queue-changing arm reaches the owner here or is refused.
-//! The match has no wildcard, so a new arm cannot compile until it is classified.
 use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::turn_orchestrator::{
@@ -74,8 +72,6 @@ pub(super) fn attempted(owner: &Owner) -> usize {
     }
 }
 
-/// Requeues the proven-unsent retained inputs `pick` names in the snapshot a cancel or clear
-/// commits, so neither leaves an original it should have taken to come back later.
 fn requeued(owner: &mut Owner, pick: impl Fn(&RetainedInput) -> bool) -> SnapshotV2 {
     let mut next = owner.snapshot.clone();
     if !next.requeue_known_not_sent(pick).is_empty() && untried(owner) == 0 {
@@ -88,7 +84,6 @@ pub(super) fn cancel_first(owner: &mut Owner, message_id: MessageId) -> CancelQu
     cancel(owner, QueuedCancelTarget::FirstMatch(message_id))
 }
 
-/// Takes only the cancelled original; an unrelated retained input stays where it is.
 pub(super) fn cancel(owner: &mut Owner, target: QueuedCancelTarget) -> CancelQueuedMessageResult {
     let (message_id, reject_ambiguous) = match target {
         QueuedCancelTarget::FirstMatch(id) => (id, false),
@@ -266,7 +261,6 @@ impl Owner {
         counts
     }
 
-    /// Counts all cancelable originals before text search can hide an ID collision.
     pub fn cancelable(&self) -> Vec<(PendingQueueItem, bool)> {
         let counts = self.cancelable_primary_counts();
         self.cancelable_items()
@@ -275,8 +269,6 @@ impl Owner {
             .collect()
     }
 
-    /// Takes the claimed front and the followers its one input carried once that input finished
-    /// without a provider turn; an origin waiting on them is owed `Completed`.
     pub fn complete_claimed_locally(
         &mut self,
         claimed: (&Front, u64),
@@ -285,8 +277,6 @@ impl Owner {
         self.take_claimed(claimed, followers, Some(TerminalOutcome::Completed))
     }
 
-    /// Takes the same claimed input when it was refused before any provider write; an origin
-    /// waiting on it is owed `Failed`, never a completion.
     pub fn fail_claimed_locally(
         &mut self,
         claimed: (&Front, u64),
@@ -337,14 +327,12 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether `clear_waiting` takes an item or retained entry, or closes a pending continuation.
     pub fn clears_anything(&self) -> bool {
         self.snapshot.items.len() > attempted(self)
             || self.snapshot.retained_inputs.iter().any(clears_retained)
             || super::effort_continue::unqueued_continuation(&self.snapshot).is_some()
     }
 
-    /// Clears waiting inputs in one commit; in-flight evidence remains available to late settlement.
     pub fn clear_waiting(&mut self) -> Result<ClearedWaiting, String> {
         let mut next = requeued(self, |_| true);
         let first = untried(self);
@@ -392,12 +380,10 @@ impl Owner {
     }
 }
 
-/// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
     !entry.native_held() && !entry.notice.is_cleared()
 }
 
-/// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.
 pub(super) fn owes_cancelled(entry: &RetainedInput) -> bool {
     !entry.notice.is_cleared()
         && matches!(entry.disposition, Some(RetainedDisposition::KnownNotSent))

@@ -559,6 +559,7 @@ Measured giant paths (planning metadata remains manual):
 
 - `src/cli/init.rs`
 - `src/db/postgres.rs`
+- `src/db/projects/runs.rs`
 - `src/domain/tool_summary.rs`
 - `src/receipt.rs`
 - `src/services/agents/delegation.rs`
@@ -567,19 +568,18 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/agy_acp/relay/tests/streams.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude/herdr_turn/handoff.rs`
-- `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex/herdr_turn.rs`
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
-- `src/services/discord/runtime_bootstrap/gateway_lease.rs`
 - `src/services/discord/turn_finalizer/active_supply.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/session_host/herdr_gate.rs`
+- `src/services/session_host/registry.rs`
 - `src/services/tui_o/writer/agy_delivery/live.rs`
 - `src/services/tui_o/writer/deliver.rs`
 - `src/services/tui_o/writer/rotation/owe.rs`

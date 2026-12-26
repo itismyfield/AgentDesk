@@ -1,6 +1,3 @@
-//! Startup bindings can leave both native sessions empty; the transcript still has to prove
-//! exactly the expected fresh session before its old source can retire.
-
 use super::*;
 
 const OLD_SESSION: &str = "11111111-1111-4111-8111-111111111111";

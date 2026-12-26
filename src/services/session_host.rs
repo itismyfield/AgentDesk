@@ -1,7 +1,3 @@
-//! Session host boundary: where an interactive provider session lives and the observation, input,
-//! create, terminate and restart-read effects on it. Admission, identity and cancel routing stay
-//! with owners.
-
 pub mod herdr {
     #[cfg(unix)]
     pub mod autostart;
@@ -15,7 +11,6 @@ pub mod herdr {
     pub mod pane_probe;
     pub mod policy;
     pub mod provenance;
-    // Unix-socket only; no Windows transport exists.
     #[cfg(unix)]
     pub mod transport;
     pub mod wire;
@@ -52,7 +47,6 @@ pub mod herdr_socket_rig_tests;
 pub mod model;
 pub mod operation_policy;
 mod pane_state;
-// Only unix keeps a Herdr execution to read again after a restart.
 #[cfg(unix)]
 mod recover;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -79,7 +73,6 @@ pub(crate) mod termination;
 pub mod test_support;
 pub mod traits;
 pub mod turn_switch;
-// Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
     pub type WriteAdmission = super::herdr::contract::WriteAdmission;
@@ -104,35 +97,33 @@ pub use idle_cleanup::agy_process_ended;
 #[cfg(unix)]
 pub use herdr::autostart;
 pub use herdr::contract::ServerWitness;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use herdr::model::HerdrEndpoint;
-pub use herdr::policy;
-pub use herdr_gate::retired_execution;
-#[cfg(any(test, feature = "test-support"))]
-pub use herdr_gate::shut_execution_for_test;
-pub use herdr_gate::{
-    close_execution_fence, execution_closing, restore_execution_fence, try_notice_fence,
-};
-// The unix Herdr turn executor, behind its off-by-default switch, builds targets here.
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use herdr_gate::{
-    HerdrGateRefusal, HerdrPaneView, HerdrTarget, Mutation as HerdrMutation, PaneProvider,
-    PaneReading, TerminationFence,
-};
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use herdr_registry::registry as herdr_endpoints;
-#[cfg(unix)]
-pub use herdr_registry::unrecorded_launch_may_run;
-// Dormant: activation constructs it for a configured endpoint.
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr::launch_host::SocketHerdrLaunchHost;
 #[cfg(unix)]
 pub use herdr::launch_host::{GrantedServer, ReplacedServer};
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use herdr::model::HerdrEndpoint;
 pub use herdr::observe::RestoreUnverified;
 pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
+pub use herdr::policy;
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};
+pub use herdr_gate::retired_execution;
+#[cfg(any(test, feature = "test-support"))]
+pub use herdr_gate::shut_execution_for_test;
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use herdr_gate::{
+    HerdrGateRefusal, HerdrPaneView, HerdrTarget, Mutation as HerdrMutation, PaneProvider,
+    PaneReading, TerminationFence,
+};
+pub use herdr_gate::{
+    close_execution_fence, execution_closing, restore_execution_fence, try_notice_fence,
+};
+#[cfg_attr(not(test), allow(unused_imports))]
+pub use herdr_registry::registry as herdr_endpoints;
+#[cfg(unix)]
+pub use herdr_registry::unrecorded_launch_may_run;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,

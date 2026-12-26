@@ -1,6 +1,3 @@
-//! The checked purge at its actor: wherever it stops, the actor's queue, the queue file, the
-//! dispatch marker and the receipt agree, and a queue that changed after the capture is refused.
-
 use super::super::pending_queue_persistence::{
     pending_queue_file_path, pending_queue_item_from_intervention,
 };
@@ -13,7 +10,6 @@ use std::time::SystemTime;
 const TOKEN: &str = "checked-purge";
 const GENERATION: u64 = 5;
 
-/// Changes to the captured queue, each made after the capture and before the purge.
 const CHANGES: [&str; 12] = [
     "unchanged",
     "text",
@@ -77,13 +73,11 @@ async fn purge(
     purge.await.unwrap()
 }
 
-/// The stage a purge stopped at and the ids it reports removed.
 fn outcome(purge: &CheckedPurge) -> (Option<PurgeStage>, Vec<u64>) {
     let stage = purge.failed.as_ref().map(|(stage, _)| *stage);
     (stage, ids(&purge.receipt))
 }
 
-/// Runs `work` on a current-thread runtime under a fresh runtime root.
 fn rooted(work: impl std::future::Future<Output = ()>) {
     let _lock = lock_test_env();
     let root = tempfile::tempdir().unwrap();
@@ -96,7 +90,6 @@ fn rooted(work: impl std::future::Future<Output = ()>) {
     unsafe { std::env::remove_var(AGENTDESK_ROOT_DIR_ENV) };
 }
 
-/// `row`'s change to the captured queue `[61, 62]`.
 fn change(row: &str, queue: &mut Vec<Intervention>) {
     let first = &mut queue[0];
     match row {
@@ -127,8 +120,6 @@ fn change(row: &str, queue: &mut Vec<Intervention>) {
     }
 }
 
-// The purge compares every persisted field of every item, their order and the reservation: any
-// change after the capture refuses it and leaves the changed queue in memory and in its file.
 #[test]
 fn checked_purge_refuses_any_change_after_the_capture() {
     rooted(async {

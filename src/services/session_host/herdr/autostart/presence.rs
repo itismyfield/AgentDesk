@@ -1,6 +1,3 @@
-//! Whether a server answers on a socket, apart from the policy's `Peer`/`Changed` (live servers too):
-//! absent only after three missing or refused readings with no herdr of this user selecting it.
-
 use std::path::Path;
 
 use super::selector::Role;
@@ -8,7 +5,6 @@ use super::selector::Role;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbsentKind {
     NoFile,
-    /// A stale socket file: connections are refused.
     Refused,
 }
 
@@ -17,15 +13,10 @@ pub enum Unknown {
     SocketDirMissing,
     NotSocket,
     ForeignOwner,
-    /// A connect error other than "no such file" or "refused", as its errno.
     Connect(i32),
     NotLocalFilesystem,
     ProcessTable(String),
-    /// A herdr server or launcher of this user selects this socket, or may.
-    HerdrProcess {
-        pid: u32,
-        role: Role,
-    },
+    HerdrProcess { pid: u32, role: Role },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,7 +38,6 @@ pub struct Entry {
     pub uid: u32,
 }
 
-/// A process of this user whose executable is named `herdr`; `None` fields could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrProcess {
     pub pid: u32,
@@ -55,34 +45,26 @@ pub struct HerdrProcess {
     pub environ: Option<Vec<String>>,
 }
 
-/// The OS reads behind one judgment, so tests can script them.
 pub trait PresenceOs {
     fn euid(&self) -> u32;
-    /// The path itself, without following a final symlink.
     fn entry(&self, path: &Path) -> std::io::Result<Entry>;
     fn is_dir(&self, path: &Path) -> bool;
     fn connect(&self, path: &Path) -> std::io::Result<()>;
-    /// The wait between confirmations.
     fn pause(&self);
-    /// This user's `herdr` processes other than this one.
     fn herdr_processes(&self) -> Result<Vec<HerdrProcess>, String>;
     fn local_filesystem(&self, dir: &Path) -> bool;
 }
 
-/// Readings taken this many times in a row, a pause apart, before a socket counts as absent: a
-/// listening socket whose backlog is full refuses too on BSD.
 const CONFIRMATIONS: usize = 3;
 
 pub fn classify(socket: &Path, os: &dyn PresenceOs) -> Presence {
     classify_except(socket, os, &[])
 }
 
-/// `classify`, setting aside the launchers in `excused`: ones already waited out.
 pub(crate) fn classify_except(socket: &Path, os: &dyn PresenceOs, excused: &[u32]) -> Presence {
     scan(socket, os, excused).0
 }
 
-/// The presence, and every launcher of this one process table that selects the socket.
 fn scan(socket: &Path, os: &dyn PresenceOs, excused: &[u32]) -> (Presence, Vec<u32>) {
     let mut kind = AbsentKind::NoFile;
     for reading in 0..CONFIRMATIONS {
@@ -145,14 +127,9 @@ fn scan(socket: &Path, os: &dyn PresenceOs, excused: &[u32]) -> (Presence, Vec<u
     }
 }
 
-/// Rounds a launcher seen at the first reading gets to start its server; each round is one
-/// `classify` and a pause, about ten seconds in all.
 pub(crate) const GRACE_ROUNDS: usize = 30;
 
-/// The presence a start may act on and the launchers waited out: one still idle after the grace is
-/// set aside (a client that only reconnects), while one appearing during it refuses this attempt.
 pub(crate) fn settle(socket: &Path, os: &dyn PresenceOs, rounds: usize) -> (Presence, Vec<u32>) {
-    // Only the launchers of the first table get the grace; one seen later refuses this attempt.
     let (mut presence, excused) = scan(socket, os, &[]);
     if excused.is_empty() {
         return (presence, excused);
@@ -171,7 +148,6 @@ pub(crate) fn settle(socket: &Path, os: &dyn PresenceOs, rounds: usize) -> (Pres
     (presence, excused)
 }
 
-/// One reading: `Ok` is absent of that kind, `Err` the final present or unknown answer.
 fn once(socket: &Path, os: &dyn PresenceOs) -> Result<AbsentKind, Presence> {
     let unknown = |why| Err(Presence::Unknown(why));
     match os.entry(socket) {
@@ -196,7 +172,6 @@ fn once(socket: &Path, os: &dyn PresenceOs) -> Result<AbsentKind, Presence> {
     }
 }
 
-/// The same socket path, comparing resolved parent directories since the file may not exist.
 fn same_socket(a: &Path, b: &Path) -> bool {
     let resolve = |path: &Path| {
         let parent = path
@@ -207,7 +182,6 @@ fn same_socket(a: &Path, b: &Path) -> bool {
     a == b || resolve(a) == resolve(b)
 }
 
-/// The JSON word health and the probe show for a presence.
 pub(crate) fn describe(presence: &Presence) -> String {
     match presence {
         Presence::Present => "present".into(),
@@ -230,8 +204,6 @@ pub(crate) fn describe(presence: &Presence) -> String {
     }
 }
 
-/// Live `herdr` rows of `euid` other than `me` from `ps -o pid=,uid=,stat=,ucomm=`, each with what
-/// `read` could see of it; zombies cannot bind and are left out.
 pub(crate) fn table(
     ps: &str,
     euid: u32,
@@ -254,8 +226,6 @@ pub(crate) fn table(
         .collect()
 }
 
-/// This host's reads. The process table comes from `ps`, then each `herdr`'s own argv and
-/// environment from the kernel.
 pub struct HostOs;
 
 impl PresenceOs for HostOs {
@@ -285,7 +255,6 @@ impl PresenceOs for HostOs {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     fn herdr_processes(&self) -> Result<Vec<HerdrProcess>, String> {
-        // `ucomm` is the kernel's name, so a process whose argv cannot be read is still listed.
         let output = std::process::Command::new("/bin/ps")
             .args(["-axo", "pid=,uid=,stat=,ucomm="])
             .env_clear()

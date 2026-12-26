@@ -1,4 +1,3 @@
-//! A caller keeps custody until its exact candidate is confirmed, including synthetic inputs.
 use super::*;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, Mutex};
@@ -11,14 +10,11 @@ pub enum AdmitError {
     ClaimedSinceObservation,
     Full,
     Pending,
-    /// The ticket already names another original; nothing is admitted under it.
     Conflict(String),
-    /// Its sources were admitted earlier without this ticket, so the ticket names nothing.
     SourceAlreadyKnown,
 }
 
 impl AdmitError {
-    /// An uncertain publish: neither accepted nor refused, so the caller keeps the same ticket.
     pub fn is_pending(&self) -> bool {
         *self == Self::Pending
     }
@@ -49,8 +45,6 @@ pub struct Custody {
     ticket: Option<Ticket>,
 }
 
-/// A caller's stable admission name, fixed before it records its own intent; its receipt also
-/// carries a digest of the original, so one ticket never names two originals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ticket(String);
 
@@ -71,14 +65,11 @@ impl Ticket {
         self.receipt_for(&canonical(original))
     }
 
-    /// The receipt naming this ticket and one canonical original.
     fn receipt_for(&self, canonical: &serde_json::Value) -> String {
         format!("{}{}", self.prefix(), digest(canonical))
     }
 }
 
-/// The original without retry times, diagnostics or queue notice bookkeeping.
-/// Every other field, including one added later, changes what runs and so names another original.
 pub(super) fn canonical(original: &PendingQueueItem) -> serde_json::Value {
     let mut value = serde_json::to_value(original).expect("queue item serializes");
     if let Some(map) = value.as_object_mut() {
@@ -112,16 +103,13 @@ pub(super) fn original_digest(original: &PendingQueueItem) -> String {
     digest(&canonical(original))
 }
 
-/// What the owner holds for a ticket, read without recovery or commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TicketStatus {
     Committed,
-    /// Only an unconfirmed publish names it.
     Pending,
     Absent,
 }
 
-/// An attempt for an admitted original and the native source it was bound to, if any.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExactTurn {
     pub attempt: String,
@@ -129,25 +117,17 @@ pub struct ExactTurn {
 }
 
 impl ExactTurn {
-    /// Whether an actual bind names this attempt and this source.
     pub fn is(&self, attempt: &str, turn: Option<&serde_json::Value>) -> bool {
         self.attempt == attempt && self.turn.as_ref() == turn
     }
 }
 
-/// Where a committed ticket's original stands in the owner; each case has one meaning.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TurnBind {
-    /// An attempt may have sent it; an actual bind must name this turn.
     Armed(ExactTurn),
-    /// Queued, reserved, or retained as proven or opaque unsent.
     NotArmed,
-    /// Delivered under this turn.
     Settled(ExactTurn),
-    /// Committed, but the owner no longer keeps a record of it; never re-issue.
     Unknown,
-    /// The owner has no receipt or other evidence for this ticket. An older committed admission
-    /// can reach this state after its cache entry and bind are gone.
     Absent,
 }
 
@@ -182,8 +162,6 @@ impl Custody {
         }
     }
 
-    /// Custody whose receipt is the caller's ticket: a retry, or a restart that re-adopted the
-    /// owner, finds the receipt before any second admission.
     pub(crate) fn with_ticket(original: &PendingQueueItem, ticket: Ticket) -> Self {
         Self {
             ticket: Some(ticket),
@@ -191,7 +169,6 @@ impl Custody {
         }
     }
 
-    /// Re-entry for a ticket last reported Pending; the same lookup runs before any admission.
     pub(crate) fn resume(original: &PendingQueueItem, ticket: Ticket) -> Self {
         Self::with_ticket(original, ticket)
     }
@@ -267,7 +244,6 @@ impl Custody {
         let receipt = ticket.receipt(&self.original);
         let prefix = ticket.prefix();
         let named = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).cloned();
-        // Read before any recovery: a refusal leaves the snapshot and the candidate as they were.
         let committed = named(&owner.snapshot);
         let candidate = (owner.pending.as_ref()).and_then(|(_, next)| named(next));
         if [&committed, &candidate]
@@ -314,7 +290,6 @@ impl Custody {
 }
 
 impl Owner {
-    /// Claims the queued ticket's notice durably before any HTTP request, in this actor turn.
     pub fn claim_queue_notice(
         &mut self,
         raw: &str,
@@ -339,15 +314,11 @@ impl Owner {
         Ok(true)
     }
 
-    /// The outcome of an admission this owner committed while its caller saw Pending; acknowledged
-    /// once, after which the same ticket is a duplicate.
     fn acknowledge(&mut self, receipt: &str) -> Option<Admitted> {
         let at = self.unacknowledged.iter().position(|(r, _)| r == receipt)?;
         Some(self.unacknowledged.remove(at).1)
     }
 
-    /// The original an admission under `ticket` holds, read from the committed snapshot and then
-    /// the unconfirmed candidate, so a recovery re-enters that exact original.
     pub(crate) fn ticket_original(&self, ticket: &Ticket) -> Option<PendingQueueItem> {
         let prefix = ticket.prefix();
         let candidate = self.pending.as_ref().map(|(_, next)| next);
@@ -368,7 +339,6 @@ impl Owner {
         None
     }
 
-    /// Where `ticket` stands, read from the committed snapshot and the unconfirmed candidate only.
     pub(crate) fn admission_status(&self, ticket: &Ticket) -> TicketStatus {
         let prefix = ticket.prefix();
         let names = |snapshot: &SnapshotV2| snapshot.ticket_receipt(&prefix).is_some();
@@ -381,7 +351,6 @@ impl Owner {
         }
     }
 
-    /// Where the ticket's committed original stands, followed through the binds its admission left.
     pub(crate) fn exact_turn(
         &self,
         ticket: &Ticket,
@@ -472,7 +441,6 @@ impl SnapshotV2 {
             .is_some_and(|entry| !entry.owed_to_owner())
     }
 
-    /// An opaque bind can recover its original only through the full admission receipt.
     fn unattempted_retention(&self, receipt: &str) -> Option<&RetainedInput> {
         let (name, _) = receipt.strip_prefix("tk:")?.split_once(':')?;
         let ticket = Ticket::new(name).ok()?;
@@ -498,8 +466,6 @@ impl SnapshotV2 {
         .then_some(row)
     }
 
-    /// Binds the admitted input only when it is the whole original: a partitioned admission queues
-    /// a part, so no attempt of that part ever stands for the original.
     fn bind_admitted(&mut self, receipt: &str, outcome: Admitted, whole: &str) {
         let at = match outcome {
             Admitted::Queued => {
@@ -567,8 +533,6 @@ impl SnapshotV2 {
             .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt, .. } if attempt == gone));
     }
 
-    /// Carries every reserved member's queued bind to the one attempt in this same transition;
-    /// attempts no input holds are dropped.
     pub(super) fn bind_reserved(&mut self) {
         let Some(head) = &self.head_injection else {
             return;
@@ -608,7 +572,6 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    /// Binds and withdrawal seals can still name a ticket after its cache entry expires.
     fn known_receipts(&self) -> impl Iterator<Item = &String> {
         self.admission_receipts
             .iter()
@@ -625,8 +588,6 @@ impl SnapshotV2 {
             .find(|known| known.starts_with(prefix))
     }
 
-    /// After queue items moved, every ticket receipt whose original is queued binds to the first
-    /// slot holding it again; the released unit's attempt binds go and a live head keeps its own.
     pub(super) fn rebind_queued(&mut self, released: &InputAttempt) {
         let attempt = released.attempt.as_ref();
         let live = self.head_injection.as_ref().and_then(|h| h.attempt.clone());
@@ -719,13 +680,10 @@ pub(super) fn without_sources(
     Some(part)
 }
 
-/// Whether two stored originals are the same admission, ignoring only recomputed fields.
 pub(super) fn same_original(a: &PendingQueueItem, b: &PendingQueueItem) -> bool {
     canonical(a) == canonical(b)
 }
 
-/// Every member bind of the delivered attempt becomes a settled one at once, keeping its nonce
-/// and bound source.
 pub(super) fn settle_binds(snapshot: &mut SnapshotV2, key: &AttemptRef, now: u64) {
     let retained = snapshot.retained_inputs.iter().map(|r| &r.input);
     let input = (snapshot.head_injection.iter().chain(retained)).find(|input| key.matches(input));
@@ -766,7 +724,6 @@ pub(super) fn settle_handed_off(snapshot: &mut SnapshotV2, taken: usize, now: u6
     }
 }
 
-/// Settled binds leave with the terminal identities, after the same window.
 pub(super) fn expire_binds(snapshot: &mut SnapshotV2, now: u64) {
     snapshot.admission_binds.retain(|b| match b.at {
         BindAt::Settled { settled_at_ms, .. } => now.saturating_sub(settled_at_ms) < 86_400_000,
@@ -854,8 +811,6 @@ impl super::super::super::ChannelMailboxHandle {
         .map_err(|_| AdmitError::Pending)?
     }
 
-    /// Admits `original` under the caller's ticket; repeat it with the same ticket after Pending
-    /// or a restart. An invalid ticket refuses before the owner is asked.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_admit_ticket(
         &self,
@@ -863,8 +818,6 @@ impl super::super::super::ChannelMailboxHandle {
         ticket: String,
     ) -> Result<Admitted, AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        // A generation of 0 is replaced by the process's own, so it names another input after a
-        // restart; the caller settles it before asking.
         if original.queued_generation == 0 {
             return Err(AdmitError::NotCommitted(
                 "the original's queued generation is unsettled".into(),
@@ -874,7 +827,6 @@ impl super::super::super::ChannelMailboxHandle {
             .await
     }
 
-    /// The third result identifies a newly admitted sole head in the same actor turn.
     pub async fn v2_resume_ticket_at_head(
         &self,
         original: PendingQueueItem,
@@ -939,7 +891,6 @@ impl super::super::super::ChannelMailboxHandle {
         .map_err(|_| AdmitError::Pending)?
     }
 
-    /// Reads the ticket's standing; it never recovers, commits or admits.
     pub async fn v2_admission_status(&self, ticket: String) -> Result<TicketStatus, String> {
         let ticket = Ticket::new(&ticket)?;
         self.v2_request(move |slot| {
@@ -949,14 +900,11 @@ impl super::super::super::ChannelMailboxHandle {
         .await
     }
 
-    /// Test fixture: reserves the queue head under `nonce` and arms it, as a pump does before its
-    /// effect; an already reserved head is only armed.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_arm_head_for_tests(&self, nonce: &str) -> Result<(), String> {
         self.v2_reserve_head_for_tests(nonce, true).await
     }
 
-    /// Test fixture: reserves the queue head under `nonce`, arming it when `arm` is set.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn v2_reserve_head_for_tests(&self, nonce: &str, arm: bool) -> Result<(), String> {
         use super::super::v2_types::{
@@ -999,7 +947,6 @@ impl super::super::super::ChannelMailboxHandle {
         .await
     }
 
-    /// Where the ticket's committed original stands; a ticket naming another original is an error.
     pub async fn v2_exact_turn(
         &self,
         original: PendingQueueItem,
@@ -1043,7 +990,6 @@ impl Owner {
             original: Some(canonical(original)),
             execution: Some(execution),
         };
-        // Refuse conflicting committed or unconfirmed originals before any recovery writes.
         let prefix = ticket.prefix();
         for snapshot in
             std::iter::once(&self.snapshot).chain(self.pending.iter().map(|(_, next)| next))
@@ -1141,6 +1087,5 @@ impl super::super::super::ChannelMailboxHandle {
 mod context_tests;
 pub(crate) mod restart_seed;
 
-// Admission fixtures require an owner backed by confirmed parent directory fsync.
 #[cfg(all(test, unix))]
 pub(crate) mod tests;

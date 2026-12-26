@@ -1,4 +1,3 @@
-//! Settled evidence keeps only its record digest and never withdraws a prepared send.
 use super::super::LedgerState;
 use super::super::exclusion_reason::{
     ExclusionReason, INPUT_NOTICE_LEGACY_IMPORTED, INPUT_NOTICE_SOURCE, OUTPUT_EXPIRED,
@@ -27,7 +26,6 @@ pub struct Settlement {
     pub expired_after: Option<u64>,
 }
 
-// This sufficient subset uses the neutral parser; other policy shapes keep normal admission.
 pub(crate) fn policy_proven(prompt: &str) -> bool {
     use crate::services::tui_prompt_control as control;
     if control::classify_local_only_slash_control(prompt).is_some() {

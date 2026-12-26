@@ -43,7 +43,6 @@ impl Write for CapturedLogs {
     }
 }
 
-/// A removed provider's saved queue stays readable and stays its own.
 #[test]
 fn retired_provider_queue_reads_as_unsupported_and_leaves_other_queues_alone() {
     let _root = crate::config::TestRuntimeRootGuard::new();

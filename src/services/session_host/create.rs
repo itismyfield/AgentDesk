@@ -11,7 +11,6 @@ const PLACEMENT_MISMATCH: &str = "recorded relay needs its owner's workspace";
 
 pub(super) enum Request<'a> {
     HerdrUserDefault(&'a dyn HerdrLaunchHost, &'a UserDefaultCreateRequest),
-    /// A recorded relay's create, admitted against its plan before the inner create is sent.
     #[cfg(unix)]
     Recorded(&'a RelayLaunch, Box<Request<'a>>),
 }
@@ -36,21 +35,16 @@ impl<'a> HostCreate<'a> {
         Self(Request::HerdrUserDefault(host, request))
     }
 
-    /// The create starts `relay`'s pane command: only the planned server, endpoint, owner's
-    /// workspace and relay command pass; a host without recorded stdio sends nothing.
     #[cfg(unix)]
     pub fn recorded(self, relay: &'a RelayLaunch) -> Self {
         Self(Request::Recorded(relay, Box::new(self.0)))
     }
 }
 
-/// What the host did with a create. A reply is never a bound source; the owner records the pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HostCreation {
-    /// Nothing reached the host.
     NotSent(String),
     Created(String),
-    /// The host may have acted without a usable confirmation; nothing is resent.
     Indeterminate(String),
 }
 
@@ -85,7 +79,6 @@ impl CreateOutcome {
         self.into_herdr()
     }
 
-    /// Herdr's own reply, including an unconfirmed pane the launch still records.
     pub(crate) fn into_herdr(self) -> HerdrCreateOutcome {
         self.reply
     }
@@ -94,7 +87,6 @@ impl CreateOutcome {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { static IN_PORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-/// Whether this thread is inside the create port, for a fake host to tell a bypassing caller.
 #[cfg(any(test, feature = "test-support"))]
 pub fn create_in_effect() -> bool {
     IN_PORT.get()
@@ -318,8 +310,6 @@ mod tests {
             create_herdr(create).creation
         }
 
-        // The Herdr launch acts only for the owner, row kind and endpoint the relay plan names:
-        // any other is refused before a row read, a Pending or a create.
         #[tokio::test]
         async fn a_relay_plan_for_another_owner_kind_or_endpoint_is_refused_before_any_io() {
             use crate::services::herdr_launch::{
@@ -370,8 +360,6 @@ mod tests {
             }
         }
 
-        // A relay plan never takes over another execution's pane awaiting evidence, while the
-        // channel entry still reads its DiscordChannel row and probes that pane.
         #[tokio::test(flavor = "multi_thread")]
         async fn a_relay_plan_never_probes_another_executions_pending_pane_pg() {
             use crate::services::herdr_launch::{
@@ -455,8 +443,6 @@ mod tests {
             assert_eq!(held.await, Err(occupied));
             assert_eq!(stored().await, before);
             let probed = launch_herdr_session(&pool, launch(), command, host.clone()).await;
-            // Reaching the pane's evidence probe proves the DiscordChannel row was read; another
-            // row kind would find no row.
             let reached = matches!(probed, Err(HerdrLaunchError::Evidence(_)));
             assert!(reached, "the channel entry reads its own row: {probed:?}");
             assert_eq!(stored().await, before);

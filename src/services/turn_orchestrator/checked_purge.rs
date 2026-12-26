@@ -1,13 +1,11 @@
 use super::*;
 
 impl ChannelMailboxHandle {
-    /// Like `snapshot`, but an actor that never answered is an error, not an empty queue.
     pub async fn try_snapshot(&self) -> Result<ChannelMailboxSnapshot, MailboxUnreachable> {
         self.request(|reply| ChannelMailboxMsg::Snapshot { reply })
             .await
     }
 
-    /// Like `purge_queue`, but an actor that never answered is an error, not zero counts.
     pub async fn try_purge_queue(
         &self,
         persistence: QueuePersistenceContext,
@@ -25,7 +23,6 @@ impl ChannelMailboxHandle {
 #[cfg(unix)]
 pub use herdr::{CheckedPurge, ExpectedQueue};
 
-/// Why a V2 checked purge changed nothing, or did not learn whether it did.
 #[cfg(unix)]
 pub(crate) enum V2PurgeStop {
     Refused(String),
@@ -45,25 +42,17 @@ mod herdr {
     #[derive(Clone)]
     pub struct ExpectedQueue(String);
 
-    /// Where a checked purge stopped; no stage after it ran.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum PurgeStage {
-        /// A purge-closed actor: its channel state now belongs to a successor.
         Closed,
-        /// Nothing changed: a reserved head, a changed queue, or a namespace or file that differs.
         Refused,
-        /// The queue save failed before it published; nothing changed.
         NotSaved,
-        /// The queue save failed and its file could not be matched to either queue.
         SaveUnknown,
     }
 
-    /// What a checked purge removed and, if it stopped early, where and why.
     pub struct CheckedPurge {
-        /// Items this purge took out of the queue, then an unreserved dispatch marker's input.
         pub receipt: Vec<Intervention>,
         pub failed: Option<(PurgeStage, String)>,
-        /// The depth measured where the purge stopped; `None` when no owner was there to measure.
         pub queue_len_after: Option<usize>,
     }
 
@@ -76,7 +65,6 @@ mod herdr {
             }
         }
 
-        /// Whether the actor kept its queue: true only when nothing changed, `None` when unknown.
         pub fn queue_preserved(&self) -> Option<bool> {
             match self.failed {
                 None => Some(false),
@@ -95,7 +83,6 @@ mod herdr {
     }
 
     impl CheckedPurgeRequest {
-        /// A closed actor's explicit answer, never an empty success.
         pub(in crate::services::turn_orchestrator) fn refuse_closed(self) -> &'static str {
             let reason = "the mailbox actor is purge-closed".to_string();
             let _ = (self.reply).send(CheckedPurge::stopped(PurgeStage::Closed, reason, None));
@@ -115,8 +102,6 @@ mod herdr {
                 reply,
             } = self;
             let (provider, token) = (&persistence.provider, &persistence.token_hash);
-            // A pending save is judged first, here at the purge: the candidate it published is
-            // input no path or capture comparison can count, and no depth may stand on it.
             let checked = (state.v2_settled_len().map_err(PurgeStop::SaveUnknown)).and_then(|_| {
                 let path = pending_queue_file_path(provider, token, channel_id)
                     .ok_or_else(|| PurgeStop::Refused("the request names no queue file".into()))?;
@@ -159,7 +144,6 @@ mod herdr {
                 .map(|capture| capture.map(ExpectedQueue))
         }
 
-        /// Purges this actor's queue only while it is still `expected`; unreachable is an error.
         pub async fn try_purge_queue_if_unchanged(
             &self,
             persistence: QueuePersistenceContext,

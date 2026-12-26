@@ -1,6 +1,3 @@
-//! Restart read of a durable execution on its own endpoint. The port only reads: it never
-//! creates, resends, adopts or closes; the source, claim and output stay with their owners.
-
 use super::herdr::contract::ServerWitness;
 use super::herdr_gate::{HerdrPaneView, PaneProvider, PaneReading};
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -8,7 +5,6 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
-/// The endpoint part of a stored location; a pane id means nothing on another endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrEndpointId {
     pub host: String,
@@ -30,30 +26,23 @@ impl HerdrEndpointId {
     }
 }
 
-/// What the pane runs now; `None` is a value the reader could not read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HerdrPaneEvidence {
     pub binding_nonce: Option<String>,
-    /// The pane's `shell_pid` with its process start.
     pub root: Option<ProcessStamp>,
     pub provider_process: Option<ProcessStamp>,
-    /// Herdr's reported agent session: a hint for the source owner, never part of the verdict.
     pub agent_session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrPaneReading {
-    /// A complete, protocol-matching snapshot of the endpoint has no such pane.
     Missing,
-    /// The control plane, snapshot or process read gave no usable answer.
     Unreadable(String),
     Present(HerdrPaneEvidence),
     ProviderExited(ProcessStamp),
 }
 
-/// Reads one exact pane on its own endpoint; it never lists, searches or creates panes.
 pub trait HerdrExecutionReader {
-    /// `None` when no endpoint is configured.
     fn endpoint(&self) -> Option<&HerdrEndpointId>;
     fn read_pane(&self, pane_id: &str) -> HerdrPaneReading;
     fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
@@ -67,7 +56,6 @@ pub trait HerdrExecutionReader {
     }
 }
 
-/// The production reader until a Herdr endpoint is configured: nothing is observable.
 pub struct NoHerdrEndpoint;
 
 impl HerdrExecutionReader for NoHerdrEndpoint {
@@ -80,8 +68,6 @@ impl HerdrExecutionReader for NoHerdrEndpoint {
     }
 }
 
-/// Reads the stored pane on the endpoint this node registered for it; it never lists, searches,
-/// creates or writes panes.
 pub struct SocketHerdrReader {
     endpoint: HerdrEndpointId,
     view: HerdrPaneView,
@@ -89,7 +75,6 @@ pub struct SocketHerdrReader {
 }
 
 impl SocketHerdrReader {
-    /// `None` when no registered endpoint holds the record's location.
     pub fn of(stored: &HostedExecution) -> Option<Self> {
         let location = stored.location.as_ref()?;
         Some(Self {
@@ -122,7 +107,6 @@ impl HerdrExecutionReader for SocketHerdrReader {
             PaneReading::Unreadable(why) => return (HerdrPaneReading::Unreadable(why), None),
             PaneReading::Present { root, provider } => (root, provider),
         };
-        // Only a provider whose environment names this execution reports its nonce.
         let provider_process = match provider {
             PaneProvider::Execution(stamp) => Some(stamp),
             PaneProvider::Exited => return (HerdrPaneReading::ProviderExited(root), peer),
@@ -144,11 +128,9 @@ impl HerdrExecutionReader for SocketHerdrReader {
 pub enum HerdrMarkerEvidence {
     Recorded,
     OtherHost,
-    /// Absent, unreadable or unrecognized.
     Lost,
 }
 
-/// What a reader saw for the pane now. `None` means the value could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCurrentExecution {
     pub location: HostedLocation,
@@ -164,7 +146,6 @@ pub enum HerdrUnknown {
     EndpointChanged,
     MarkerLost,
     NotObserved,
-    /// No endpoint, or the endpoint did not answer the read.
     ProbeFailed,
 }
 
@@ -185,12 +166,10 @@ pub enum HerdrExecutionMatch {
     Unknown(HerdrUnknown),
 }
 
-/// A root or provider process is the same only when pid and start both agree.
 fn stamp(stored: &ProcessStamp, current: Option<&ProcessStamp>) -> Option<bool> {
     current.map(|current| current == stored)
 }
 
-/// Match needs every stored field confirmed; an unreadable value is Unknown, never Mismatch.
 pub fn compare_herdr_execution(
     stored: &HostedExecution,
     current: &HerdrCurrentExecution,
@@ -234,7 +213,6 @@ pub fn compare_herdr_execution(
             HerdrMismatch::ProviderReplaced,
         ),
     ];
-    // A lost marker keeps only a confirmed process replacement on this endpoint and pane.
     let trusted = |kind: &HerdrMismatch| {
         current.marker == HerdrMarkerEvidence::Recorded || *kind != HerdrMismatch::OtherNonce
     };
@@ -253,14 +231,10 @@ pub fn compare_herdr_execution(
     Match
 }
 
-/// The stored execution as read now. Only `SameExecution` is that execution; the row's owner
-/// decides every effect, and `Unknown` is never taken as gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostRecovery {
     SameExecution,
-    /// A complete snapshot of the stored endpoint has no such pane.
     Gone,
-    /// The pane answers with something other than the stored execution.
     Withheld(HerdrMismatch),
     Unknown(HerdrUnknown),
 }
@@ -268,7 +242,6 @@ pub enum HostRecovery {
 #[cfg(any(test, feature = "test-support"))]
 thread_local! { static IN_PORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
-/// Whether this thread is inside the recover port, for a fake witness to tell a bypassing caller.
 #[cfg(any(test, feature = "test-support"))]
 pub fn recover_in_effect() -> bool {
     IN_PORT.get()
@@ -284,8 +257,6 @@ pub fn recover(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> 
     recovery
 }
 
-/// The record stays the expectation: nothing observed is stored, and a pane is read only on the
-/// stored endpoint.
 fn read_stored(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> HostRecovery {
     use HerdrUnknown::{EndpointChanged, NoStoredEvidence, ProbeFailed};
     let (Some(stored), Some(_)) = (&record.location, &record.expected) else {

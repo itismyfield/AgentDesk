@@ -1,4 +1,3 @@
-//! An offline scratch server restores AgentDesk providers as shells only.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -26,7 +25,6 @@ mod restore_evidence;
 use crate::services::session_host::herdr_for_test::model::{HerdrProcessInfo, HerdrResult};
 use crate::services::session_host::herdr_for_test::{pane_probe::start_text, provenance};
 
-// The macOS sh launcher execs bash, so select the native shell for an exact OS identity.
 const T19_SHELL: &str = "/bin/bash";
 
 fn sha(path: &Path) -> String {
@@ -52,7 +50,6 @@ fn wait_for(mut ready: impl FnMut() -> bool, what: &str) {
 struct T19Server {
     root: PathBuf,
     bin: PathBuf,
-    /// The scratch copy's bytes when the test began; the server must run exactly these.
     image_sha: String,
     dir: PathBuf,
     ledger: PathBuf,
@@ -561,7 +558,6 @@ impl Drop for T19Server {
             if provenance::process_start_for_test(*pid)
                 .is_ok_and(|now| start_text(now.identity) == *start)
             {
-                // Only recorded child identities may receive a cleanup signal.
                 let _ = Command::new("/bin/kill")
                     .args(["-TERM", &pid.to_string()])
                     .status();
@@ -771,7 +767,6 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
         );
         launched.push((provider, pane));
     }
-    // The supported report API persists a real resume plan without agent.start's bare provider command.
     let control_cwd = server.dir.join("work/control");
     std::fs::create_dir(&control_cwd).unwrap();
     let control_pane = match server.rpc(
@@ -853,7 +848,6 @@ fn herdr_t19_resume_true_restores_claude_and_codex_as_shells_only() {
         },
         "the actual upstream observes the fake Codex process",
     );
-    // 0.9.3 accepts a plain helper name, and env executes the following absolute provider path.
     let reported = server.raw_rpc(
         "t19-control-report",
         "pane.report_agent",

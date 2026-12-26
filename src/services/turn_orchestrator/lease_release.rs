@@ -1,5 +1,3 @@
-//! #5996 — the active-turn anchor release, moved verbatim out of a registered giant.
-
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -8,16 +6,8 @@ use poise::serenity_prelude::ChannelId;
 use super::{ActiveTurnKind, ChannelMailboxState};
 use crate::services::provider::{CancelToken, ProviderKind};
 
-/// Rendering only, never the discriminator: `ProviderKind::Unsupported::as_str`
-/// returns whatever provider string a config supplied, so an agent named
-/// `unidentified` renders identically. No consumer reads either term yet;
-/// `provider_measured` is the one a future consumer must read.
 const UNIDENTIFIED_RELEASE_PROVIDER: &str = "unidentified";
 
-/// Drop the active-turn anchor, returning the token that turn owned. #5937 —
-/// `Clear` and a force `PurgeQueue` release this same anchor. #5996 — the
-/// channel and the CALL SITE's provider (never the retiring turn's) now arrive
-/// here; nothing DECIDES on them, and I20 still does not authorize the release.
 pub(super) fn release_active_turn_anchor(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -34,8 +24,6 @@ pub(super) fn release_active_turn_anchor(
     removed_token
 }
 
-/// The release's field moves alone, with no logging or clock arithmetic, so it cannot panic;
-/// returns the removed token and, when one was removed, when its turn started.
 pub(super) fn detach_active_turn_anchor(
     state: &mut ChannelMailboxState,
 ) -> (Option<Arc<CancelToken>>, Option<Instant>) {
@@ -47,7 +35,6 @@ pub(super) fn detach_active_turn_anchor(
     state.active_user_message_id = None;
     state.active_absorbed_source_ids.clear();
     state.active_turn_nonce = None;
-    // #3167 — clear the priority class with the rest of the active-turn anchor.
     state.active_turn_kind = ActiveTurnKind::default();
     state.recovery_started_at = None;
     state.turn_started_at = None;
@@ -55,7 +42,6 @@ pub(super) fn detach_active_turn_anchor(
     (removed_token, held)
 }
 
-/// #5996 — these pin the ARRIVAL of I20's two terms, never that a release was earned.
 #[cfg(test)]
 mod lease_release_identity_tests {
     use super::super::*;
@@ -89,10 +75,6 @@ mod lease_release_identity_tests {
         }
     }
 
-    /// Drive `body` to completion on a current-thread runtime and return what it
-    /// logged. The runtime must be current-thread: the mailbox actor is a spawned
-    /// task, and only there does it run on the thread whose dispatcher
-    /// `with_default` replaced.
     fn captured_release_logs<F>(body: F) -> String
     where
         F: std::future::Future<Output = ()>,
@@ -120,8 +102,6 @@ mod lease_release_identity_tests {
 
     const MEASURED_TERM: &str = "provider_measured=true";
 
-    /// The `Some` provider term reaches `finalize_turn_state` through the
-    /// `FinishTurn` message, which hands it a context of its own.
     #[test]
     fn finish_turn_release_names_the_channel_and_the_carried_provider() {
         let channel_id = ChannelId::new(5_996_001);

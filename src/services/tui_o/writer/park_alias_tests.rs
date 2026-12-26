@@ -1,5 +1,3 @@
-//! A durable empty-to-filled alias can name a parked predecessor, but cannot bypass target checks.
-
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover;
@@ -20,7 +18,6 @@ struct AliasIo {
     bindings: Arc<FakeBindings>,
     absent: AtomicBool,
     probes: AtomicUsize,
-    /// Actor starts: the host asks for one re-post turn per start.
     boots: AtomicUsize,
 }
 
@@ -183,7 +180,6 @@ async fn until(h: &Harness, predicate: impl Fn() -> bool) {
     past(h, 0, predicate).await;
 }
 
-/// Polls until `predicate` holds or more than `seen` halts were raised.
 async fn past(h: &Harness, seen: usize, predicate: impl Fn() -> bool) {
     for _ in 0..120 {
         if predicate() || halts(h) > seen {
@@ -220,7 +216,6 @@ async fn a_source_cleared_in_after_ready_and_lost_releases_the_absent_claim() {
     let host = hosted(&h, &io, &ready);
     until(&h, || ready.accepts(CHANNEL)).await;
     assert!(ready.accepts(CHANNEL));
-    // The fresh source is opened by a bind the ready actor follows, so no start cursor names it.
     let (path, fresh) = transcript(&empty.path, "b.jsonl", "B", &row("cleared", REPLY));
     bindings.commit(bound(
         3,

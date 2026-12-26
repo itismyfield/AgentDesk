@@ -41,7 +41,6 @@ pub(super) fn event(kind: &str, id: &str) -> String {
     json!({"type":"event_msg","payload":{"type":kind,"turn_id":id}}).to_string()
 }
 
-/// A JSON record whose output block O cannot type; the reader may resume after it.
 pub(super) fn blocked() -> String {
     json!({"type":"response_item","payload":{"type":"unknown_item","id":"x"}}).to_string()
 }
@@ -50,7 +49,6 @@ fn assistant(id: &str) -> String {
     json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":id,"content":[{"type":"output_text","text":"done"}]}}).to_string()
 }
 
-/// A record cut short; it could have been any record, an opener included.
 fn broken(kind: &str, id: &str) -> String {
     let full = event(kind, id);
     full[..full.len() - 3].to_string()
@@ -62,7 +60,6 @@ fn open_turn(id: &str) -> TurnState {
     }
 }
 
-/// Reads to the end in `budget`-byte polls, resuming past each typed `Blocked` record.
 fn replay(binding: &SourceBinding, budget: u64) -> Result<(TurnState, bool), String> {
     let len = std::fs::metadata(&binding.source.path).unwrap().len();
     let mut facts = InputFacts::open(binding.clone())?;
@@ -78,7 +75,6 @@ fn replay(binding: &SourceBinding, budget: u64) -> Result<(TurnState, bool), Str
     }
 }
 
-/// Every split of the same bytes, one batch or one byte per poll, reaches the same state.
 fn replay_all(binding: &SourceBinding) -> Result<(TurnState, bool), String> {
     let whole = replay(binding, u64::MAX);
     assert_eq!(replay(binding, 1), whole);

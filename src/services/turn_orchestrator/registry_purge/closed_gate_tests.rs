@@ -1,6 +1,3 @@
-//! A purge-closed actor still answers stale handles, but its channel-keyed disk queue, dispatch
-//! marker and `turn_finished` signal are the successor's: no request to it may change them.
-
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -33,7 +30,6 @@ macro_rules! row {
     }};
 }
 
-/// Every arm that is not a read, sent to the closed actor.
 fn rows() -> [(&'static str, Request); 11] {
     [
         row!("Clear", |old| old.clear(p())),
@@ -62,8 +58,6 @@ fn item(message_id: u64) -> Intervention {
     super::tests::make_intervention(message_id, "c3t0g")
 }
 
-/// Purges `old`, gives the successor a live turn, one queued item and a
-/// dispatch marker on disk, sends `request` to `old`, and returns what broke.
 async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
     let registry = ChannelMailboxRegistry::default();
     let old = registry.handle(channel);
@@ -138,8 +132,6 @@ async fn violations(channel: ChannelId, request: Request) -> Vec<String> {
     broken
 }
 
-/// T-P6 — every request that is not a read and reaches a purge-closed actor
-/// leaves the successor's channel state untouched.
 #[test]
 fn purge_closed_actor_never_mutates_successor_channel_state() {
     let _lock = lock_test_env();

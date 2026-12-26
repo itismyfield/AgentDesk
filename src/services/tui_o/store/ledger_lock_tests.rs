@@ -3,8 +3,6 @@
 use super::*;
 use crate::services::tui_o::store::LEDGER_FILE;
 
-/// A child forked while recovery holds the ledger keeps the descriptor until its exec; the lock
-/// must still end with the recovery, or the next recovery is refused as if another writer held it.
 #[test]
 fn a_recovery_lock_ends_with_the_recovery_while_a_forked_child_still_holds_the_file() {
     let runtime = tempfile::tempdir().unwrap();
@@ -19,7 +17,6 @@ fn a_recovery_lock_ends_with_the_recovery_while_a_forked_child_still_holds_the_f
     recover_with_tail(&path, 100, || {
         child = unsafe { libc::fork() };
         if child == 0 {
-            // Only async-signal-safe calls: wait for the parent to close the pipe, then exit.
             unsafe {
                 libc::close(release[1]);
                 let mut byte = 0u8;

@@ -15,7 +15,6 @@ use chrono::TimeDelta;
 
 type Run = tokio::task::JoinHandle<Option<crate::services::tui_o::writer::deliver::StopCause>>;
 
-/// Production derives notices only on a confirmed channel, and these tests share `CHANNEL`.
 static TURNS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn source_of(path: &std::path::Path) -> crate::services::tui_o::shadow::SourceId {
@@ -38,7 +37,6 @@ fn begin(runtime: &std::path::Path, path: &std::path::Path, logical: &str) -> (O
     (o, binding)
 }
 
-/// The previous build captured and delivered without any notice projection.
 async fn old_build(o: &OStore, port: &Arc<Port>) {
     let mut actor = host(o, port.clone(), Alarms::default(), u64::MAX);
     *actor.deriver_mut_for_test() = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
@@ -48,7 +46,6 @@ async fn old_build(o: &OStore, port: &Arc<Port>) {
     actor.deliver_owed_for_test(&progress).await;
 }
 
-/// A notice the legacy hook posted for `prompt`.
 fn legacy(port: &Port, prompt: &str) {
     let mut messages = port.messages.lock().unwrap();
     let id = 1000 + messages.len() as u64;
@@ -63,7 +60,6 @@ fn notice(prompt: &str) -> String {
     crate::services::discord::input_notice_content(prompt).unwrap()
 }
 
-/// Runs the production actor loop with the production deriver until `stop` is sent.
 fn spawn(o: &OStore, port: Arc<Port>) -> (watch::Sender<bool>, Run) {
     let store = o
         .open_channel(&o.read_era().unwrap().unwrap(), CHANNEL)
@@ -91,7 +87,6 @@ async fn settle(port: &Port, posts: usize) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    // Further polls must not add anything once the expected POSTs landed.
     tokio::time::sleep(std::time::Duration::from_secs(5)).await;
 }
 
@@ -148,7 +143,6 @@ async fn capture_and_deliver(actor: &mut Host) {
 #[tokio::test(start_paused = true)]
 async fn absorbed_human_command_posts_one_writer_notice_across_restart() {
     let _turns = TURNS.lock().await;
-    // The hand-off check reads the migration record under the process runtime root.
     let guard = crate::config::TestRuntimeRootGuard::new();
     let runtime = guard.path();
     let path = runtime.join("native.jsonl");
@@ -209,11 +203,9 @@ async fn first_activation_freezes_the_gap_before_resume_and_notices_each_new_inp
     let (o, _binding) = begin(runtime.path(), &path, "activation-pane");
     let port = Arc::new(Port::default());
     legacy(&port, "old input");
-    // The old hook announced a queued input while the previous turn ran, before its answer.
     legacy(&port, "announced gap input");
     old_build(&o, &port).await;
     assert_eq!(*port.posts.lock().unwrap(), ["old answer"]);
-    // The queued input's row lands after the old writer stopped; the next one had no hook at all.
     append(&path, &row("gap", "announced gap input"));
     append(&path, &row("silent", "silent gap input"));
     append(&path, &body("gap-body", "gap answer"));
@@ -308,7 +300,6 @@ async fn an_unreadable_binding_log_holds_the_first_freeze_and_resume_without_hal
     assert!(notices(&o).migration.is_some());
 }
 
-/// A native input row written at `at`, as Claude stamps each transcript row.
 fn stamped(id: &str, prompt: &str, at: chrono::DateTime<chrono::Utc>) -> Vec<u8> {
     let mut b = serde_json::to_vec(&serde_json::json!({
         "type":"user","uuid":id,"timestamp":at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
@@ -323,12 +314,10 @@ fn past() -> chrono::DateTime<chrono::Utc> {
     "2026-10-19T06:57:08.000Z".parse().unwrap()
 }
 
-/// After the deploy, past the instant the writer froze its cohort.
 fn later() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now() + chrono::TimeDelta::seconds(1)
 }
 
-/// Records what the hook proposes for `path` in `logical`: a Pending until its file exists.
 fn propose(path: &std::path::Path, logical: &str, cause: p5::BindingCause) {
     let proposal = p5::Proposal {
         channel_id: CHANNEL,
@@ -377,8 +366,6 @@ enum Return {
     Resume,
 }
 
-/// The old build follows a new transcript and retires the drained one, keeping its spool; with
-/// `released`, the released build already froze a cohort that left the retired source out.
 async fn retired_before_the_deploy(released: bool, back: Return) {
     let _turns = TURNS.lock().await;
     let _guard = crate::config::TestRuntimeRootGuard::new();

@@ -1,8 +1,3 @@
-//! Channel ownership uses the immutable boot policy and, for a selected channel, this process's
-//! adoption of it.
-//! Uncertain identities withhold the body.
-//! This is an ownership fact, never delivery evidence; evidence readers must not consult it.
-
 use super::channel_policy::{self, BootChannels, Candidate, Site};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use poise::serenity_prelude::{Channel, ChannelType, GuildChannel};
@@ -29,8 +24,6 @@ pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
 
-/// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
-/// the writer host derives its channels from this, never from a reloaded config.
 pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidate>)> {
     let evaluate = |snapshot: Option<&channel_policy::BootChannels>| {
         let Some(snapshot) = snapshot else {
@@ -42,7 +35,6 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
             let blocked = snapshot
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
-            // A retired or mid-transition child keeps its adoption and gets no writer.
             let candidate = snapshot
                 .output_candidate(channel)
                 .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
@@ -53,7 +45,6 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
     test_override::with_channels(evaluate)
 }
 
-/// The channels O owns with their boot kind.
 fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
     test_override::with_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
@@ -69,7 +60,6 @@ pub fn owns_output(channel: u64) -> bool {
     owned_kind(channel).is_some()
 }
 
-/// The boot kind of `channel` when O owns it; no other channel's adoption is read.
 fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     test_override::with_channels(|snapshot| owned_in(snapshot?, channel))
 }
@@ -87,26 +77,20 @@ fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind>
     kind.filter(|_| kept && snapshot.hosts_output(channel))
 }
 
-/// Whether the shared view knows `channel` as a child it cannot resolve: held, never Legacy's.
 fn child_held(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
         snapshot.is_some_and(|snapshot| matches!(snapshot.child(channel), Some(Err(_))))
     })
 }
 
-/// Whether `channel` is a child whose store is retired or mid-transition: held until an input at
-/// its placement or claim boundary supersedes the retirement.
 pub fn child_dormant(channel: u64) -> bool {
     test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child_dormant(channel)))
 }
 
-/// Whether the shared view knows `channel` as a thread child, resolved or not.
 pub(crate) fn thread_child(channel: u64) -> bool {
     test_override::with_channels(|snapshot| snapshot.is_some_and(|s| s.child(channel).is_some()))
 }
 
-/// A checked Discord read of one channel: `Ok(None)` for a channel that is no guild channel,
-/// and an error when the read itself failed. Each writer runtime installs its provider's client.
 pub(crate) type ChannelLookup = std::sync::Arc<
     dyn Fn(u64) -> futures::future::BoxFuture<'static, Result<Option<GuildChannel>, String>>
         + Send
@@ -118,7 +102,6 @@ static CHANNEL_LOOKUPS: std::sync::LazyLock<std::sync::Mutex<ChannelLookups>> =
     std::sync::LazyLock::new(Default::default);
 
 pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
-    // A restarted provider replaces its old client; other providers keep their own credentials.
     test_override::with_lookups(|lookups| {
         lookups.insert(provider.to_owned(), lookup);
     });
@@ -128,8 +111,6 @@ pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
     test_override::with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
-/// Before an input is placed on a boot reservation, its parent is read once: a failed read holds
-/// the input, and a channel that is no thread of an O parent stays Legacy's for good.
 pub(crate) async fn resolve_reserved_child(provider: &str, channel: u64) -> Result<(), String> {
     resolve_reserved_with(channel, channel_lookup(provider))
         .await
@@ -156,15 +137,12 @@ async fn resolve_reserved_with(channel: u64, lookup: Option<ChannelLookup>) -> R
     .map(|_| ())
 }
 
-/// Records the relationship Discord returned. `fresh` means no Legacy turn has run there.
-/// Returns whether a pane writer candidate is available for the child.
 pub fn record_thread_child(channel: &GuildChannel, fresh: bool) -> bool {
     test_override::with_channels(|snapshot| {
         record_read(snapshot, channel.id.get(), Ok(Some(channel)), fresh).unwrap_or(false)
     })
 }
 
-/// Records a channel read made with the caller's Discord client.
 pub fn record_discord_channel_read(
     channel: u64,
     read: Result<&Channel, String>,
@@ -180,8 +158,6 @@ pub fn record_discord_channel_read(
     test_override::with_channels(|snapshot| record_read(snapshot, channel, read, false))
 }
 
-/// As `record_thread_child` for a channel known by id, read through the checked lookup; only
-/// when `hinted_parent`, which is no evidence, names a channel O selects.
 pub(crate) async fn record_thread_child_by_id(
     channel: u64,
     hinted_parent: u64,
@@ -264,7 +240,6 @@ fn record_read(
     Ok(snapshot.resolve_child(channel, parent, surface, fresh))
 }
 
-/// What thread_gc pins for `channel` before its row delete; none unless it is an active child.
 pub(crate) fn child_retirement_ticket(channel: u64) -> Option<channel_policy::RetirementTicket> {
     test_override::with_channels(|snapshot| snapshot?.child_retirement_ticket(channel))
 }
@@ -275,14 +250,12 @@ pub(crate) fn unused_child_tickets() -> Vec<channel_policy::RetirementTicket> {
     })
 }
 
-/// A claimed input row reached its child again; see `BootChannels::child_input_arrived`.
 pub fn claimed_child_input(channel: u64) -> Result<(), String> {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(Ok(()), |snapshot| snapshot.child_input_arrived(channel))
     })
 }
 
-/// Every known child that cannot be resolved; they carry no kind, so no provider may claim them.
 fn held_children() -> Vec<u64> {
     test_override::with_channels(|snapshot| {
         let Some(snapshot) = snapshot else {
@@ -297,14 +270,12 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-/// The channel whose boot policy governs `channel`: a resolved thread child's parent, or itself.
 pub fn writer_policy_channel(channel: u64) -> u64 {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(channel, |s| s.writer_policy_channel(channel))
     })
 }
 
-/// The shared view's relation of `channel`: a held child stays unresolved, never its own parent.
 pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_policy::Relation {
     use crate::services::session_host::surface_policy::Relation;
     test_override::with_channels(|snapshot| {
@@ -319,8 +290,6 @@ pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
     })
 }
 
-/// Before a new placement: a non-home node holds a selected channel, and the home releases a
-/// pending adoption so the placed Legacy turn never shares the channel with O.
 fn claim_for_placement(
     provider: &str,
     channel: Option<u64>,
@@ -330,7 +299,6 @@ fn claim_for_placement(
         let Some(snapshot) = snapshot.filter(|s| !s.channels().is_empty()) else {
             return Ok(());
         };
-        // An unparseable destination may be any selected channel.
         let child = channel.and_then(|channel| snapshot.child(channel));
         if channel.is_some_and(|channel| !snapshot.channels().contains(&channel)) && child.is_none()
         {
@@ -341,7 +309,6 @@ fn claim_for_placement(
         {
             return Err(PlacementHold::Remote(remote));
         }
-        // The input stales any older retirement ticket and supersedes a retired store.
         if let Some(channel) = channel.filter(|_| child.is_some()) {
             snapshot
                 .child_input_arrived(channel)
@@ -362,7 +329,6 @@ fn claim_for_placement(
                 )));
             }
         }
-        // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())
             && let Some(candidate) = snapshot.candidate(channel)
         {
@@ -389,7 +355,6 @@ mod test_override {
     }
 }
 
-/// Test builds (and `test-support` dependents) force the boot channel snapshot per thread or for a whole child process.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_override {
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -436,7 +401,6 @@ pub mod test_override {
         static CHANNELS: RefCell<Option<BootChannels>> = const { RefCell::new(None) };
     }
 
-    /// Selected channels read as committed, as if each already had its store.
     fn snapshot(channels: &[(u64, RuntimeHandoffKind)]) -> BootChannels {
         unadopted(channels).adopted(Adoption::Committed)
     }
@@ -472,12 +436,10 @@ pub mod test_override {
         force_snapshot(snapshot(channels))
     }
 
-    /// Selected channels on the home with no store yet: each adoption starts pending.
     pub fn force_candidates(channels: &[(u64, RuntimeHandoffKind)]) -> ChannelsGuard {
         force_snapshot(unadopted(channels).adopted(Adoption::Pending))
     }
 
-    /// Selected channels as a node other than the O home `home` sees them.
     pub fn force_foreign(channels: &[(u64, RuntimeHandoffKind)], home: &str) -> ChannelsGuard {
         force_snapshot(unadopted(channels).foreign(home))
     }
@@ -495,12 +457,10 @@ pub mod test_override {
         assert!(boot.commit_child_retirement(&ticket).unwrap());
     }
 
-    /// Installs a booted snapshot, as `channel_policy::install` would leave it.
     pub fn force_boot(snapshot: BootChannels) -> ChannelsGuard {
         force_snapshot(snapshot)
     }
 
-    /// This thread's forced channels for another thread, over the same candidate locks.
     pub fn shared_channels() -> impl FnOnce() -> ChannelsGuard + Send + 'static {
         let snapshot = CHANNELS.with(|cell| cell.borrow().clone());
         move || force_snapshot(snapshot.expect("channels are forced on this thread"))
@@ -531,13 +491,10 @@ pub mod test_override {
                 let entries = serde_json::from_str::<Vec<(u64, RuntimeHandoffKind)>>(&raw).unwrap();
                 return evaluate(Some(&snapshot(&entries)));
             }
-            // Uninstalled stays None as in production; fixtures that need the empty list set it.
             evaluate(channel_policy::boot())
         })
     }
 
-    /// Re-runs `name` in a child whose whole process reads the empty writer list, for bodies that
-    /// reach the gate from runtime worker threads; returns whether this is that child.
     pub fn in_empty_list_process(name: &str) -> bool {
         if std::env::var_os(CHANNELS_ENV).is_some() {
             return true;
@@ -559,7 +516,6 @@ pub mod test_override {
         false
     }
 
-    // Registry-reset tests run concurrently, so binding-dependent fixtures use their own process.
     pub fn isolated_binding_case(name: &str) -> bool {
         const CHILD: &str = "ADK_TEST_O_BINDING_CASE";
         if std::env::var(CHILD).as_deref() == Ok(name) {

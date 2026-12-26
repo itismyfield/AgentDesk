@@ -1,5 +1,3 @@
-//! A bounded, isolated invocation of the supported binary's local config checker.
-
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -68,7 +66,6 @@ async fn run_config_with_limits(
     Ok(())
 }
 
-/// One `config check` of `config` by `binary` under `home`; its output is recorded for `socket`.
 pub(crate) struct Checker<'a> {
     pub binary: &'a std::path::Path,
     pub home: &'a std::path::Path,
@@ -77,7 +74,6 @@ pub(crate) struct Checker<'a> {
 }
 
 impl Checker<'_> {
-    /// The binary a start would run, checking the config that server would read.
     pub(crate) async fn candidate(&self) -> Result<(), Unverified> {
         self.run(CHECK_TIMEOUT, OUTPUT_LIMIT).await
     }
@@ -115,8 +111,6 @@ impl Checker<'_> {
         .await
         .unwrap_or(Err(Unverified::Timeout));
         if let Err(reason) = checked {
-            // A capped stream may finish while the child is still writing. Reap it before
-            // returning so failures cannot accumulate checker processes.
             let _ = child.kill().await;
             let _ = child.wait().await;
             return Err(reason);

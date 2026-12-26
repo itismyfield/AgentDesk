@@ -1,6 +1,3 @@
-//! Test mailbox actors: ones that answer nothing or only what a test asks for, and a barrier in
-//! front of a live actor that answers the first Snapshot and then waits until released.
-
 use std::sync::Arc;
 #[cfg(unix)]
 use std::time::Duration;
@@ -17,11 +14,9 @@ use super::ChannelMailboxMsg;
 use super::test_support::{closed_handle, make_intervention};
 use super::{ChannelMailboxHandle, ChannelMailboxRegistry, RecoveryDoneSignal};
 
-/// How long a test waits for a barrier signal before it fails instead of hanging.
 #[cfg(unix)]
 const SIGNAL_WAIT: Duration = Duration::from_secs(6);
 
-/// The installed barrier. Dropping it ends the test actor and puts the live actor back.
 #[cfg(unix)]
 pub struct HealthBarrier {
     handles: Arc<DashMap<ChannelId, ChannelMailboxHandle>>,
@@ -36,7 +31,6 @@ pub struct HealthBarrier {
 
 #[cfg(unix)]
 impl ChannelMailboxRegistry {
-    /// Puts a barrier in front of `channel`'s live actor; it must be called inside a runtime.
     pub fn install_health_barrier_for_test(&self, channel: ChannelId) -> HealthBarrier {
         let actor = self
             .peek(channel)
@@ -61,7 +55,6 @@ impl ChannelMailboxRegistry {
                 }
                 if let Some(answered_tx) = answered_tx.take() {
                     let _ = answered_tx.send(());
-                    // Only the permit moves the actor on; a dropped permit also releases it.
                     let _ = released.await;
                     break;
                 }
@@ -90,22 +83,18 @@ impl ChannelMailboxRegistry {
 
 #[cfg(unix)]
 impl HealthBarrier {
-    /// The live actor itself, which the barrier does not hold.
     pub fn actor(&self) -> &ChannelMailboxHandle {
         &self.actor
     }
 
-    /// Waits until the first Snapshot has reached the test actor, before the live actor sees it.
     pub async fn first_received(&mut self) {
         wait_for(self.received.take(), "the first Snapshot's arrival").await;
     }
 
-    /// Waits until the test actor has answered its first Snapshot and stopped reading.
     pub async fn first_answered(&mut self) {
         wait_for(self.answered.take(), "its first answer").await;
     }
 
-    /// Lets the test actor read again; every later message goes straight to the live actor.
     pub fn release(&mut self) {
         if let Some(release) = self.release.take() {
             let _ = release.send(());
@@ -113,7 +102,6 @@ impl HealthBarrier {
     }
 }
 
-/// Fails the test when `signal` does not come within `SIGNAL_WAIT`.
 #[cfg(unix)]
 async fn wait_for(signal: Option<oneshot::Receiver<()>>, what: &str) {
     let signal = signal.unwrap_or_else(|| panic!("{what} awaited twice"));
@@ -183,7 +171,6 @@ impl ChannelMailboxRegistry {
         self.insert_fixture(channel, handle);
     }
 
-    /// An actor that keeps every request and answers none, so each read waits until it is cut.
     #[cfg(unix)]
     pub fn insert_silent_for_test(&self, channel_id: ChannelId) {
         let (sender, mut receiver) = mpsc::unbounded_channel();

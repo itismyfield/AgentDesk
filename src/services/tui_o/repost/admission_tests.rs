@@ -52,7 +52,6 @@ pub(crate) fn sidecar(dir: &tempfile::TempDir) -> ProvenanceLog {
     ProvenanceLog::open(&dir.path().join("repost-provenance.jsonl")).unwrap()
 }
 
-/// Activates at `frontier` and writes the intent each `(serial, record)` had at its POST.
 fn sent_while_on(log: &mut ProvenanceLog, frontier: u64, sent: &[(u64, &PieceRecord)]) {
     let generation = log.activate(frontier).unwrap().generation;
     for (serial, record) in sent {
@@ -72,7 +71,6 @@ fn request(key: &PieceKey, revision: i64, intent: Intent) -> GrantRequest<'_> {
     }
 }
 
-/// Consumes the next slot and settles it as an uncertain send; returns its slot.
 pub(super) async fn send_uncertain(pool: &PgPool, key: &PieceKey, intent: Intent) -> u8 {
     let revision = load(pool, key).await.unwrap().unwrap().revision;
     let granted: SlotGrant = match grant(pool, request(key, revision, intent)).await.unwrap() {
@@ -108,7 +106,6 @@ async fn a_new_holder_never_resends_an_admitted_original_and_a_changed_payload_g
     let key = original.key.clone();
     assert_eq!(send_uncertain(&pool, &key, Intent::AutoReconfirm).await, 1);
 
-    // Holder B re-derives the piece under its own serial, as after a fork or a renumbered ledger.
     let holder_b = Admitter::new(&pool, "node-b", BOT);
     let index = holder_b.admitted_keys_for_test(CHANNEL).await;
     assert_eq!(
@@ -165,7 +162,6 @@ async fn a_new_holder_never_resends_an_admitted_original_and_a_changed_payload_g
     db.drop().await;
 }
 
-/// Admits each `(serial, native_key)` as an on original of `payload` that went uncertain.
 pub(crate) async fn admit_on(
     pool: &PgPool,
     log: &mut ProvenanceLog,

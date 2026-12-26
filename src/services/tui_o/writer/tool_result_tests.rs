@@ -1,5 +1,3 @@
-//! Tool output stays internal even when a command failed or an older writer owed a retry.
-
 use super::*;
 use crate::services::tui_o::store::ledger::LocalRetryMark;
 
@@ -94,7 +92,6 @@ async fn interrupt_placeholder_then_real_tool_result_keeps_the_writer_running_ac
     let rows = interrupted_tool_result_rows();
     let harness = Harness::new();
     harness.gate.acquired();
-    // A restart re-reads the same lines into a fresh deriver.
     for _ in 0..2 {
         let (mut writer, mut deriver) = (
             harness.writer(),
@@ -192,7 +189,6 @@ fn nightly_replay_counts_blocked_claude_transcripts() {
         "claude_transcript_replay scanned=4 blocked=2/4 read_failed=1"
     );
 
-    // An empty snapshot goes straight to final validation. The open FD still holds the old file.
     let path = dir.path().join("replaced.jsonl");
     fs::write(&path, b"").unwrap();
     let source = source_id_for("", &path).unwrap();

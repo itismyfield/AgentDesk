@@ -1,5 +1,3 @@
-//! Installed reader policy through the real host, with one BOOT per child process.
-
 use super::*;
 #[path = "archived_host_tests.rs"]
 mod archived_host;
@@ -57,7 +55,6 @@ fn install_boot(on: bool) {
     crate::config_live_reload::install(config);
 }
 
-/// Counts this fixture's inode, so other tests' readers cannot satisfy the assertion.
 fn inode_fds(source: &SourceId) -> usize {
     fn identity<D: Into<i128>, I: Into<i128>>(dev: D, ino: I) -> (u64, u64) {
         (dev.into() as u64, ino.into() as u64)
@@ -72,8 +69,6 @@ fn inode_fds(source: &SourceId) -> usize {
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::c_int>().ok())
         .filter(|fd| {
-            // macOS /dev/fd path metadata reports fdescfs dev, not the opened file's dev.
-            // fstat borrows the descriptor and never opens, closes or changes its offset.
             let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
             if unsafe { libc::fstat(*fd, stat.as_mut_ptr()) } != 0 {
                 return false;

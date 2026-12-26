@@ -51,8 +51,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// Adopts the channel's queue file when it parses as V2 and nothing holds the channel yet, so
-    /// a queue kept only on disk answers through its owner; whether an owner then holds it.
     pub async fn v2_adopt_kept_file(
         &self,
         persistence: &crate::services::turn_orchestrator::QueuePersistenceContext,
@@ -128,7 +126,6 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// The channel's own queue file and its bot's namespace, as the owner adopts them.
 fn ensure(slot: &mut Option<Owner>, path: PathBuf, namespace: String) -> Result<(), String> {
     match slot {
         Some(owner)

@@ -580,7 +580,7 @@ E1~E31 — 판정·입력·생성
 | E8 | turn_host.rs:200–252 | 바꿈. Q1 상태표와 Pending 보류 |
 | E9 | turn_host.rs:282–318 | 바꿈. 사전 eligibility·typed wait, first 소비 없음 |
 | E10 | turn_host.rs:412–463 | 바꿈. child plan·late first permit·복구 입장 구분 |
-| E11 | `host_decision.rs:187` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
+| E11 | `host_decision.rs` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
 | E12 | discord/host_defer_gate.rs,298,309 | 남김. 공통 판정을 소비 |
 | E13 | intake_turn/host_refusal.rs:19 | 바꿈(공통). 새 자식 사전 허용·보류 |
 | E14 | intake_turn.rs | 바꿈(공통). 최종 child 판정. giant에 새 본체 없음 |

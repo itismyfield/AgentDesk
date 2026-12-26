@@ -1,5 +1,3 @@
-//! Transcript-only turn summaries; durable opening marks distinguish replay from backfill.
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -40,7 +38,6 @@ pub(super) struct TurnSummaryRun {
     channel: u64,
     provider: ShadowProvider,
     open: Option<Turn>,
-    /// Claude turns are per transcript, so another transcript's unclosed turn cannot absorb this one.
     source: Option<PathBuf>,
     parked: HashMap<PathBuf, Turn>,
     current_source: Option<PathBuf>,
@@ -120,7 +117,6 @@ impl TurnSummaryRun {
         }
     }
 
-    /// Records that follow come from the transcript at `path` until the next call.
     pub(super) fn enter(&mut self, path: &Path) {
         if self.current_source.as_deref() != Some(path) {
             self.pending_codex_model = None;
@@ -129,7 +125,6 @@ impl TurnSummaryRun {
         if self.provider != ShadowProvider::Claude || self.source.as_deref() == Some(path) {
             return;
         }
-        // The first named transcript keeps what was derived before any transcript was named.
         if let Some(previous) = self.source.replace(path.to_owned()) {
             let resumed = self.parked.remove(path);
             if let Some(turn) = std::mem::replace(&mut self.open, resumed) {
@@ -321,7 +316,6 @@ impl TurnSummaryRun {
         }
     }
 
-    /// Called only after First sealing, before the native unit's durable disposition.
     pub(super) fn first(&mut self, key: &UnitKey) -> Vec<Derived> {
         if !matches!(key.kind, UnitKind::Body | UnitKind::Tool) {
             return Vec::new();

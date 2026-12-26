@@ -118,7 +118,6 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
             return Err("original source identity mismatch".into());
         }
     }
-    // An unmatched reserved unit goes back to its single originals; an armed or unknown one stays held.
     if let Some(head) = &snapshot.head_injection
         && !super::front_holds(&snapshot.items, head)
     {
@@ -130,7 +129,6 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
     }
     snapshot.namespace = Some(namespace.into());
     validate_source_bindings(&snapshot)?;
-    // Released unarmed, every member still holds the queued bind its reserve kept.
     let released = (snapshot.head_injection).take_if(|head| head.phase == HeadPhase::Reserved);
     if let Some(attempt) = released.and_then(|head| head.attempt) {
         snapshot.drop_attempt_binds(&attempt);
@@ -168,8 +166,6 @@ fn validate_source_bindings(snapshot: &SnapshotV2) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts an unmatched reserved unit back as single queued originals in member order, lost members
-/// included; a member whose body differs from its queue copy refuses rather than guess.
 fn ungroup(snapshot: &mut SnapshotV2, head: &InputAttempt) -> Result<(), String> {
     let mut front = Vec::new();
     for member in head.members() {

@@ -1,5 +1,3 @@
-//! A durable intent completes a same-file cursor rekey after interruption.
-
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -91,7 +89,6 @@ impl Intent {
                 self.spool_paths(dir, &self.old)
                     .zip(self.spool_paths(dir, &self.new)),
             )
-            // Appending keeps every stage index from older intents stable.
             .chain(self.anchor_bindings.then(|| {
                 let path = dir.join(ANCHOR_BINDINGS_FILE);
                 (path.clone(), path)

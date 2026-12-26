@@ -1,5 +1,3 @@
-//! A thread child's durable lifecycle mark: a logical retirement that deletes nothing.
-
 use serde::{Deserialize, Serialize};
 
 use super::super::{OStore, StoreError, damage, durable};
@@ -7,7 +5,6 @@ use super::super::{OStore, StoreError, damage, durable};
 const FILE: &str = "child_lifecycle";
 const SCHEMA: u32 = 1;
 
-/// The newest lifecycle fact of one child store; no mark is an active first generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChildLifecycle {
@@ -27,7 +24,6 @@ impl ChildLifecycle {
 }
 
 impl OStore {
-    /// `Ok(None)` is no mark. A mark that cannot be read whole is an error, never a retirement.
     pub(crate) fn read_child_lifecycle(
         &self,
         channel: u64,
@@ -42,7 +38,6 @@ impl OStore {
         }
     }
 
-    /// Replaces the mark atomically beside the child's recorded `init`, which stays as it is.
     pub(crate) fn publish_child_lifecycle(
         &self,
         channel: u64,

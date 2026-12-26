@@ -52,7 +52,6 @@ pub fn boot_queue_channels(
 #[cfg(unix)]
 pub fn v2_channels(provider: &ProviderKind, token_hash: &str) -> Vec<ChannelId> {
     let snapshots = read_catalog(provider, token_hash).snapshots.into_iter();
-    // Receipts and the admission sequence are history the untouched file keeps for that owner.
     let v2 = snapshots.filter(|(_, snapshot)| recover_v2(provider, snapshot));
     v2.map(|(channel, _)| channel).collect()
 }

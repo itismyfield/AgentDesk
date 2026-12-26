@@ -1,4 +1,3 @@
-// Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
 #![cfg(unix)]
 
 use super::source_admission::{AdmitError, Admitted};
@@ -52,7 +51,6 @@ fn run(work: impl std::future::Future<Output = ()>) {
         .block_on(work);
 }
 
-/// An actor holding a V2 owner whose queue is an attempted head 100 and untried `rest`.
 async fn seeded(
     registry: &ChannelMailboxRegistry,
     channel: u64,

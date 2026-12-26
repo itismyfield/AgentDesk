@@ -23,7 +23,6 @@ pub use queued_recovery::{
 const STALE_PENDING_QUEUE_TMP_AGE: Duration = Duration::from_secs(60);
 const RECOVERY_LOG_TARGET: &str = module_path!();
 
-/// Serializable form of a queued intervention for disk persistence.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingQueueItem {
     #[serde(skip)]
@@ -32,13 +31,8 @@ pub struct PendingQueueItem {
     #[serde(default)]
     pub author_is_bot: bool,
     pub message_id: u64,
-    /// Only true is persisted; absent metadata suppresses recovery notices.
-    /// Fresh false stays in memory until the notice is claimed.
     #[serde(default, skip_serializing_if = "queue_notice_unclaimed")]
     pub(super) queue_notice_claimed: Option<bool>,
-    /// #4180: original wall-clock timestamp for `Intervention::created_at`,
-    /// persisted as Unix milliseconds so restart restore can recreate the
-    /// monotonic age instead of stamping the item as newly queued.
     #[serde(default)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_wall_time_ms: Option<u64>,
@@ -62,13 +56,10 @@ pub struct PendingQueueItem {
     #[serde(default)]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-    /// Channel this item belongs to (routing snapshot - used by the kickoff guard).
     #[serde(default)]
     pub channel_id: Option<u64>,
-    /// Human-readable channel name at save time (best-effort, may be None).
     #[serde(default)]
     pub(crate) channel_name: Option<String>,
-    /// Active dispatch role override at save time (lost on restart; stored for diagnostics).
     #[serde(default)]
     pub override_channel_id: Option<u64>,
 }
@@ -100,8 +91,6 @@ pub fn pending_queue_file_path(
     )
 }
 
-/// Counts this channel's own queue/marker entries by `lstat`, as `remove_file` sees them,
-/// so a dangling symlink still counts. `None` when the root is unset or `lstat` fails otherwise.
 pub fn channel_queue_files_present(
     provider: &ProviderKind,
     token_hash: &str,
@@ -403,7 +392,6 @@ pub fn pending_queue_item_to_intervention(
     } else {
         item.queued_generation
     };
-    // Preserve the stored boundary exactly; an Instant round trip can break millisecond ties.
     let legacy_enqueued_us = item
         .created_at_wall_time_ms
         .and_then(|ms| ms.checked_mul(1000));
@@ -474,7 +462,6 @@ pub fn pending_queue_item_to_intervention(
     }
 }
 
-/// A claimed front and its merged followers as one input whose receipt names every source.
 pub fn joined_intervention(
     front: PendingQueueItem,
     followers: &[PendingQueueItem],
@@ -528,10 +515,6 @@ mod tests {
     use super::*;
     use crate::services::turn_orchestrator::test_support::{AGENTDESK_ROOT_DIR_ENV, lock_test_env};
 
-    /// #3293: `pending_queue_item_to_intervention` resolves the runtime store
-    /// root (via `runtime_store::load_generation`), so these tests must pin
-    /// `AGENTDESK_ROOT_DIR` to a tempdir under the shared env lock and clear
-    /// it on drop like every other env-touching queue test.
     struct EnvGuard;
 
     impl Drop for EnvGuard {

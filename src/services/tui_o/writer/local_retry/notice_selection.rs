@@ -1,5 +1,3 @@
-//! Selects independent notice retries without putting their debt in the Body barrier.
-
 use super::super::pieces::PieceWork;
 use super::{LedgerState, Pending};
 use crate::services::tui_o::shadow::UnitKind;

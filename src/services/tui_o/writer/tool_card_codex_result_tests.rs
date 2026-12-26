@@ -54,7 +54,6 @@ fn cards(work: &[Derived]) -> Vec<&PieceWork> {
 
 #[test]
 fn code_mode_exec_status_line_resolves_the_card_result() {
-    // A completed script can still hold a failed command, so only a script failure is decisive.
     let failed_command = "{\"exit_code\":1,\"output\":\"error: could not compile\"}";
     for (header, is_error, expected) in [
         (

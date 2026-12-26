@@ -1,4 +1,3 @@
-// Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
 #![cfg(unix)]
 
 use crate::config::TestRuntimeRootGuard;
@@ -20,7 +19,6 @@ fn original(channel: u64, id: u64) -> crate::services::turn_orchestrator::Pendin
     .unwrap()
 }
 
-/// The provenance a headless start keeps, naming `origin` when it has one.
 fn provenance(origin: Option<&str>) -> Value {
     let metadata = origin.map(|o| json!({"human_input": {"origin_id": o}}));
     json!({"origin":"headless","metadata":metadata})
@@ -69,8 +67,6 @@ fn waiting(channel: u64, origin: &str) -> Option<Waiting> {
     waiting_origin("claude", channel, origin).unwrap()
 }
 
-/// A cancel or clear owes each removed origin in its removing commit, never an origin-less input;
-/// only an exact ack clears it, and an empty set keeps the file in the shape an older build reads.
 #[tokio::test]
 async fn removed_origins_are_owed_by_the_removing_commit_until_acked() {
     let _root = TestRuntimeRootGuard::new();
@@ -227,7 +223,6 @@ async fn a_sent_input_reads_running_until_its_attempt_settles() {
     assert_eq!(waiting(channel, "o-42"), Some(Waiting::Accepted));
 }
 
-/// Reserves the head under `nonce` and returns the owner's refusal of it as proven unsent.
 async fn refuse_head(
     handle: &ChannelMailboxHandle,
     channel: u64,
@@ -277,8 +272,6 @@ fn ctx() -> crate::services::turn_orchestrator::QueuePersistenceContext {
     crate::services::turn_orchestrator::QueuePersistenceContext::new(&provider, "owed", None)
 }
 
-/// Telling a refused input owes at most once: a permanent refusal was owed when retained, and a
-/// repeated notice owes nothing after the receipt is settled, so its time stays the first one.
 #[tokio::test(flavor = "current_thread")]
 async fn a_repeated_notice_never_owes_a_settled_refusal_again_pg() {
     let _root = TestRuntimeRootGuard::new();

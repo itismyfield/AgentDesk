@@ -49,7 +49,6 @@ impl SnapshotV2 {
 }
 
 impl SnapshotV2 {
-    /// Whether this snapshot still owns input or an unsettled obligation for `message`.
     pub(crate) fn holds_source(&self, message: u64) -> bool {
         use super::v2_types::BindAt;
 
@@ -79,8 +78,6 @@ impl SnapshotV2 {
             })
     }
 
-    /// Whether the queue holds input, including a continuation awaiting ready/admission.
-    /// Settled binds and terminal identities are delivered history.
     pub fn holds_input(&self) -> bool {
         !self.items.is_empty()
             || self
