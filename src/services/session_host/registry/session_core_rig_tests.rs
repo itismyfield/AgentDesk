@@ -64,6 +64,7 @@ pub struct CoreSession {
     pub env: Value,
     pub labels: Value,
     pub live: bool,
+    pub destroyed: bool,
     pub ended_in_open_block: bool,
     pub status: Option<&'static str>,
     pub turn: u64,
@@ -92,6 +93,7 @@ pub struct World {
     pub unreported: Option<usize>,
     pub beside: bool,
     pub refuse_destroy: bool,
+    pub unseen: usize,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
 }
@@ -136,6 +138,7 @@ impl World {
             env: spec["env"].clone(),
             labels: spec["labels"].clone(),
             live: true,
+            destroyed: false,
             ended_in_open_block: false,
             status: None,
             turn: 0,
@@ -273,6 +276,17 @@ impl World {
         }
     }
 
+    pub fn rex_sessions(&self) -> Vec<Value> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| !session.destroyed)
+            .map(|(index, session)| {
+                json!({"session_id": format!("session:{index}"), "label": session.name})
+            })
+            .collect()
+    }
+
     fn rex(&mut self, args: &[&str], input: &Value) -> Result<Value, (i32, &'static str)> {
         const GONE: (i32, &str) = (3, "not_found");
         let gone_session = (3, "session_not_found");
@@ -280,7 +294,11 @@ impl World {
             let index: usize = value.strip_prefix(prefix)?.parse().ok()?;
             (index < self.sessions.len()).then_some(index)
         };
-        let session = |value: &str| numbered("session:", value).ok_or(gone_session);
+        let session = |value: &str| {
+            let index = numbered("session:", value).ok_or(gone_session)?;
+            let kept = !self.sessions[index].destroyed;
+            kept.then_some(index).ok_or(gone_session)
+        };
         let block = |value: &str| {
             let index = numbered("block:", value).ok_or(GONE)?;
             self.sessions[index].live.then_some(index).ok_or(GONE)
@@ -317,17 +335,14 @@ impl World {
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
             }
-            "session.list" => {
-                let sessions = self.sessions.iter().enumerate().filter(|(_, it)| it.live);
-                let sessions = sessions.map(|(index, it)| {
-                    json!({"session_id": format!("session:{index}"), "label": it.name})
-                });
-                Ok(json!({"sessions": sessions.collect::<Vec<_>>()}))
-            }
+            "session.list" => Ok(json!({"sessions": self.rex_sessions()})),
             "session.view" => {
                 let index = session(field("session_id"))?;
                 let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
                 let layout = json!({"rect": [0, 0, 1, 1], "block_id": format!("block:{index}")});
+                if !self.sessions[index].live {
+                    return Ok(json!({"windows": []}));
+                }
                 Ok(json!({"windows": [{"window_id": "window:0", "label": label,
                 "layers": [{"kind": "tiled", "layout": layout, "blocks": [{
                     "block_id":layout["block_id"], "label": self.sessions[index].block_label
@@ -343,15 +358,23 @@ impl World {
                 let blocks: Vec<_> = own.into_iter().chain(other).collect();
                 Ok(json!({"blocks": blocks}))
             }
+            "block.close" => {
+                let index = block(field("block_id"))?;
+                if index != session(field("session_id"))? {
+                    return Err(GONE);
+                }
+                self.sessions[index].end(None);
+                Ok(Value::Null)
+            }
             "session.destroy" => {
+                self.beside = false;
                 let index = session(field("session_id"))?;
                 if self.refuse_destroy {
                     return Err((3, "conflict"));
                 }
-                if !std::mem::replace(&mut self.sessions[index].live, false) {
-                    return Err(gone_session);
-                }
-                self.sessions[index].events.push(Event::Destroyed);
+                let session = &mut self.sessions[index];
+                (session.live, session.destroyed) = (false, true);
+                session.events.push(Event::Destroyed);
                 Ok(Value::Null)
             }
             "block.event" if input["event"]["type"] == "paste" => {
@@ -364,6 +387,10 @@ impl World {
             }
             "com.superlogical.terminal.process" => {
                 let index = block(field("block_id"))?;
+                if let Some(left) = self.unseen.checked_sub(1) {
+                    self.unseen = left;
+                    return Err(GONE);
+                }
                 if self.sessions[index].ended_in_open_block {
                     let exit = json!({"exit_code": 1, "error": "exit status 1"});
                     return Ok(json!({"last_exit": exit}));
