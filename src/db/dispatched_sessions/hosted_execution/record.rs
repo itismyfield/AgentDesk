@@ -207,6 +207,14 @@ impl HostedExecution {
         }
     }
 
+    pub fn persisted_host(&self) -> &str {
+        self.location
+            .as_ref()
+            .map(|at| at.host.as_str())
+            .or_else(|| self.launch.as_ref().map(|launch| launch.host.as_str()))
+            .unwrap_or(HERDR_HOST)
+    }
+
     pub fn ended_on_another_host(&self, host: &str) -> bool {
         self.state == HostedState::Retired
             && self.location.as_ref().is_some_and(|at| at.host != host)
