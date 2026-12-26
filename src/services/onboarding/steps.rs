@@ -325,20 +325,19 @@ impl Progress {
             reusing,
         })
     }
+}
 
-    fn saved_setup(&self) -> Option<&OnboardingCompletionState> {
-        self.saved.as_ref().filter(|_| self.draft.is_none())
-    }
+fn has_setup(config: &crate::config::Config) -> bool {
+    !config.agents.is_empty() || !config.discord.bots.is_empty()
 }
 
 const FINISH_SETUP: &str = "Finish setup before choosing memory or starting the service";
 
 pub async fn choose_memory(body: memory::MemoryBody) -> memory::OnboardingMemoryResponse {
-    let progress = crate::config::runtime_root().and_then(|root| Progress::load(&root).ok());
-    let error = match progress {
-        Some(state) if state.saved_setup().is_some() => return memory::choose(body).await,
-        Some(_) => FINISH_SETUP,
-        None => RETRY,
+    let error = match saved_config() {
+        Ok(config) if has_setup(&config) => return memory::choose(body).await,
+        Ok(_) => FINISH_SETUP,
+        Err(_) => RETRY,
     };
     memory::OnboardingMemoryResponse {
         connected: false,
@@ -364,6 +363,14 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
     let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
     let disk = |_: String| failed("config", RETRY);
     let mut config = saved_config().map_err(disk)?;
+    let memory_only = memory.is_some()
+        && !(start || apply || install.is_some() || patch.is_some() || database.is_some());
+    if memory_only && has_setup(&config) {
+        let mut channels = config.agents.iter().flat_map(|a| a.channels.iter());
+        let channel = channels.find_map(|(_, c)| c.channel_id());
+        let channel = channel.as_deref().unwrap_or("<CHANNEL_ID>");
+        return Ok((first_reply(channel, memory, None).await?, false));
+    }
     let progress = Progress::load(&root).map_err(disk)?;
     if let Some(ref id) = install {
         if apply || start || memory.is_some() || patch.is_some() || database.is_some() {
@@ -373,7 +380,10 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
             return Err(failed("install", &error));
         }
     }
-    let saved = progress.saved_setup().filter(|_| patch.is_none());
+    let saved = progress
+        .saved
+        .as_ref()
+        .filter(|_| progress.draft.is_none() && patch.is_none());
     let restoring = saved.is_some();
     if let Some(db) = database.as_ref() {
         if db.pool_max < 2
@@ -429,8 +439,7 @@ pub async fn run(input: Option<Value>) -> Result<(Value, bool), Reply> {
         }
         let mut draft: OnboardingDraft =
             serde_json::from_value(data).map_err(|_| invalid("draft", "Check field types"))?;
-        draft.has_existing_setup =
-            !progress.reusing && (!config.agents.is_empty() || !config.discord.bots.is_empty());
+        draft.has_existing_setup = !progress.reusing && has_setup(&config);
         if parse_owner_id(Some(&draft.owner_id)).is_err() {
             return Err(invalid(
                 "owner_id",
