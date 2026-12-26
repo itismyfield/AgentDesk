@@ -640,17 +640,21 @@ async fn told_retained_inputs_stay_and_an_untold_one_is_handed_on_once_pg() {
     }
     let (_registry, handle) = last.unwrap();
     let handed = Arc::new(Mutex::new(Vec::new()));
-    let drive = delivering(&handle, handed.clone());
-    wake(drive.clone());
-    for _ in 0..500 {
+    let mut drive = delivering(&handle, handed.clone());
+    let (finished, mut passes) = tokio::sync::mpsc::unbounded_channel();
+    Arc::get_mut(&mut drive).unwrap().settled = Some(Arc::new(move || {
+        let _ = finished.send(());
+        Box::pin(async {})
+    }));
+    for millis in [5_000, 200] {
+        wake(drive.clone());
+        tokio::time::timeout(std::time::Duration::from_millis(millis), passes.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let snapshot = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
-        if queued(&snapshot.await.unwrap()).is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        assert!(queued(&snapshot.await.unwrap()).is_empty());
     }
-    wake(drive);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(*handed.lock().unwrap(), [BASE + 5]);
     let snapshot = handle.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
     assert_eq!(told(&snapshot.await.unwrap()), before);

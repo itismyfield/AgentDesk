@@ -15,7 +15,6 @@ const SENTINEL: &str = "acceptance-loopback-only-secret-sentinel";
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub(crate) fn main() {
-    // Parse and handle the absent key before creating threads, files, or clients.
     let result = options().and_then(|(out, self_test)| {
         let key = if self_test {
             SENTINEL.to_string()

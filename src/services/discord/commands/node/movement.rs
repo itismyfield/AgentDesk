@@ -240,8 +240,8 @@ pub(super) async fn apply(
     let rows = targets.rows;
     ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);
     for ((_, id, generation), proof) in rows.iter().zip(proofs) {
-        if let Some(mut host) = proof {
-            let record = &mut host.execution;
+        if let Some(host) = proof {
+            let record = &host.execution;
             ensure!(
                 record.owner.owner_node == old
                     && record.owner.provider == *provider

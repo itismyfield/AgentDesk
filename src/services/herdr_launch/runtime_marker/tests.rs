@@ -83,9 +83,14 @@ async fn i8069_live_herdr_and_successor_markers_are_preserved() {
         let mut live = rig.retired();
         live.state = state;
         assert!(clear_retired(&live).await.is_err());
+        assert!(release(&live, Release::Detaching).await.is_err());
+        assert!(rig.path("host_kind").exists());
         assert_eq!(rig.runtime(), "codex_tui");
     }
     rig.write("spawn_nonce", "22222222222222222222222222222222");
+    assert!(release(&rig.retired(), Release::Detaching).await.is_err());
+    assert!(release(&rig.retired(), Release::Detached).await.is_err());
+    assert!(rig.path("host_kind").exists());
     assert!(clear_retired(&rig.retired()).await.is_err());
     assert_eq!(rig.runtime(), "codex_tui");
 }

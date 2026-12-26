@@ -1802,8 +1802,11 @@ async fn postgres_startup_advisory_lock_serializes_concurrent_startup_sections()
     let max_active_b = Arc::clone(&max_active);
     let events_b = Arc::clone(&events);
     let config_b = config.clone();
+    let entered = Arc::new(Notify::new());
+    let second_entered = entered.clone();
     let second = tokio::spawn(async move {
         with_startup_advisory_lock(&pool_b_task, || async {
+            second_entered.notify_one();
             let now = active_b.fetch_add(1, Ordering::SeqCst) + 1;
             max_active_b.fetch_max(now, Ordering::SeqCst);
             events_b.lock().await.push("second-enter");
@@ -1814,7 +1817,12 @@ async fn postgres_startup_advisory_lock_serializes_concurrent_startup_sections()
         .await
     });
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), entered.notified())
+            .await
+            .is_err(),
+        "second startup entered before release"
+    );
     assert_eq!(
         active.load(Ordering::SeqCst),
         1,
@@ -1890,7 +1898,7 @@ async fn locked_fixture_drop_abandons_after_one_attempt_pg() {
     stats.drop().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn postgres_test_sqlx_timeout_wrapper_fails_fast() {
     let err = run_test_postgres_sqlx_op_with_timeout(
         Duration::from_millis(20),

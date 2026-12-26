@@ -1,26 +1,13 @@
 use super::*;
+use crate::server::routes::api_transport_tests::pg_route_state;
 use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, postgres};
 use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
 use sqlx::Row;
-use std::sync::Arc;
 
 const SYNTHETIC_CHANNEL_ID: &str = "100000000000000003";
-
-fn state(pool: sqlx::PgPool) -> AppState {
-    let config = crate::config::Config::default();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    AppState {
-        pg_pool: Some(pool),
-        config: Arc::new(config),
-        batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
-        broadcast_tx,
-        health_registry: None,
-        cluster_instance_id: None,
-    }
-}
 
 async fn seed(pool: &sqlx::PgPool) {
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('evidence-agent', 'evidence', 'claude', $1)")
@@ -50,7 +37,7 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let (db, pool) = postgres().await;
     seed(&pool).await;
     let before = statuses(&pool).await;
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let mut events = state.broadcast_tx.subscribe();
     for identifier in ["evidence-agent", SYNTHETIC_CHANNEL_ID] {
         let body = get(State(state.clone()), Path(identifier.into()))
@@ -81,7 +68,7 @@ async fn session_evidence_stale_working_pending_is_observation_only_pg() {
 async fn session_evidence_ambiguous_owner_and_sessions_fail_closed_pg() {
     let (db, pool) = postgres().await;
     seed(&pool).await;
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('other-agent', 'other', 'claude', $1)")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(&pool).await.unwrap();
@@ -131,7 +118,7 @@ async fn session_evidence_ended_legacy_key_is_not_ambiguous_pg() {
     );
     let (db, pool) = postgres().await;
     seed(&pool).await;
-    let mut state = state(pool.clone());
+    let mut state = pg_route_state(pool.clone(), None);
     let (shared, registry) = runtime(&pool).await;
     let pane = "AgentDesk-claude-evidence-cc";
     let [key, _] =
@@ -205,7 +192,7 @@ async fn session_evidence_provider_channels_ignore_unbound_history_pg() {
     sqlx::query("INSERT INTO sessions (agent_id, provider, session_key, channel_id, status, identity_kind, raw_provider_session_id) VALUES ('evidence-agent', 'claude', 'scheduled-classified', $1, 'idle', 'scheduled_snapshot', 'scheduled-native'), ('evidence-agent', 'claude', 'claude/hash/host:AgentDesk-claude-scheduled-smsg_abc', $1, 'idle', NULL, 'scheduled-legacy')")
         .bind(SYNTHETIC_CHANNEL_ID)
         .execute(&pool).await.unwrap();
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let primary = get(State(state.clone()), Path("evidence-agent".into()))
         .await
         .unwrap()
@@ -292,7 +279,7 @@ async fn list_sessions_hides_closed_background_children_pg() {
     .await
     .unwrap();
 
-    let state = state(pool.clone());
+    let state = pg_route_state(pool.clone(), None);
     let app = super::super::domains::runtime::router(state.clone()).with_state(state);
     let response = app
         .oneshot(
