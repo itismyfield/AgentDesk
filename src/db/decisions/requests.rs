@@ -53,14 +53,6 @@ pub enum Stored {
     Conflict,
 }
 
-#[cfg(test)]
-pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let stored = store_once(&mut tx, new).await?;
-    tx.commit().await?;
-    Ok(stored)
-}
-
 pub async fn store_once(
     tx: &mut Transaction<'_, Postgres>,
     new: &NewRequest<'_>,
