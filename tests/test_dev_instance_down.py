@@ -408,7 +408,7 @@ class InstanceDownTests(unittest.TestCase):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
         endpoint_key = self.manifest['hosts']['herdr']['endpoint_key']
-        config['session_hosts']['herdr']['endpoints'][endpoint_key]['mode'] = 'legacy_dedicated'
+        config['session_hosts']['herdr_core']['endpoints'][endpoint_key]['execution_node'] = 'foreign'
         config_path.write_text(json.dumps(config))
         self.fixture.git('commit','--allow-empty','-qm','later clean head')
         from scripts.dev_instance.manifest import validate
@@ -435,15 +435,17 @@ class Owner(resources.ResourceOwner):
         self._startup, self._started = self.deadline, True
         pg, hosts = self.manifest['postgres'], self.manifest['hosts']
         name = '.s.PGSQL.' + str(pg['port'])
-        herdr = Path(hosts['herdr']['socket'])
+        hc = Path(hosts['herdr']['socket'])
         for kind, cwd, path, mode, aliases in (
                 ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
                 ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
-                ('herdr', herdr.parent, herdr, '755', [])):
+                ('hc', hc.parent, hc, '755', [])):
             if kind == 'tmux' and self.tmux_bin is None:
                 continue
             child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
                                        *map(str, aliases)], cwd=str(cwd))
+            if kind == 'hc':
+                self.hc['start_identity'] = resources.host.process_start(child.pid)
             for each in (path, *aliases):
                 self._listener(each, child)
         return self
@@ -455,7 +457,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         ready = keeper.receive(parent)
         self.assertEqual(ready['state'], 'RUNNING', ready)
         pids = [child['pid'] for child in ready['resources']]
-        expected = ['postgres', 'herdr']
+        expected = ['postgres', 'hc']
         if resource_plan(child_environment(self.manifest, {}))[1] is not None:
             expected.append('tmux')
         self.assertCountEqual((child['kind'] for child in ready['resources']), expected)
@@ -480,7 +482,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':dead.pid,'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr','tmux']]})
+                                      for kind in ['postgres','hc','tmux']]})
         self.assertEqual(self.down()[0],0)
         self.assertFalse(self.root.exists())
 
@@ -492,7 +494,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':dead.pid,'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr','tmux']]})
+                                      for kind in ['postgres','hc','tmux']]})
         with acquire(self.root, self.root.name, fixture.profile()["channels"]),patch('scripts.dev_instance.lifecycle.MAX_STOP_GRACE_SECONDS',.05):
             self.assertEqual(self.down()[0],6)
         self.assertTrue((self.root/'receipt.json').exists())
@@ -504,7 +506,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             {'root':str(self.root),'nonce':str(uuid.uuid4()),'state':'RUNNING',
              'keeper_pid':dead.pid,'known_resources_closed':False,'gateway_exit_confirmed':False,
              'sockets':{},'resources':[{'kind':kind,'pid':os.getpid(),'exitcode':None,'state':'LIVE'}
-                                      for kind in ['postgres','herdr','tmux']]})
+                                      for kind in ['postgres','hc','tmux']]})
         self.assertEqual(self.down()[0],6)
         self.assertTrue((self.root/'receipt.json').exists())
 
@@ -634,7 +636,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         for pid in (server, claude):
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
-    def test_herdr_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
+    def test_hc_pane_socket_survives_validation_and_is_removed_at_shutdown(self):
         process, parent = self._fixture_keeper(r'''
 import select, socket, subprocess, sys
 from pathlib import Path
@@ -662,10 +664,10 @@ class Owner(resources.ResourceOwner):
     def start(self):
         self._startup = self.deadline
         def spawn(*args, **kwargs):
-            return self._spawn('herdr', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
-        self._herdr = host.start_herdr(self.root.parent, self.root.name, self.spec['herdr_bin'], {},
+            return self._spawn('hc', [sys.executable, '-c', SERVER, PANE], stdout=subprocess.PIPE)
+        self._hc = host.start_hc(self.root.parent, self.root.name, self.spec['hc_bin'], {},
             deadline=self.deadline, live_sockets=self.sockets, spawn=spawn)
-        with self._herdr.child.stdout as ready:
+        with self._hc.child.stdout as ready:
             if not select.select([ready], [], [], self._remaining())[0] or not ready.readline():
                 raise TimeoutError()
         return self
@@ -688,7 +690,7 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),hc_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
 
     def _stale_pane_socket(self):
         import socket

@@ -406,7 +406,7 @@ class ClaudeLoginTests(TestCase):
         binary.chmod(0o775)
         resources = home / 'resources.json'
         resources.write_text(json.dumps(dict(postgres_bin=str(executable), initdb_bin=str(executable),
-                                             psql_bin=str(executable), herdr_bin=str(executable), startup_timeout=.1,
+                                             psql_bin=str(executable), hc_bin=str(executable), startup_timeout=.1,
                                              stop_grace=.1, max_aux=resource_plan(env)[0], pg_pool=4, pg_reserve=1)))
         up = ['up', '--instance', root.name, '--head', manifest['head'], '--resources', str(resources),
               '--binary-sha256', hashlib.sha256(binary.read_bytes()).hexdigest(), '--wall-timeout', '2', '--stop-grace', '.1']

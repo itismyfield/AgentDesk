@@ -225,60 +225,6 @@ class InstanceDeclarationTests(unittest.TestCase):
             config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
             self.assertEqual(config["discord"].get("decisions", {}).get("quiet_categories"), [selected["category_id"]])
 
-    def test_herdr_claude_binds_both_tui_channels(self):
-        from scripts.dev_instance.config import build_config
-
-        selected = profile()
-        root = self.base / self.instance_id
-        config = lambda: build_config(root, selected, 18080, 25432, self.instance_id)
-        self.assertEqual(config()["session_hosts"]["herdr"]["channels"], {})
-        self.assertNotIn("runtime", config())
-        selected["features"]["herdr_claude"] = True
-        validate_profile(selected)
-        declared = config()
-        self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
-                         dict.fromkeys(selected["channels"], "test-" + self.instance_id))
-        self.assertEqual(declared["runtime"], {
-            "herdr_turn_enabled": True,
-            "herdr_codex_turn_enabled": True,
-            "herdr_cancel_enabled": True,
-            "herdr_terminate_enabled": True,
-        })
-        for wrong in ("true", [selected["channels"][0]]):
-            with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
-                validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
-        with self.assertRaises(InstanceError):
-            validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
-
-    def test_herdr_codex_binds_only_enabled_tui_channels(self):
-        from scripts.dev_instance.config import build_config
-
-        selected = profile()
-        for claude in (False, True):
-            with self.subTest(claude=claude):
-                selected["features"].update(herdr_codex=True, herdr_claude=claude)
-                validate_profile(selected)
-                config = build_config(self.base / self.instance_id, selected, 18080, 25432, self.instance_id)
-                expected = selected["channels"] if claude else [selected["channels"][1]]
-                self.assertEqual(config["session_hosts"]["herdr"]["channels"],
-                                 dict.fromkeys(expected, "test-" + self.instance_id))
-                runtime = {
-                    "herdr_codex_turn_enabled": True,
-                    "herdr_cancel_enabled": True,
-                    "herdr_terminate_enabled": True,
-                }
-                if claude:
-                    runtime["herdr_turn_enabled"] = True
-                self.assertEqual(config["runtime"], runtime)
-
-    def test_herdr_codex_requires_boolean_and_live_tui_writer_and_turn(self):
-        for overrides in ({"herdr_codex": 1}, {"tui_writer": False}, {"tui_turn": False}, {"preferred_node": "test-home"}):
-            with self.subTest(overrides=overrides), self.assertRaises(InstanceError):
-                selected = profile()
-                selected["features"]["herdr_codex"] = True
-                selected["features"].update(overrides)
-                validate_profile(selected)
-
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)
@@ -532,12 +478,11 @@ allowed_bot_ids: [900003]
             "session": "adk-test-" + self.instance_id,
             "endpoint_key": "test-" + self.instance_id,
         })
-        configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr"]
-        self.assertEqual(configured["channels"], {})
-        self.assertEqual(configured["endpoints"], {hosts["herdr"]["endpoint_key"]: {
-            "mode": "user_default", "execution_node": self.instance_id,
-            "socket_path": hosts["herdr"]["socket"], "herdr_home": hosts["herdr"]["home"],
-            "herdr_session": hosts["herdr"]["session"],
+        configured = read_json(root / "config/agentdesk.yaml")["session_hosts"]["herdr_core"]
+        key = hosts["herdr"]["endpoint_key"]
+        self.assertEqual(configured["channels"], dict.fromkeys(manifest["profile"]["channels"], key))
+        self.assertEqual(configured["endpoints"], {key: {
+            "execution_node": self.instance_id, "socket_path": hosts["herdr"]["socket"],
         }})
         environment = child_environment(manifest, {"TMUX": "foreign", "TMUX_PANE": "%99"})
         self.assertEqual(environment["AGENTDESK_TEST_MANIFEST"], str(root / "manifest.json"))
@@ -547,9 +492,9 @@ allowed_bot_ids: [900003]
         for relative in ("runtime/tmux", "runtime/herdr", "herdr-home"):
             self.assertTrue((root / relative).is_dir())
 
-    def test_manual_herdr_owner_records_only_spawned_daemon_and_rejects_adoption(self):
+    def test_manual_hc_owner_records_only_spawned_daemon_and_rejects_adoption(self):
         import socket
-        from scripts.dev_instance.host import start_herdr, OWNER_FILE
+        from scripts.dev_instance.host import start_hc, OWNER_FILE
         short = short_temporary_directory(prefix="h-")
         self.addCleanup(short.cleanup)
         self.base = Path(short.name).resolve() / ".adk/dev/instances"
@@ -557,8 +502,7 @@ allowed_bot_ids: [900003]
         self.base.chmod(0o700)
         manifest = self.prepare()
         root = Path(manifest["root"])
-        os.utime(root / "herdr-home/.config/herdr/config.toml", (1, 1))
-        binary = self.home / "fake-herdr"
+        binary = self.home / "fake-hc"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
         calls = []
@@ -586,26 +530,24 @@ allowed_bot_ids: [900003]
             calls.append((argv, options))
             listener = socket.socket(socket.AF_UNIX)
             self.addCleanup(listener.close)
-            listener.bind(options["env"]["HERDR_SOCKET_PATH"])
+            listener.bind(options["env"]["HC_SOCKET"])
             return child
 
-        owner = start_herdr(self.base, self.instance_id, binary,
+        owner = start_hc(self.base, self.instance_id, binary,
                             {"MEMENTO_ACCESS_KEY": SENTINEL, "DISCORD_TOKEN": SENTINEL},
                             spawn=spawn, identity=lambda pid: observed_start[0])
-        self.assertEqual(calls[0][0], [str(binary), "server"])
+        self.assertEqual(calls[0][0], [str(binary), "serve"])
         environment = calls[0][1]["env"]
-        self.assertEqual(environment["HERDR_SOCKET_PATH"], manifest["hosts"]["herdr"]["socket"])
-        self.assertEqual(environment["HERDR_CONFIG_PATH"], str(root / "herdr-home/.config/herdr/config.toml"))
-        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "herdr-home/.config"))
+        self.assertEqual(environment["HC_SOCKET"], manifest["hosts"]["herdr"]["socket"])
+        self.assertEqual(environment["XDG_CONFIG_HOME"], str(root / "xdg"))
         self.assertNotIn(SENTINEL, json.dumps(environment))
         self.assertTrue(calls[0][1]["close_fds"])
         receipt_path = root / OWNER_FILE
         receipt = read_json(receipt_path)
         self.assertEqual(receipt["instance_id"], self.instance_id)
         self.assertEqual(receipt["daemon"], {"pid": child.pid, "start_identity": start})
-        self.assertEqual(receipt["workspaces"], [])
         with self.assertRaises(InstanceError):
-            start_herdr(self.base, self.instance_id, binary, {}, spawn=spawn,
+            start_hc(self.base, self.instance_id, binary, {}, spawn=spawn,
                         identity=lambda pid: start)
         self.assertEqual(len(calls), 1)
         observed_start[0] = {**start, "micros": 2}
@@ -619,50 +561,23 @@ allowed_bot_ids: [900003]
             owner.close()
         self.assertEqual(child.signals, 0)
         receipt_path.write_text(json.dumps(receipt))
-        from scripts.dev_instance.host import _owner_lock, _same_owner
+        from scripts.dev_instance.host import _owner_lock
         with _owner_lock(root):
             with self.assertRaises(InstanceError):
                 owner.close()
         self.assertEqual(child.signals, 0)
-        updated = {**receipt, "workspaces": [{"workspace_id": "owned-workspace", "pane_id": "owned-pane"}]}
-        self.assertTrue(_same_owner(updated, receipt))
-        for invalid in (["owned-pane"], ["tab", "tab"], "tab", [""]):
-            updated["workspaces"][0]["child_panes"] = invalid
-            receipt_path.write_text(json.dumps(updated))
-            with self.assertRaises(InstanceError):
-                owner.close()
-        self.assertEqual(child.signals, 0)
-        updated["workspaces"][0]["child_panes"] = ["owned-tab"]
-        receipt_path.write_text(json.dumps(updated))
         owner.close()
         self.assertEqual(child.signals, 1)
         self.assertIsNotNone(child.poll())
 
-    def test_herdr_unprepared_config_is_unevaluable_without_spawning(self):
-        from scripts.dev_instance.host import start_herdr
-        import time
-        manifest = self.prepare()
-        config = Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml"
-        future = time.time_ns() + 60_000_000_000
-        os.utime(config, ns=(future, future))
-        binary = self.home / "fake-herdr"
-        binary.write_text("#!/bin/sh\nexit 0\n")
-        binary.chmod(0o700)
-        spawned = []
-        with self.assertRaises(Unevaluable):
-            start_herdr(self.base, self.instance_id, binary, {},
-                        spawn=lambda *args, **kwargs: spawned.append(args))
-        self.assertEqual(spawned, [])
-
-    def test_failed_herdr_start_reaps_owned_child_or_returns_its_handle(self):
-        from scripts.dev_instance.host import start_herdr, HerdrCleanupPending, OWNER_FILE
-        binary = self.home / "fake-herdr"
+    def test_failed_hc_start_reaps_owned_child_or_returns_its_handle(self):
+        from scripts.dev_instance.host import start_hc, HcCleanupPending, OWNER_FILE
+        binary = self.home / "fake-hc"
         binary.write_text("#!/bin/sh\nexit 0\n")
         binary.chmod(0o700)
         for held in (False, True):
             self.instance_id = str(uuid.uuid4())
             manifest = self.prepare()
-            os.utime(Path(manifest["root"]) / "herdr-home/.config/herdr/config.toml", (1, 1))
 
             class Child:
                 pid = 812401
@@ -682,16 +597,16 @@ allowed_bot_ids: [900003]
                 def wait(self, timeout):
                     if self.ended:
                         return 0
-                    raise subprocess.TimeoutExpired("fake-herdr", timeout)
+                    raise subprocess.TimeoutExpired("fake-hc", timeout)
 
             child = Child()
 
             def unavailable(pid):
                 raise InstanceError("identity unavailable")
 
-            expected = HerdrCleanupPending if held else InstanceError
+            expected = HcCleanupPending if held else InstanceError
             with self.assertRaises(expected) as failure:
-                start_herdr(self.base, self.instance_id, binary, {},
+                start_hc(self.base, self.instance_id, binary, {},
                             spawn=lambda *args, **kwargs: child, identity=unavailable)
             self.assertEqual(child.signals, ["term", "kill"])
             self.assertFalse((Path(manifest["root"]) / OWNER_FILE).exists())

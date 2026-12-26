@@ -14,8 +14,8 @@ import time
 
 from .config import build_config, postgres_connections
 from . import host
-from .files import InstanceError, _open_parent
-from .manifest import child_environment, resource_spec, validate
+from .files import InstanceError, _open_parent, safe_absolute
+from .manifest import child_environment, read_json, resource_spec, validate
 
 
 PANE_SOCKETS = "tmp/cc-socks"
@@ -65,6 +65,28 @@ def _peer_pid(stream):
     raise InstanceError("owned socket peer identity unavailable")
 
 
+def live_terminals(manifest, labels, deadline):
+    root = Path(manifest["root"])
+    endpoint = manifest["hosts"]["herdr"]
+    owner = read_json(root / host.OWNER_FILE)
+    if owner["instance_id"] != root.name or owner["endpoint"] != endpoint:
+        raise InstanceError("hc owner differs from declaration")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stream:
+        stream.settimeout(max(.001, min(2, deadline - time.monotonic())))
+        stream.connect(str(safe_absolute(endpoint["socket"])))
+        pid = _peer_pid(stream)
+        if owner["daemon"] != {"pid": pid, "start_identity": host.process_start(pid)}:
+            raise InstanceError("hc socket owner changed")
+        query = dict(jsonrpc="2.0", id=1, method="terminal.list", params={"labels": labels})
+        stream.sendall((json.dumps(query) + "\n").encode())
+        with stream.makefile("rb") as reader:
+            line = reader.readline(2 * 1024 * 1024)
+        reply = json.loads(line)
+        if not line.endswith(b"\n") or reply.get("id") != 1 or "error" in reply:
+            raise InstanceError("invalid hc terminal list")
+        return reply["result"]["terminals"]
+
+
 def existing_resources(manifest):
     root, pg, hosts = Path(manifest["root"]), manifest["postgres"], manifest["hosts"]
     return (any(Path(pg["data_dir"]).iterdir()) or any(os.path.lexists(path) for path in
@@ -84,9 +106,9 @@ class ResourceOwner:
         if self.manifest != manifest:
             raise InstanceError("resource declaration changed")
         self.deadline, self.items, self._kinds = deadline, [], []
-        self._herdr, self._helper = None, None
+        self._hc, self._helper = None, None
         self._commands, self._close_order, self._blocked = [], [], False
-        self._closed, self._started, self.pg, self.herdr, self.tmux = False, False, {}, {}, {}
+        self._closed, self._started, self.pg, self.hc, self.tmux = False, False, {}, {}, {}
 
     def _remaining(self):
         remaining = self._startup - time.monotonic()
@@ -245,20 +267,23 @@ class ResourceOwner:
                 raise InstanceError("actual PostgreSQL database differs from declaration")
             self.pg = dict(observed, database=database, peer_pid=peer)
             self._start_tmux()
-            def create_herdr(*args, **kwargs):
-                child = self._spawn("herdr", *args, **kwargs)
-                path = Path(self.manifest["hosts"]["herdr"]["socket"])
-                self.herdr["peer_pid"] = self._listener(path, child)
-                self.herdr["client_peer_pid"] = self._listener(Path(str(path) + "-client.sock"), child)
-                return child
-            self._herdr = host.start_herdr(self.root.parent, self.manifest["instance_id"],
-                self.spec["herdr_bin"], {}, deadline=self._startup, live_sockets=self.sockets,
-                spawn=create_herdr, relative_socket=True)
-            self.herdr["start_identity"] = self._herdr.record["daemon"]["start_identity"]
+            self._start_hc()
             return self
         except BaseException:
             self.close(time.monotonic() + self.spec["stop_grace"])
             raise
+
+    def _start_hc(self):
+        def create_hc(*args, **kwargs):
+            child = self._spawn("hc", *args, **kwargs)
+            path = Path(self.manifest["hosts"]["herdr"]["socket"])
+            self.hc["peer_pid"] = self._listener(path, child)
+            return child
+
+        self._hc = host.start_hc(
+            self.root.parent, self.manifest["instance_id"], self.spec["hc_bin"], {},
+            deadline=self._startup, live_sockets=self.sockets, spawn=create_hc)
+        self.hc["start_identity"] = self._hc.record["daemon"]["start_identity"]
 
     def _start_tmux(self):
         if self.tmux_bin is None:
@@ -271,7 +296,7 @@ class ResourceOwner:
         pg = self.manifest["postgres"]
         owned = {str(self.root / (".s.PGSQL." + str(pg["port"]))),
                  str(Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))), self.manifest["hosts"]["herdr"]["socket"],
-                 self.manifest["hosts"]["herdr"]["socket"] + "-client.sock", self.manifest["hosts"]["tmux"]["socket"]}
+                 self.manifest["hosts"]["tmux"]["socket"]}
         for path, identity in self.sockets.items():
             parent, leaf = _open_parent(self.root, Path(path).relative_to(self.root))
             try:
@@ -298,11 +323,11 @@ class ResourceOwner:
             for kind, child in reversed(list(zip(self._kinds, self.items))):
                 if kind in self._close_order:
                     continue
-                if kind in ("tmux", "herdr"):
+                if kind in ("tmux", "hc"):
                     panes = _descendants(child.pid) if child.poll() is None else set()
                     self._adopt_pane_sockets(panes)
-                    if kind == "herdr" and self._herdr is not None:
-                        self._herdr.close(deadline=deadline)
+                    if kind == "hc" and self._hc is not None:
+                        self._hc.close(deadline=deadline)
                     else:
                         self._stop(child, deadline)
                     for pid in panes:
@@ -340,7 +365,7 @@ class ResourceOwner:
 
     def witness(self):
         for kind, child in zip(self._kinds, self.items):
-            if kind in ("tmux", "herdr") and child.poll() is None:
+            if kind in ("tmux", "hc") and child.poll() is None:
                 self._adopt_pane_sockets(_descendants(child.pid))
         sockets = {}
         for path, identity in self.sockets.items():
@@ -357,4 +382,4 @@ class ResourceOwner:
             entries.append({"kind": "helper", "pid": self._helper.pid, "exitcode": self._helper.poll()})
         return {"sockets": sockets, "resources": entries, "close_order": list(self._close_order),
                 "known_resources_closed": self._closed and not self._blocked,
-                "postgres": self.pg, "herdr": self.herdr, "tmux": self.tmux, "commands": list(self._commands)}
+                "postgres": self.pg, "hc": self.hc, "tmux": self.tmux, "commands": list(self._commands)}
