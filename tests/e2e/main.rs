@@ -23,6 +23,8 @@ mod mock_support {
         serde_json::json!({"id":id.to_string(),"username":name,"bot":bot,"discriminator":"0",
             "avatar":null,"flags":0,"public_flags":0,"system":false,"mfa_enabled":false})
     }
+
+    pub(crate) async fn wait_gateway_fixture(_: &axum::http::Method, _: &str) {}
 }
 
 #[cfg(target_os = "linux")]
@@ -121,7 +123,6 @@ mod scenario {
             self.server.take();
             self.herdr.take();
             self.transport.abort();
-            self.database.drop_database();
             eprintln!(
                 "{} elapsed {:?}",
                 self.evidence.display(),
@@ -387,7 +388,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
                 first_sent: Default::default(),
                 root,
                 evidence,
-                database: SmokeDatabase::create(),
+                database: SmokeDatabase::create(matches!(name, "upgrade" | "upgrade-thread")),
                 mock,
                 origin,
                 health_url: format!("http://127.0.0.1:{port}/api/health"),

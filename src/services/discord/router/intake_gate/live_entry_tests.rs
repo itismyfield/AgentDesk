@@ -229,7 +229,6 @@ async fn verify_channel_reads(
         for (stage, result) in [
             ("auth", "rejected"),
             ("policy_http_thread_guard_target", "read"),
-            ("policy_http_target", "cached"),
         ] {
             let key = format!("msg_id={id} stage={stage} ");
             let result = format!("result={result}");
@@ -350,9 +349,7 @@ async fn verify_channel_policy_fallbacks(
         let obs = observe_intake_channel(http, id).await;
         assert_eq!(obs.effective_channel_id(), parent, "thread kind {kind}");
         for (provider, accepted) in [(&data.provider, true), (&ProviderKind::Codex, false)] {
-            let policy = obs
-                .validate_or_read(http, provider, &settings, Some(false))
-                .await;
+            let policy = obs.validate(provider, &settings, Some(false));
             assert_eq!(policy.is_ok(), accepted);
         }
         assert_eq!(binding(http, &data.provider, &obs).await, Owned);
@@ -922,7 +919,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false)),
+        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false, None)),
         "an unfinished mailbox probe must not pin its DashMap shard"
     );
     let right = promote();
@@ -943,7 +940,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
 
     let changed = serenity::MessageId::new(parent.get() + 2);
     let changed_key = format!("mid:{changed}");
-    entries.insert(changed_key.clone(), (first, false));
+    entries.insert(changed_key.clone(), (first, false, None));
     let (ready_probe, waiting) = oneshot::channel();
     let (release_probe, wait_for_change) = oneshot::channel();
     let changed_shared = shared.clone();
@@ -966,8 +963,8 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .await
         .unwrap()
         .unwrap();
-    let new_stamp = (Instant::now(), false);
-    assert_ne!(new_stamp, (first, false));
+    let new_stamp = (Instant::now(), false, None);
+    assert_ne!(new_stamp, (first, false, None));
     entries.insert(changed_key.clone(), new_stamp);
     release_probe.send(()).unwrap();
     assert_eq!(
@@ -1038,7 +1035,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         Instant::now(),
     );
     for original in [active, merged, injected] {
-        entries.insert(format!("mid:{original}"), (first, false));
+        entries.insert(format!("mid:{original}"), (first, false, None));
         assert_eq!(
             admit_message_id(
                 entries,
@@ -1240,4 +1237,67 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
             .is_empty()
     );
     assert!(transport.notices.lock().unwrap().is_empty());
+}
+
+#[test]
+fn forwarded_inputs_reach_live_intake() {
+    use crate::services::discord::catch_up::classification_order_tests::forwarded_inputs;
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "forwarded_inputs_reach_live_intake",
+        &[branch],
+        |root, _, runtime| {
+            runtime.block_on(async {
+                let (message, shared) = live_fixture(branch, root).await;
+                let transport = Transport::start().await;
+                assert!(
+                    shared
+                        .http
+                        .cached_serenity_ctx
+                        .set(transport.ctx.clone())
+                        .is_ok()
+                );
+                let data = Data {
+                    shared,
+                    token: "test-token".into(),
+                    provider: ProviderKind::Claude,
+                };
+                let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let seen = delivered.clone();
+                let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                    seen.borrow_mut().push((
+                        submission.request.user_msg_id,
+                        submission.request.user_text.clone(),
+                        submission.preloaded_uploads.len(),
+                    ));
+                    Ok(router::IntakeExecution::Executed)
+                });
+                let messages = forwarded_inputs(message);
+                for msg in &messages {
+                    transport.send(&data, msg.clone()).await;
+                }
+                let mut blocked = messages[0].clone();
+                blocked.id = serenity::MessageId::new(blocked.id.get() + 3);
+                blocked.message_snapshots[0].content =
+                    format!("<@{}>", transport.ctx.cache.current_user().id);
+                data.shared
+                    .settings
+                    .write()
+                    .await
+                    .require_mention_channel_ids
+                    .push(blocked.channel_id.get());
+                transport.send(&data, blocked).await;
+                let rows = delivered.borrow();
+                assert_eq!(rows.len(), 3);
+                for (row, msg) in rows.iter().zip(messages) {
+                    assert_eq!(row.0, msg.id);
+                    assert!(row.1.contains("전달한 글"));
+                }
+                assert!(rows[0].1.contains("> /clear\n> !stop <@9001>"));
+                assert!(rows[1].1.contains("사진"));
+                assert_eq!(rows[1].2, 1);
+                assert!(rows[2].1.contains("읽을 수 없"));
+            });
+        },
+    );
 }

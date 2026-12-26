@@ -198,33 +198,17 @@ pub(super) async fn settle_agy_before_clear(
     channel: serenity::ChannelId,
     deadline: tokio::time::Instant,
 ) -> Result<(), String> {
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedLookup, HostedRecord, load_channel_hosted_executions_pg as load,
-    };
     use crate::services::discord::turn_stop::ChannelStop;
-    use crate::services::tui_o::writer::agy_delivery::wait_for_execution;
-    let provider = ProviderKind::Antigravity;
-    let mut turn = None;
-    if let Ok(Some(stop)) = ChannelStop::judge(shared, &provider, channel, None).await {
-        let token = stop.token();
-        turn = token.turn_nonce().and_then(|nonce| nonce.parse().ok());
-        if !stop.refused() && !token.is_completion_cleanup() {
-            stop.cancel_user().await;
-        }
-    }
-    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
-        return Err("agy clear storage unavailable".into());
-    };
-    let channel = channel.get();
-    let rows = load(pool, provider.as_str(), &shared.token_hash, &[channel]).await;
-    let execution = if let Some(HostedLookup::Found(row)) = rows.get(&channel)
-        && let HostedRecord::Known(record) = &row.record
+    use crate::services::tui_o::writer::agy_delivery::wait_for_channel_writers;
+    if let Ok(Some(stop)) =
+        ChannelStop::judge(shared, &ProviderKind::Antigravity, channel, None).await
+        && !stop.refused()
+        && !stop.token().is_completion_cleanup()
     {
-        record.execution_nonce.parse().ok()
-    } else {
-        None
-    };
-    wait_for_execution(root, channel, (turn, execution), deadline)
+        stop.cancel_user().await;
+    }
+    let root = crate::config::runtime_root().ok_or("agy clear runtime unavailable")?;
+    wait_for_channel_writers(root, channel.get(), deadline)
         .await
         .map_err(|error| format!("{error:?}"))
 }

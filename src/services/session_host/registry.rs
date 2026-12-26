@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
 use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
-use super::herdr_gate::{HerdrTarget, admit_recorded, close_recorded};
+use super::herdr_gate::{
+    CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
+    close_recorded,
+};
 #[cfg(unix)]
 use super::herdr_registry::recorded_view;
 use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
@@ -20,7 +25,7 @@ use super::{
     SocketHerdrReader,
 };
 use super::{HerdrGateRefusal, PaneProvider, PaneReading, TerminationFence};
-use crate::config::session_hosts::boot::{local_cores, local_node};
+use crate::config::session_hosts::boot::{ChannelEndpoint, local_cores, local_node};
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedObservation, HostedRecord,
     ProcessStamp,
@@ -42,6 +47,8 @@ struct Registered {
     open: fn(&Path) -> Opened,
     takes_turns: fn(&ProviderKind) -> bool,
     input_waits_for_still_screen: bool,
+    #[cfg(unix)]
+    list: Option<fn(&mut Command, Option<&Path>)>,
 }
 
 const HOSTS: [Registered; 3] = [
@@ -51,6 +58,8 @@ const HOSTS: [Registered; 3] = [
         open: |_| Ok(None),
         takes_turns: herdr_turn_switched_on_for,
         input_waits_for_still_screen: false,
+        #[cfg(unix)]
+        list: None,
     },
     Registered {
         kind: HostKind::HerdrCore,
@@ -58,6 +67,8 @@ const HOSTS: [Registered; 3] = [
         open: herdr_core,
         takes_turns: |_| true,
         input_waits_for_still_screen: true,
+        #[cfg(unix)]
+        list: Some(list_hc),
     },
     Registered {
         kind: HostKind::Rex,
@@ -65,6 +76,8 @@ const HOSTS: [Registered; 3] = [
         open: rex,
         takes_turns: |_| true,
         input_waits_for_still_screen: false,
+        #[cfg(unix)]
+        list: Some(list_rex),
     },
 ];
 
@@ -74,6 +87,114 @@ fn registered(kind: HostKind) -> Option<&'static Registered> {
 
 pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     HOSTS.iter().map(|host| host.kind)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CoreEngineUsability {
+    Absent,
+    Usable,
+    Unanswered(String),
+}
+
+pub fn core_engine_usability(_cores: &[ChannelEndpoint]) -> Vec<(HostKind, CoreEngineUsability)> {
+    #[cfg(unix)]
+    return HOSTS
+        .iter()
+        .filter_map(|host| {
+            let list = host.list?;
+            let core = _cores.iter().find(|core| core.host == host.kind);
+            let socket = core.map(|core| core.socket_path.as_path());
+            let root = crate::config::runtime_root().unwrap_or_default();
+            let binary = core_binary(host.kind.label(), &root.join(host.kind.label()));
+            let list = |command: &mut Command| list(command, socket);
+            let status = probe_engine(binary, list, Duration::from_secs(5));
+            Some((host.kind, status))
+        })
+        .collect();
+    #[cfg(not(unix))]
+    Vec::new()
+}
+
+#[cfg(unix)]
+fn list_hc(command: &mut Command, socket: Option<&Path>) {
+    command.arg("ls");
+    if let Some(socket) = socket {
+        command.env("HC_SOCKET", socket);
+    }
+}
+
+#[cfg(unix)]
+fn list_rex(command: &mut Command, socket: Option<&Path>) {
+    if let Some(socket) = socket {
+        command.args(["-S", &format!("unix://{}", socket.display())]);
+    }
+    command.args(["--autostart=false", "ls"]);
+}
+
+#[cfg(unix)]
+fn probe_engine(
+    binary: Option<PathBuf>,
+    list: impl FnOnce(&mut Command),
+    timeout: Duration,
+) -> CoreEngineUsability {
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    use crate::utils::redact::redact_known_secrets;
+    use CoreEngineUsability::*;
+    use std::process::Stdio;
+
+    let Some(binary) = binary else { return Absent };
+    let Some(home) = crate::utils::home_path::env_first_home_dir() else {
+        return Unanswered("HOME unavailable".into());
+    };
+    let mut command = Command::new(binary);
+    command
+        .env_clear()
+        .envs(super::autostart::spawn::server_env(&home))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
+    for key in paths.split_whitespace() {
+        if let Some(value) = std::env::var_os(key)
+            && (Path::new(&value).is_absolute() || value.to_string_lossy().starts_with("unix:///"))
+        {
+            command.env(key, value);
+        }
+    }
+    command.envs(std::env::var_os("HC_SESSION").map(|value| ("HC_SESSION", value)));
+    list(&mut command);
+    crate::services::platform::binary_resolver::apply_runtime_path(&mut command);
+    configure_child_process_group(&mut command);
+    let output = command
+        .spawn()
+        .and_then(|child| capture_group_output(child, timeout, 16 * 1024, || false));
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => return Unanswered(redact_known_secrets(&error.to_string())),
+    };
+    if output.stop == GroupStop::Exited && output.status.success() {
+        return Usable;
+    }
+    let stream = if output.stderr.bytes.is_empty() && output.stop == GroupStop::Exited {
+        &output.stdout
+    } else {
+        &output.stderr
+    };
+    let mut detail = if stream.bytes.is_empty() {
+        if output.stop == GroupStop::TimedOut {
+            "list command timed out".into()
+        } else {
+            output.status.to_string()
+        }
+    } else {
+        redact_known_secrets(&String::from_utf8_lossy(&stream.bytes))
+    };
+    if stream.dropped() != 0 || output.capture_incomplete {
+        detail.push_str("\n[output truncated]");
+    }
+    Unanswered(detail)
 }
 
 pub fn takes_turns(kind: HostKind, provider: &ProviderKind) -> bool {
@@ -240,6 +361,7 @@ pub struct CoreExecution {
     at: HostedLocation,
     nonce: String,
     expected: ExpectedExecution,
+    pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
 pub fn recorded(record: &HostedExecution) -> Box<dyn RecordedExecution> {
@@ -304,6 +426,7 @@ impl CoreExecution {
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
             expected: expected.clone(),
+            cancel_pin: Default::default(),
         })
     }
 
@@ -326,11 +449,18 @@ impl CoreExecution {
         format!("{}#{}", self.at.socket_addr, self.at.pane_id)
     }
 
-    fn admitted<R>(&self, send: impl FnOnce() -> R) -> Result<R, HostRefusal> {
-        let live = || (self.liveness() == HostLiveness::Live).then(send);
-        let why = match admit_recorded(&self.at, &self.nonce, live) {
-            Ok(Some(sent)) => return Ok(sent),
-            Ok(None) => "the recorded process is not confirmed".into(),
+    pub(super) fn permit(&self, mutation: Mutation) -> PermitResult {
+        admit_recorded(&self.at, &self.nonce, mutation)
+    }
+
+    fn admitted<R>(
+        &self,
+        permit: PermitResult,
+        send: impl FnOnce() -> R,
+    ) -> Result<R, HostRefusal> {
+        let why = match permit {
+            Ok(_permit) if self.liveness() == HostLiveness::Live => return Ok(send()),
+            Ok(_) => "the recorded process is not confirmed".into(),
             Err(why) => format!("{why:?}"),
         };
         Err(HostRefusal::Precondition(why))
@@ -345,7 +475,7 @@ impl CoreExecution {
             turn: None,
             started: None,
         };
-        match self.admitted(owned) {
+        match self.admitted(self.permit(Mutation::Input), owned) {
             Ok(Ok(sent)) => sent,
             Ok(Err(why)) => Ok(refused(HostRefusal::Precondition(why))),
             Err(why) => Ok(refused(why)),
@@ -354,13 +484,15 @@ impl CoreExecution {
 
     pub fn press(&self, keys: &[HostKey]) -> Result<HostMutation, HostError> {
         let send = || self.host.send_keys(self.session(), keys);
-        self.admitted(send)
+        self.admitted(self.permit(Mutation::Input), send)
             .unwrap_or_else(|why| Ok(HostMutation::Refused(why)))
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
         let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
-        self.admitted(send)
+        let pin = self.cancel_pin.lock().take();
+        let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
+        self.admitted(permit, send)
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 

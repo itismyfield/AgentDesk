@@ -16,7 +16,7 @@ pub fn try_with_composer_mutation_lock<R>(
     tmux_session_name: &str,
     operation: impl FnOnce() -> R,
 ) -> Option<R> {
-    COMPOSER_MUTATION_LOCKS.try_with_lock(tmux_session_name, operation)
+    COMPOSER_MUTATION_LOCKS.wait(tmux_session_name, std::time::Duration::ZERO, operation)
 }
 
 #[cfg(not(unix))]

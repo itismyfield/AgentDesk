@@ -3792,3 +3792,112 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
+    use crate::services::tui_o::shadow::{CapturedRecord, SourceRange};
+    use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let mut counts = Vec::new();
+    for (host, channel) in ["herdr_core", "rex", "herdr"]
+        .into_iter()
+        .zip((940_000_000_075_830..).step_by(10))
+    {
+        let mut target = target(&root, &format!("pane-{host}"), &format!("run-{host}"));
+        target["host"] = json!(host);
+        super::terminal::bound_herdr_session(&shared, channel, &target).await;
+        let (f, primary, owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/{host}.json")),
+            channel,
+            true,
+            target,
+        )
+        .await;
+        let (_turn, _actor) = b2b_active(&f, &shared).await;
+        let mut source = f.ticket.source.clone().unwrap();
+        let mut file = File::create(&source.transcript).unwrap();
+        writeln!(file, "{}", user("own", FRAME)).unwrap();
+        source.offset = file.metadata().unwrap().len();
+        let frame = crate::services::tui_input::human_frame::plain_inject(
+            "discord",
+            "7",
+            "discord:7",
+            "abcd1234",
+            "follow up",
+        );
+        let (attempt, key) =
+            reserve_receipt(&shared, channel, channel + 2, &source, &frame, false).await;
+        r3_keyed(&shared, channel, &attempt, &key).await;
+        let pasted =
+            format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
+        let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":pasted});
+        writeln!(file, "{enqueue}").unwrap();
+        let remove = json!({"type":"queue-operation","operation":"remove","sessionId":"native","content":pasted,
+            "reason":"absorbed_mid_turn","commandUuid":"injected"});
+        let append = |file: &mut File, row: Value| {
+            let start = file.metadata().unwrap().len();
+            writeln!(file, "{row}").unwrap();
+            CapturedRecord {
+                start,
+                end: file.metadata().unwrap().len(),
+                line: serde_json::to_vec(&row).unwrap(),
+            }
+        };
+        let absorbed = append(&mut file, remove);
+        let mut cmd = command(&pasted);
+        cmd["attachment"]["source_uuid"] = json!("injected");
+        let queued = append(&mut file, cmd);
+        writeln!(file, "{}", answer("own-answer", "answered")).unwrap();
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{host}")), true);
+        native_poll(&mut capture, &shared).await;
+        writeln!(file, "{CLOSE}").unwrap();
+        native_poll(&mut capture, &shared).await;
+        retired(&owner, &primary, ResultKind::Executed).await;
+        retired(&owner, &attempt, ResultKind::Executed).await;
+        let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+        let direct = append(&mut file, user("typed", &pasted));
+        let notices = |row: &CapturedRecord| {
+            let origin = NoticeOrigin {
+                logical_session: source.target["owner"].as_str().unwrap().into(),
+                execution_nonce: source.target["execution_nonce"].as_str().unwrap().into(),
+                binding_seq: 1,
+                record: SourceRange {
+                    source: SourceId {
+                        path: source.transcript.clone(),
+                        session_id: source.session_id.clone(),
+                        dev: source.file[0],
+                        ino: source.file[1],
+                    },
+                    start: row.start,
+                    end: row.end,
+                },
+            };
+            usize::from(
+                port.project_notice_for_test(channel, row, origin)
+                    .unwrap()
+                    .is_some(),
+            )
+        };
+        counts.push((
+            host,
+            notices(&absorbed) + notices(&queued),
+            notices(&direct),
+        ));
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        counts,
+        [("herdr_core", 0, 1), ("rex", 0, 1), ("herdr", 0, 1)]
+    );
+}

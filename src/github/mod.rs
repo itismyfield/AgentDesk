@@ -1,3 +1,4 @@
+pub mod issue_format;
 pub mod sync;
 
 use crate::services::platform::binary_resolver::{
@@ -166,68 +167,44 @@ fn issue_state_with(
         .map(|value| value.trim().to_string())
 }
 
-fn create_issue_with_options<'a>(
-    adapter: &'a dyn GitHubAdapter,
-    repo: &'a str,
-    title: &'a str,
-    body: &'a str,
-    labels: &'a [String],
-) -> GitHubFuture<'a, Result<CreatedIssue, String>> {
-    Box::pin(async move {
-        let repo = repo.trim();
-        let title = title.trim();
-        let body = body.trim();
-        if repo.is_empty() {
-            return Err("repo is required".to_string());
-        }
-        if title.is_empty() {
-            return Err("title is required".to_string());
-        }
+pub(crate) async fn create_issue(
+    repo: &str,
+    issue: &issue_format::PreparedIssue,
+) -> Result<CreatedIssue, String> {
+    let repo = repo.trim();
+    if repo.is_empty() {
+        return Err("repo is required".to_string());
+    }
+    let body_file_path = write_issue_body_temp_file(issue.body())?;
+    let body_file_arg = body_file_path.to_string_lossy().to_string();
+    let mut args = vec![
+        "issue".to_string(),
+        "create".to_string(),
+        "--repo".to_string(),
+        repo.to_string(),
+        "--title".to_string(),
+        issue.title().to_string(),
+        "--body-file".to_string(),
+        body_file_arg,
+    ];
+    for label in issue.labels() {
+        args.push("--label".to_string());
+        args.push(label.to_string());
+    }
 
-        let body_file_path = write_issue_body_temp_file(body)?;
-        let body_file_arg = body_file_path.to_string_lossy().to_string();
-        let mut args = vec![
-            "issue".to_string(),
-            "create".to_string(),
-            "--repo".to_string(),
-            repo.to_string(),
-            "--title".to_string(),
-            title.to_string(),
-            "--body-file".to_string(),
-            body_file_arg,
-        ];
-        for label in labels
-            .iter()
-            .map(|label| label.trim())
-            .filter(|label| !label.is_empty())
-        {
-            args.push("--label".to_string());
-            args.push(label.to_string());
-        }
+    let url = adapter()
+        .run_async(
+            args,
+            Duration::from_secs(10),
+            format!("gh issue create timed out after 10s: {repo}"),
+        )
+        .await;
+    let _ = std::fs::remove_file(&body_file_path);
+    let url = url?.trim().to_string();
+    let number = parse_issue_number_from_url(&url)
+        .ok_or_else(|| format!("gh issue create returned unparseable url: {url}"))?;
 
-        let url = adapter
-            .run_async(
-                args,
-                Duration::from_secs(10),
-                format!("gh issue create timed out after 10s: {repo}"),
-            )
-            .await;
-        let _ = std::fs::remove_file(&body_file_path);
-        let url = url?.trim().to_string();
-        let number = parse_issue_number_from_url(&url)
-            .ok_or_else(|| format!("gh issue create returned unparseable url: {url}"))?;
-
-        Ok(CreatedIssue { number, url })
-    })
-}
-
-fn create_issue_with<'a>(
-    adapter: &'a dyn GitHubAdapter,
-    repo: &'a str,
-    title: &'a str,
-    body: &'a str,
-) -> GitHubFuture<'a, Result<CreatedIssue, String>> {
-    create_issue_with_options(adapter, repo, title, body, &[])
+    Ok(CreatedIssue { number, url })
 }
 
 fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
@@ -268,19 +245,6 @@ pub struct CreatedIssue {
 
 pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
     issue_state_with(adapter(), repo, issue_number)
-}
-
-pub async fn create_issue(repo: &str, title: &str, body: &str) -> Result<CreatedIssue, String> {
-    create_issue_with(adapter(), repo, title, body).await
-}
-
-pub async fn create_issue_with_labels(
-    repo: &str,
-    title: &str,
-    body: &str,
-    labels: &[String],
-) -> Result<CreatedIssue, String> {
-    create_issue_with_options(adapter(), repo, title, body, labels).await
 }
 
 fn parse_issue_number_from_url(url: &str) -> Option<i64> {

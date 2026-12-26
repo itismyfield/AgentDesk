@@ -14,8 +14,9 @@ use crate::services::routines::discord_port::{
     RoutineTurnStartRequest,
 };
 use crate::services::routines::store::{NewRoutine, RoutineStore};
+use crate::services::routines::test_support::run_due_tick;
 use crate::services::routines::{
-    RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
+    RoutineScriptLoader, after_startup_grace, runtime::RoutineRunOutcome,
 };
 use axum::http::Method;
 use futures::future::BoxFuture;
@@ -497,6 +498,189 @@ async fn consecutive_failure_alert_fires_once_per_streak_pg() {
         "{content}"
     );
 
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn channel_attention_is_pre_delivery_only_and_uses_the_selected_channel_pg() {
+    use crate::services::routines::RoutineLifecycleEvent;
+    use crate::services::routines::execution_mode::{
+        ExecutionDefinition, ProviderChoice, RoutineExecutionMode, RunnerSpec,
+    };
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let store = store(&pool);
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc, provider_channels)
+         VALUES ('alert-agent', 'alert agent', 'claude', '6553001', $1)",
+    )
+    .bind(json!({"antigravity": "6553002", "codex": "6553003"}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mock = MockDiscord::start().await;
+    let bots = BotHttp(vec![
+        ("claude", mock.http.clone()),
+        ("codex", mock.http.clone()),
+        ("antigravity", mock.http.clone()),
+    ]);
+    let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), Some(Arc::new(bots)));
+
+    for (selected, channel) in [
+        (None, "6553001"),
+        (Some("antigravity"), "6553002"),
+        (Some("codex"), "6553003"),
+    ] {
+        let saved_thread = "1696981466667000001";
+        let new = new_routine("channel-alert", Some("alert-agent"), Some(saved_thread));
+        let definition = ExecutionDefinition {
+            mode: RoutineExecutionMode::Channel,
+            runner: RunnerSpec::quickjs(new.script_ref.as_deref().unwrap()),
+        };
+        let choice = ProviderChoice {
+            provider: selected.map(str::to_owned),
+            model: None,
+        };
+        let routine = store
+            .attach_routine_with_choice(
+                new,
+                Some(&definition),
+                3,
+                &choice,
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+
+        let check = async |expected: &[&str]| {
+            let rows: Vec<(String, String, String)> = sqlx::query_as(
+                "SELECT target, source, reason_code FROM message_outbox
+                 WHERE session_key LIKE $1 ORDER BY id",
+            )
+            .bind(format!("routine:{}:%", routine.id))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            for (target, source, reason) in &rows {
+                assert_eq!(target, &format!("channel:{channel}"));
+                assert!(
+                    crate::services::message_outbox::is_non_turn_operational_alert(
+                        source,
+                        Some(reason)
+                    )
+                );
+            }
+            let reasons: Vec<&str> = rows.iter().map(|row| row.2.as_str()).collect();
+            assert_eq!(reasons, expected);
+            assert!(
+                mock.every_write().is_empty(),
+                "alert must only enqueue to the outbox"
+            );
+        };
+        let outcome = |run_id: &str, status: &str| RoutineRunOutcome {
+            run_id: run_id.to_owned(),
+            routine_id: routine.id.clone(),
+            script_ref: "channel-alert.js".into(),
+            action: "agent".into(),
+            status: status.into(),
+            result_json: None,
+            error: None,
+        };
+        let claim = async || store.claim_run_now(&routine.id).await.unwrap().unwrap();
+        let fail = async |result: Option<Value>| {
+            let run_id = claim().await.run_id;
+            let failed = store.fail_run(&run_id, "fixture failure", result, None);
+            assert!(failed.await.unwrap());
+            let failed = outcome(&run_id, "failed");
+            let logged = logger.log_run_outcome(&store, &failed).await;
+            assert_eq!(logged.status, "skipped");
+            let alert = logger.alert_consecutive_failures(&store, &failed, 3).await;
+            assert_ne!(alert.status, "failed", "{:?}", alert.warning);
+        };
+        let threshold = "routine_consecutive_failures";
+        for alerts in [0, 0, 1, 1] {
+            fail(None).await;
+            check(&[threshold; 2][..alerts]).await;
+        }
+        let succeeded = claim().await.run_id;
+        let finished = store.finish_run(&succeeded, None, None, None, None);
+        assert!(finished.await.unwrap());
+        for _ in 0..3 {
+            fail(Some(json!({"delivery": "turn_start"}))).await;
+            check(&[threshold]).await;
+        }
+        for alerts in [1, 1, 2] {
+            fail(None).await;
+            check(&[threshold; 2][..alerts]).await;
+        }
+
+        let running = claim().await.run_id;
+        assert!(store.pause_routine(&routine.id).await.unwrap());
+        for (event, status) in [
+            (RoutineLifecycleEvent::Attached, "skipped"),
+            (RoutineLifecycleEvent::Resumed, "skipped"),
+            (RoutineLifecycleEvent::Detached, "skipped"),
+            (RoutineLifecycleEvent::Paused, "ok"),
+        ] {
+            let logged = logger.log_routine_event_by_id(&store, &routine.id, event);
+            assert_eq!(logged.await.status, status);
+        }
+        let mut expected = vec![threshold, threshold, "routine_paused"];
+        check(&expected).await;
+        let failed = store.fail_run(&running, "fixture failure", None, None);
+        assert!(failed.await.unwrap());
+        logger
+            .log_run_outcome(&store, &outcome(&running, "failed"))
+            .await;
+        check(&expected).await;
+
+        expected.push("routine_paused_stale");
+        for thread in [Some(saved_thread), None] {
+            sqlx::query("UPDATE routines SET discord_thread_id = $2 WHERE id = $1")
+                .bind(&routine.id)
+                .bind(thread)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let stored = store.get_routine(&routine.id).await.unwrap().unwrap();
+            let logged = logger.log_stale_paused(&store, &stored, 86_400, 3_600);
+            assert_eq!(logged.await.status, "ok");
+            check(&expected).await;
+        }
+
+        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        let paused = claim().await.run_id;
+        let closed = store.pause_after_run(&paused, None, None, None);
+        assert!(closed.await.unwrap());
+        let logged = logger
+            .log_run_outcome(&store, &outcome(&paused, "paused"))
+            .await;
+        assert_eq!(logged.status, "ok");
+        expected.push("routine_run_attention");
+        check(&expected).await;
+
+        assert!(store.resume_routine(&routine.id, None).await.unwrap());
+        let loader = RoutineScriptLoader::new().unwrap();
+        let failed = crate::services::routines::execute_claimed_script_run(
+            &store,
+            &loader,
+            None,
+            claim().await,
+            true,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(failed.status, "failed");
+        let logged = logger.log_run_outcome(&store, &failed).await;
+        assert_eq!(logged.status, "ok");
+        expected.push("routine_run_attention");
+        check(&expected).await;
+    }
     pool.close().await;
     db.drop().await;
 }

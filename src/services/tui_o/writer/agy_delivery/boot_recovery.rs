@@ -521,7 +521,7 @@ where
             tx.rollback().await.map_err(|error| error.to_string())?;
             match closed? {
                 Some(Err(error)) => {
-                    if !error.would_block() || !retry.wait().await {
+                    if explicit_clear || !error.would_block() || !retry.wait().await {
                         return Err(format!("{error:?}"));
                     }
                 }
