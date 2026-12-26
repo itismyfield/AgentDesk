@@ -44,7 +44,7 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     if routed_name(ctx).await.is_some() {
         return Ok(true);
     }
-    let route = tokio::time::timeout_at(deadline.into(), route(ctx))
+    let route = tokio::time::timeout_at(deadline.into(), route(ctx, app.interaction))
         .await
         .unwrap_or(Route::Unverified);
     if let Route::Allowed(name) = route {
@@ -90,23 +90,19 @@ pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
     Ok(false)
 }
 
-async fn route(ctx: Context<'_>) -> Route {
-    let channel = ctx.channel_id();
-    if !matches!(&*ctx.command().name, "stop" | "clear")
-        && (crate::config::remote_agents::binding(channel.get()).is_some()
-            || session_runtime::known_thread_parent(channel)
-                .is_some_and(|parent| crate::config::remote_agents::binding(parent).is_some()))
-    {
-        return Route::Unverified;
-    }
-    let Ok(channel) = channel_policy(ctx).await else {
+async fn route(ctx: Context<'_>, interaction: &serenity::CommandInteraction) -> Route {
+    let Ok(channel) = channel_policy(
+        ctx.serenity_context(),
+        interaction.guild_id,
+        interaction.channel_id,
+        interaction.channel.as_ref(),
+        &interaction.data.name,
+        None,
+    )
+    .await
+    else {
         return Route::Unverified;
     };
-    if !matches!(&*ctx.command().name, "stop" | "clear")
-        && crate::config::remote_agents::binding(channel.binding.get()).is_some()
-    {
-        return Route::Unverified;
-    }
     let settings = ctx.data().shared.settings.read().await.clone();
     if validates(&settings, &ctx.data().provider, &channel) {
         Route::Allowed(channel.provider_name.map(|name| {
@@ -152,36 +148,52 @@ impl ChannelInfo {
 }
 
 async fn channel_info(
-    ctx: Context<'_>,
+    ctx: &serenity::Context,
+    guild_id: Option<serenity::GuildId>,
+    providers: Option<&[&serenity::Context]>,
     id: ChannelId,
     payload: Option<&serenity::PartialChannel>,
 ) -> Result<ChannelInfo, ()> {
-    if let Some(channel) = payload.filter(|channel| channel.id == id) {
+    if let Some(channel) = payload {
+        if channel.id != id {
+            return Err(());
+        }
         let info = ChannelInfo {
             name: channel.name.clone(),
             kind: channel.kind,
-            parent: channel.parent_id,
+            parent: channel.parent_id.or_else(|| {
+                (providers.is_some() && is_thread(channel.kind))
+                    .then(|| session_runtime::interaction_binding(id, payload))
+                    .flatten()
+            }),
         };
-        if info.complete() {
+        if info.complete()
+            || (providers.is_some() && (!is_thread(info.kind) || info.parent.is_some()))
+        {
             return Ok(info);
         }
     }
-    let cached = ctx.guild_id().and_then(|guild| {
-        let guild = ctx.serenity_context().cache.guild(guild)?;
-        guild
-            .channels
-            .get(&id)
-            .or_else(|| guild.threads.iter().find(|thread| thread.id == id))
-            .map(|channel| ChannelInfo {
-                name: Some(channel.name.clone()),
-                kind: channel.kind,
-                parent: channel.parent_id,
-            })
-    });
+    let cached = std::iter::once(ctx)
+        .chain(providers.unwrap_or_default().iter().copied())
+        .find_map(|source| {
+            let guild = source.cache.guild(guild_id?)?;
+            guild
+                .channels
+                .get(&id)
+                .or_else(|| guild.threads.iter().find(|thread| thread.id == id))
+                .map(|channel| ChannelInfo {
+                    name: Some(channel.name.clone()),
+                    kind: channel.kind,
+                    parent: channel.parent_id,
+                })
+        });
     if let Some(channel) = cached.filter(ChannelInfo::complete) {
         return Ok(channel);
     }
-    let read = fetch_channel(&ctx.serenity_context().http, id, "command");
+    if providers.is_some() {
+        return Err(());
+    }
+    let read = fetch_channel(&ctx.http, id, "command");
     let info = match read.await.map_err(|_| ())? {
         serenity::Channel::Guild(channel) => ChannelInfo {
             name: Some(channel.name),
@@ -198,29 +210,98 @@ async fn channel_info(
     info.complete().then_some(info).ok_or(())
 }
 
-async fn channel_policy(ctx: Context<'_>) -> Result<ChannelPolicy, ()> {
-    let payload = match ctx {
-        poise::Context::Application(app) => app.interaction.channel.as_ref(),
-        _ => None,
-    };
-    let channel = channel_info(ctx, ctx.channel_id(), payload).await?;
+async fn channel_policy(
+    ctx: &serenity::Context,
+    guild: Option<serenity::GuildId>,
+    id: ChannelId,
+    payload: Option<&serenity::PartialChannel>,
+    command: &str,
+    providers: Option<&[&serenity::Context]>,
+) -> Result<ChannelPolicy, ()> {
+    let restricted = !matches!(command, "stop" | "clear");
+    let remote = |id| crate::config::remote_agents::binding(id).is_some();
+    if restricted
+        && (remote(id.get()) || session_runtime::known_thread_parent(id).is_some_and(remote))
+    {
+        return Err(());
+    }
+    let channel = channel_info(ctx, guild, providers, id, payload).await?;
     let is_dm = is_dm(channel.kind);
     let parent = channel.parent.filter(|_| is_thread(channel.kind));
     let provider_name = match parent {
         Some(parent) => {
-            remember_thread_parent(ctx.channel_id(), parent);
-            let name = channel_info(ctx, parent, None).await?.name.ok_or(())?;
+            if parent == id || restricted && remote(parent.get()) {
+                return Err(());
+            }
+            if providers.is_some()
+                && direct_role_binding(parent, None).is_some_and(|role| role.provider.is_some())
+            {
+                remember_thread_parent(id, parent);
+                return Ok(ChannelPolicy {
+                    binding: parent,
+                    name: channel.name,
+                    provider_name: None,
+                    is_dm,
+                });
+            }
+            let info = channel_info(ctx, guild, providers, parent, None).await?;
+            if is_thread(info.kind) {
+                return Err(());
+            }
+            let name = info.name.ok_or(())?;
+            remember_thread_parent(id, parent);
             remember_channel_name(parent, &name);
             Some(name)
         }
         None => channel.name.clone(),
     };
     Ok(ChannelPolicy {
-        binding: parent.unwrap_or(ctx.channel_id()),
+        binding: parent.unwrap_or(id),
         name: channel.name,
         provider_name,
         is_dm,
     })
+}
+
+pub(super) async fn provider_data(
+    ctx: &serenity::Context,
+    registry: &health::HealthRegistry,
+    guild: serenity::GuildId,
+    id: ChannelId,
+    payload: Option<&serenity::PartialChannel>,
+    command: &str,
+) -> Result<Data, ()> {
+    let runtimes = registry.provider_runtimes().await;
+    if runtimes.is_empty() {
+        return Err(());
+    }
+    let providers = runtimes
+        .iter()
+        .filter_map(|r| r.http.cached_serenity_ctx.get())
+        .collect::<Vec<_>>();
+    let policy = channel_policy(ctx, Some(guild), id, payload, command, Some(&providers)).await?;
+    if direct_role_binding(policy.binding, policy.provider_name.as_deref()).is_none()
+        && crate::config::remote_agents::binding(policy.binding.get()).is_none()
+        && crate::config::remote_agents::binding(id.get()).is_none()
+    {
+        return Err(());
+    }
+    let mut selected = None;
+    for shared in runtimes {
+        let provider = shared.provider.clone();
+        if validates(&*shared.settings.read().await, &provider, &policy) {
+            if selected.is_some() {
+                return Err(());
+            }
+            let token = shared.http.cached_bot_token.get().ok_or(())?.clone();
+            selected = Some(Data {
+                shared,
+                provider,
+                token,
+            });
+        }
+    }
+    selected.ok_or(())
 }
 
 fn target_provider(ctx: Context<'_>, channel: &ChannelPolicy) -> Option<ProviderKind> {

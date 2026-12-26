@@ -46,6 +46,6 @@ pub(in crate::services::discord) async fn cmd_sidecar(ctx: Context<'_>) -> Resul
         .id()
         .await?;
 
-    remember_sidecar_pending(posted, user_id, local_mac.map(str::to_owned), devices);
+    remember_sidecar_pending(posted, ctx, local_mac.map(str::to_owned), devices);
     Ok(())
 }

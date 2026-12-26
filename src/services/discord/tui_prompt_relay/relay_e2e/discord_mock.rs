@@ -191,13 +191,34 @@ impl DiscordMockState {
         endpoint: SlashEndpoint,
         request: Request<Body>,
     ) -> Response {
+        let edits = request.method() == Method::PATCH;
         let body = axum::body::to_bytes(request.into_body(), 64 * 1024).await;
         let payload: Option<Value> = body
             .ok()
             .and_then(|body| serde_json::from_slice(&body).ok());
         let mut exchanges = self.slash.lock().unwrap();
         let exchange = exchanges.get_mut(token).expect("registered slash exchange");
+        if edits
+            && exchange.deferred
+            && let (Some(edit), Some(card)) = (&payload, &mut exchange.original)
+        {
+            for field in ["content", "embeds", "components"] {
+                if let Some(value) = edit.get(field) {
+                    card[field] = value.clone();
+                }
+            }
+            self.history
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|m| m["id"] == card["id"])
+                .unwrap()
+                .clone_from(card);
+            exchange.reply = Some(card["content"].as_str().unwrap().into());
+            return Json(card.clone()).into_response();
+        }
         if endpoint == SlashEndpoint::Original
+            && !edits
             && let Some(original) = exchange.original.clone()
         {
             exchange.reply = Some(original["id"].as_str().unwrap().into());
@@ -223,29 +244,11 @@ impl DiscordMockState {
                 exchange.original = Some(card);
                 return StatusCode::NO_CONTENT.into_response();
             }
-            if payload["type"] == 7
-                && exchange.reply.is_none()
-                && let Some(card) = &mut exchange.original
-            {
-                for field in ["content", "embeds", "components"] {
-                    if let Some(value) = data.get(field) {
-                        card[field] = value.clone();
-                    }
-                }
-                self.history
-                    .lock()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|m| m["id"] == card["id"])
-                    .unwrap()
-                    .clone_from(card);
-                exchange.reply = Some(card["content"].as_str().unwrap().into());
-                return StatusCode::NO_CONTENT.into_response();
-            }
         }
+        let defer = if exchange.original.is_some() { 6 } else { 5 };
         if endpoint == SlashEndpoint::Callback
             && !exchange.deferred
-            && payload.as_ref().is_some_and(|value| value["type"] == 5)
+            && payload.as_ref().is_some_and(|value| value["type"] == defer)
         {
             exchange.deferred = true;
             return StatusCode::NO_CONTENT.into_response();
@@ -530,7 +533,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     let method = request.method().clone();
     let path = request.uri().path();
     if let Some((token, endpoint, bot)) = state.slash_route(path)
-        && ((endpoint == SlashEndpoint::Original && method == Method::GET)
+        && ((endpoint == SlashEndpoint::Original && matches!(method, Method::GET | Method::PATCH))
             || (endpoint != SlashEndpoint::Original && method == Method::POST))
     {
         if request.headers().get("authorization").is_some_and(|auth| {

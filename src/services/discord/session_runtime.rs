@@ -116,9 +116,12 @@ pub async fn auto_restore_session(
     serenity_ctx: &serenity::prelude::Context,
 ) {
     let binding = Span::current("restore_binding");
-    let status =
-        resolve_runtime_channel_binding_status(&serenity_ctx.http, &shared.provider, channel_id)
-            .await;
+    let status = resolve_runtime_channel_binding_status(
+        &shared.provider_http(serenity_ctx),
+        &shared.provider,
+        channel_id,
+    )
+    .await;
     binding.finish(match status {
         RuntimeChannelBindingStatus::Owned => "owned",
         RuntimeChannelBindingStatus::Unowned => "unowned",
@@ -139,8 +142,13 @@ pub async fn auto_restore_session_force(
     let deadline = crate::utils::bridge_deadline::current();
     intake_stage::mark_current("restore_start");
     let restore = Span::current("restore");
-    let (live_ch_name, cat_name) =
-        resolve_channel_category(&serenity_ctx.http, Some(&serenity_ctx.cache), channel_id).await;
+    let http = shared.provider_http(serenity_ctx);
+    let (live_ch_name, cat_name) = resolve_channel_category(
+        &http,
+        shared.http.cached_serenity_ctx.get().map(|c| &c.cache),
+        channel_id,
+    )
+    .await;
     let (existing_channel_name, current_path, snapshot) = {
         let data = intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
@@ -158,7 +166,7 @@ pub async fn auto_restore_session_force(
     let restore_ch_name = choose_restore_channel_name(
         existing_channel_name.as_deref(),
         live_ch_name.as_deref(),
-        resolve_thread_parent(&serenity_ctx.http, channel_id).await,
+        resolve_thread_parent(&http, channel_id).await,
         channel_id,
     )
     .or_else(|| super::adk_session::registered_channel_fallback_name(channel_id, &shared.provider));
