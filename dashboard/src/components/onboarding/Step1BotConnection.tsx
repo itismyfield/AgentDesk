@@ -160,13 +160,13 @@ export function Step1BotConnection({
             <div className="flex flex-wrap items-center gap-2">
               <div role="group" aria-label={tr(`AI 서비스 봇 ${i + 1}`, `Provider Bot ${i + 1}`)} className="inline-flex overflow-hidden rounded-[var(--r-sm)] border" style={{ borderColor: borderInput }}>
                 {BOT_PROVIDERS.map((p) => (
-                  <button type="button"
+                  <button type="button" disabled={validating}
                     key={p}
                     aria-pressed={bot.provider === p}
                     onClick={() => {
                       setProviderBots((prev) => {
                         const copy = [...prev];
-                        copy[i] = { ...copy[i], provider: p };
+                        copy[i] = { ...copy[i], provider: p, botInfo: null };
                         return copy;
                       });
                     }}
@@ -177,7 +177,7 @@ export function Step1BotConnection({
                 ))}
               </div>
               {providerBots.length > 1 && (
-                <button type="button"
+                <button type="button" disabled={validating}
                   onClick={() => setProviderBots((prev) => prev.filter((_, j) => j !== i))}
                   className="ml-auto min-h-8 min-w-11 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-[13px] text-[var(--err)] hover:underline max-[899px]:min-h-11 pointer-coarse:min-h-11"
                 >
@@ -186,7 +186,7 @@ export function Step1BotConnection({
               )}
             </div>
             <input
-              type="password"
+              type="password" disabled={validating}
               {...TOKEN_INPUT_SEMANTICS}
               aria-label={tr(`AI 서비스 봇 ${i + 1} 토큰`, `Provider bot ${i + 1} token`)}
               placeholder={tr("봇 토큰 붙여넣기", "Paste bot token")}
@@ -194,7 +194,7 @@ export function Step1BotConnection({
               onChange={(event) => {
                 setProviderBots((prev) => {
                   const copy = [...prev];
-                  copy[i] = { ...copy[i], token: event.target.value };
+                  copy[i] = { ...copy[i], token: event.target.value, botInfo: null };
                   return copy;
                 });
               }}
@@ -213,7 +213,7 @@ export function Step1BotConnection({
           )}
         </Cap>
         {providerBots.length < 2 && (
-          <button type="button"
+          <button type="button" disabled={validating}
             onClick={() => {
               const used = new Set(providerBots.map((bot) => bot.provider));
               const other = BOT_PROVIDERS.find((provider) => !used.has(provider)) ?? "claude";
@@ -241,7 +241,7 @@ export function Step1BotConnection({
           )}
         </p>
         <input
-          type="password"
+          type="password" disabled={validating}
           {...TOKEN_INPUT_SEMANTICS}
           aria-label={tr("커맨드 봇 토큰", "Command bot token")}
           placeholder={tr("커맨드 봇 토큰 붙여넣기", "Paste command bot token")}
@@ -273,7 +273,7 @@ export function Step1BotConnection({
           )}
         </p>
         <input
-          type="password"
+          type="password" disabled={validating}
           {...TOKEN_INPUT_SEMANTICS}
           aria-label={tr("알림 봇 토큰 (선택)", "Notification bot token (optional)")}
           placeholder={tr("알림 봇 토큰 (선택)", "Notification bot token (optional)")}
