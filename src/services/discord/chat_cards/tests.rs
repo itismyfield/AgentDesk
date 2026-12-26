@@ -984,6 +984,11 @@ impl Desk<'_> {
         log.iter().find(closed).unwrap().2.clone()
     }
 
+    async fn closed_with(&self, id: u64, result: &str) {
+        let card = self.disabled(id).await;
+        assert!(card.to_string().contains(result), "{card}");
+    }
+
     async fn used_bash(&self, id: &str, command: &str) {
         await_within(self.keyed.notified(), WAIT_CAP).await;
         let used = json!({"tool_input":{"command":command},"tool_response":{"stdout":"ok"}});
@@ -1056,8 +1061,7 @@ fn a_permission_window_is_one_card_that_allows_once_or_refuses_pg() {
             assert!(desk.press(1, &first, 0).await);
             assert!(!desk.press(1, &first, 1).await);
             desk.used_bash("t1", "make").await;
-            let closed = desk.card(Method::PATCH, 1, "이번 한 번 허용했어요").await;
-            assert!(buttons(&closed).iter().all(|button| button.2));
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
             assert_eq!(desk.keys(), ["1"]);
 
             desk.tick().await;
@@ -1114,7 +1118,7 @@ fn a_question_card_gains_its_real_options_when_the_details_arrive_pg() {
         let mut answered = asked;
         answered["tool_response"] = json!({"answers":{"Which color?":"Blue"}});
         desk.hook("PostToolUse", tool, Some("q1"), answered).await;
-        desk.card(Method::PATCH, 1, "<@77>: 2. Blue").await;
+        desk.closed_with(1, "<@77>: 2. Blue").await;
         assert_eq!(desk.keys(), ["2"]);
 
         desk.tick().await;
@@ -1152,7 +1156,7 @@ fn a_sent_answer_whose_effect_is_unseen_is_reported_and_never_resent_pg() {
         desk.ask("permission", "approve Bash: make").await;
         let card = desk.shown(1).await;
         assert!(desk.press(1, &card, 0).await);
-        desk.card(Method::PATCH, 1, "보냈지만 결과를 확인하지 못했어요")
+        desk.closed_with(1, "<@77>의 답을 보냈지만 결과를 확인하지 못했어요")
             .await;
         desk.tick().await;
         desk.core.world().sessions[0].report("working");
@@ -1184,7 +1188,7 @@ fn a_click_left_by_an_earlier_server_is_dropped_for_a_new_card_pg() {
         assert!(!desk.press(1, &old, 0).await);
         assert!(desk.press(2, &new, 0).await);
         desk.used_bash("t1", "make").await;
-        desk.card(Method::PATCH, 2, "이번 한 번 허용했어요").await;
+        desk.closed_with(2, "<@77>: 이번 한 번 허용했어요").await;
         assert_eq!(desk.keys(), ["1"]);
     });
 }
@@ -1366,9 +1370,12 @@ fn a_stopped_channel_retires_its_choices_pg() {
         desk.bash("t1", "make").await;
         desk.core.world().sessions[0].ask("permission", "approve Bash: make");
         supervisor.tick().await;
+        let posted = desk.card(Method::POST, 1, "").await;
+        assert!(posted.to_string().contains("make"), "{posted}");
         let old = desk.shown(1).await;
         drop(supervisor);
-        desk.disabled(1).await;
+        desk.closed_with(1, "더 확인할 수 없어").await;
+        assert_eq!(desk.posts(), 1);
         assert!(!desk.press(1, &old, 0).await);
         assert!(desk.keys().is_empty());
     });
@@ -1387,14 +1394,13 @@ fn a_failed_command_can_be_asked_again_pg() {
         let failed = json!({"tool_input":{"command":"make"},"error":"Exit code 1"});
         desk.hook("PostToolUseFailure", "Bash", Some("t1"), failed)
             .await;
-        let result = desk.disabled(1).await;
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
         desk.tick().await;
         desk.bash("t2", "make").await;
         desk.ask("permission", "approve Bash: make").await;
         let second = desk.shown(2).await;
         let labels: Vec<_> = buttons(&second).into_iter().map(|b| b.0).collect();
         assert_eq!(labels, ["이번 한 번 허용", "거절"]);
-        assert!(result.to_string().contains("이번 한 번 허용했어요"));
 
         desk.core.world().sessions[0].report("idle");
         desk.tick().await;
@@ -1405,7 +1411,7 @@ fn a_failed_command_can_be_asked_again_pg() {
         assert!(!desk.press(2, &second, 0).await);
         assert!(desk.press(3, &third, 0).await);
         desk.used_bash("t3", "make").await;
-        desk.card(Method::PATCH, 3, "이번 한 번 허용했어요").await;
+        desk.closed_with(3, "<@77>: 이번 한 번 허용했어요").await;
         assert_eq!(desk.keys(), ["1", "1"]);
     });
 }
@@ -1434,7 +1440,7 @@ fn a_host_that_misses_the_last_check_reopens_the_card_pg() {
             assert!(!desk.press(1, &old, 0).await);
             assert!(desk.press(1, &reopened, 0).await);
             desk.used_bash("t1", "make").await;
-            desk.card(Method::PATCH, 1, "이번 한 번 허용했어요").await;
+            desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
             assert_eq!(desk.keys(), ["1"]);
         });
     }
@@ -1543,7 +1549,7 @@ fn a_failed_save_recovers_the_original_permission_card_pg() {
         assert_eq!(desk.posts(), 1);
         assert!(desk.press(1, &saved, 0).await);
         desk.used_bash("t1", "make").await;
-        desk.card(Method::PATCH, 1, "이번 한 번 허용했어요").await;
+        desk.closed_with(1, "<@77>: 이번 한 번 허용했어요").await;
         assert_eq!(desk.keys(), ["1"]);
     });
 }
