@@ -370,7 +370,7 @@ impl SupervisedWorkerRegistry {
                 }
             }
             ServerWorkerId::ProjectPlanner | ServerWorkerId::ProjectRunner => {
-                use crate::services::discord::{decisions, pg_wakeup};
+                use crate::services::discord::pg_wakeup;
                 use crate::services::project_engine::planner::{planner_loop, runner_loop};
                 use crate::services::project_engine::{Engine, tool::Runner};
                 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -386,19 +386,25 @@ impl SupervisedWorkerRegistry {
                     let registry = self.health_registry.clone();
                     let node = self.cluster_runtime.instance_id().to_owned();
                     self.register_tokio(spec, move || {
-                        let asking = pool.clone();
                         let engine = Engine {
                             pool: pool.clone(),
                             node: node.clone(),
                             bots: registry.clone().map(|by| by as Arc<dyn RoutineBotHttpPort>),
-                            post: Box::new(move |question| {
-                                let pool = asking.clone();
-                                Box::pin(
-                                    async move { decisions::ask_for_run(&pool, question).await },
-                                )
-                            }),
                         };
-                        planner_loop(engine, woken(&pool), pg_wakeup::FALLBACK)
+                        let wakeups = woken(&pool);
+                        async move {
+                            if let Some(config) = crate::config::snapshot()
+                                && let Err(error) =
+                                    crate::services::discord::decisions::project::close_brief(
+                                        &engine.pool,
+                                        &config,
+                                    )
+                                    .await
+                            {
+                                tracing::warn!(%error,"pending brief review not closed");
+                            }
+                            planner_loop(engine, wakeups, pg_wakeup::FALLBACK).await
+                        }
                     });
                 } else {
                     let Some(root) = crate::config::runtime_root() else {

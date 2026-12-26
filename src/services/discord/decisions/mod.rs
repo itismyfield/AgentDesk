@@ -2,14 +2,13 @@ pub(crate) mod discussion;
 pub(crate) mod followup;
 pub(crate) mod images;
 pub(crate) mod ingress;
+pub(crate) mod project;
 pub(crate) mod publication;
 mod recommendation;
 pub(crate) mod requester;
 pub(crate) mod runtime;
 pub(crate) mod worker;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -18,7 +17,6 @@ use uuid::Uuid;
 use crate::db::campaigns::{stale::blocked_until, validate_id};
 use crate::db::decisions::requests::{self, CampaignWait, NewRequest, Publication, Stored};
 use crate::domain::decision_options::{self, AskOption, OptionRow};
-use crate::services::project_engine::Question;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Target {
@@ -183,40 +181,6 @@ pub(crate) async fn store(
         Ok(Stored::Conflict) => Err(AskError::Conflict),
         Err(error) => Err(AskError::Storage(error)),
     }
-}
-
-pub(crate) async fn ask_for_run(pool: &PgPool, question: Question) -> Result<(), String> {
-    let images = tokio::task::spawn_blocking(move || {
-        let read = |by: &&(String, Vec<u8>)| images::image_format(&by.1).is_some();
-        let placed = question.images.iter().filter(read).map(|(key, bytes)| {
-            serde_json::json!({"file": STANDARD.encode(bytes), "place": format!("option:{key}")})
-        });
-        placed.collect()
-    });
-    let ask = Ask {
-        agent_id: question.agent_id,
-        target: None,
-        record_only: true,
-        multiple: false,
-        provider_hint: None,
-        recipient: None,
-        request_ref: question.run_id.to_string(),
-        idempotency_key: None,
-        title: question.title,
-        context: question.context,
-        images: images.await.map_err(|error| error.to_string())?,
-        options: question.options,
-        campaign_wait: None,
-        stage_run_id: Some(question.run_id),
-    };
-    let channels = (question.channel_id, question.channel_id);
-    let capability = hex::encode(rand::random::<[u8; 32]>());
-    let stored = store(pool, &ask, channels, &capability).await;
-    let (_, created, _) = stored.map_err(|error| format!("{error:?}"))?;
-    if created {
-        runtime::wake();
-    }
-    Ok(())
 }
 
 #[cfg(test)]
