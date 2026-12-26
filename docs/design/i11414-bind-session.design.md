@@ -175,7 +175,7 @@ O 기존 writer의 실제 일관된 snapshot/ack와 source pin으로 upper 이�
 
 ### 4.3 실제 게시 결과와 미게시 개수
 
-O store/ledger/piece.rs:8–25의 UnitKey 및 piece index, ledger.rs:403–430의 Unresolved, actor.rs:658–710 및 host/child_retirement.rs:142–185의 count0을 게시로 착각하지 않는다. 지정 lower~upper의 실제 derive 단위 집합에서 정책상 게시할 조각의 current Posted/공유 receipt(source/owner/channel/bot/content 일치)를 대조. 이전 날짜의 실패나 범위 밖 B는 제외한다.
+O store/ledger/piece.rs:8–25의 UnitKey 및 piece index, ledger.rs:403–430의 Unresolved, actor.rs 및 host/child_retirement.rs의 count0을 게시로 착각하지 않는다. 지정 lower~upper의 실제 derive 단위 집합에서 정책상 게시할 조각의 current Posted/공유 receipt(source/owner/channel/bot/content 일치)를 대조. 이전 날짜의 실패나 범위 밖 B는 제외한다.
 
 repost/admission.rs:59–108의 eligible/Backlog/Settled, db/o_piece_attempts.rs:10,152–154 최대3 slot, repost/runner.rs:66–78 CapReached/CapUnknown→Done 기존 재확인·제한을 사용하고 기간 늘리지 않는다. 해당 요청에서 실제 terminal 실패/확인 기간 끝인 조각이 N이면 **"답 N조각을 올리지 못했습니다"**를 안내하고 release. 예: 대상5 중 Posted3, 최종 미게시2→"답 2조각을 올리지 못했습니다". 확인 불명은 성공/확정 미전송으로 만들지 않고 불명인 개수/사유도 알린다. 원본/범위가 안 읽혀 정확한 N을 셀 수 없으면 N=0으로 꾸미지 않고 일부 게시 여부 미확인 안내. 이전 답의 실패나 단순 output 실패 때문에 영구 Releasing하지 않는다. DB·ownership/actual native settlement 불명 또는 현재 턴 수행 중은 사유를 기록해 보류; 성공 거짓 표시 금지.
 
