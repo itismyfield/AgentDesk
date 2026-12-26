@@ -134,7 +134,7 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
 
 fn choose_engine() -> Option<HostKind> {
     use crate::services::session_host::registry::{CoreEngineUsability::*, EngineInstall::*};
-    use onboarding::engine::{install, status};
+    use onboarding::engine::{EngineStep, install, status};
     println!("\n터미널 엔진");
     loop {
         let found = status();
@@ -146,22 +146,23 @@ fn choose_engine() -> Option<HostKind> {
             };
             println!("  {}: {state}", engine.engine);
         }
-        if let Some(selected) = found.selected {
-            if !found.ask {
+        match (found.step, found.selected) {
+            (EngineStep::Ask, Some(selected)) => {
+                let picked = prompt_line_default("  기본 엔진", selected);
+                if (found.engines.iter()).any(|e| e.engine == picked && e.usability == Usable) {
+                    return HostKind::from_label(&picked);
+                }
+                continue;
+            }
+            (_, Some(selected)) => {
                 println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
                 return HostKind::from_label(selected);
             }
-            let picked = prompt_line_default("  기본 엔진", selected);
-            if (found.engines.iter()).any(|e| e.engine == picked && e.usability == Usable) {
-                return HostKind::from_label(&picked);
-            }
-            continue;
-        }
-        if (found.engines.iter()).any(|e| matches!(e.usability, Unanswered(_))) {
-            if prompt_yes_no("  다시 확인할까요?", true) {
+            (EngineStep::Recheck, None) if prompt_yes_no("  다시 확인할까요?", true) => {
                 continue;
             }
-            return None;
+            (EngineStep::Recheck, None) => return None,
+            _ => {}
         }
         let mut options: Vec<_> = found.engines.iter().map(|e| e.note).collect();
         options.push("건너뛰기");

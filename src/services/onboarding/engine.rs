@@ -8,7 +8,17 @@ use crate::services::session_host::registry::{self, CoreEngineUsability, Onboard
 pub struct OnboardingEnginesResponse {
     pub engines: Vec<OnboardingEngine>,
     pub selected: Option<&'static str>,
-    pub ask: bool,
+    pub step: EngineStep,
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineStep {
+    Chosen,
+    Ask,
+    Recheck,
+    Install,
 }
 
 #[derive(Deserialize)]
@@ -44,8 +54,16 @@ fn select(engines: Vec<OnboardingEngine>, current: Option<HostKind>) -> Onboardi
         .map(HostKind::label)
         .find(|engine| usable.contains(engine))
         .or_else(|| usable.first().copied());
+    let waiting =
+        |engine: &OnboardingEngine| matches!(engine.usability, CoreEngineUsability::Unanswered(_));
+    let step = match usable.len() {
+        0 if engines.iter().any(waiting) => EngineStep::Recheck,
+        0 => EngineStep::Install,
+        1 => EngineStep::Chosen,
+        _ => EngineStep::Ask,
+    };
     OnboardingEnginesResponse {
-        ask: usable.len() > 1,
+        step,
         selected,
         engines,
     }
