@@ -311,7 +311,6 @@ export function useOnboardingDraftLifecycle({
         if (statusData.guild_id) setSelectedGuild(statusData.guild_id);
         if (nextResumeState === "partial_apply") setError(partialApplyMessage);
       } catch {
-        // Ignore initial hydration failures and keep the local state fallback.
       } finally {
         if (!cancelled) setDraftSyncReady(true);
       }

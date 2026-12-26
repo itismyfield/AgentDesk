@@ -33,12 +33,6 @@ export default function EmojiPickerLibraryPanel({
     onSelect(emojiData.emoji);
   };
 
-  // emoji-picker-react (v4) renders each emoji as `button.epr-emoji` whose
-  // visible text is the native emoji. The library exposes no selected state, so
-  // we expose a complete `aria-pressed` state for every button.
-  // aria-pressed is used to indicate the toggle state on an implicit role=button.
-  // The match is exact (ignoring the FE0F variation selector) so composed
-  // sequences that merely contain the same codepoint are not tagged.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -53,9 +47,6 @@ export default function EmojiPickerLibraryPanel({
       });
     };
 
-    // Apply once for the emojis already mounted (observers do not replay the
-    // mutations that happened before observe()), then keep in sync as the
-    // library mounts/unmounts buttons during search, scroll and lazy loading.
     syncSelected();
     const observer = new MutationObserver(syncSelected);
     observer.observe(container, { childList: true, subtree: true });

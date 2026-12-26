@@ -4,7 +4,6 @@ import remarkGfm from "remark-gfm";
 interface Props {
   content: string;
   className?: string;
-  /** False drops images so stored text cannot make the browser fetch outside URLs. */
   allowImages?: boolean;
 }
 
@@ -37,7 +36,6 @@ export default function MarkdownContent({ content, className, allowImages = true
         urlTransform={(url) => {
           const lowerUrl = url.trim().toLowerCase();
           if (lowerUrl.startsWith("discord:")) {
-            // Only allow specific discord protocol formats used in the app, strip others
             if (/^discord:\/\/discord\.com\/channels\/(?:[0-9]+|@me)\/[0-9]+(?:\/[0-9]+)?$/.test(lowerUrl)) {
               return url;
             }
