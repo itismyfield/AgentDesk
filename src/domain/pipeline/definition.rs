@@ -513,6 +513,11 @@ impl Definition {
         stage.judges().map_or(Some(stage), |id| self.stage(id))
     }
 
+    pub fn judges_commit(&self, stage: &Stage, role: &str) -> bool {
+        let target = stage.judges().and_then(|id| self.stage(id));
+        role != "triage" && target.is_some_and(Stage::commits)
+    }
+
     pub fn by_draft(&self, stage: &Stage) -> bool {
         self.made_by(stage).is_some_and(|maker| maker.drafts() > 1)
     }
