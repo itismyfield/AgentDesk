@@ -94,7 +94,7 @@ pub(crate) async fn submit(
             review["request"] = json!(request);
         } else {
             let (ready, left) =
-                prepare(pool, &mut tx, config, &p, &report["proposals"], false).await?;
+                prepare(pool, &mut tx, config, &p, &report["proposals"], None).await?;
             review["automatic"] = ready.into_iter().map(|(edit, _, _)| edit).collect();
             if !left.is_empty() {
                 kind = "rule_proposed";
@@ -277,7 +277,7 @@ pub(crate) fn conclude(mut tx: PgTransaction<'static>, id: Uuid, stale: bool) ->
         let why = if stale {
             "그사이 단계 정의가 바뀌어 이전 설명 수정안은 더 묻지 않습니다."
         } else {
-            "더 묻지 않습니다. 설명 글만 고치는 제안이라 묻지 않고 반영합니다."
+            "지난 실행과 설명 수정안을 비교하지 못해 현재 판을 유지합니다."
         };
         let closed = followup::close_locked(tx, id, why, true).await;
         closed.map(drop).map_err(|e| anyhow::anyhow!("{e:?}"))
