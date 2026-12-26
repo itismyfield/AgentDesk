@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { CalendarDays, ChevronRight, FileText, MessageSquare, Play, RefreshCw } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
-import { runNowResponse } from "../../api/routines";
+import { RoutineForm } from "./RoutineForm";
+import { RoutineSkipReason } from "./RoutineSkipReason";
+import { runNowResponse, type RoutineDisplayRecord } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { Button } from "../../kit/free/button-clean";
 import { EmptyState } from "../../kit/free/empty-state-clean";
@@ -18,7 +20,7 @@ import type { TFunction } from "./model";
 import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { buildRoutineBoard, DAY_LABELS, resolveRoutineAgent, toKstDateKey } from "./routineBoard";
 import { RoutineDetailBody, routineDetailTitle } from "./RoutineDetail";
-import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineClosed, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
+import { routineDisplay, routineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, canChangeRoutine, parseTime, ROUTINE_FILTERS, runInputQueued, runSummaryLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
 import { RoutineTimeline, type RoutineTimelineScale } from "./RoutineTimeline";
 
 let cachedGuildId: string | null = null;
@@ -40,6 +42,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
   const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
   const filter = archive ? "all" : scheduleFilter;
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState({ off: false, test: false });
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -108,7 +113,29 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   }, [routines]);
   const activeCount = routines.filter((r) => r.status === "enabled").length;
   const selectedRoutine = selectedRoutineId ? routines.find((r) => r.id === selectedRoutineId) ?? null : null;
-  const board = useMemo(() => buildRoutineBoard(routines, now, language, t, workspaceAgents), [language, now, routines, t, workspaceAgents]);
+  const grouped = filter === "all";
+  const groups = [
+    { key: "main", label: "", rows: sortedRoutines.filter(r => !grouped || (!r.is_test && r.status === "enabled")), open: true },
+    { key: "off", label: m("꺼진 루틴", "Inactive routines"), rows: grouped ? sortedRoutines.filter(r => !r.is_test && r.status !== "enabled") : [], open: expanded.off },
+    { key: "test", label: m("시험용 루틴", "Test routines"), rows: grouped ? sortedRoutines.filter(r => r.is_test) : [], open: expanded.test },
+  ] as const;
+  const board = useMemo(() => buildRoutineBoard(
+    grouped && !expanded.test ? routines.filter(r => !r.is_test) : routines, now, language, t, workspaceAgents,
+  ), [expanded.test, grouped, language, now, routines, t, workspaceAgents]);
+  const saved = (record: RoutineDisplayRecord) => {
+    listGeneration.current++;
+    if (creating) {
+      setCreating(false);
+      setFilter("all");
+      setSelection({ id: record.id, archive: false });
+    } else {
+      setEditing(null);
+      setRoutines(rows => rows.map(row => row.id === record.id ? { ...row, ...record } : row));
+    }
+    if (record.is_test) setExpanded(prev => ({ ...prev, test: true }));
+    setReloadKey(v => v + 1);
+  };
+  const canEdit = selectedRoutine && canChangeRoutine(selectedRoutine);
   const threadOf = (r: RoutineRecord | null) => {
     const result = r?.last_run?.result_json;
     const inputThread = runInputQueued(r?.last_run) && typeof result === "object" && result != null &&
@@ -163,13 +190,15 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
   };
   const closeDetail = () => {
     pendingFocus.current = returnTarget.current;
+    setEditing(null);
     setSelection(null);
   };
 
   const toggleRoutine = async (routineId: string) => {
     const routine = routines.find((item) => item.id === routineId);
-    if (!routine || isRoutineClosed(routine) || pendingIds.has(routineId) || (routine.status !== "enabled" && routine.status !== "paused")) return;
+    if (!routine || !canChangeRoutine(routine) || pendingIds.has(routineId)) return;
     const previous = routine.status, pausing = previous === "enabled", next = pausing ? "paused" : "enabled";
+    if (pausing && grouped && !routine.is_test) setExpanded(prev => ({ ...prev, off: true }));
     optimistic.current.set(routineId, next);
     setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, status: next } : item)));
     setPendingIds((cur) => new Set(cur).add(routineId));
@@ -177,30 +206,25 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
       await (pausing ? pauseRoutine(routineId) : resumeRoutine(routineId));
       optimistic.current.delete(routineId);
       setReloadKey((v) => v + 1);
-    } catch (err) {
+    } catch {
       optimistic.current.delete(routineId);
       setRoutines((list) => list.map((item) => (item.id === routineId ? { ...item, status: previous } : item)));
-      const reason = err instanceof Error ? err.message : String(err);
-      toast.show({ variant: "error", message: pausing ? m(`${routine.name} 일시정지하지 못했어요: ${reason}`, `Could not pause ${routine.name}: ${reason}`) : m(`${routine.name} 다시 켜지 못했어요: ${reason}`, `Could not resume ${routine.name}: ${reason}`) });
+      const { title } = routineDisplay(routine, t);
+      toast.show({ variant: "error", message: pausing ? m(`${title} 일시정지하지 못했어요.`, `Could not pause ${title}.`) : m(`${title} 다시 켜지 못했어요.`, `Could not resume ${title}.`) });
     } finally { setPendingIds((cur) => { const c = new Set(cur); c.delete(routineId); return c; }); }
   };
 
   const runNow = async (routine: RoutineRecord) => {
     if (routine.wake_on_check || runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
+    const { title } = routineDisplay(routine, t);
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
       const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
-      if (res?.outcome?.status === "failed") {
-        const detail = res.outcome.error ? `: ${res.outcome.error}` : "";
-        toast.show({ variant: "warning", message: m(`${routine.name} 실행이 실패로 끝났어요${detail}`, `${routine.name} finished with failure${detail}`) });
-      } else if (runInputQueued(res?.outcome)) {
-        toast.show({ variant: "success", message: m(`${routine.name} 입력을 적재했어요.`, `Queued input for ${routine.name}.`) });
-      } else {
-        toast.show({ variant: "success", message: m(`${routine.name} 루틴을 바로 실행했어요.`, `Triggered ${routine.name} now.`) });
-      }
+      const failed = runStatusTone(res.outcome.status) === "danger";
+      toast.show({ variant: failed ? "warning" : "success", message: `${title} · ${runSummaryLabel(res.outcome, t)}` });
       setReloadKey((v) => v + 1);
-    } catch (err) {
-      toast.show({ variant: "error", message: m(`${routine.name} 즉시 실행 실패: ${err instanceof Error ? err.message : String(err)}`, `Could not run ${routine.name}: ${String(err)}`) });
+    } catch {
+      toast.show({ variant: "error", message: m(`${title} 즉시 실행에 실패했어요.`, `Could not run ${title}.`) });
     } finally { setRunningIds((cur) => { const c = new Set(cur); c.delete(routine.id); return c; }); }
   };
 
@@ -208,15 +232,19 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     <Drawer open={detailOpen} title={routineDetailTitle(selectedRoutine, t)} width="min(520px, 100vw)" onClose={closeDetail}
       closeLabel={m("상세 닫기", "Close detail", "詳細を閉じる", "关闭详情")}>
       {selectedRoutine ? (
-        <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)}
+        canEdit && editing === selectedRoutine.id ? (
+          <RoutineForm key={selectedRoutine.id} routine={selectedRoutine} t={t} language={language} onSaved={saved} onCancel={() => setEditing(null)} />
+        ) : <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)}
           runs={selectedRuns.filter((run) => run.routine_id === selectedRoutine.id)} runsLoading={runsLoading} runsError={runsError}
           t={t} localeTag={localeTag} language={language} now={now}
           agentName={selectedRoutine.agent_id ? resolveRoutineAgent(selectedRoutine.agent_id, language, workspaceAgents).name : undefined}
-          action={archive ? null : (
+          action={<>
+            {canEdit && <Button size="sm" variant="secondary" onClick={() => setEditing(selectedRoutine.id)}>{m("이름과 설명 수정", "Edit name and description")}</Button>}
+            {!archive && (
             <Button size="sm" variant="primary" icon={<Play size={14} aria-hidden />} loading={runningIds.has(selectedRoutine.id)} disabled={selectedRoutine.status !== "enabled" || Boolean(selectedRoutine.in_flight_run_id) || runningIds.has(selectedRoutine.id) || selectedRoutine.wake_on_check} className="min-h-11 min-[900px]:min-h-0" data-testid="routine-detail-run-now" onClick={() => void runNow(selectedRoutine)}>
               {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
             </Button>
-          )} />
+          )}</>} />
       ) : null}
     </Drawer>
   );
@@ -242,8 +270,9 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
         <div className="min-w-0 max-w-full flex-auto" data-testid="routines-filter-controls">
           <SegmentedControl variant="tray" size="sm" aria-label={m("상태로 거르기", "Filter by status", "状態で絞り込む", "按状态筛选")} value={filter} onChange={(v) => setFilter(v)} options={ROUTINE_FILTERS.map((item) => ({ value: item, label: filterLabel(item, t) }))} />
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {loading && routines.length === 0 ? null : <Cap className="font-display tabular-nums" data-testid="routines-active-count">{m("활성", "Active", "有効", "活跃")} {activeCount}/{routines.length}</Cap>}
+        <div className="flex max-w-full flex-wrap items-center gap-2">
+          <Button size="sm" onClick={() => setCreating(true)}>{m("새 루틴", "New routine")}</Button>
+          {loading && routines.length === 0 ? null : <Cap className="font-display tabular-nums" data-testid="routines-active-count">{m("켜짐", "Active", "有効", "活跃")} {activeCount}/{routines.length}</Cap>}
           <Button variant="secondary" size="sm" aria-label={refreshLabel} title={refreshLabel} icon={<RefreshCw size={14} aria-hidden className={loading ? "motion-safe:animate-spin" : ""} />} onClick={() => setReloadKey((v) => v + 1)}>
             {m("새로고침", "Refresh", "更新", "刷新")}
           </Button>
@@ -277,48 +306,69 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
               const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-row]")), idx = buttons.indexOf(event.target as HTMLElement);
               if (idx >= 0) { event.preventDefault(); buttons[Math.max(0, Math.min(buttons.length - 1, idx + (down ? 1 : -1)))]?.focus(); }
             }}>
-              {sortedRoutines.map((routine) => {
-                const enabled = routine.status === "enabled", selected = selectedRoutineId === routine.id, due = parseTime(routine.next_due_at);
-                const title = describeRoutinePurpose(routine, t), schedule = describeRoutineSchedule(routine.schedule, language);
-                const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("예정 없음", "Not scheduled");
-                const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
-                const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
-                const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
-                const rowLabel = `${title} (${routine.name}), ${schedule}, ${nextPhrase}${latest ? `, ${latest}` : ""}`;
-                const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = isRoutineClosed(routine) || (routine.status !== "enabled" && routine.status !== "paused"), switchPending = pendingIds.has(routine.id);
-                const switchLabel = routine.status === "detached" ? m(`${routine.name} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${routine.name} automatic runs · detached routines cannot be switched`) : m(`${routine.name} 자동 실행`, `${routine.name} automatic runs`);
-                return (
-                  <li key={routine.id} data-selected={selected || undefined} className={`flex min-w-0 items-center gap-2 py-1.5 pr-1 pl-3 sm:pr-2 sm:pl-4 ${ROW_HOVER_CLASS}`} style={selected ? SELECTED_ROW_STYLE : undefined}>
-                    <button type="button" data-row={routine.id} data-testid={`routine-row-${routine.id}`} aria-current={selected ? "true" : undefined} aria-label={rowLabel} onClick={(e) => openRoutine(routine.id, e.currentTarget)} className="flex min-h-11 min-w-0 flex-1 items-center gap-3 border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]">
-                      <StatusDot tone={DOT_TONE[statusTone(routine)]} />
-                      <span className="flex min-w-0 flex-1 flex-col">
-                        <strong className={`truncate text-[13px] leading-5 font-medium ${enabled ? "text-[var(--fg)]" : "text-[var(--fg-muted)]"}`}>{title}</strong>
-                        <Cap className="truncate">{schedule}{routine.agent_id ? ` · ${resolveRoutineAgent(routine.agent_id, language, workspaceAgents).name}` : ""}</Cap>
-                        <span className="hidden text-xs leading-4 tabular-nums text-[var(--fg-dim)] @max-[36rem]/routine-list:block">{nextText}</span>
-                      </span>
-                      <span className="flex w-32 shrink-0 flex-col text-xs leading-5 @max-[36rem]/routine-list:hidden">
-                        <Num className={enabled ? "text-[var(--fg)]" : "text-[var(--fg-muted)]"}>{nextText}</Num>
-                        {relative ? <Cap>{relative}</Cap> : null}
-                      </span>
-                      <span className="flex w-28 shrink-0 items-center gap-1.5 text-xs text-[var(--fg-dim)] @max-[36rem]/routine-list:hidden">
-                          {latest ? <><StatusDot tone={DOT_TONE[runStatusTone(routine.last_run?.status)]} /><span className="truncate">{latest}</span></> : null}
-                        </span>
+              {groups.map(({ key, label, rows, open }) => (
+                <Fragment key={key}>
+                  {key !== "main" && grouped && <li>
+                    <button type="button" aria-expanded={open} onClick={() => setExpanded(prev => ({ ...prev, [key]: !open }))}
+                      className="flex min-h-11 w-full items-center gap-2 px-4 text-left text-sm font-medium text-[var(--fg-muted)] hover:text-[var(--fg)]">
+                      <ChevronRight size={15} aria-hidden className={open ? "rotate-90" : ""} />{label} <Num>{rows.length}</Num>
                     </button>
-                    <div className="ml-auto flex shrink-0 items-center">
-                      <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${routine.name} 지금 실행`, `Run ${routine.name} now`)} onClick={() => void runNow(routine)} />
-                      {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${routine.name} 디스코드 스레드 열기`, `Open ${routine.name} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
-                      {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${routine.name} 디스코드 원본 메시지 열기`, `Open ${routine.name} original Discord message`, `${routine.name} の Discord 元メッセージを開く`, `打开 ${routine.name} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
-                      <span className="inline-flex size-11 shrink-0 items-center justify-center">
-                        <Switch size="sm" checked={enabled} disabled={switchLocked || switchPending} aria-busy={switchPending || undefined} aria-label={switchLabel} data-testid={`routine-switch-${routine.id}`} onChange={() => void toggleRoutine(routine.id)} />
-                      </span>
-                    </div>
-                  </li>
-                );
-              })}
+                  </li>}
+                  {open && rows.map((routine) => {
+                    const enabled = routine.status === "enabled", selected = selectedRoutineId === routine.id, due = parseTime(routine.next_due_at);
+                    const { title, description } = routineDisplay(routine, t), schedule = routineSchedule(routine, language);
+                    const owner = routine.agent_id ? resolveRoutineAgent(routine.agent_id, language, workspaceAgents).name : null;
+                    const nextText = !enabled ? statusLabel(routine, t) : due != null ? formatScheduleAbsolute(due, now, localeTag, t) : m("다음 시각 미정", "Not scheduled");
+                    const relative = enabled && due != null ? formatRelative(due, localeTag, now) : null, latest = runSummaryLabel(routine.last_run, t), threadUrl = threadUrlFor(routine);
+                    const sourceUrl = normalizeDiscordMessageUrl(routine.source_message_url);
+                    const nextPhrase = enabled && due != null ? `${m("다음", "next", "次回", "下次")} ${nextText}` : nextText;
+                    const rowLabel = [title, description, owner, schedule, nextPhrase, enabled && statusLabel(routine, t), latest].filter(Boolean).join(", ");
+                    const runningNow = runningIds.has(routine.id) || Boolean(routine.in_flight_run_id), switchLocked = !canChangeRoutine(routine), switchPending = pendingIds.has(routine.id);
+                    const switchLabel = routine.status === "detached" ? m(`${title} 자동 실행 · 분리된 루틴이라 켜고 끌 수 없어요`, `${title} automatic runs · detached routines cannot be switched`) : m(`${title} 자동 실행`, `${title} automatic runs`);
+                    return (
+                      <li key={routine.id} data-selected={selected || undefined} className={`flex min-w-0 flex-wrap items-center gap-2 py-2.5 pr-1 pl-3 sm:pr-2 sm:pl-4 ${ROW_HOVER_CLASS}`} style={selected ? SELECTED_ROW_STYLE : undefined}>
+                        <button type="button" data-row={routine.id} data-testid={`routine-row-${routine.id}`} aria-current={selected ? "true" : undefined} aria-label={rowLabel} onClick={(e) => openRoutine(routine.id, e.currentTarget)} className="flex min-h-11 min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 @max-[48rem]/routine-list:basis-full border-0 bg-transparent p-0 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--th-focus-ring,var(--accent))]">
+                          <StatusDot tone={DOT_TONE[statusTone(routine)]} />
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-5 [overflow-wrap:anywhere] @max-[48rem]/routine-list:basis-[85%]">
+                            <strong className={enabled ? "font-medium text-[var(--fg)]" : "font-medium text-[var(--fg-muted)]"}>{title}</strong>
+                            {description && <span className="text-[var(--fg-muted)]">{description}</span>}
+                          </span>
+                          <span className="flex w-44 min-w-0 flex-col text-xs leading-5 text-[var(--fg-muted)] [overflow-wrap:anywhere] @max-[48rem]/routine-list:ml-5 @max-[48rem]/routine-list:w-auto">
+                            <span>{schedule}</span>
+                            {owner && <span>{owner}</span>}
+                          </span>
+                          <span className="flex w-28 flex-col text-xs leading-5 @max-[48rem]/routine-list:w-auto">
+                            <Num>{nextPhrase}</Num>
+                            {relative && <Cap>{relative}</Cap>}
+                          </span>
+                          <span className="flex w-24 flex-col text-xs leading-5 text-[var(--fg-muted)] @max-[48rem]/routine-list:w-auto">
+                            {enabled && <span>{statusLabel(routine, t)}</span>}
+                            <span className="inline-flex items-center gap-1.5"><StatusDot tone={DOT_TONE[runStatusTone(routine.last_run?.status)]} />{latest}</span>
+                          </span>
+                        </button>
+                        <div className="order-last w-full pl-5 empty:hidden @max-[48rem]/routine-list:order-none @max-[48rem]/routine-list:flex-1">
+                          <RoutineSkipReason run={routine.last_run} routine={routine} t={t} />
+                        </div>
+                        <div className="ml-auto flex shrink-0 items-center">
+                          <Button size="sm" variant="ghost" icon={<Play size={14} aria-hidden />} loading={runningIds.has(routine.id)} disabled={!enabled || runningNow || routine.wake_on_check} className="min-h-11! min-w-11! shrink-0" data-testid={`routine-run-now-${routine.id}`} title={m("지금 실행", "Run now", "今すぐ実行", "立即运行")} aria-label={m(`${title} 지금 실행`, `Run ${title} now`)} onClick={() => void runNow(routine)} />
+                          {threadUrl ? <a href={threadUrl} target="_blank" rel="noreferrer" data-testid={`routine-thread-${routine.id}`} aria-label={m(`${title} 디스코드 스레드 열기`, `Open ${title} Discord thread`)} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><MessageSquare size={16} aria-hidden /></a> : null}
+                          {sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer" data-testid={`routine-source-${routine.id}`} aria-label={m(`${title} 디스코드 원본 메시지 열기`, `Open ${title} original Discord message`, `${title} の Discord 元メッセージを開く`, `打开 ${title} 的 Discord 原始消息`)} title={m("디스코드 원본 메시지", "Original Discord message", "Discord 元メッセージ", "Discord 原始消息")} className="inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--r-sm)] text-[var(--fg-muted)] hover:text-[var(--fg)] @max-[36rem]/routine-list:hidden"><FileText size={16} aria-hidden /></a> : null}
+                          <span className="inline-flex size-11 shrink-0 items-center justify-center">
+                            <Switch size="sm" checked={enabled} disabled={switchLocked || switchPending} aria-busy={switchPending || undefined} aria-label={switchLabel} data-testid={`routine-switch-${routine.id}`} onChange={() => void toggleRoutine(routine.id)} />
+                          </span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </Fragment>
+              ))}
             </ul>
           </SectionCard>
         </>
       )}
+      <Drawer open={creating} title={m("새 루틴", "New routine")} onClose={() => setCreating(false)}>
+        {creating && <RoutineForm t={t} language={language} onSaved={saved} onCancel={() => setCreating(false)} />}
+      </Drawer>
       {detail}
     </div>
   );
