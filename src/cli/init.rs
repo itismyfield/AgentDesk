@@ -131,6 +131,60 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
     }
 }
 
+fn choose_engine() -> Option<&'static str> {
+    use crate::services::session_host::registry::{CoreEngineUsability::*, EngineInstall::*};
+    use onboarding::engine::{EngineStep, install, status};
+    println!("\n터미널 엔진");
+    loop {
+        let found = status();
+        for engine in &found.engines {
+            let state = match &engine.usability {
+                Usable => "쓸 수 있음".into(),
+                Absent => "없음".into(),
+                Unanswered(error) => format!("설치됐지만 답하지 않음\n    {error}"),
+            };
+            println!("  {}: {state}", engine.engine);
+        }
+        match (found.step, found.selected) {
+            (EngineStep::Ask, Some(selected)) => {
+                let picked = prompt_line_default("  기본 엔진", selected);
+                let mut usable = found.engines.iter().filter(|e| e.usability == Usable);
+                if let Some(engine) = usable.find(|e| e.engine == picked) {
+                    return Some(engine.engine);
+                }
+                continue;
+            }
+            (_, Some(selected)) => {
+                println!("  {selected} 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
+                return Some(selected);
+            }
+            (EngineStep::Recheck, None) if prompt_yes_no("  다시 확인할까요?", true) => {
+                continue;
+            }
+            (EngineStep::Recheck, None) => return None,
+            _ => {}
+        }
+        let mut options: Vec<_> = found.engines.iter().map(|e| e.note).collect();
+        options.push("건너뛰기");
+        let engine = (found.engines).get(prompt_select("설치할 엔진을 고르세요:", &options))?;
+        match engine.install {
+            Run(command) => {
+                println!("  공식 설치 명령: {command}");
+                if !prompt_yes_no("  이 명령을 실행할까요?", false) {
+                    return None;
+                }
+                if let Some(error) = install(engine.engine).error {
+                    println!("  설치하지 못했어요: {error}\n  직접 실행: {command}");
+                }
+            }
+            Open(page) => {
+                println!("  공식 받는 곳에서 설치해 주세요: {page}");
+                prompt_line("  설치를 마치면 Enter를 눌러 다시 확인해요: ");
+            }
+        }
+    }
+}
+
 fn prompt_line_default(msg: &str, default: &str) -> String {
     let input = prompt_line(&format!("{msg} [{default}]: "));
     if input.trim().is_empty() {
@@ -704,6 +758,12 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     if let Some(readiness) = cli_init_provider_readiness_line(provider) {
         println!("  {readiness}");
     }
+    let needs_engine = matches!(provider, "claude" | "codex");
+    let engine = needs_engine.then(choose_engine).flatten();
+    if needs_engine && engine.is_none() {
+        println!("  터미널 엔진을 고르지 않았어요. 쓸 수 있는 엔진이 없으면 봇이 답하지 못해요.");
+        println!("  `agentdesk doctor`로 확인한 뒤 `agentdesk reconfigure`로 고르세요.");
+    }
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =
@@ -717,6 +777,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         token: &token,
         provider,
         owner_id: (!owner.is_empty()).then_some(owner.as_str()),
+        engine,
     };
     let (org_path, agentdesk_config_path, compose_path) = setup
         .write_artifacts(
@@ -788,6 +849,8 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
     println!("\n다음 단계:");
     println!("  1. 프롬프트 파일을 편집하여 에이전트 성격을 정의하세요");
     println!("  2. Discord에서 봇에게 메시지를 보내 동작을 확인하세요");
+    println!("  3. `agentdesk doctor`로 기능마다 상태와 고칠 명령을 확인하세요");
+    println!("  4. 기억 저장소(AnchorMind)는 대시보드의 처음 설정에서 연결할 수 있어요");
     Ok(())
 }
 
@@ -866,6 +929,7 @@ mod tests {
             token,
             provider,
             owner_id: None,
+            engine: None,
         }
         .write_config(
             root,
@@ -929,6 +993,7 @@ mod tests {
             token: "test-token",
             provider: "claude",
             owner_id: None,
+            engine: None,
         };
         let write = |kinds: BTreeMap<String, Option<OnboardingAgentKind>>, reconfigure| {
             let channels: Vec<_> = [
@@ -1054,6 +1119,7 @@ mod tests {
                     token: "fixture",
                     provider,
                     owner_id: None,
+                    engine: None,
                 };
                 setup
                     .write_artifacts(
