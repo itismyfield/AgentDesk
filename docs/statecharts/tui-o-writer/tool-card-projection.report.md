@@ -4,6 +4,12 @@
 
 [상태 차트](tool-card-projection.chart.mmd) · [TLA+ 모델](WriterToolCardProjection.tla) · [TLC 구성](WriterToolCardProjection.cfg)
 
+## #11416 minimal 표시와 빈 카드
+
+`minimal`은 부모가 확인된 REPL 내부 호출을 결과 도착 전부터 숨긴다. REPL 줄에 표시되는 수는 같은 묶음 안의 개수다. 묶음이 나뉘면 다른 묶음의 호출은 합산하지 않고, REPL이 여럿이면 개수를 표시하지 않는다.
+
+`WriterToolCardProjection`은 성공한 Poll을 빈 투영의 대표 입력으로 사용한다. 숨김 사유가 달라도 최초 게시 내용이 비면 동일하게 `ExcludeEmpty`로 끝나며 편집할 메시지가 생기지 않으므로 전이와 모델 변수는 유지한다. 모델이 다루지 않는 성공한 Poll과 진행 중인 내부 호출의 조합은 `minimal_empty_poll_and_inner_call_settle_after_late_result`에서 늦은 결과까지 검증한다.
+
 ## #8800 호출 시간과 편집 · #8964 2초 공통 창
 
 Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 호출, 마감, 본문 또는 기존 전사 경계에서 묶음을 닫는다. 닫힌 묶음의 멤버를 원장에 먼저 저장한다. 결과는 원장의 `Posted` 메시지 ID에 같은 2초 창으로 묶어 반영한다. 재생으로 복구한 묶음 경계와 메시지 ID는 그대로 유지되며 묶음당 게시 횟수는 최대 한 번이다.
