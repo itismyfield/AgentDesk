@@ -761,32 +761,38 @@ async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
 #[tokio::test]
 async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
-    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch};
     let _config = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     crate::config_live_reload::install(crate::config::Config::default());
-    let fixture = Fixture::new();
-    let root = fixture.root.path();
-    let turn = (Uuid::new_v4(), &[][..], None);
-    let epoch = fixture.epoch();
-    let mut live =
-        LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
-            .unwrap();
-    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
     let png = b"\x89PNG\r\n\x1a\nhidden";
     let finished = repeated_image_reads(png);
     let mut running = repeated_image_reads(png);
     for tool in running.tools.values_mut() {
         tool.images.clear();
     }
-    let wire = Wire::default();
-    for output in [&running, &finished] {
-        live.capture(root, output, None).unwrap();
-        live.drain_all(&wire, &Delivery).await.unwrap();
+    let mut projections = Vec::new();
+    for mode in [Level::Detail, Level::Minimal, Level::Off] {
+        let fixture = Fixture::new();
+        let root = fixture.root.path();
+        let turn = (Uuid::new_v4(), &[][..], None);
+        let epoch = fixture.epoch();
+        let mut live =
+            LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
+                .unwrap();
+        ToolCardSwitch::Tool.set(root, 7, mode, 456).unwrap();
+        let wire = Wire::default();
+        for output in [&running, &finished] {
+            live.capture(root, output, None).unwrap();
+            live.drain_all(&wire, &Delivery).await.unwrap();
+        }
+        assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+        projections.push(contents(&wire));
     }
-    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
-    assert_eq!(contents(&wire).len(), 1);
+    assert_eq!(projections[0], projections[1]);
+    assert_eq!(projections[2].len(), 1);
+    assert!(projections[0].len() > projections[2].len());
 }
 
 #[tokio::test(start_paused = true)]

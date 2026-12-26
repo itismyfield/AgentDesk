@@ -58,7 +58,7 @@ fn deriver(writer: &mut Writer, enabled: Arc<AtomicBool>) -> UnitDeriver {
     UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(pieces::ToolCardInputs {
         known: ledger.non_card_tool_keys(),
         recorded_cards: ledger.card_tool_keys(),
-        switch: Arc::new(move || enabled.load(Ordering::SeqCst)),
+        switch: Arc::new(move || enabled.load(Ordering::SeqCst).into()),
     })
 }
 
@@ -109,7 +109,7 @@ async fn recorded_card_survives_off_restart(global_off: bool) {
             known: ledger.non_card_tool_keys(),
             recorded_cards: ledger.card_tool_keys(),
             switch: Arc::new(move || {
-                global.load(Ordering::SeqCst) && channel.load(Ordering::SeqCst)
+                (global.load(Ordering::SeqCst) && channel.load(Ordering::SeqCst)).into()
             }),
         });
     for record in [tool("m1", "Bash"), result("m1")] {

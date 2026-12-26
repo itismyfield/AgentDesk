@@ -48,7 +48,7 @@ fn enabled(provider: ShadowProvider) -> (UnitDeriver, Arc<AtomicBool>) {
     let inputs = ToolCardInputs {
         known: BTreeSet::new(),
         recorded_cards: BTreeSet::new(),
-        switch: Arc::new(move || read.load(Ordering::SeqCst)),
+        switch: Arc::new(move || read.load(Ordering::SeqCst).into()),
     };
     (UnitDeriver::new(7, provider).with_tool_cards(inputs), on)
 }

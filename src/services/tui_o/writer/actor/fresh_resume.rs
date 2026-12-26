@@ -22,7 +22,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
     let inputs = super::super::pieces::ToolCardInputs {
         known: ledger.non_card_tool_keys(),
         recorded_cards: ledger.card_tool_keys(),
-        switch: ToolCardSwitch::Tool.for_channel(channel),
+        switch: ToolCardSwitch::Tool.level_for_channel(channel),
     };
     let summary = super::super::pieces::SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),

@@ -34,7 +34,11 @@ impl Edit {
 
 impl Edits {
     pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], statuses: &[char]) {
-        if rows.iter().all(|row| !matches!(row.status, '?' | '·')) {
+        if rows.iter().all(|row| !matches!(row.status, '?' | '·'))
+            || rows
+                .iter()
+                .all(|row| row.meta.minimal && row.meta.repl_parent.is_some())
+        {
             return;
         }
         let original = payload(rows, false);
