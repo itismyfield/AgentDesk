@@ -9,7 +9,7 @@ use super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
+use crate::services::turn_orchestrator::test_support::fail_queue_saves;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 pub(super) const SESSION_ID: &str = "provider-session-6233";
@@ -157,7 +157,11 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             token.cancelled.load(Ordering::SeqCst),
             "the released turn is stopped"
         );
-        assert!(report.failed.contains(&"queue_publish"), "{report:?}");
+        assert!(
+            report
+                .reply()
+                .contains("대기 메시지 수를 확인하지 못했어요.")
+        );
         assert_eq!(
             global_active(&shared),
             1,
@@ -208,8 +212,6 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 .await
                 .expect("a clear always commits");
             if failed_writes > 0 {
-                assert_eq!(queue_save_faults(channel_id, true), 0, "both attempts ran");
-                assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
                 assert_eq!(
                     report.reply(),
                     format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
@@ -225,22 +227,18 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
                 (None, true),
                 "the provider session is reset"
             );
-            assert!(
-                !shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "an empty cleared queue arms no kickoff"
-            );
+            let next = crate::services::discord::idle_queue_take_next_soft_if_ready(
+                &shared, &provider, channel_id,
+            ).await;
+            assert!(next.intervention.is_none(), "no discarded input can start");
             if failed_writes == 0 {
-                assert!(
-                    shared
-                        .session_transition_locks
-                        .lock(channel_id)
-                        .try_lock_owned()
-                        .is_ok(),
-                    "a persisted clear releases the transition"
-                );
+                assert_eq!(report.discarded_count(), Some(1));
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                let fresh = queued(channel + 2);
+                assert!(shared.mailbox(channel_id).enqueue(fresh, persistence).await.enqueued);
+                let repeated = clear(&shared, &provider, channel_id).await.unwrap();
+                assert_eq!(repeated.discarded_count(), Some(1));
+                assert!(!repeated.reply().contains("기다리지 않고"));
             }
         });
     }

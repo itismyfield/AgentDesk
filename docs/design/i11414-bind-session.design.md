@@ -1,33 +1,28 @@
-# #11414 밖에서 띄운 세션을 스레드에 붙이고 떼기
+# #11414 밖에서 띄운 세션을 스레드에 붙이고 떼기 — R2
 
 <!-- doc-path-refs: proposed src/services/session_host/bind_probe.rs src/cli/bind.rs skills/bind-agentdesk/SKILL.md skills/unbind-agentdesk/SKILL.md -->
 
-기준 코드 `cb37a42bda`. 설계만 한다(제품 코드 0줄). 구현은 `i7583-rest-bundle`이 착지한 뒤 한 묶음으로 한다.
+기준 코드 6a06d83ff9. R1 문서 53c866d160(#11421 착지), R1 리뷰 rv-dsg-i11414-bind-design-53c866d/out.md. 이번 변경은 설계 문서뿐(제품 0줄). 실제 구현은 #7583 선행 및 아래 안전 증명·메인 결정 뒤 착수한다.
 
-약어: **EA** `src/services/discord/external_adopt.rs`, **AD** `src/services/session_host/adopted.rs`, **EP** `src/services/session_host/herdr/external_probe.rs`, **PP** `src/services/session_host/herdr/pane_probe.rs`, **RG** `src/services/session_host/registry.rs`, **EX** `src/db/dispatched_sessions/hosted_execution/external.rs`, **RT** `src/server/routes/herdr_terminate.rs`.
+약어: EA=src/services/discord/external_adopt.rs, AD=src/services/session_host/adopted.rs, EP=src/services/session_host/herdr/external_probe.rs, PP=src/services/session_host/herdr/pane_probe.rs, RG=src/services/session_host/registry.rs, EX=src/db/dispatched_sessions/hosted_execution/external.rs, RT=src/server/routes/herdr_terminate.rs, O=src/services/tui_o/writer/. 좌표는 읽은 기준 코드이다. push 전 6bef6e034까지 전진한 main에서 대상 경로를 다시 대조했다. R1 실측은 과거 보고, R2 실측은 이번 격리 관측, [U]는 미확인 사항이다.
 
-`[실측]`은 격리한 서버에서 잰 값, `[코드]`는 읽은 값, `[U]`는 구현 때 확인할 값이다.
+## 0. 결론과 메인 결정
 
-## 0. 결론
+- agentdesk bind [채널], agentdesk unbind [스레드], agentdesk bindings 셋. 기존 API 하나를 넓힌다. 스킬은 CLI만 부른다.
+- **P0 OPEN**: 현재 hc·rex API는 특정 에이전트 실행 정체성의 원자적 제출을 지원한다고 확인되지 않았다. A(agent-root 직접 실행)도 종료 후 다른 실행에 전해지지 않는 구조를 증명해야 하고, B(shell-root 포함)는 단순 재확인으로 안전하게 열 수 없다. 메인이 선택·증명할 때까지 신규 경로를 허용하지 않는다.
+- 해제는 시각뿐 아니라 실제 실행·턴·출력 범위의 영속 예약, 실제 게시 증표를 필요로 한다. 기존 O writer와 DB custody를 재사용한다.
+- 임시 이름 스레드의 부팅 정리를 삭제한다. 빈 스레드가 남을 수 있다(§2.2 정책 결정). 이름은 소유권 증표가 아니다.
+- Herdr 신규 bind는 hc·rex 네 실기 칸 통과 후 닫는다. 기존 외부 행 복구·해제는 유지. 해제 전에 그 Herdr로 재bind가 불가능함을 알림. Herdr Bound/Releasing 0 확인 후 은퇴.
+- Codex 스킬은 이슈 원문이 이미 $bind-agentdesk로 정정됐다. 실제 스킬 후보/실행은 구현 첫 단계에서 확인한다. 이번에 Codex 호출하지 않았다. agy는 #11415 뒤에 한다.
+- 규모는 R1 +180(+270 여유)보다 증가한다. §8은 +359~519 안전 계약의 재예산 제안이다. +300을 넘더라도 계약을 자르지 않는다.
 
-- 명령은 `agentdesk bind [채널]`, `agentdesk unbind [스레드]`, `agentdesk bindings` 셋이다. `agentdesk herdr adopt`·`unbind`·`list-adopted`는 지운다. API 경로는 지금 것을 그대로 쓴다.
-- 세션은 **명령을 친 프로세스의 조상**으로 찾는다. 환경값은 터미널을 찾는 단서로만 쓰고, 터미널이 답한 루트 프로세스가 그 조상 줄에 있을 때만 인정한다.
-- 해제 예약은 있는 표 `external_threads`에 열 하나(`release_requested_at`)를 더해 저장한다. 지금 도는 정리 루프(EA `settle_ended`)가 이어받으므로 재시작용 코드를 따로 두지 않는다.
-- Herdr에는 새로 붙이지 않는다. 이미 붙은 Herdr 세션은 그대로 돌고 뗄 수 있다. 새 Herdr 탐색 코드(EP)를 지워 순증을 줄인다.
-- 예상 순증 약 +270줄이다(§8).
-
-메인이 정할 것 둘:
-
-| 번호 | 물음 | 추천 |
-|---|---|---|
-| Q-A | Herdr에 새로 붙이는 길을 이 묶음에서 닫아도 되는가 | 닫는다. 열어 두면 은퇴 때 지울 코드를 새 계약에 맞춰 다시 쓴다. 이슈 완료 기준도 hc·rex만 든다 |
-| Q-B | Codex 0.180에서 `/bind-agent`까지 쳐도 스킬 후보가 뜨지 않는다 `[실측]`. 완료 기준의 "`/bind-agentdesk`를 치면"을 Codex에서는 `$bind-agentdesk`로 읽어도 되는가 | 그렇게 읽는다. `$` 방식은 재지 못했으므로 구현 첫 단계에서 확인한다 `[U]` |
+메인 결정: (A) 직접 실행 루트 전제(보통 셸에서 시작하는 이용 사례 제외)부터 증명할지, (B) 셸에서 시작한 에이전트도 안전한 upstream host 계약부터 확보할지. 두 안의 채택은 유보한다. 임시 스레드를 보관할지 응답 불명에서 빈 스레드를 허용할지 및 §8 예산도 확정해야 한다.
 
 ## 1. 자기 자신을 찾는 방법
 
-### 1.1 잰 값
+### 1.1~1.2 과거 실측·반례
 
-hc 0.1.23, rex 1.0.1, Claude 2.1.358, Codex 0.180.0을 `/tmp` 아래의 새 홈과 새 소켓으로 띄웠다. 모델 주소는 `127.0.0.1:9`로 막았다. 각 세션 안에서 `!sh who.sh`로 조상 프로세스와 환경값을 적게 했다.
+R1의 과거 실측(이번 R2에서 공급자를 다시 실행하지 않았다): hc 0.1.23, rex 1.0.1, Claude 2.1.358, Codex 0.180.0을 `/tmp` 아래의 새 홈과 새 소켓으로 띄웠다. 모델 주소는 `127.0.0.1:9`로 막았다. 각 세션 안에서 `!sh who.sh`로 조상 프로세스와 환경값을 적게 했다.
 
 | 칸 | 터미널이 준 환경값 | 서버가 답한 루트 pid | 조상 줄 | 대화 번호 |
 |---|---|---|---|---|
@@ -46,263 +41,278 @@ rex의 손잡이는 `세션|블록`인데 환경에는 블록만 있다. `target
 | 같은 홈에서 Codex를 둘 띄움(기본 설정) | 둘째(t9)에서 친 명령의 `HC_TERMINAL_ID`가 `t8`이고 조상도 t8의 Codex다. 첫째가 띄운 `codex app-server --managed-daemon`을 둘이 함께 쓰기 때문이다 | 조상에 `app-server`가 있으면 거절하고 `codex --no-daemon resume <번호>`를 안내한다. 번호는 데몬이 도구 셸에 준 `CODEX_THREAD_ID`를 CLI가 보여 준다 |
 | 공유 데몬이 하나만 돌 때 | rollout은 TUI가 아니라 데몬이 연다. 지금 PP `codex_transcript(pid)`는 못 찾는다 | 위와 같이 거절한다. AgentDesk가 띄우는 Codex는 이미 `--no-daemon`이다 |
 | 셸에서 Claude를 띄운 뒤 ctrl+z(`STOP`) | 터미널은 살아 있고 앞 프로세스가 셸로 바뀐다. `tpgid`가 셸의 것이 된다 | 넣기 전에 `pgid == tpgid`를 본다. 아니면 넣지 않는다 |
-| 셸에서 띄운 Claude가 끝남 | 터미널 `state`는 여전히 `live` | 루트만 보면 스레드 글이 셸 명령으로 실행된다. 에이전트 프로세스의 번호와 시작 시각도 함께 본다 |
+| 셸에서 띄운 Claude가 끝남 | 터미널 `state`는 여전히 `live` | 루트만으로는 대상이 바뀔 수 있다. 시작 시각과 foreground 확인 역시 제출과 원자적이지 않으면 충분하지 않다 |
 
-### 1.3 절차
+### 1.3 P0 — 끝까지 같은 실행에만 입력
 
-1. CLI가 자기 `ProcessStamp`(번호와 시작 시각)를 보낸다. 서버가 그 번호의 시작 시각을 읽어 다르면 거절한다. 번호 재사용과, 컨테이너 안쪽의 다른 번호 체계를 여기서 거른다.
-2. 서버가 조상을 거슬러 `claude`·`codex` 프로세스를 찾는다(EP `provider_of`를 옮겨 쓴다). 하나도 없으면 "에이전트 세션 안이 아님"이다. 셸을 사이에 두고 둘 이상이면(세션 안에서 돌린 `claude -p` 등) 거절한다. `app-server`가 끼면 거절한다.
-3. 그 프로세스의 환경에 `AGENTDESK_BINDING_CONTEXT`가 있으면 AgentDesk가 띄운 세션이다(PP `check_environment`).
-4. 이 노드의 `local_cores()`를 돌며 `InteractiveSessionHost::terminal_in(environ)`을 부른다. 소켓 경로가 자기 것과 같을 때만 손잡이를 낸다. 경로는 실제 경로로 맞춘다(`/tmp`와 `/private/tmp`).
-5. 그 손잡이의 `execution_pid`가 2에서 찾은 프로세스이거나 그 조상이어야 한다. **이것이 증명이다.** 환경값이 낡았거나 물려받은 것이면 여기서 걸린다.
-6. 앞에 떠 있는지(`pgid == tpgid`) 본다.
-7. 대화 번호와 파일을 찾는다. Claude는 `sessions/<pid>.json`(PP `current_conversation`), Codex는 그 프로세스가 연 rollout이다(PP `codex_transcript`). 둘 다 지금 코드다.
-8. 2의 프로세스를 다시 읽어 바뀌지 않았는지 확인한다.
+[코드] RG:456–488,518–524의 제출/키와 liveness는 분리된다. AD:119–146의 DB custody는 bind/unbind 경합만 막고 OS foreground 정체성을 동결하지 않는다.
 
-공통 계약에 더하는 것은 `terminal_in` 하나다. 기본 구현은 `None`이고 hc·rex만 채운다. 루트 확인은 이미 있는 `execution_pid`와 `liveness`를 쓴다. 부르는 쪽에 호스트 종류 분기는 없다.
+[R2 실측] 분리된 hc 0.1.23·rex 1.0.1(API rev31) 및 실행 기능 없는 직접 argv 문자 수신기에서 공식 설치본 스키마와 호출을 대조했다. 실제 공급자·셸 실행·운영 세션·자격 증명 사용 없음.
 
-떼기는 호스트에 묻지 않는다. 1·2로 찾은 프로세스와 `expected.provider_process`가 같은 붙은 기록을 고른다. Herdr에 붙은 세션도 같은 길로 떼진다.
+| API | 제약 |
+|---|---|
+| hc terminal.send | if는 idle/working만 비교. 예상 PID/시작 시각/foreground/실행 nonce 조건 없음. human draft 대기/quiet도 존재. herdr_core/host.rs:93–109는 force:true, if 없음 |
+| rex block.event | session_id, block_id, event만 받음. 이벤트 접수이지 프로그램 처리 확인 아님. rex/host.rs:149–170은 paste와 Enter 별도 호출 |
 
-### 1.4 agy
+| 정상 수신기 호출 | n | 최소/중앙/최대(ms) |
+|---|---:|---:|
+| hc 상태 조회 | 3 | 0.06 / 0.10 / 0.17 |
+| hc 제출 | 3 | 981.45 / 1029.80 / 1030.50 |
+| rex 프로세스 조회 | 3 | 23.31 / 24.02 / 32.08 |
+| rex 붙여넣기 | 3 | 22.98 / 23.48 / 25.25 |
+| rex Enter | 3 | 27.25 / 28.34 / 28.82 |
+| rex 제출 전체 | 3 | 50.73 / 51.32 / 54.07 |
 
-2에서 `claude`·`codex`가 아니면 `provider_unsupported`로 거절한다. #11415 뒤에는 이름 하나, 대화 파일 찾기 하나, `skills/manifest.json`의 `antigravity` 한 낱말을 더한다. 스킬 배포 코드는 이미 agy를 안다(`src/runtime_layout/skill_sync.rs`). 지금 agy용 코드는 넣지 않는다.
+각 수신기에서 시험 글 3개가 모두 한 번씩 들어왔다. 정상 RTT이지 실제 경쟁 시간창/안전성 증명이 아니다. 격리 서버·소켓 정리 완료.
+
+| 안 | 안전 계약 | 한계 |
+|---|---|---|
+| A agent-root | 호스트가 확인한 실제 에이전트 루트, 동일 제어 tty, 종료 뒤 다른 실행에 그 대상의 입력이 전달되지 않는 구조(PTY 재사용/fallback/recovery replacement 차단 또는 구별)를 증명 | 여전히 그 증명이 필요하다. 셸에서 띄운 일반 이용 사례 제외 |
+| B shell-root | 정확한 실행 정체성에 조건부인 paste부터 최종 Enter까지 하나의 안전한 입력 계약. 부분 변이·불명 별도 처리 | paste 뒤 재확인·최종 Enter 역시 확인과 제출이 원자적이지 않다. 현재 API로 B가 안전하다고 할 수 없다 |
+
+A도 확인된 보증이 없는 호스트에서는 열지 않는다. B에는 원자적 host 계약이 선행해야 한다. 시간창이 짧다는 이유로 허용하지 않는다. 결정은 메인이 한다. 기존 외부 보호를 우회하는 별도 입력 경로를 만들지 않는다.
+
+### 1.4 공용 신원 확인
+
+1. 로컬 운영자 권한 먼저. CLI의 ProcessStamp는 단서이며 서버가 실제 PID/시작 시각/namespace/boot witness를 확인한다. Linux PP:400–404의 start_text는 부팅 상대 tick만이므로 새 외부 정체성에 boot witness 필요. 기존 managed/Herdr 판정을 일괄 바꾸지 않는다.
+2. EP provider_of, home 및 현재 대화 판정 재사용. 단순 래퍼/exec 체인임이 증명되면 하나로 인정, 중첩 독립 agent/tty, shared app-server, detached daemon, 모호한 wrapper는 거절한다. PP:264–335의 옛 resume argv fallback은 현재 대화 증거가 아니다. Claude 실제 session record, Codex 해당 프로세스가 연 rollout만 인정한다.
+3. AGENTDESK_BINDING_CONTEXT 및 managed row 거절 유지. 환경은 등록된 실제 소켓/호스트/노드 후보의 탐색 단서만. InteractiveSessionHost::terminal_in(environ) 하나만 추가, 기본 None, hc·rex 구현. 기존 execution_pid/liveness/submit_input(traits.rs:27–32,58–64,119–121) 재사용.
+4. 호스트 root·조상 관계 및 실제 제어 tty, foreground pgid, agent start/namespace를 같이 대조한다. 다른 tty/없는 tty는 거절. provenance.rs:179–246의 OS 근거 재사용, stdin/환경/조상만으로 대체 금지. B4 usable에서 잠금 뒤 커밋 직전 root/agent/대화 재검증. 입력 직전도 재검증하되 §1.3의 원자/구조 보증 대신으로 쓰지 않는다.
+5. EX source_key 및 정확한 record/owner/nonce/host identity를 보존. pane_state.rs:14 read_host_kind_marker는 location.host 사용. RG:600–605 execution_host를 재사용한다. 호출부 host 분기 없음. self unbind는 실행이 일치하는 유일한 bound record를 찾는다. 기존 Herdr에는 기존 신원 계약과 복구를 유지한다.
 
 ## 2. 붙이는 순서와 복구
 
-지금 순서(EA `adopt` → `place` → `commit` → `connect`)를 유지하고 두 곳을 바꾼다.
-
-| 단계 | 하는 일 | 여기서 죽으면 |
+| 단계 | 하는 일 | 실패/재시작 |
 |---|---|---|
-| B1 찾기 | §1.3 | 남는 것 없음 |
-| B2 거절 확인 | 붙었는지, AgentDesk 세션인지, 채널이 정해지는지 **스레드를 만들기 전에** 본다 | 남는 것 없음 |
-| B3 스레드 | 이름 `연결 중 · <nonce 앞 8자>`로 만든다 | 임시 이름의 빈 스레드가 남는다. 다음 부팅에서 정리한다(아래) |
-| B4 기록 | 지금 트랜잭션 `adopt_external_pg` 하나로 소유와 세션 행을 쓴다 | 롤백된다. B3과 같다 |
-| B5 연결 | 등록하고 출력 자리를 연다 | 행이 `bound`이므로 부팅의 `seed_external`이 잇는다 |
-| B6 이름 | 정한 이름으로 바꾸고 링크를 돌려준다 | 부팅에서 행이 있으면 이름만 고친다 |
+| B1 | §1 안전 전제·신원 | 불명 거절, 부작용 0 |
+| B2 | managed/중복/채널/권한 검사 | 스레드 생성 0 |
+| B3 | 부모에 새 스레드 생성, 정확한 반환 ID | 응답 불명/죽으면 빈 스레드 가능. 이름 정리 금지 |
+| B4 | EX:205–291 기존 소유·스레드·source·대화 lock/unique index, EA:299–324 usable 실행 재검증, 하나의 트랜잭션 | 실패 또는 Unknown이면 정확한 committed row 확인 전 연결/게시/정리 금지 |
+| B5 | EA:486–503 connect, exact nonce/owner에 output pin | 기존 seed_external 복구 |
+| B6 | 최종 이름·링크 | 이미 Bound인 정확한 행만 반환, 이름으로 재연결 금지 |
 
-부팅 정리: 봇이 만든 활성 스레드 가운데 이름이 `연결 중 · `와 16진수 8자로 정확히 맞는 것만 본다. `external_threads`에 있으면 이름을 고치고, 없으면 보관하고 잠근다(EA `Place::discard`와 같은 동작). 이름을 표식으로 쓰는 까닭은, 스레드 번호를 알기 전에 죽는 틈이 있어 DB 기록만으로는 찾을 수 없기 때문이다. 삭제는 하지 않는다.
+EA:86–103,144–186,213–297의 AdoptRequest.thread_id·기존 스레드 선택 제거. DB thread_refusal 최종 경합 보호는 유지.
 
-실행 중 거절이나 `commit_unknown`도 지금처럼 다룬다. 앞의 것은 바로 보관하고, 뒤의 것은 다음 부팅이 행을 보고 가른다.
+### 2.1 하나의 입력 custody
 
-한 세션 두 스레드 금지는 지금의 잠금 세 개(스레드, 터미널, 대화)와 유일 색인 둘이 지킨다(`migrations/postgres/20261222192526_sessions_external_adoption.sql`). 바꾸지 않는다.
+RG:456–488 core submit/press/interrupt가 외부 AD:119–146 write_while_bound를 건너뛰는 길을 막는다. EX:73–120의 동일 source 공유 advisory lock을 계획 첫 변이 전부터 마지막 ack/indeterminate까지 잡는다. host_input.rs:176–196,221–257, herdr_gate.rs:638–654,1259–1272의 다단계 paste/Enter 실제 진입점 전체를 한 허가로 묶는다. 내부 호출에서 같은 lock을 중복 획득하거나 detached 키를 보내지 않는다. 해제는 같은 source에 배타 lock. 먼저 허가된 글의 결과를 확인한 뒤 예약하고 이후 신규 글을 막는다. 취소/불명과 lock 해제, deadlock 없는 순서를 시험한다. 이것은 §1.3 host 조건과 별개로 둘 다 필요하다.
 
-`server_identity`는 Herdr 판정에만 쓰인다. hc·rex의 신원은 `expected.root`와 `expected.provider_process`의 번호와 시작 시각이므로 이 칸에는 호스트 이름을 넣는다. Herdr용 서버 허가(`admit_external`, `keep_grant`)는 부르는 곳이 없어져 지운다.
+### 2.2 임시 스레드 P1
 
-### hc·rex 길에서 고칠 곳
-
-지금 외부 세션의 보호는 대부분 `record.external()`로 판정해 호스트와 무관하다. 종료(`src/services/discord/herdr_terminate.rs`), 유휴 정리, 교체, DB의 재기동 거절(`plan_install`, `plan_state_change`)이 그렇다. 아래 네 곳만 Herdr에 묶여 있다.
-
-| 곳 | 지금 | 바꿈 |
+| 안 | 계약 | 한계·비용 |
 |---|---|---|
-| RG `CoreExecution`의 `submit`·`press`·`interrupt` | 외부 기록이어도 `write_while_bound`를 거치지 않는다 | `admitted` 한 곳에서 거치게 한다. 해제와 동시에 들어가는 글을 막는다 |
-| RG `CoreExecution::liveness` | 루트 프로세스만 본다 | 에이전트 프로세스의 시작 시각과 앞에 떠 있는지도 본다. 관리 세션은 루트가 곧 에이전트라 결과가 같다 |
-| AD `AdoptedPane` | `HerdrTarget`만 구현한다 | `CoreExecution`도 구현한다. 대화 번호 비교는 PP `current_conversation`을 함께 쓴다 |
-| `src/services/session_host/pane_state.rs` `read_host_kind_marker` | 외부 세션이면 무조건 Herdr | 기록의 `location.host`를 쓴다 |
+| 생성 전 durable custody | nonce/owner/parent·정확한 returned ID를 저장 | 응답 유실은 외부 API의 불변 요청/생성 상관 증거 없이는 여전히 결합 불가. custody만으로 해결 못 함, +30~55줄 이상 |
+| 빈 스레드 허용(권고) | 실제 반환 ID 및 현 소유 없음이 기존 lock 아래 확인된 경우에만 EA:326–333 discard. commit_unknown/ambiguous이면 남김 | 빈 스레드 수동 정리 안내. 자동 sweep 0줄, R1 sweep 삭제 |
 
-## 3. 어디까지 스레드에 올리나
+두 노드가 같은 이름의 스레드를 만들어도 다른 소유의 thread를 archive/lock하지 않는다. 봇 작성·이름 접두사는 권한이 아니다. 사용자가 수동으로 정리할 수 있게 알린다. 메인 정책 결정을 받는다. 이전 NoOrphanThread/T7을 NoForeignThreadCleanup으로 바꾼다.
 
-지금 규칙을 그대로 쓴다. AD `pin_transcript`가 붙이는 순간 대화 파일의 마지막 줄 끝을 시작점으로 못 박고, 앞부분의 해시를 함께 저장한다. 자식 대화도 같다.
+## 3. 게시 시작점
 
-명령은 답하는 도중에 불린다. 그래서 명령을 부르기 전에 나온 글은 올라가지 않고, 명령 결과와 그 뒤의 마무리 말이 스레드의 첫 글이 된다. 앞선 대화는 게시하지 않는다. CLI가 돌려준 링크를 에이전트가 답에 적으므로, 스레드 첫머리에 자기 링크가 한 번 보인다. 이것은 막지 않는다.
+AD pin_transcript의 complete-line offset와 prefix hash를 그대로 사용한다. bind 전 대화는 올라가지 않고, 명령 결과와 그 뒤 현재 답부터 게시. 부모/자식 source가 바뀌거나 prefix 증거가 불명이면 hold. 동일 record/owner/channel의 O writer만 게시. 외부 세션 종료/clear/restart 금지 및 모든 기존 external 보호 유지.
 
-## 4. 해제 예약
+## 4. 해제 예약 — R2
 
-### 4.1 저장 자리
+### 4.1 저장과 전이
 
-`external_threads(thread_id)`에 `release_requested_at TIMESTAMPTZ` 열을 더한다. 붙은 스레드마다 행이 이미 하나 있고, 수명도 같다.
+external_threads의 기존 행에 nullable release 구조(시각, 실행·턴 정체성, 범위)를 둔다. R1 timestamp만으로는 다음 직접 입력과 구분 못 한다. hosted_execution JSON 전체는 owner_execution.rs의 Authority.binding 비교 대상이라 거기에 가변 예약을 넣지 않는다. 구버전 owner가 새 열을 무시하면 해당 노드에서 신규 예약을 활성화하지 않는다.
 
-`hosted_execution` JSON에 칸을 더하는 안은 버린다. `owner_execution.rs`의 `Authority.binding`이 이 JSON 전체를 비교해서, 답을 올리는 도중에 출력 허가가 다시 만들어진다. `HostedExecution`이 모르는 칸을 거절하므로 옛 노드가 그 스레드를 읽지 못하게도 된다. 열은 옛 노드가 모른 채 지나간다.
+None → Bound → Releasing(frozen scope) → Retired.
+Releasing에서 재시작은 같은 범위; receipt/경계/DB 불명은 Releasing 유지; 정확한 Ended/Moved는 old source 범위에서 확인. 강제 offline은 별도 결과이며 정상 완료로 하지 않는다.
 
-### 4.2 전이
+EA:674–694 settle_ended와 runtime_bootstrap/owner_cleanup.rs:124–133의 기존 10초 주기를 재사용(1초 축소 제거). 정상 완료 200, durable 예약 확인 202/releasing, 불확정 503/409. 202를 메모리만으로 답하지 않는다.
 
-```text
-None ──붙이기 커밋──▶ Bound ──해제 요청, 답하는 중──▶ Releasing ──답 끝 + 게시 끝──▶ Retired
-                        │                                  │ ▲
-                        ├──해제 요청, 쉬는 중──────────────┼─┼──────────────────▶ Retired
-                        │                                  │ └─ 재시작(열이 남아 그대로)
-                        └──세션이 끝남 / 대화가 바뀜───────┴───────────────────────▶ Retired
-```
+### 4.2 현재 턴과 최대 범위 고정
 
-- 요청: 터미널 잠금(`lock_source`, 배타)을 잡고 열을 쓴다. 넣는 쪽은 같은 잠금을 공유로 잡으므로(EX `hold_bound_pg`), 이미 넣던 글은 끝까지 들어가고 그 뒤 글은 예약을 본다. 두 번 요청해도 시각은 처음 것을 지킨다.
-- 응답: 쉬는 중이면 지금처럼 바로 풀고 200이다. 답하는 중이면 202 `{"ok":true,"state":"releasing"}`이다. `turn_in_progress` 거절은 지운다.
-- 실행: `settle_ended`를 `settle`로 넓힌다. 붙은 기록마다 예약, 끝남, 바뀜을 보고 EA `unbind`를 부른다. 지금 주기는 10초다. 이 노드에 예약이 있는 동안만 1초로 줄인다. 다른 주기와 대기 창은 건드리지 않는다.
+O actor.rs:71–120, host.rs:342–372의 Demand/Owing은 fresh read이지 출력 fence가 아니다. 새 actor/timer 없이 기존 writer에 typed fence/ack를 추가해야 한다.
 
-### 4.3 답이 끝까지 올라갔는지
+1. exact writer generation에 다음 게시/편집/repost의 개시를 잠시 멈추도록 하고 앞 작업 확인 후 ack. DB 배타 source lock을 잡고 이 ack를 기다리지 않는다. 이미 진행 중인 불명 전송은 범위에 넣어 정산한다.
+2. 전체 입력 shared custody가 끝난 뒤 동일 EX source lock 배타 획득. 기존 record/nonce/owner, authentic current binding/source 및 기존 발행 범위 재검증. writer pause와 DB 사이 양방향 lock 대기 없는지 검증한다. 실패/취소시 guard 해제, 커밋 불명이면 durable 상태 확인까지 새 publish hold.
+3. coherent snapshot을 예약 선형화점으로 한다: parent SourceId, binding seq, complete-line offset/prefix hash, 현재 turn opener/turn ID, 이미 제출된 정확한 입력 membership/receipt, 확인된 child 범위, 종료 upper를 저장한다. 유휴 및 선제출 빚 없음이면 현재 끝이 upper, active A는 A의 종결 줄까지. 부분 제출/불명은 성공이나 미전송으로 추정하지 않는다.
+4. 정확한 durable scope를 writer에 적용한 뒤 fence 해제. 예약 이전에 이미 발행된 것은 취소하지 않으며, coherent snapshot 전에 시작된 실제 턴을 사용한다. 이후 사용자는 CLI에서 계속 직접 입력할 수 있지만 새 턴은 옛 thread에 게시하지 않는다. 시각으로 턴을 나중에 재선정하지 않는다.
 
-셋이 모두 참이어야 푼다.
+### 4.3 종결과 뒤의 직접 입력
 
-1. 대화 파일이 답이 끝난 상태다: `observe_provider_jsonl_turn_state == Idle`(`src/services/tui_turn_state.rs`). 터미널에서 직접 친 턴도 잡힌다.
-2. AgentDesk가 넣은 턴이 남지 않았다: `channel_runs_turn == false`(`src/services/discord/mailbox_probe.rs`).
-3. 게시할 것이 남지 않았다: `drained`(`src/services/tui_o/writer/host/child_retirement.rs`). 잡지 못한 줄, 보내는 중인 글, 봉하지 않은 글이 모두 0이다.
+O input_facts.rs:34–68,297–309,454–468,849–880의 동일 source/ordered opener와 closed range, shadow/identity.rs:308–311,644–658의 exact named abort 계약 재사용. tui_turn_state.rs:415–422의 일반 Idle 단독 판단은 Codex abort 뒤 streaming 상태가 남을 수 있다. 화면·문구로 종료를 대체하지 않는다.
 
-3만으로는 모자란다. 해제 명령이 도구로 도는 동안에는 앞 글이 이미 올라가 빚이 0일 수 있다. 1이 그 경우를 막는다.
+A 종료 직후 직접 B가 시작해도 A의 첫 정확한 Closed/Abort에서 upper 고정. B가 이미 spooled/captured되어도 derivation 이전 및 replay/repost/edit를 같은 upper로 제한한다. rotation/retained_capture.rs:101–104,149–180의 capture/drain 자체는 상한 보장이 아니다. B 원본은 건드리지 않는다. 선제출된 다른 입력은 정확한 receipt/turn에 따라 범위에 포함한다. 언제 실행됐는지 불명인데 뒤 직접 턴을 임의로 포함하지 않고 보류한다.
 
-순서는 1 → 2 → 입력 울타리 → 3 → 1 다시 → 은퇴 트랜잭션이다. 다시 본 1이 바쁨이면 울타리를 열고 다음 바퀴로 넘긴다. 상태를 `Unknown`으로 읽으면 풀지 않는다. `agentdesk bindings`에 예약 시각이 보이고, 운영자는 지금처럼 `--force-offline`을 쓸 수 있다.
+O rotation/adopted_children.rs:9–105의 현재 부모 session 링크만으로는 per-turn child 귀속 증명이 아니다. 부모의 실제 tool/native id와 대응하는 child의 범위를 증명해야 하며 없으면 정상 은퇴 보류. 자식 최신 EOF를 전부 게시하지 않는다. 다수 선제출의 비연속 턴 경계와 child proof는 구현 선행에서 구체적으로 증명할 부분(OPEN)이다.
 
-세션이 끝났거나 대화가 바뀐 해제는 1을 건너뛴다. 지금 동작과 같다.
+Ended/Moved에서도 직전 source만, 다른 실행과 합치지 않는다. 물리 종료가 확인된 정확한 source의 incomplete tail만 host/child_retirement.rs:142–170의 규칙 재사용. Moved만으로 옛 원본의 추가 쓰기가 불가능하다고 추정하지 않는다. proof/receipt 불명이면 Releasing 유지.
 
-#8081의 터미널 상태 신호는 스레드의 진행 표시에 쓰고, 해제 판정에는 넣지 않는다. 신호가 없는 세션(`Silent`)에서도 끝을 알아야 하기 때문이다. moshi-hook 등 다른 앱의 훅도 쓰지 않는다.
+### 4.4 실제 게시 증표
 
-### 4.4 재시작
+O host/child_retirement.rs:142–185 no_debt/drained와 actor.rs:658–710 Undelivered의 count0은 충분하지 않다. ledger.rs:403–430,706–710,771–776의 Unresolved도 settled이며 deliver.rs:811–879에서 확인 실패를 unresolved로 닫을 수 있다. 고정 upper 안의 기대 게시 단위를 실제 source에서 derive하고 각 단위의 Posted receipt/공유 receipt가 정확한 source·owner·channel·bot·내용 식별과 맞는지 확인한다. 누락/Unresolved/미확인 repost/edit/footer/card/attachment는 count0으로 대체하지 않는다. 게시하지 않는 정상 정책 항목은 그 정책의 증거로만 제외. source 읽기 실패를 공집합 성공으로 하지 않는다.
 
-열은 PostgreSQL에 있다. 부팅의 `seed_external`이 `bound` 행을 다시 등록하고, 같은 루프가 열을 읽어 이어 간다. 새 복구 코드는 없다. 재시작 전에 덜 올린 글은 출력 저장소의 커서부터 이어 올라간다(지금 동작).
+기존 writer의 repost/receipt/bounded wait 및 제한시간 유지(기존 10+20초 확인), 새 poll 없음. 범위 밖 B의 새 빚을 기다리지 않는다. ChildStores::pin/retire와 host/child_retirement.rs:100–138의 writer generation/input epoch/successor 대조를 유지. 동일 reservation proof 및 현재 owner가 확인된 뒤에만 정상 은퇴 트랜잭션. 외부 process 그대로 유지.
 
-### 4.5 예약 뒤에 온 글
+### 4.5 예약 후 입력·재시작
 
-| 글 | 처리 |
+| 입력/상태 | 처리 |
 |---|---|
-| 예약 전에 세션에 들어간 글 | 답까지 올린 뒤 푼다(4.3의 2) |
-| 예약 전에 받았지만 아직 넣지 못한 글 | 넣지 않는다. 은퇴 트랜잭션이 지금처럼 `external_session_unbound`로 닫는다 |
-| 예약 뒤 스레드에 쓴 글 | `fallback_route.rs`의 `external_home`이 예약도 해제로 읽어 막고, 지금 안내를 고쳐 보여 준다: "이 스레드는 외부 세션과 연결을 끊었거나 끊는 중이라 글을 전달하지 않았습니다. 그 세션에서 `/bind-agentdesk`로 새 스레드에 연결하세요." |
-| 예약 뒤의 중지 요청 | 받는다. 답을 멈추면 해제가 빨라진다. `write_while_bound`에 넣기와 멈춤을 가르는 인자를 더한다 |
+| 예약 전 정확히 전달됨 | 그 범위의 실제 결과를 올리고 정산. 불명은 성공 처리·재실행 금지 |
+| 접수했으나 미전송이 확정됨 | original message ID별 거절 안내1. EX:361–371 blanket intake_outbox 실패 및 plan.rs:263–295 일반 안내만으로 부족. cluster/intake_router_hook/owner_record/plan.rs:238–259의 기존 per-delivery notice dedupe를 동일 은퇴 트랜잭션에서 사용 |
+| 예약 뒤 Discord 글 | fallback_route.rs:13–30,57–68 external_home 및 공유 source lock 아래 다시 거절. 새/이전 queue worker·노드 동일. 사유와 재bind 안내 |
+| 중지 요청 | 현재 예약 대상 턴이 동일하고 안전한 경우만 기존 stop; 이미 종료했거나 다음 직접 턴이면 키 전송 없음 |
+| 직접 입력 | 계속 동작. upper 밖 출력은 옛 thread에 게시하지 않음 |
+| 재시작 | 기존 seed_external에서 새 입력/게시 전에 durable 범위 읽고 적용. 읽기 불명 hold. 정확한 old receipt 재사용 |
+| force-offline | EA:659–671 명시적 기존 운영자 절차. 미게시가 남을 수 있음을 안내, 정상 완료와 구분 |
 
-풀리면 지금처럼 은퇴 트랜잭션이 스레드에 한 줄을 남긴다. 같은 대화는 새 스레드에 다시 붙일 수 있다. 은퇴가 `external_source_key`와 대화 번호를 비우기 때문이다.
+완료 안내는 기존 retired nonce dedupe. 동일 대화 재bind는 새 prefix pin을 써서 중간 직접 대화 소급 게시 금지.
 
-## 5. 거절
+## 5. API·CLI·거절
 
-| 경우 | 판정 | 코드 | 안내 |
-|---|---|---|---|
-| 일반 터미널 | 4에서 손잡이를 낸 호스트가 없음 | `no_terminal_host` 409 | 이 세션은 hc나 rex 밖에서 열려 글을 넣을 수 없습니다. `hc run claude --resume <대화 번호>`처럼 hc나 rex에서 다시 여세요. |
-| 등록하지 않은 hc·rex 서버 | 환경값은 있으나 소켓이 다름 | `terminal_host_unknown` 409 | 이 세션의 hc 서버(<소켓>)는 AgentDesk에 등록되지 않았습니다. |
-| Herdr | Herdr 환경값만 있음 | `no_terminal_host` 409 | 일반 터미널과 같다 |
-| AgentDesk 세션 | 3의 표지, 또는 같은 터미널의 `pending`·`bound` 행이 외부 소유가 아님 | `agentdesk_session` 409 | AgentDesk가 띄운 세션이라 이미 채널에 연결되어 있습니다. |
-| 이미 붙은 세션 | 같은 터미널이나 대화의 `bound` 외부 행 | `already_bound` 409 | 이미 <스레드 링크>에 연결되어 있습니다. |
-| 끊는 중인 세션 | 위 행에 예약이 있음 | `releasing` 409 | <스레드 링크>와 연결을 끊는 중입니다. 답이 끝난 뒤 다시 하세요. |
-| Codex 공유 데몬 | 조상에 `app-server` | `codex_shared_daemon` 409 | 여러 Codex가 서버를 함께 써서 이 터미널을 가릴 수 없습니다. `codex --no-daemon resume <대화 번호>`로 다시 여세요. |
-| 겹친 에이전트 | 조상에 에이전트가 둘 이상 | `nested_agent` 409 | 세션 안에서 다시 띄운 에이전트입니다. 바깥 세션에서 부르세요. |
-| 채널 자리에 스레드 | 부모가 글 채널이 아님 | `new_thread_only` 409 | 새 스레드를 만들어 붙입니다. 스레드 말고 채널을 적으세요. |
+RT:144,236–275,278–288,290–328, src/server/routes/domains/runtime.rs:294–298, src/cli/herdr.rs:41–74,104–129를 한 경로로 옮긴다.
 
-지금 API의 `thread_id`(안 쓴 스레드 지정)는 지운다. 이슈가 붙일 곳을 새 스레드로 정했고, 지우면 `Destination`과 `unused_here`가 함께 빠진다. DB의 `thread_refusal`은 마지막 확인으로 남긴다.
+| 동작 | 형식 |
+|---|---|
+| bind | POST /api/sessions/adopt-external: 자기 ProcessStamp, 선택 parent_channel_id/name. thread_id 제거. 새 thread만 |
+| bindings | GET 동일 경로: host, Bound/Releasing/Retired, 예약 시각과 범위·불명 사유, binding 식별. 자기 선택은 같은 GET 경로의 선택적 process 질의로 서버가 증명한 단일 현재 row와 nonce를 반환. self 질의는 로컬 한정. 환경/비밀/원본 내용 반환 없음 |
+| self unbind | DELETE /api/sessions/adopt-external/self, JSON으로 자기 process stamp와 필수 expected_execution_nonce, node/forwarded/self+force-offline 금지. 서버가 exact live identity의 유일 Bound 행을 찾고 nonce를 custody 안에서 CAS. 먼저 같은 GET bindings의 self 질의로 nonce를 확인. 재시도 시 동일 nonce 사용, successor는 거절 |
+| 지정 unbind | 기존 DELETE /{thread_id}, 현재 owner node 신뢰된 전달 및 최초 확인한 expected nonce를 전달·검사. 같은 예약 함수. force-offline 명시 옵션 유지 |
 
-세션 밖에서 `agentdesk bind`를 치면 `--session <대화 번호>`를 요구한다. 이때 서버는 `local_cores()`의 터미널을 훑지 않는다. 그 번호를 가진 살아 있는 에이전트 프로세스를 이 사용자의 프로세스에서 찾아 §1.3의 2부터 밟는다. 정확히 하나가 아니면 거절한다.
+숫자/literal self 외 입력, 모호한 조합/unknown field 400; proof 실패 409; DB/endpoint 불명 503. 기존 Herdr에 새 bind가 폐쇄된 때 떼기 전에 재bind 불가 안내. outside --session <번호> 편의가 필요하면 사용자의 실제 살아 있는 정확히 하나의 실행을 동일 proof로 확인한다. 이름/전체 terminal scan은 권한이 아니다. 생략 가능한 편의 기능으로 메인 결정 대상.
 
-## 6. 채널 고르기
+| 거절 | 사유 |
+|---|---|
+| 일반 터미널/미등록 서버/안전 증명 없는 모드 | 지원되는 등록 host에서 여는 방식 안내, 생성0 |
+| managed/already bound/releasing | 기존 링크/해제 중 안내, 생성0 |
+| daemon/독립 tty/중첩/boot 불명/래퍼 불명 | 실행을 고유하게 증명하지 못함, 임의 선택 금지 |
+| 기존 thread 지정/채널 불명 | 새 thread를 만들 parent만, 후보 안내 |
+| agy | #11415 전 미지원. 대체 경로 없음 |
 
-채널을 적으면 그 채널을 쓴다. 적지 않으면 서버가 고른다.
+## 6. 채널 선택
 
-1. 후보: 설정의 에이전트 채널 가운데 제공자가 같고 `BootChannels::tui_bound`가 참인 것.
-2. 각 채널의 작업 폴더(`config_workspace`)를 실제 경로로 바꾸고, 세션의 작업 폴더와 같거나 그 위인 것만 남긴다.
-3. 가장 깊은 폴더의 채널만 남긴다. 하나면 그 채널이다.
-4. 아니면 멈추고 `channel_ambiguous` 409와 후보를 준다.
-
-CLI가 보여 주는 것:
-
-```text
-작업 폴더 /work/agentdesk 로 채널을 하나로 정하지 못했습니다. 하나를 골라 다시 하세요.
-  agentdesk bind 1234…  #adk-cc      agentdesk       /work/agentdesk
-  agentdesk bind 5678…  #adk-review  agentdesk-rev   /work/agentdesk
-```
-
-2에서 하나도 남지 않으면 1의 후보를 모두 보여 준다. 이슈 레인의 git 작업 나무처럼 설정 밖 폴더에서 부르면 이 경우다. 폴더를 추측해 넓히지 않는다.
+기존 channel_roles/workspace 조회 재사용. 명시 채널은 provider/부모/권한/현재 활성 상태 확인. 생략 시 같은 provider 활성 채널의 canonical workspace가 cwd와 같거나 조상인 것 중 최장 경로, 유일한 경우만 선택. 여러 개나 없음은 후보를 보여 주고 중단. 이름 추측이나 설정의 권한 범위를 넓히지 않는다.
 
 ## 7. 권한
 
-지금 확인(RT `Caller::admit` → `local_operator`)을 그대로 쓴다. 이 컴퓨터에서 직접 온 요청이고, 브라우저 출처가 없고, 토큰을 설정했으면 그 토큰을 가진 요청만 받는다. 다른 노드가 넘긴 요청도 지금 규칙이다.
+RT:170–233 Caller::admit/local_operator와 현재 등록 노드·receiver fence 유지. process 조회 전에 권한, self 요청 로컬 한정. 환경 비밀은 응답/로그 금지. Discord 명령이나 별도 제어 경로 추가 없음. Codex sandbox 접속 실패는 승인된 CLI 실행이 필요하다는 안내만. R1의 network 관측은 이번 다시 측정하지 않았다.
 
-- 스킬 때문에 새로 열리는 권한은 없다. 이미 이 컴퓨터에서 CLI를 부를 수 있는 프로세스만 부른다.
-- 자기 찾기(`process`)는 이 노드에서만 뜻이 있으므로 `node`와 함께 오면 400이다. 전달하지 않는다.
-- 프로세스 환경은 서버 안에서만 읽고 응답과 로그에 싣지 않는다.
-- Discord 쪽에는 명령을 만들지 않는다.
+## 8. 크기와 순서·차트
 
-Codex 샌드박스는 기본값과 `workspace-write`에서 `127.0.0.1` 접속을 막는다 `[실측: curl rc 7, network_access=true면 200]`. 스킬에 "샌드박스 밖 실행을 요청한다"를 적고, CLI는 접속 실패 때 같은 말을 안내한다.
+### 8.1 R1 리뷰 감축과 재예산
 
-## 8. 크기와 순서
+R1 지움516 더함696 순증180, 여유270. EP 전체303 신규 작성 대신 provider_of/home/Claude record 등59 재사용, 신규 Herdr grant·CLI 약20/71 삭제 유지. 중복 pane_processes13, execution_host5~10, channel matching10~20, 1초 주기5 제거 후보 합33~48. 추가 name sweep도 제거. 중복 감산하지 않는다.
 
-### 8.1 예상 줄 수(제품 코드, 빈 줄·주석 제외)
+| 제품 파일군 | 삭제 | 추가 예상 |
+|---|---:|---:|
+| EP→bind_probe + tty/boot/현재 대화/직전 proof | 303 | 222~242 |
+| traits/herdr_core/rex terminal_in | 0 | 45 |
+| RG/AD/pane_state/host_input/herdr_gate 전체 custody | 5 | 112~132 |
+| EA/channel_roles, name sweep 제거·예약/채널 | 95 | 137~152 |
+| EX/migration/fallback/owner_record/notice | 5 | 80~105 |
+| O actor/host/ledger/input_facts/retained_capture/child_retirement, fence/receipt/범위 | 0 | 140~205 |
+| owner_cleanup 기존10초 | 0 | 0 |
+| RT/CLI/args/guide | 85 | 138~153 |
+| Herdr 신규 grant 제거(네 칸 검증 뒤) | 22 | 0 |
+| 합계 | 515 | 874~1034 |
 
-| 파일 | 지움 | 더함 |
+LEAN_REPORT: +359~519 예상, R1 여유270 초과. host P0 upstream 비용/미확인 child 귀속 추가 비용 별도. 구현 착수 전에 증명과 예산 합의 필요. LEAN_PROD_NET=+439 (범위 중앙 추정), 이번 문서 제품 순증0.
+LEAN_SMALLER=이미 뺀 sweep 및 1초 주기는 되살리지 않고, 선택적인 외부 --session 편의(약8~15줄)와 별도 host B 계약을 후속 결정으로 둔다. A만 허용하는 것은 일반 셸에서 띄운 이용 사례를 제외하는 범위 변경이며 승인/증명 필요. 신원·권한·scope·게시 증명은 줄수 때문에 생략하지 않는다. +300 이하를 보장하지 않는다.
+
+### 8.2 조각·RED→GREEN
+
+| 조각 | 파일·순증 예산 | 확인·위험 |
 |---|---|---|
-| EP → `src/services/session_host/bind_probe.rs`로 옮기며 Herdr 부분을 지움 | 303 | 190 |
-| `src/services/session_host/traits.rs`, `herdr_core/host.rs`, `rex/host.rs`: `terminal_in` | 0 | 45 |
-| RG, AD, `src/services/session_host/pane_state.rs`: 외부 세션 보호(§2) | 5 | 90 |
-| EA: 스레드 지정·서버 허가 지움, 예약·임시 이름·부팅 정리 | 95 | 135 |
-| 채널 고르기(EA 옆, 설정 조회는 `channel_roles`) | 0 | 60 |
-| EX와 마이그레이션 한 줄, `fallback_route.rs`, `notice.rs` | 5 | 45 |
-| `src/services/discord/runtime_bootstrap/owner_cleanup.rs`: 예약 중 1초 | 1 | 6 |
-| RT: `process`·`session`·응답 상태 | 10 | 45 |
-| `src/cli/herdr.rs` → `src/cli/bind.rs`, `args.rs` | 75 | 80 |
-| `src/services/session_host/herdr/launch_host.rs`: `admit_external`·`keep_grant` | 22 | 0 |
-| 합계 | 516 | 696 |
+| 0 선행 증명 | 실제 host API/child proof, 제품0 | Codex $bind-agentdesk 후보·실제 호출, A 또는 B proof 없으면 미착수, 불명 fail-closed |
+| 1 공용 신원·입력 | EP→bind_probe, traits, RG/AD/host_input; +71~111 | T1/T2/T8: tty/boot/정체성, 전체 custody, 기존 Herdr restore/stop 유지 |
+| 2 붙이기·CLI | EA/EX/RT/CLI/guide/채널; +78~118 | T5/T6/T7: create/commit·self/remote·정확한 권한·새 스레드 |
+| 3 예약·게시 | EA/EX/O writer/fallback/notice; +210~290 | T3/T4/T9–T12: snapshot·abort·다음 직접 턴·unresolved·출력/선제출/재시작, child proof 필요 |
+| 4 문서·스킬·모델 | 제품0 | guide/api docs, targeted TLC, 실제 4칸, bound Herdr0 |
 
-합계는 순증 +180이다. 추정 오차를 절반쯤 두고 **+270**으로 적는다. 1.5배인 +405를 넘을 것 같으면 멈추고 묻는다. 옮긴 뒤 이름만 남는 `herdr_registry::adopted_pane`은 RG로 옮기고 Herdr 쪽을 지운다.
-
-LEAN_PROD_NET=+270
-LEAN_SMALLER=부팅 때 임시 이름 스레드 정리(-45)와 채널 자동 고르기(-60)를 빼면 약 +165이지만, 빈 스레드가 남을 수 있고 채널을 늘 적어야 해서 이슈 요구에 못 미친다
-
-문서·스킬: `skills/bind-agentdesk/SKILL.md`, `skills/unbind-agentdesk/SKILL.md`(각 15줄 안팎, CLI를 부르고 결과를 전하기만 한다), `skills/manifest.json`, `docs/session-binding.md`, `docs/operational-api-trust-boundary.md`, `docs/data/api-endpoints.json`, `docs/user-feature-map.rows.yaml`. EA의 `EXTERNAL_OWNED_NOTICE`와 `notice.rs`의 옛 명령 이름도 바꾼다.
-
-### 8.2 한 묶음 안의 순서
-
-1. 확인: `$bind-agentdesk`(Q-B), AgentDesk 훅 없이 hc·rex에 붙인 세션의 첫 글이 들어갔다고 판정되는지 `[U]`. 뒤의 것은 지금 Herdr 입양이 훅 없이 되는 근거(대화 파일로 확인)를 hc·rex 길에서도 쓰는지 본다.
-2. §2의 외부 세션 보호. 붙이는 길을 열기 전에 먼저 넣는다.
-3. 자기 찾기와 붙이기, 채널 고르기, 새 CLI와 API 본문. 옛 CLI와 EP를 같은 커밋에서 지운다.
-4. 해제 예약과 정리 루프, 예약 뒤 글.
-5. 상태 차트, 문서, 스킬.
+조각·파일군 합계는 분배 추정. 이번 R2 구현하지 않음.
 
 ### 8.3 상태 차트
 
-- 고칠 것: `docs/statecharts/session-lifecycle/HerdrExternalAdoption.tla`, 같은 폴더의 `herdr-external-adoption.report.md`, `docs/statecharts/expected/session-lifecycle/HerdrExternalAdoption.tsv`, `docs/statecharts/index.d/168-session-lifecycle-herdr-external-adoption.md`. 이름은 이번에 바꾸지 않는다. Herdr 은퇴 조각이 바꾼다.
-- 더할 변수: `release`(예약), `turn`(열림·닫힘), `front`(에이전트·셸), `thread`(없음·임시·정식).
-- 더할 전이: `Create`, `Reserve`, `EndTurn`, `Suspend`, `SweepProvisional`. `Restart`는 `release`를 지우지 않는다. `Retire`는 `turn`이 닫혀야 한다.
-- 더할 규칙: `ReleaseHappens`(예약은 결국 은퇴로 간다), `AnswerPostedBeforeRelease`, `NoWriteAfterReserve`, `NoWriteToShell`, `NoOrphanThread`.
-- 깨져야 하는 설정: 예약을 메모리에만 둠, 턴 끝을 보지 않음, 앞 프로세스를 보지 않음, 부팅 정리 없음.
+docs/statecharts/session-lifecycle/HerdrExternalAdoption.tla, cfg, report, docs/statecharts/expected/session-lifecycle/HerdrExternalAdoption.tsv, docs/statecharts/index.d/168-session-lifecycle-herdr-external-adoption.md. 이름은 Herdr 은퇴까지 유지. 변경 제품과 함께 이 모델/cfg만 TLC. 이번 변경 없음.
 
-### 8.4 지금 Herdr에 붙은 세션이 넘어가는 순서
-
-배포 때 끊기지 않는 까닭: 행의 모양을 바꾸지 않는다. `location.host`가 `herdr`인 기록은 지금과 같은 `HerdrTarget`으로 복구된다. 새 열은 `NULL`이다. 지우는 것은 새로 붙이는 코드뿐이다.
-
-1. 이 묶음을 배포한다. 붙은 Herdr 세션은 재시작 뒤 그대로 이어진다. 세션을 닫을 필요가 없다.
-2. 세션이 쉴 때 그 세션에서 `/unbind-agentdesk`를 친다. 마지막 답이 올라간 뒤 풀린다.
-3. Herdr에서 세션을 끝내고 hc나 rex에서 `claude --resume <번호>` 또는 `codex --no-daemon resume <번호>`로 연다. 대화는 이어진다.
-4. `/bind-agentdesk`를 친다. 새 스레드가 생긴다.
-5. `agentdesk bindings`에 Herdr가 없으면 `i7583-herdr-retire`를 시작한다.
-
-2와 4 사이에는 스레드로 글을 보낼 수 없다. 옛 스레드에 쓴 글은 거절 안내를 받고 사라지지 않는다. 이 틈은 없애지 않는다. 같은 대화를 두 터미널에서 동시에 열지 않으려면 필요하다. 코디네이터 세션의 시점은 사용자가 정한다. 옮기는 전용 코드는 만들지 않는다.
-
-## 9. 완료 기준 대조
-
-| # | 이슈 완료 기준 | 구현 자리 | 확인 |
-|---|---|---|---|
-| 1 | hc·rex × Claude·Codex에서 붙이면 새 스레드가 생기고 답이 한 번만 온다 | §1, §2, §3 | 실기 4칸. 시험 T1, T2. Codex는 `--no-daemon`으로 연다 |
-| 2 | 떼면 그 답이 끝까지 올라온 뒤 풀리고 세션은 돈다 | §4.3 | 실기. 시험 T3 |
-| 3 | 답하는 중 API 해제를 받고, 재시작돼도 지킨다 | §4.1, §4.4 | 시험 T3(재시작 포함) |
-| 4 | 푼 뒤 글이 안 들어가고 다시 붙일 수 있다 | §4.5 | 실기. 시험 T4 |
-| 5 | agy도 같은 결과 | §1.4 | #11415 뒤 실기. 이 묶음에서는 확인하지 않음 |
-| 6 | 세 경우를 까닭과 함께 거절한다 | §5 | 시험 T5 |
-| 7 | moshi-hook 없이 된다 | §4.3 | 훅이 없는 새 홈으로 1·2를 실기 |
-| 8 | 옛 명령이 없고 새 명령과 API가 guide와 `/api/docs`에 나온다 | §8.1 | 시험 T6과 `agentdesk guide`, `/api/docs` 실기 |
-
-### 시험
-
-모두 있는 시험 파일에 더한다. 지우는 코드의 시험(EP를 부르는 `dispatched_sessions_tests.rs`의 둘)은 같은 계약의 새 진입점으로 옮긴다.
-
-| 이름 | 범주 | 고치기 전에 실패하는 까닭 |
+| 전이 | 실제 진입점 전수 기준 | 규칙 |
 |---|---|---|
-| T1 `bind_names_only_the_terminal_whose_root_is_an_ancestor_of_the_caller` | ⑤ | 자기 찾기가 없다. 물려받은 환경값과 공유 데몬 표본을 함께 넣는다 |
-| T2 `an_external_core_session_takes_no_input_once_its_agent_left_the_foreground_pg` | ② | 지금 `CoreExecution::liveness`는 루트만 봐서 셸에 글을 넣는다 |
-| T3 `a_release_asked_mid_answer_retires_after_the_answer_across_a_restart_pg` | ② | 지금은 409 `turn_in_progress`이고 저장되지 않는다 |
-| T4 `input_after_a_release_request_never_reaches_the_session_pg` | ② | 예약이라는 상태가 없어 글이 들어간다 |
-| T5 `bind_refuses_plain_managed_and_already_bound_sessions_pg` | ⑤ | hc·rex 세션이 모두 `endpoint_unknown`이 된다 |
-| T6 `bind_replaces_the_herdr_adoption_commands` | ⑤ | 새 명령이 해석되지 않는다 |
-| T7 `a_provisional_thread_without_a_row_is_archived_at_boot_pg` | ② | 정리가 없어 빈 스레드가 남는다 |
+| Probe/Create/Bind | RT adopt→EA adopt/place/commit→EX adopt_external_pg | identity/usable, 이름은 권한 아님 |
+| Submit | RG core/adopted submit·press·interrupt, AD custody, Claude host_input/herdr_gate | NoWriteToDifferentExecution 및 NoNewWriteAfterReserve, 원자 증명 전 허용 금지 |
+| Reserve | RT self/numeric→EA unbind, owner_cleanup confirmed end | durable scope·전체 입력 custody |
+| Observe/Close/Publish | O capture/input_facts/derive/replay/repost/ledger/child_retirement | OnlyReservedOutput, ExactReceiptBeforeRelease |
+| Restart/Retire | seed_external, settle_ended, EA unbind/offline, EX retire_external_on_tx | durable 범위 복구, owner 일치, 정상 완료 vs 강제 구분 |
+| CreateUnknown | EA place/discard/commit_unknown | NoForeignThreadCleanup, 빈 thread 허용 |
 
-## 10. 환경·실패 경로 전수표
+ReleaseHappens는 fair 진행 및 exact 종료·게시 증표/reachable dependency가 있는 경우만. 대상이 달라지는 P0 모델, 키별 경합, 메모리만 예약, successor 오포함, unresolved=success, 이름 정리 각각 neg 설정에서 규칙 실패. host 원자 보장 없는 사건을 모델에서 빼고 안전 판정하지 않는다.
 
-| 외부 의존 | 상태 | 기대 동작 | 확인 |
-|---|---|---|---|
-| 환경값 상속 | 떼어 놓은 자식이나 tmux 안의 세션이 낡은 터미널 번호를 가짐 | 조상 줄에 루트가 없어 거절 | T1 |
-| 환경값 상속 | Codex 공유 데몬 | 거절하고 `--no-daemon` 안내 | T1 |
-| 임시 폴더·소켓 경로 | `/tmp`와 `/private/tmp`처럼 표기가 다름 | 실제 경로로 맞춰 같다고 봄 | T1 |
-| 서버 없음 | hc·rex 서버가 꺼짐 | 붙이기는 503. 이미 붙은 기록은 풀지 않고 기다림 | 차트 `Disconnect`, 코드 검토 |
-| CLI 링크 | rex 실행 파일이 없음 | rex 후보만 빠지고 안내에 까닭을 적음 | 코드 검토 |
-| CLI 접속 | Codex 샌드박스가 막음 | CLI가 샌드박스 밖 실행을 안내 | 실기 |
-| 프로세스 수명 | 붙이는 사이 에이전트가 바뀜 | §1.3의 8에서 거절 | T1 |
-| 프로세스 수명 | 에이전트만 끝나고 셸이 남음 | 넣지 않고 `Ended`로 품 | T2 |
-| 프로세스 수명 | ctrl+z로 멈춤 | 넣지 않고 기다림. 풀지 않음 | T2 |
-| 대화 바뀜 | `/clear`나 다른 대화 재개 | 지금처럼 `Moved`로 품 | 있는 시험 |
-| 대상이 아닌 턴 | 터미널에서 직접 친 턴 중 해제 | 그 답까지 올린 뒤 품 | T3 |
-| 대상이 아닌 턴 | 쉬는 틈이 1초보다 짧게 턴이 이어짐 | 해제가 늦어질 수 있다. `bindings`에 보임 | `[U]` 실기에서 잰다 |
-| 서버 재시작 | 예약 뒤 | 열을 읽어 이어 감 | T3 |
-| 서버 재시작 | 스레드를 만들고 기록 전 | 부팅에서 보관 | T7 |
-| DB 끊김 | 예약을 쓰지 못함 | 503. 예약했다고 답하지 않음 | 코드 검토 |
-| 노드 여럿 | 붙은 노드가 옛 버전 | 옛 노드가 지금 규칙대로 답함(409) | 배포 순서로 피함 |
+### 8.4 Herdr 기존 이용자
+
+기존 location.host/HerdrTarget 및 seed_external 복구 보존. hc/rex × Claude/Codex 4칸 bind/입력1·정상 unbind·재bind·moshi-hook 없음 검증 이후 Herdr 신규 bind와 EP 신규 grant 폐쇄. 이미 Herdr bound된 세션에서 떼기 전에 그 Herdr에서 재bind 불가 안내. 사용자 시점에 계속/종료·새 host로 이어가기, 그 사이 옛 thread 입력 거절 안내. EA:510–534 list 호스트별 Bound/Releasing과 authoritative row 검사에서 **Herdr bound/releasing 0, unread/unknown 0** 확인 후 i7583-herdr-retire; Retired 기록 유지. 운영 조회하지 않아 지금 0인지 미확인.
+
+문서/스킬: skills/bind-agentdesk/SKILL.md, skills/unbind-agentdesk/SKILL.md, skills/manifest.json, docs/session-binding.md, docs/operational-api-trust-boundary.md, docs/data/api-endpoints.json, docs/user-feature-map.rows.yaml. src/cli/guide.rs:14–40,64–93의 실제 guide 새 명령과 API metadata, EA/notice 옛 이름 정합.
+
+## 9. DoD 및 시험
+
+| # | 이슈 완료 기준 | 시험·자리 | R2 상태 |
+|---:|---|---|---|
+| 1 | hc·rex의 외부 Claude/Codex 스킬, 새 thread 및 답1 | T1/T2/T5, 실기4칸 | P0 및 스킬 proof 선행 |
+| 2 | 자기 unbind 답 끝까지 게시 후 세션 계속 | T3/T8/T9/T10, 실기 | 미실행 |
+| 3 | 답 중 API 해제, 재시작에도 예약 유지 | T3/T8/T9/T10/T11 | 미실행 |
+| 4 | 해제 뒤 입력0, 새 thread 재bind | T4/T8/T12, 실기 | 미실행 |
+| 5 | agy 동일 | #11415 후 실기 | 대기 |
+| 6 | 일반/managed/already bound 이유 | T1/T5 | 미실행 |
+| 7 | moshi-hook 없는 설정 | 실기4칸, transcript/AgentDesk 정본 | 미실행 |
+| 8 | 옛 명령 없음, 새 guide·api docs | T6·Herdr 폐쇄 조건 | 미실행 |
+
+기존 파일에 시험 추가, 삭제 EP의 기존 보호 시험은 새 실제 진입점으로 옮긴다. 아래 RED→GREEN은 예정이며 이번 Rust 시험 실행0.
+
+| 시험 | RED → GREEN |
+|---|---|
+| T1 bind_exact_live_controlling_terminal | 상속·다른 tty·boot·중첩/daemon·현재 기록 불명 모두 거절. B4 전에 신원 변경 시 생성된 행/게시0, 정확히 하나만 성공 |
+| T2 external_submit_rejects_unproved_execution | 기존 확인된 대상만 입력. 바뀌거나 불명 대상 변이0. 무해한 격리 수신기 사용, 실제 host 계약 전 GREEN 주장 없음 |
+| T3 release_mid_answer_across_restart_pg | 답 중 409→durable202→그 범위 실제 게시 뒤 은퇴, self/숫자 API·restart |
+| T4 input_after_reserve_never_reaches_session_pg | 예약 전 confirmed unsent 안내1, 이후 입력0, 재bind 새 범위 |
+| T5 bind_refuses_plain_managed_already_bound_pg | 이유 정확 및 부작용0 |
+| T6 bind_replaces_herdr_adoption_commands | CLI/guide/API 목록/응답, 구 Herdr 복구 보존 |
+| T7 ambiguous_thread_never_archived_by_name_pg | 두 노드/동일 이름/commit_unknown 타 thread 정리0; exact known created+unused만 discard. R1 이름 sweep 단언 교체 |
+| T8 whole_input_plan_and_release_share_custody_pg | paste/Enter 사이의 별도 custody→whole 계획 먼저 끝나거나 예약 후 입력0. 취소·오류·lock 교착 없음 |
+| T9 release_scope_keeps_direct_successor_out_pg | A 닫힘/abort 직후 B 직접 입력 및 이미 spool된 B, restart. A 답/푸터 보존, B 혼입0. child 불명 hold |
+| T10 release_requires_actual_receipts_pg | count0이나 Unresolved/repost/edit debt→정확한 receipt만 성공, 이전 turn abort 무효 |
+| T11 release_recovers_only_durable_source_scope_pg | Ended/Moved·torn tail·restart·다른 owner/source, 기존 교착 없는 writer handshake, 구버전 owner 예약 거절 |
+| T12 accepted_unsent_gets_one_release_notice_pg | 실제 접수 후 미전송, 두 노드 route/finalize/restart 안내1, 불명/완료 재실행0 |
+
+후보 기존 시험: src/server/routes/herdr_terminate_tests.rs, src/server/routes/dispatched_sessions_tests.rs, O host_claude_takeover_tests.rs, always_on_repost_tests.rs, O input_facts/tests.rs, input_facts/resume_tests.rs. 실제 구현에서 파일 모듈과 entrypoint 재확인.
+
+| provider | 시나리오 | R2 상태 |
+|---|---|---|
+| Claude | hc/rex bind·답1·self unbind·재bind, moshi-hook 없음 | 미실기 |
+| Codex | 실제 $bind-agentdesk, hc/rex 독립 실행, named abort·다음 직접 턴 | 미실기(CLI/Cloud 호출 없음) |
+| agy | #11415 뒤 동일 | 해당 없음(선행) |
+| 스레드 | 새 parent-bound thread 두 노드, 옛 thread 입력 거절, exact scope/receipt, no foreign cleanup | 미실기 |
+
+## 10. 외부 의존 실패 전수표
+
+| 의존 | 기대 동작 / 시험 |
+|---|---|
+| 환경 상속·wrapper·다른 tty·boot | 단서만; 실제 tty/boot/정체성 불명 거절(T1) |
+| 임시 폴더·socket alias | canonical 등록 경로 일치 확인, 다른 endpoint 거절(T1) |
+| endpoint/CLI link 없음 | 신규 bind 거절, 기존 행 proof 없이 은퇴 금지(T1/T11) |
+| sandbox/shared daemon | 안전한 CLI/독립 실행 방식 안내, 자동 우회 없음(T1/실기) |
+| 프로세스 수명/교체/foreground | §1.3 증명 없으면 입력 불허, exact ended 범위만 정산(T2/T11) |
+| bind 중 변경/응답 불명 | 소유·게시·foreign thread 정리 금지(T1/T7) |
+| 두 노드/ownership 교체/옛 버전 | source lock/nonce CAS, stale writer fenced, 예약 모르는 owner 비활성(T7/T11) |
+| 대상 아닌 턴/다음 직접 입력/abort | 다른 턴 게시·중지 금지(T9/T10) |
+| partial paste/Enter/취소 | whole custody+host proof, indeterminate 보존, 재실행 금지(T2/T8) |
+| DB/receipt 실패/POST 불명/원본 손상 | 거짓 예약·완료 금지. exact scope 기존 재게시 및 사유(T3/T10/T11) |
+| torn tail/child 불명 | 정확한 ended만 제한 tail 제외, child 불명 hold(T9/T11) |
+| 접수와 해제 경합 | confirmed unsent 글별 안내1, 불명 재실행 금지(T4/T12) |
+
+## 11. R1 리뷰 대응 상태
+
+| 지적 | 근거 | 대응·판정 |
+|---|---|---|
+| P0 실행 확인→제출 사이 변경 | RG:456–488,518–524; hc/rex submit | §1.3 A/B 실측, **OPEN**. 현재 API 원자 보장 없음, 메인 결정과 proof |
+| P1 nested tty | PP:264–335, provenance.rs:179–246 | §1.4. 설계 CLOSED, 미구현/미시험 |
+| P1 Codex abort 뒤 streaming | tui_turn_state.rs:415–422, O input_facts.rs:34–68, shadow/identity.rs:308–311 | §4.3. 설계 CLOSED, 미구현/미시험 |
+| P1 pending0인데 게시 불명 | O ledger.rs:403–430, actor.rs:658–710, child_retirement.rs:142–185 | §4.4 expected set + actual receipts. 설계 CLOSED, 미구현 |
+| P1 예약 범위와 다음 직접 턴 | EA:607–657, O rotation/retained_capture.rs:149–180 | §4.2–4.3 frozen scope; **OPEN**: child 및 다수 선제출 비연속 턴 proof 필요, 불명 hold |
+| P1 임시 이름 cleanup | EA:213–275,326–333, EX:205–291 | §2.2 name sweep 제거, 설계 CLOSED(빈 thread 메인 정책 미결) |
+| P1 전체 paste/Enter custody | AD:119–146, host_input.rs:176–196,221–257, herdr_gate.rs:638–654,1259–1272 | §2.1 DB 전체 guard 설계 CLOSED, 교착/취소 검증 미실행, host P0 OPEN |
+| P2 wrapper/argv/boot/daemon/커밋 직전 확인 | PP:264–335,400–404, EA:299–324, EX:255–257 | §1.4, T1 |
+| P2 예약 전 받은 입력/Ended·Moved tail | EX:361–371, plan.rs:238–259,263–295; O child_retirement.rs:142–170 | §4.3/4.5 T11/T12 |
+| P2 guide/self/Herdr0/agy | RT:290–328, guide:14–40, EA:510–534 | §5/8.4/9; 운영 Herdr0 미확인, agy 선행 대기 |
+
+P0 해결 승인 없음. P1은 경계·대응 설계를 보강했으나 exact child/선제출 proof, 임시 스레드 정책, 실제 implementation/RED→GREEN/실기 확인이 남았다. 위험한 입력 허용/불완전 출력을 완료 표시로 숨기는 방식은 제안하지 않는다.

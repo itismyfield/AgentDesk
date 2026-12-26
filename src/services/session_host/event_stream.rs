@@ -36,7 +36,7 @@ pub(super) trait OscRawConnector: Send {
 pub(super) struct ReconnectingOscStream<C> {
     connector: C,
     connection: Option<Box<dyn OscRawConnection>>,
-    reported: Option<Osc7501State>,
+    reported: Option<Osc7501Record>,
     backoff: Vec<Duration>,
     failures: usize,
     exited: bool,
@@ -89,8 +89,10 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
                     Ok(OscConnection::Gone) => return self.exit(None),
                     Ok(OscConnection::Open(status, connection)) => {
                         self.connection = Some(connection);
-                        self.reported = status.map(|status| status.state);
-                        if let Some(status) = status {
+                        if let Some(status) = status
+                            && !status.older_than(self.reported.and_then(|last| last.turn))
+                        {
+                            self.reported = Some(status);
                             return Ok(Some(HostOscEvent::Status7501(status)));
                         }
                     }
@@ -103,7 +105,12 @@ impl<C: OscRawConnector> HostOscEventStream for ReconnectingOscStream<C> {
                 Ok(Some(HostOscEvent::Exited { exit_code })) => return self.exit(exit_code),
                 Ok(Some(HostOscEvent::Status7501(status))) => {
                     self.failures = 0;
-                    if self.reported.replace(status.state) != Some(status.state) {
+                    if !status.older_than(self.reported.and_then(|last| last.turn))
+                        && self
+                            .reported
+                            .replace(status)
+                            .is_none_or(|last| !last.same_report(status))
+                    {
                         return Ok(Some(HostOscEvent::Status7501(status)));
                     }
                 }

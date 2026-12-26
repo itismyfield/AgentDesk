@@ -17,14 +17,15 @@ Same(a, b, mode) ==
     /\ a.boot = b.boot /\ a.ownerEpoch = b.ownerEpoch
     /\ IF mode = "name" THEN (a.id = 1) = (b.id = 1) ELSE a.id = b.id
     /\ (mode # "strict" \/ a.tick = b.tick)
-CoreInit ==
+CoreInitAt(start) ==
     /\ running = TRUE /\ process = 0
-    /\ phase = "begin" /\ identity = 0 /\ progress = 0 /\ epoch = 0
+    /\ phase = start /\ identity = 0 /\ progress = 0 /\ epoch = 0
     /\ binding = "present" /\ changed = FALSE /\ bumped = FALSE
     /\ before = Snapshot /\ after = Snapshot /\ pinned = Snapshot
     /\ retry = 0 /\ accepted = FALSE /\ busy = FALSE
     /\ unknownTicks = 0 /\ notice = FALSE /\ published = FALSE
     /\ wrongAdmission = FALSE /\ wrongPublication = FALSE /\ publishedInput = Snapshot /\ absence = FALSE
+CoreInit == CoreInitAt("begin")
 Progress == /\ progress' = 1 - progress
             /\ UNCHANGED <<phase, identity, epoch, binding, changed, bumped, before, after,
                  pinned, retry, accepted, busy, unknownTicks, notice, published,
@@ -538,5 +539,54 @@ RestartLocalScheduledInputStarts ==
        /\ history.input)) => <>history.started
 RestartReconnectedReadsTranscript ==
     (<>[] history.reconnected) => <>(history.reason \in {"open", "closed", "binding_unreadable"})
+
+
+OscReports == {"working", "permission", "question", "auth", "blocked", "idle", "done", "error", "silent"}
+OscActive == {"working", "permission", "question", "auth", "blocked"}
+OscDisplay(report, fallback) ==
+    IF report = "silent" THEN fallback ELSE IF report \in OscActive THEN "busy" ELSE "idle"
+OscInit ==
+    /\ CoreInitAt("osc")
+    /\ \E report \in OscReports, fallback \in {"busy", "idle", "unknown"} :
+        history = [stage |-> "read", report |-> report, fallback |-> fallback,
+                   stamp |-> [nonce |-> 0, turn |-> 0, revision |-> 0],
+                   display |-> "unknown", reason |-> "silent", sent |-> FALSE]
+OscRead(mode) ==
+    /\ history.stage = "read"
+    /\ LET report == IF mode = "before" THEN "silent" ELSE history.report
+       IN history' = [history EXCEPT !.stage = "pending", !.reason = report,
+                         !.display = OscDisplay(report, history.fallback)]
+    /\ UNCHANGED coreVars
+OscAdvance ==
+    /\ history.stage = "pending"
+    /\ \E field \in {"nonce", "turn", "revision"} :
+        history' = [history EXCEPT !.stage = "overtaken", !.stamp[field] = 1]
+    /\ UNCHANGED coreVars
+OscCurrent == history.stamp = [nonce |-> 0, turn |-> 0, revision |-> 0]
+OscPublish(mode) ==
+    /\ history.stage \in {"pending", "overtaken"}
+    /\ history' = [history EXCEPT !.stage = "checked", !.sent = (mode = "late" \/ OscCurrent)]
+    /\ UNCHANGED coreVars
+OscFinish ==
+    /\ history.stage = "checked"
+    /\ phase' = "begin" /\ history' = "outside-retired-presence-scenario"
+    /\ UNCHANGED <<running, process, identity, progress, epoch, binding, changed, bumped, before, after,
+          pinned, retry, accepted, busy, unknownTicks, notice, published,
+          wrongAdmission, wrongPublication, publishedInput, absence>>
+OscStep(mode) == /\ phase = "osc"
+                 /\ OscRead(mode) \/ OscAdvance \/ OscPublish(mode) \/ OscFinish
+PresenceNext(mode) == IF phase = "osc" THEN OscStep(mode) ELSE Next
+PresenceSpec == OscInit /\ [][PresenceNext("current")]_vars /\ WF_vars(OscStep("current")) /\ WF_coreVars(Work)
+OscBeforeSpec == OscInit /\ [][PresenceNext("before")]_vars /\ WF_vars(OscStep("before")) /\ WF_coreVars(Work)
+OscLateSpec == OscInit /\ [][PresenceNext("late")]_vars /\ WF_vars(OscStep("late")) /\ WF_coreVars(Work)
+OscDisplayMatches ==
+    IF phase = "osc" THEN
+        (history.stage = "checked" /\ OscCurrent) =>
+            /\ history.sent /\ history.reason = history.report
+            /\ CASE history.report = "silent" -> history.display = history.fallback
+                 [] history.report \in {"done", "error", "idle"} -> history.display = "idle"
+                 [] OTHER -> history.display = "busy"
+    ELSE TRUE
+NoLateOscPublication == IF phase = "osc" THEN history.sent => OscCurrent ELSE TRUE
 
 =============================================================================

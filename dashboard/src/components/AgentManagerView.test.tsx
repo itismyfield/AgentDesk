@@ -11,7 +11,7 @@ vi.mock("../api/providers", async (original) => ({
   ...(await original<object>()),
   useProviderCatalog: () => ({ selectableIds: ["claude", "codex"], entries: [], loading: false, error: null }),
 }));
-vi.mock("../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [], useWorkspace: () => ({ sessions: [], sessionsFailed: false }) }));
+vi.mock("../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [], useWorkspaceAgentsRetry: () => null, useWorkspace: () => ({ sessions: [], sessionsFailed: false }) }));
 vi.mock("./agent-manager/AgentsTab", () => ({
   default: ({ onEditAgent, onDuplicateAgent }: Record<"onEditAgent" | "onDuplicateAgent", (agent: Agent) => void>) => (
     <>

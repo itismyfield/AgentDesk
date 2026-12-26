@@ -224,7 +224,13 @@ impl Active {
                         if epoch != self.gateway {
                             return failed("agy steering gateway changed");
                         }
-                        let mut poll = || submit.as_mut().poll(cx);
+                        let mut poll = || {
+                            crate::services::herdr_launch::clear_epoch::admit_recorded(
+                                self.key.destination.get(),
+                                || submit.as_mut().poll(cx),
+                            )
+                            .unwrap_or_else(|error| Poll::Ready(Err(error)))
+                        };
                         match &self.cancel {
                             Some(cancel) => cancel
                                 .with_live_admission(poll)
