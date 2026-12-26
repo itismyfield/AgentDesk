@@ -138,6 +138,7 @@ impl HostIo for GatewayHost {
             crate::services::cluster::intake_router_hook::owner_record::output::Scope {
                 pool,
                 provider: self.shared.provider.as_str().into(),
+                execution: None,
             }
         });
         #[cfg(test)]

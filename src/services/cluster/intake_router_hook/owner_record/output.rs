@@ -43,6 +43,7 @@ impl Origin {
 pub struct Scope {
     pub pool: PgPool,
     pub provider: String,
+    pub execution: Option<(String, i64)>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,20 +66,6 @@ async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Er
 }
 
 impl Scope {
-    pub async fn seal_reply(
-        &self,
-        channel: &str,
-        message: &str,
-        generation: i64,
-        body: &str,
-    ) -> Result<Option<Artifact>, String> {
-        let origin =
-            source_origin(Some(&self.pool), &self.provider, channel, message, None).await?;
-        Ok(origin
-            .filter(|o| o.generation == generation)
-            .map(|o| o.seal(body)))
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub async fn acquire_for_test(
         &self,
@@ -116,8 +103,8 @@ impl Scope {
         }
         let mut tx = begin(&self.pool).await?;
         channel_custody_lock::lock(&mut tx, &id).await?;
-        match artifact {
-            Some(artifact) => {
+        match (artifact, &self.execution) {
+            (Some(artifact), _) => {
                 let o = &artifact.origin;
                 let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' WHERE d.id=$1 AND d.provider=$2 AND d.channel_id=$3 AND d.routing_state='admitted' AND d.owner_instance_id=$4 AND d.owner_generation=$5 AND r.id=$6 AND r.replay_episode_nonce=$7 AND r.replay_owner_incarnation=$8 AND r.replay_disposition IN ('started_unclassified','classified_normal') AND r.replay_preserved #> '{projection,binding}'=$9::jsonb)")
                     .bind(o.delivery).bind(&o.provider).bind(&o.channel).bind(&o.executor)
@@ -129,7 +116,14 @@ impl Scope {
                     ));
                 }
             }
-            None => {
+            (None, Some((executor, generation))) => {
+                let owns: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4 AND status='active')")
+                    .bind(id.provider()).bind(id.raw_channel_id()).bind(executor).bind(generation).fetch_one(&mut *tx).await?;
+                if !owns {
+                    return Err(AcquireError::Withheld("output owner revoked"));
+                }
+            }
+            (None, None) => {
                 let managed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2 AND routing_receipt_id IS NOT NULL)")
                     .bind(id.provider()).bind(id.raw_channel_id()).fetch_one(&mut *tx).await?;
                 if managed {

@@ -246,7 +246,7 @@ mod movement_tests {
         node: &str,
         delivery: i64,
         reply: impl FnOnce(),
-    ) -> (output::Scope, output::Artifact) {
+    ) -> output::Scope {
         use discord::router::message_handler::worker_replay_admission;
         let pool = shared.pg_pool.as_ref().unwrap();
         let row = spawn(pool, node, shared.provider.as_str()).await;
@@ -262,16 +262,11 @@ mod movement_tests {
         let scope = output::Scope {
             pool: pool.clone(),
             provider: row.provider,
+            execution: Some((node.into(), row.owner_generation.unwrap())),
         };
-        let generation = row.owner_generation.unwrap();
-        let proof = scope
-            .seal_reply(&row.channel_id, &row.user_msg_id, generation, "answer")
-            .await
-            .unwrap()
-            .unwrap();
-        let guard = scope.acquire_for_test(&row.channel_id, "answer", Some(&proof));
+        let guard = scope.acquire_for_test(&row.channel_id, "answer", None);
         drop(guard.await.unwrap());
-        (scope, proof)
+        scope
     }
 
     const B: &str = "desk-b";
@@ -502,7 +497,7 @@ mod movement_tests {
         }
         boot_snapshot().unwrap().record_child_fixture(&stale);
         let gate = shared.dispatch.admission_gate(channel);
-        let (scope, previous);
+        let scope;
         {
             let mut cleared = false;
             let outbound = pick.clone();
@@ -527,8 +522,7 @@ mod movement_tests {
                 .unwrap();
             rig.on_local_node();
             rig.answers_on(&other);
-            (scope, previous) =
-                answer(&shared, B, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
+            scope = answer(&shared, B, delivery, || assert_eq!(rig.turn(), Ok(()))).await;
             let (_registry, worker) =
                 discord::health::owner_runtime_for_tests::registered(provider.as_str()).await;
             worker.settings.write().await.allowed_channel_ids = vec![parent];
@@ -573,7 +567,7 @@ mod movement_tests {
         }
         placement(&rig.pool, &pick, channel, NODE).await;
         let raw = channel.to_string();
-        let stale = scope.acquire_for_test(&raw, "answer", Some(&previous));
+        let stale = scope.acquire_for_test(&raw, "answer", None);
         assert!(matches!(
             stale.await,
             Err(output::AcquireError::Withheld(_))

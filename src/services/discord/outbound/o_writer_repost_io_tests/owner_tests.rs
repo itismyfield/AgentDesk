@@ -78,6 +78,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     let port = unscoped.clone().with_owner_scope(output::Scope {
         pool: pool.clone(),
         provider: provider.into(),
+        execution: None,
     });
     assert!(matches!(port.post(CHANNEL, &piece).await, Post::Created(id) if id.get() == 9001));
     let requests = mock.requests();
@@ -136,6 +137,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     let scope = output::Scope {
         pool: pool.clone(),
         provider: "claude".into(),
+        execution: None,
     };
     let port = mock.port().with_owner_scope(Some(scope.clone()));
     let mut envelope = RepostEnvelope::additional_for_test(
@@ -299,6 +301,7 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     let port = GatewayPort::new(Arc::new(http), BOT).with_owner_scope(output::Scope {
         pool: starved.clone(),
         provider: "claude".into(),
+        execution: Some(("executor".into(), 0)),
     });
     let gate = Arc::new(OwnershipGate::default());
     gate.acquired();
@@ -313,7 +316,7 @@ async fn postgres_outage_keeps_the_writer_and_posts_the_card_once_pg() {
     let item = |key: &str| {
         Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: Some(origin.seal(card)),
+            output_origin: None,
             unit_key: UnitKey {
                 channel_id: OUTAGE_CHANNEL,
                 provider: ShadowProvider::Claude,

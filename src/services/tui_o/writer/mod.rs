@@ -121,12 +121,8 @@ pub trait DiscordPort: Send + Sync + 'static {
         (FIRST_LOOK, LAST_LOOK)
     }
 
-    fn output_scope(&self) -> Option<&output::Scope> {
-        None
-    }
-
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
-        self.output_scope().map(|scope| &scope.pool)
+        None
     }
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {
         |_| None

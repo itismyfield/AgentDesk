@@ -85,6 +85,7 @@ impl GatewayPort {
             Self::new(http.clone(), bot.id.get()).with_owner_scope(output::Scope {
                 pool: pool.clone(),
                 provider: provider.to_owned(),
+                execution: None,
             }),
         )
     }
@@ -193,8 +194,8 @@ impl DiscordPort for GatewayPort {
         self.settlement_look_delays
     }
 
-    fn output_scope(&self) -> Option<&output::Scope> {
-        self.owner.as_ref()
+    fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {
+        self.owner.as_ref().map(|scope| &scope.pool)
     }
 
     fn codex_profile_for_sessions(&self) -> fn(&std::path::Path) -> Option<String> {

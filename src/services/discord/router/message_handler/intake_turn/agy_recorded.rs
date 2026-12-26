@@ -339,6 +339,7 @@ impl Candidate {
         let scope = Scope {
             pool: pool.clone(),
             provider: provider.as_str().to_owned(),
+            execution: None,
         };
         let origin = output::source_origin(
             Some(pool),
