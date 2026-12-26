@@ -13,6 +13,7 @@ use super::runs::{
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::pipeline::{ItemStatus, Outcome, Plan, Run, State};
+use crate::services::git::worktree_resolver::clean_review;
 
 mod auto_repin;
 mod graph;
@@ -118,7 +119,8 @@ impl Lab {
 
     async fn report(&self, run: &Run, report: Value) -> (bool, Plan) {
         let token = run.evidence["token"].as_str();
-        submit(&self.pool, &self.workspaces, run.id, token, &report, ME)
+        let (pool, spaces) = (&self.pool, &self.workspaces);
+        submit(pool, spaces, run.id, token, &report, ME, clean_review)
             .await
             .unwrap()
     }

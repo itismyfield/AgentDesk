@@ -30,6 +30,13 @@ fn git_stdout_trimmed(dir: impl AsRef<Path>, args: &[&str]) -> Option<String> {
         .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+fn project_repo(id: &str) -> Option<String> {
+    let dir = repo_resolver::resolve_repo_mapping(Some(id), true).ok()??;
+    let path = Path::new(&dir);
+    let trusted = !id.trim().is_empty() && path.canonicalize().ok()? == path;
+    trusted.then_some(dir)
+}
+
 fn git_ref_exists(repo_dir: &str, git_ref: &str) -> bool {
     git_stdout_trimmed(repo_dir, &["rev-parse", "--verify", git_ref]).is_some()
 }

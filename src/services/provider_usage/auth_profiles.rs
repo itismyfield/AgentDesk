@@ -12,10 +12,11 @@ pub(crate) fn profile_deferred(
     } else {
         DEFAULT_DANGER_PCT
     };
-    with_pressure(|map| {
-        map.get(&account_key(provider.as_str(), profile))
-            .is_some_and(|snapshot| {
-                snapshot.defers(danger, stale_sec(), chrono::Utc::now().timestamp())
-            })
-    })
+    let now = chrono::Utc::now().timestamp();
+    profile_reset(provider.as_str(), profile, danger, now).is_some()
+}
+
+pub fn profile_reset(provider: &str, profile: &str, danger: u64, now: i64) -> Option<i64> {
+    let key = account_key(provider, profile);
+    with_pressure(|map| map.get(&key)?.reset(danger, stale_sec(), now))
 }
