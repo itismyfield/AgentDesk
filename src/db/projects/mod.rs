@@ -6,6 +6,7 @@ pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
+mod phases;
 pub mod pipelines;
 pub mod runs;
 #[cfg(test)]
@@ -353,7 +354,7 @@ async fn write_transition(conn: &mut PgConnection, project: &Project) -> Result<
     if ids.is_empty() {
         return write(conn, project).await;
     }
-    let clock = board::PhaseClock::read(conn, ids).await?;
+    let clock = phases::PhaseClock::read(conn, ids).await?;
     write(conn, project).await?;
     clock.sync(conn).await?;
     Ok(())
