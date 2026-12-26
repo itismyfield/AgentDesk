@@ -56,13 +56,9 @@ fn checkpoints(harness: &RelayE2eHarness) -> (Option<u64>, Option<u64>) {
 }
 
 async fn queued_ids(harness: &RelayE2eHarness) -> Vec<u64> {
-    let snapshot = harness
-        .shared
-        .mailbox(ChannelId::new(CHANNEL_ID))
-        .snapshot()
-        .await;
-    snapshot
-        .intervention_queue
+    harness
+        .queue_items()
+        .await
         .iter()
         .map(|item| item.message_id.get())
         .collect()

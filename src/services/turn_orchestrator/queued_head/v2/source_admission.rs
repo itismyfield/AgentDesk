@@ -5,6 +5,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, PartialEq, Eq)]
 pub enum AdmitError {
     NotCommitted(String),
+    Unpublished(String),
+    DiscardedByClear,
+    ClaimedSinceObservation,
     Full,
     Pending,
     Conflict(String),
@@ -52,10 +55,6 @@ impl Ticket {
             return Err(format!("invalid admission ticket {raw:?}"));
         }
         Ok(Self(raw.to_string()))
-    }
-
-    pub(super) fn of_sources(original: &PendingQueueItem) -> Self {
-        Self(format!("src-{}", digest(&sources::identity(original))))
     }
 
     fn prefix(&self) -> String {
@@ -176,7 +175,7 @@ impl Custody {
 
     pub fn advance(&mut self, owner: &mut Owner) -> Result<Admitted, AdmitError> {
         if let Some(ticket) = self.ticket.clone() {
-            return self.advance_ticket(&ticket, owner, false);
+            return self.advance_ticket(&ticket, owner, false, &[]);
         }
         match &self.state {
             State::Done => return Ok(Admitted::Duplicate),
@@ -201,7 +200,7 @@ impl Custody {
             }
             State::New => {}
         }
-        let (next, outcome) = owner.fresh_candidate(&self.original, false)?;
+        let (next, outcome) = owner.fresh_candidate(&self.original, false, &[])?;
         let Some(mut next) = next else {
             self.state = State::Done;
             return Ok(outcome);
@@ -240,6 +239,7 @@ impl Custody {
         ticket: &Ticket,
         owner: &mut Owner,
         history: bool,
+        known_sources: &[u64],
     ) -> Result<Admitted, AdmitError> {
         let receipt = ticket.receipt(&self.original);
         let prefix = ticket.prefix();
@@ -264,7 +264,7 @@ impl Custody {
             return Ok(owner.acknowledge(&receipt).unwrap_or(Admitted::Duplicate));
         }
         owner.unacknowledged.retain(|(r, _)| *r != receipt);
-        let (next, outcome) = owner.fresh_candidate(&self.original, false)?;
+        let (next, outcome) = owner.fresh_candidate(&self.original, false, known_sources)?;
         let Some(mut next) = next else {
             return Err(AdmitError::SourceAlreadyKnown);
         };
@@ -747,6 +747,8 @@ impl Owner {
         self.commit(next).map_err(|error| {
             if self.pending.is_some() {
                 AdmitError::Pending
+            } else if self.confirms_unpublished() {
+                AdmitError::Unpublished(error)
             } else {
                 AdmitError::NotCommitted(error)
             }
@@ -757,6 +759,7 @@ impl Owner {
         &self,
         original: &PendingQueueItem,
         continuation: bool,
+        known_sources: &[u64],
     ) -> Result<(Option<SnapshotV2>, Admitted), AdmitError> {
         if self.pending.is_some() {
             return Err(AdmitError::NotCommitted("owner recovery required".into()));
@@ -770,7 +773,7 @@ impl Owner {
                 let mut probe = original.clone();
                 probe.message_id = source.message_id;
                 probe.source_message_ids = vec![source.message_id];
-                self.fenced(&probe)
+                known_sources.contains(&source.message_id) || self.fenced(&probe)
             })
             .map(|s| s.message_id)
             .collect();
@@ -830,12 +833,14 @@ impl super::super::super::ChannelMailboxHandle {
         ticket: String,
         same_input: fn(&PendingQueueItem, &PendingQueueItem) -> bool,
         history: bool,
-    ) -> Result<(Admitted, PendingQueueItem, bool), AdmitError> {
+        observed: Option<crate::services::turn_orchestrator::ClaimObservation>,
+    ) -> Result<(Admitted, PendingQueueItem, bool, Option<InputLocation>), AdmitError> {
         let ticket = Ticket::new(&ticket).map_err(AdmitError::NotCommitted)?;
-        self.v2_turn(move |slot, v1| {
-            let Some(owner) = slot.as_mut() else {
+        self.own_turn(move |state| {
+            let Some(owner) = state.queued_head.v2.as_mut() else {
                 return Ok(Err(AdmitError::NotCommitted("V2 not adopted".into())));
             };
+            let mut active = Vec::new();
             let chosen = match owner.ticket_original(&ticket) {
                 Some(stored) if same_input(&stored, &original) => stored,
                 Some(_) => {
@@ -847,15 +852,39 @@ impl super::super::super::ChannelMailboxHandle {
                     let unsettled = "the original's queued generation is unsettled";
                     return Ok(Err(AdmitError::NotCommitted(unsettled.into())));
                 }
-                None => original,
+                None => {
+                    let sources = sources::identity(&original).sources;
+                    let ids: Vec<_> = sources.iter().map(|source| poise::serenity_prelude::MessageId::new(source.message_id)).collect();
+                    let known = owner.admission_status(&ticket);
+                    if !known.committed() && !known.pending() {
+                        if state.remint_fence.refuses_discarded(&ids) {
+                            return Ok(Err(AdmitError::DiscardedByClear));
+                        }
+                        if observed.is_some_and(|observed| state.claim_log.claimed_since(observed, &ids)) {
+                            return Ok(Err(AdmitError::ClaimedSinceObservation));
+                        }
+                        active.extend(ids.iter().filter(|id| state.active_user_message_id == Some(**id)
+                            || state.active_absorbed_source_ids.contains(id)).map(|id| id.get()));
+                    }
+                    original
+                }
             };
-            let admitted = Custody::new(&chosen).advance_ticket(&ticket, owner, history);
+            let admitted = Custody::new(&chosen).advance_ticket(&ticket, owner, history, &active);
+            let admitted = match admitted {
+                Err(AdmitError::SourceAlreadyKnown) if active.is_empty() => Ok(Admitted::Duplicate),
+                Err(AdmitError::SourceAlreadyKnown) => Err(AdmitError::ClaimedSinceObservation),
+                other => other,
+            };
             Ok(admitted.map(|admitted| {
                 let opened = admitted == Admitted::Queued
-                    && !v1.waiting
                     && owner.snapshot.head_injection.is_none()
                     && matches!(owner.snapshot.items.as_slice(), [head] if head.message_id == chosen.message_id);
-                (admitted, chosen, opened)
+                let location = match admitted {
+                    Admitted::Queued => None,
+                    Admitted::RetainedOpaque => Some(InputLocation::Held),
+                    Admitted::Duplicate => Some(owner.duplicate_location(chosen.message_id)),
+                };
+                (admitted, chosen, opened, location)
             }))
         })
         .await
@@ -984,7 +1013,7 @@ impl Owner {
         if seed && let Some(joined) = self.join_seed(&ticket)? {
             return Ok(joined);
         }
-        let (next, outcome) = self.fresh_candidate(original, continuation || seed)?;
+        let (next, outcome) = self.fresh_candidate(original, continuation || seed, &[])?;
         let Some(mut next) = next else {
             return Err(AdmitError::SourceAlreadyKnown);
         };

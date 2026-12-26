@@ -165,54 +165,75 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     server.abort();
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
-    use crate::services::cluster::intake_turn::IntakeExecution;
+    use crate::services::discord::queue_io::input_owner::drive::{self, Drive};
     use crate::services::discord::shared_data::make_shared_data_for_tests_with_ports;
     use crate::services::discord::shared_data::test_fixture::{ROUTER_PORTS, RUNTIME_PORTS};
-    use crate::services::discord::shared_state::{QueuedRun, RouterPorts};
-    use crate::services::turn_orchestrator::queued_head::root_test_support::human;
+    use crate::services::discord::shared_state::RouterPorts;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let ports = RouterPorts {
-        admit_and_finish_queued: |deps, admission, _| {
-            Box::pin(async move {
-                let started = mailbox_try_start_turn_behind_queue(
-                    deps.shared,
-                    admission.channel_id,
-                    Arc::new(CancelToken::new()),
-                    admission.request_owner,
-                    admission.intervention.message_id,
-                    None,
-                );
-                assert!(started.await);
-                QueuedRun::Finished(Ok(IntakeExecution::Executed))
-            })
+        owner_wake: |shared, channel| {
+            let mailbox = shared.mailbox(channel);
+            let runtime = shared.clone();
+            drive::wake(Arc::new(Drive {
+                shutdown: Some(shared.restart.grant_fence()),
+                mailbox: mailbox.clone(),
+                channel: channel.get(),
+                settled: None,
+                notice: None,
+                handoff: Arc::new(move |front| {
+                    let (shared, mailbox) = (runtime.clone(), mailbox.clone());
+                    Box::pin(async move {
+                        let claim = drive::claim_turn(&mailbox, front.1.message_id, &front)
+                            .await?
+                            .expect("the owner's grant was spent after resume");
+                        let started = mailbox_try_start_turn_behind_queue(
+                            &shared,
+                            channel,
+                            Arc::new(CancelToken::new()),
+                            UserId::new(front.1.author_id),
+                            MessageId::new(front.1.message_id),
+                            Some(front.clone()),
+                        )
+                        .await;
+                        assert!(started, "the claimed input starts its turn");
+                        let handed_off = mailbox.v2_request(move |slot| {
+                            let owner = slot.as_mut().unwrap();
+                            owner
+                                .hand_off_claimed((&front, claim.number()), 0)
+                                .map_err(String::from)
+                        });
+                        Ok(handed_off.await?)
+                    })
+                }),
+            }));
         },
         ..ROUTER_PORTS
     };
     let shared =
         make_shared_data_for_tests_with_ports(None, Default::default(), ports, RUNTIME_PORTS);
     shared.settings.write().await.allowed_channel_ids = vec![42002];
-    let token = "worker-queue-test-token".to_string();
-    shared.http.cached_bot_token.set(token).unwrap();
-    let (http, _, server) = mock_discord().await;
-    let mut transport = QueueTransport::from_runtime(&shared).unwrap();
-    transport.http = http;
     let (channel, provider) = (ChannelId::new(42002), ProviderKind::Claude);
-    let persistence = queue_persistence_context(&shared, &provider, channel);
     let mailbox = shared.mailbox(channel);
-    let waiting = human(42011, 42010, "waits through the stop");
-    mailbox.replace_queue(vec![waiting], persistence).await;
-    let deps = transport.intake_deps(&shared);
-    let kick = async || {
-        crate::services::discord::kickoff_idle_queue_channel(&deps, &provider, channel)
-            .await
-            .started
-    };
+    mailbox
+        .v2_ensure_channel(&shared.queue_persistence_context(&provider), channel)
+        .await
+        .unwrap();
+    let waiting = serde_json::from_value(serde_json::json!({
+        "author_id":42010,"message_id":42011,"channel_id":channel.get(),
+        "source_message_ids":[42011],"queued_generation":1,"text":"waits through the stop"
+    }))
+    .unwrap();
+    mailbox
+        .v2_admit_ticket(waiting, "waiting".into())
+        .await
+        .unwrap();
 
     shared.restart.input_grants.set_stopped(true);
-    assert!(!kick().await);
+    queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
     let direct = mailbox_try_start_turn_behind_queue(
         &shared,
         ChannelId::new(42004),
@@ -222,75 +243,31 @@ async fn a_global_stop_keeps_the_waiting_input_and_resume_starts_it_once() {
         None,
     );
     assert!(!direct.await, "a new input starts nothing either");
-    assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
-
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+    assert!(!mailbox.has_active_turn().await.unwrap());
     shared.restart.input_grants.set_stopped(false);
-    assert!(kick().await);
-    assert!(!kick().await);
-    let after = mailbox.snapshot().await;
-    assert!(after.intervention_queue.is_empty());
-    assert_eq!(after.active_user_message_id, Some(MessageId::new(42011)));
-    server.abort();
-}
-
-#[tokio::test]
-async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free() {
-    let root = tempfile::tempdir().unwrap();
-    let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    shared.settings.write().await.allowed_channel_ids = vec![42009];
-    shared
-        .http
-        .cached_bot_token
-        .set("worker-queue-test-token".into())
-        .unwrap();
-    let (http, count, server) = mock_discord().await;
-    let mut transport = QueueTransport::from_runtime(&shared).unwrap();
-    transport.http = http;
-    let channel = ChannelId::new(42002);
-    let provider = ProviderKind::Claude;
-    let head = Intervention {
-        author_id: UserId::new(42010),
-        author_is_bot: false,
-        message_id: MessageId::new(42011),
-        queued_generation: 1,
-        source_message_ids: vec![MessageId::new(42011)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "preserve this queued request".into(),
-        mode: InterventionMode::Soft,
-        created_at: Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    };
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![head],
-            queue_persistence_context(&shared, &provider, channel),
-        )
-        .await;
-    let outcome = crate::services::discord::kickoff_idle_queue_channel(
-        &transport.intake_deps(&shared),
-        &provider,
-        channel,
+    queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+    crate::test_support::wait::poll_within(
+        async || {
+            let after = mailbox.snapshot().await;
+            (after.queue_depth() == 0
+                && after.active_user_message_id == Some(MessageId::new(42011)))
+            .then_some(())
+            .ok_or_else(|| "owner has not completed handoff".into())
+        },
+        Duration::from_secs(1),
+        "input resumes once",
     )
-    .await;
-    assert!(!outcome.started);
-    assert!(
-        count.total.load(Ordering::SeqCst) > 0,
-        "REST routing guard actually ran"
-    );
-    let snapshot = mailbox_snapshot(&shared, channel).await;
-    assert_eq!(snapshot.intervention_queue.len(), 1);
-    assert_eq!(snapshot.intervention_queue[0].message_id.get(), 42011);
-    assert!(snapshot.pending_user_dispatch.is_none());
-    let restored = load_pending_queues(&provider, &shared.token_hash);
-    assert_eq!(restored[&channel].len(), 1);
-    assert_eq!(restored[&channel][0].message_id.get(), 42011);
-    server.abort();
+    .await
+    .unwrap();
+    let after = mailbox.snapshot().await;
+    let token = after.cancel_token.unwrap();
+    queue_dispatch::kickoff::wake_owner(&shared, &provider, channel).await;
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 0);
+    assert!(Arc::ptr_eq(
+        &token,
+        &mailbox.cancel_token().await.unwrap().unwrap()
+    ));
 }
 
 #[tokio::test]

@@ -267,15 +267,29 @@ async fn start_reserved_headless_turn_admitted(
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
     if queue_only {
+        #[cfg(unix)]
+        if let Some(owner) = owner {
+            owner.hold_before_submit("writer_not_ready").await;
+            return Err(HeadlessTurnStartError::original_start_deferred());
+        }
+        if reservation.agy_compact {
+            return Err(HeadlessTurnStartError::Conflict(
+                "agy recorded writer unavailable".into(),
+            ));
+        }
         return Box::pin(replay_request.enqueue()).await;
     }
-    if owner.is_none() && !recorded_ready {
+    if http_input
+        && owner.is_none()
+        && !reservation.agy_compact
+        && let Some(outcome) = Box::pin(replay_request.offer_busy()).await?
+    {
+        return Ok(outcome);
+    }
+    if owner.is_none() && !(recorded_ready && reservation.agy_compact) {
         return Err(HeadlessTurnStartError::InvalidTarget(
             crate::services::turn_host::HerdrRefusal::HostUnconfigured.to_string(),
         ));
-    }
-    if http_input && let Some(outcome) = Box::pin(replay_request.offer_busy()).await? {
-        return Ok(outcome);
     }
     let claimed = super::super::turn_start::claim_reserved_headless_turn(
         shared,
@@ -287,8 +301,17 @@ async fn start_reserved_headless_turn_admitted(
     .await;
     let (session_transition_guard, cancel_token) = match claimed {
         Ok(claim) => claim,
-        Err(_) if http_input => return Box::pin(replay_request.enqueue()).await,
-        Err(busy) => return Err(busy.into()),
+        Err(busy) => {
+            #[cfg(unix)]
+            if let Some(owner) = owner {
+                owner.hold_before_submit("headless_turn_claim_lost").await;
+                return Err(HeadlessTurnStartError::original_start_deferred());
+            }
+            if http_input && !reservation.agy_compact {
+                return Box::pin(replay_request.enqueue()).await;
+            }
+            return Err(busy.into());
+        }
     };
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
     let state = {
@@ -383,7 +406,6 @@ async fn start_reserved_headless_turn_admitted(
             (shared, &provider, channel_id),
             &session_transition_guard,
             Some(&cancel_token),
-            None,
         )
         .await;
     if let Err(reason) = resumed {
@@ -397,7 +419,7 @@ async fn start_reserved_headless_turn_admitted(
         unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
         #[cfg(unix)]
         if let Some(owner) = owner {
-            owner.defer_expiry(reason).await;
+            owner.hold_before_submit(reason).await;
         }
         return Err(HeadlessTurnStartError::original_start_deferred());
     }

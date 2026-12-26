@@ -27,8 +27,6 @@ pub(super) use cancel_effects::force_purge_and_settle;
 #[cfg(any(test, feature = "test-support"))]
 pub use cancel_effects::force_purge_channel_mailbox;
 pub(crate) use cancel_effects::schedule_post_cancel_queue_drain;
-#[cfg(any(test, feature = "test-support"))]
-pub use cancel_effects::set_pre_purge_hook_for_test;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use cancel_effects::set_pre_purge_probe_for_test;
 pub use cancel_effects::settle_v2_drops;
@@ -399,7 +397,6 @@ impl QueueService {
             let loss = crate::services::turn_cancel_queue_guard::record_queue_loss_after_cancel(
                 &target,
                 &queue_capture,
-                self.pg_pool.as_ref(),
                 if force {
                     CancelRemovalWitness::Purge(queue_purge.clone())
                 } else {
@@ -409,11 +406,6 @@ impl QueueService {
                             lifecycle.queue_disk_present_after,
                         ),
                     }
-                },
-                if force {
-                    "queue_api_cancel_turn_force"
-                } else {
-                    "queue_api_cancel_turn"
                 },
             )
             .await;

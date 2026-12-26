@@ -70,7 +70,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
         super::registered_bootstrap_e2e::register_channel(&h);
         let mut config = (*crate::config_live_reload::current().unwrap()).clone();
         let hosting = config.providers.entry("claude".into()).or_default();
-        hosting.tui_hosting = Some(false);
+        hosting.tui_hosting = Some(true);
         crate::config_live_reload::install(config);
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);
@@ -101,7 +101,14 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
             &CLAUDE,
         )
         .await;
-        let (kicked, resume) = install_owner_race_pause(h.channel_id, "kickoff_before_take");
+        let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+        config
+            .providers
+            .entry("claude".into())
+            .or_default()
+            .tui_hosting = Some(false);
+        crate::config_live_reload::install(config);
+        let (kicked, resume) = install_owner_race_pause(h.channel_id, "owner_wake_before_dispatch");
         discord::runtime_bootstrap::complete_active_reconcile(&shared).await;
         discord::spawn_turn_completion_idle_queue_listener(shared.clone(), CLAUDE);
         tokio::time::timeout(WAIT, kicked.notified())
@@ -114,9 +121,7 @@ fn a_restart_kicks_the_persisted_input_and_a_refused_host_keeps_it() {
                 let shared = shared.clone();
                 Box::pin(async move {
                     let snapshot = mailbox_snapshot(&shared, channel).await;
-                    snapshot.cancel_token.is_none()
-                        && snapshot.pending_user_dispatch.is_none()
-                        && snapshot.intervention_queue.len() == 1
+                    snapshot.cancel_token.is_none() && snapshot.queue_depth() == 1
                 })
             }
         })

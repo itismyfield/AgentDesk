@@ -47,7 +47,7 @@ fn queue_exit_intervention(message_id: MessageId) -> Intervention {
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
         text: "queued text".to_string(),
-        mode: InterventionMode::Soft,
+        mode: crate::services::turn_orchestrator::InterventionMode::Soft,
         created_at: std::time::Instant::now(),
         reply_context: None,
         has_reply_boundary: false,

@@ -269,11 +269,11 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E38 | 기존 src/services/tui_input/target_epoch.rs, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
 | E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
-| E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
+| E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116 (삭제됨, #9307; 당시 116·272·280행) | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
 | E42 | 기존 src/services/discord/router/intake_dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
-| E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337, :46; src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
+| E43 | 기존 src/services/discord/router/intake_dispatch/queued.rs:337 (삭제됨, #9307; 당시 46·337행); src/services/discord/router/intake_dispatch/queued/race_loss.rs:17 (삭제됨, #9307) | finish/restore/race loss 경로. 정상 busy만 원본 복귀, 확정 실패는 Finalize |
 | E44 | 기존 src/services/discord/queue_io/queued_head_inject.rs:122 | 현재 source=queued/metadata=None. decision origin 감지 후 검증 context 복원과 closed 검사 |
-| E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380, src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
+| E45 | 기존 src/services/discord/queue_dispatch/kickoff.rs:380 (삭제됨, #9307), src/services/discord/runtime_bootstrap/queued_recovery.rs:70 | 재시작 non-owner drain 진입. failed 원본 제외, 정상 wait는 같은 ticket으로 현재 세션 해석 |
 | E46 | 기존 `agent_handoff` (`src/server/routes/agents.rs`) | handoff HTTP source 전달. decision source 명시 거절 |
 | E47 | 기존 src/services/discord/agent_handoff.rs:529, :564, src/services/discord/health/headless_turn.rs:100 | handoff 내부 source ingress→공통 headless. HTTP 우회 호출도 앞에서 decision 거절; HandoffDecision 대조 |
 | E48 | 기존 src/services/discord/router/thread_binding.rs:80, :89, :95; src/services/discord/http.rs:306 | 기존 helper는 locked 거부/unarchive만, edit helper는 message PATCH만. 새 transport가 Unlock→Unarchive→Render 수행 |
@@ -329,7 +329,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E62 | 기존 src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:179 owner_drive | writer_boot_held면 held_watch/hold_start. 저장 context 읽기보다 앞선다. P2-1 종결 child 연결 |
 | E63 | 기존 src/services/discord/router/message_handler/provider_dispatch/start_failure.rs:127, :209 | 시작 실패를 handoff_start_failed로 넘기고 retry_start/owner wake. decision은 P2-1 세 갈래 |
 | E64 | 기존 src/services/turn_orchestrator/queued_head/v2/start_failure.rs:100 start_failed | opaque 실패는 원본 유지, 그 밖은 KnownNotSent retained와 retained_retry_required 안내. decision은 종결 |
-| E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
+| E65 | 기존 src/services/discord/runtime_bootstrap/queued_recovery_held.rs:159 (삭제됨, #9307) settle_once | 확보한 HeldRestore.queue를 나중에 다시 merge. merge 시점에도 terminal 검사 |
 | E66 | 기존 src/services/discord/queue_io/input_owner/notice.rs:68 → src/services/discord/queue_io/retained_notice.rs:32 | 원문 보관·재전송 전제 안내. decision 원본에는 내지 않음 |
 | E67 | 기존 src/services/claude_tui/input.rs:126 plan_prompt_submit | CRLF·단독 CR→LF. P2-2 보존 정책을 여기까지 전달 |
 | E68 | 기존 src/services/codex_tui/input.rs plan_prompt_submit | 같은 정규화. P2-2 |

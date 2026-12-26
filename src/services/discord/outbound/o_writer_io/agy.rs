@@ -620,15 +620,17 @@ pub mod projection {
                 return Err("agy queue projection is outside its provider".into());
             }
             let channel = ChannelId::from(lease.key.destination);
-            let mailbox =
-                discord::queue_io::waiting_inputs::load_waiting_queue(shared, &provider, channel)
+            let (mailbox, adopted) =
+                discord::queue_io::waiting_inputs::adopt_waiting_queue(shared, &provider, channel)
                     .await?;
-            discord::schedule_deferred_idle_queue_kickoff(
-                shared.clone(),
-                provider.clone(),
-                channel,
-                "agy_done",
-            );
+            if adopted {
+                discord::schedule_deferred_idle_queue_kickoff(
+                    shared.clone(),
+                    provider.clone(),
+                    channel,
+                    "agy_done",
+                );
+            }
             let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
             mailbox.agy_queue_evidence(persistence).await
         }
@@ -649,9 +651,11 @@ mod tests {
     async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
         use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
         use crate::services::turn_orchestrator::{
-            ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
-            TurnAdmissionOrder,
-            queued_head::root_test_support::{human, queue, root},
+            ActiveTurnKind, ChannelMailboxRegistry, QueuePersistenceContext, TurnAdmissionOrder,
+            queued_head::{
+                root_test_support::{queue, root},
+                v2::source_admission::Admitted,
+            },
         };
 
         let _root = root();
@@ -661,33 +665,38 @@ mod tests {
             Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
             let context = QueuePersistenceContext::new(&shared.provider, &shared.token_hash, None);
             let live = ChannelMailboxRegistry::default().handle(channel);
-            let start = async |handle: &ChannelMailboxHandle, id| {
-                handle
-                    .try_start_turn_kinded_with_persistence(
-                        Arc::new(CancelToken::new()),
-                        UserId::new(7),
-                        MessageId::new(id),
-                        ActiveTurnKind::UserOrAgent,
-                        TurnAdmissionOrder::BehindQueue,
-                        context.clone(),
-                    )
-                    .await
-                    .started
-            };
-            let handed_off = async |handle: &ChannelMailboxHandle| {
-                matches!(
-                    handle.agy_queue_evidence(context.clone()).await,
-                    Ok(QueueEvidence::DurableHandoff)
+            live.v2_ensure_channel(&context, channel).await.unwrap();
+            let started = live
+                .try_start_turn_kinded_with_persistence(
+                    Arc::new(CancelToken::new()),
+                    UserId::new(7),
+                    MessageId::new(303),
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::BehindQueue,
+                    context.clone(),
                 )
-            };
-            assert!(start(&live, 303).await);
+                .await;
+            assert!(started.started);
             let nonce = live.snapshot().await.active_turn_nonce.unwrap();
-            let t4 = human(304, 7, "t4");
-            assert!(live.enqueue(t4, context.clone()).await.enqueued);
+            let original: crate::services::turn_orchestrator::PendingQueueItem =
+                serde_json::from_value(serde_json::json!({
+                    "author_id":7,"message_id":304,"channel_id":channel.get(),
+                    "source_message_ids":[304],"queued_generation":5,"text":"t4"
+                }))
+                .unwrap();
+            assert_eq!(
+                live.v2_admit_ticket(original.clone(), "agy-waiting".into())
+                    .await
+                    .unwrap(),
+                Admitted::Queued
+            );
             assert!(live.finish_turn(context.clone()).await.has_pending);
-            assert!(live.snapshot().await.pending_user_dispatch.is_none());
-            assert!(handed_off(&live).await);
+            assert!(matches!(
+                live.agy_queue_evidence(context.clone()).await,
+                Ok(QueueEvidence::DurableHandoff)
+            ));
             assert_eq!(queue(&live).await, [(304, "t4".to_string())]);
+
             let restored = if restart {
                 drop(live);
                 let fresh = shared.mailbox(channel);
@@ -700,31 +709,45 @@ mod tests {
                     },
                     revision: NonZeroU64::MIN,
                 };
-                let evidence = AgyProjection(shared).wake_queue(lease).await.unwrap();
+                let evidence = AgyProjection(shared.clone())
+                    .wake_queue(lease)
+                    .await
+                    .unwrap();
                 assert!(matches!(evidence, QueueEvidence::DurableHandoff));
-                assert_eq!(queue(&fresh).await, [(304, "t4".to_string())]);
                 fresh
             } else {
                 live
             };
-            assert!(handed_off(&restored).await);
-            let take = restored.take_next_soft(context.clone()).await;
-            let head = take.intervention.unwrap();
-            assert_eq!(head.message_id.get(), 304);
-            assert_eq!(head.text, "t4");
-            assert!(take.dispatch_lease.is_some());
-            assert!(handed_off(&restored).await);
-            assert!(start(&restored, head.message_id.get()).await);
-            assert!(!start(&restored, head.message_id.get()).await);
+            assert_eq!(queue(&restored).await, [(304, "t4".to_string())]);
+            assert_eq!(
+                restored
+                    .v2_admit_ticket(original, "agy-waiting".into())
+                    .await
+                    .unwrap(),
+                Admitted::Duplicate
+            );
+            restored
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert_eq!(front.1.message_id, 304);
+                    owner.grant_front(&front)?;
+                    let claimed = owner.claim_turn(304, &front).unwrap();
+                    assert!(owner.claim_turn(304, &front).is_none());
+                    owner
+                        .hand_off_claimed((&claimed, owner.claim_number()), 0)
+                        .map_err(String::from)
+                })
+                .await
+                .unwrap();
             assert!(matches!(
                 restored.agy_queue_evidence(context.clone()).await,
                 Ok(QueueEvidence::CheckedEmpty)
             ));
             assert!(!restored.finish_turn(context.clone()).await.has_pending);
             let again = ChannelMailboxRegistry::default().handle(channel);
-            let empty = again.take_next_soft(context).await;
-            assert!(empty.persistence_error.is_none());
-            assert!(empty.intervention.is_none());
+            again.v2_ensure_channel(&context, channel).await.unwrap();
+            assert!(queue(&again).await.is_empty());
         }
     }
 

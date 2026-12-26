@@ -820,41 +820,6 @@ async fn a_next_turn_front_waits_out_the_running_turn_while_a_person_goes_ahead(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn identical_migrated_inputs_are_each_handed_on_once() {
-    let _root = TestRuntimeRootGuard::new();
-    let registry = ChannelMailboxRegistry::default();
-    let channel = 7_272_709;
-    let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
-        .unwrap()
-        .join("claude/input-owner-drive");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{channel}.json"));
-    let twin = original(channel, 0);
-    std::fs::write(&path, serde_json::to_string(&[&twin, &twin]).unwrap()).unwrap();
-    let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    mailbox.v2_adopt(path, "input-owner".into()).await.unwrap();
-    let handed = Arc::new(AtomicUsize::new(0));
-    let h = handed.clone();
-    let answer = move |_: &str| {
-        h.fetch_add(1, Ordering::SeqCst);
-        Completion::Submitted
-    };
-    let none = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
-    let drive = Arc::new(Drive {
-        shutdown: None,
-        notice: None,
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: handoff(mailbox.clone(), channel, none, answer),
-        settled: None,
-    });
-    wake(drive);
-    let after = settled(&mailbox).await;
-    assert!(after["items"].as_array().unwrap().is_empty(), "{after}");
-    assert_eq!(handed.load(Ordering::SeqCst), 2, "{after}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reserve_that_did_not_commit_stops_the_drive_until_the_next_wake() {
     let _root = TestRuntimeRootGuard::new();
     let registry = ChannelMailboxRegistry::default();

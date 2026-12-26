@@ -190,7 +190,7 @@ class Census(unittest.TestCase):
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
         body = root.index("pub(super)asyncfnhandle_text_message(")
         admitted = root.index(
-            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,agy_ready);"
+            "letinbound=(channel_id,channel_id);letinput=(preloaded_uploads,agy_ready);"
             "letadmitted=host_refusal::admitted_owner_uploads(http,shared,(&settings_provider,channel_lookup.as_ref()),inbound,owner.as_ref(),input);"
             "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
@@ -212,8 +212,15 @@ class Census(unittest.TestCase):
         self.assertIn("letIntakeRequest{intake_outbox_id,channel_id,", root[body:admitted])
         self.assertNotIn("letchannel_id=route.target;", root)
         self.assertIn("Err(adk_thread::Mismatch::RejectFront)=>{returnpre_admission_control::handled_locally(owner).await;", root[binding:claim])
-        self.assertIn("owner.defer_before_submit(&reason);", root[binding:claim])
-        self.assertIn("host_refusal::hold_queued_uploads(pending_uploads)", root[binding:claim])
+        self.assertIn("owner.hold_before_submit(&reason).await;", root[binding:claim])
+        self.assertIn("ifletSome((count,cleared))=taken{letqueued=uploads.split_off(count);letoriginal=std::mem::replace(uploads,queued);", compact)
+        self.assertIn("admin_host_guard::return_intake_input(shared,channel,(original,Some(cleared)),).await;", compact)
+        self.assertIn("owner.is_none()&&matches!(pre_admission_control::route(&settings_provider,!preloaded_uploads.is_empty(),user_text),pre_admission_control::PreAdmissionRoute::Continue)", root[admitted:resolve])
+        owner = re.sub(r"\s+", "", self.sources[D + "router/message_handler/provider_dispatch/owner_input.rs"])
+        hold = owner.index("asyncfnhold_before_submit(")
+        defer = owner.index("fndefer(self,refusal", hold)
+        self.assertIn("owner.owns_claim(&front,number)", owner[hold:defer])
+        self.assertIn("owner.keep_pre_reserve_episode(&front)?;owner.hold_front(&front)?;", owner[hold:defer])
         self.assertNotIn("handle_text_message_" + "admitted", root)
         self.assertNotIn("intake_gate::" + "ledger", root)
 
