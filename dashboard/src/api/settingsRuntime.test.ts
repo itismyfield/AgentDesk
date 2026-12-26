@@ -32,7 +32,6 @@ const detail = {
   ],
 };
 
-// The 403 memo lives in module state, so each test starts from a fresh module.
 async function load() {
   vi.resetModules();
   const http = await import("./httpClient");
