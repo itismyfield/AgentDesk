@@ -12,6 +12,7 @@ pub(super) fn regrowth_alarm<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
     });
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl<B: BindingEvents> Sources<B> {
     pub(crate) fn transition_provider(&self) -> ShadowProvider {
         self.provider

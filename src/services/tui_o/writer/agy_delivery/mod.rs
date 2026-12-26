@@ -30,6 +30,7 @@ pub use recovery::{
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, PoisonError};
 use std::task::Poll;
 
@@ -42,7 +43,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::identity::{IDENTITY_VERSION, PieceKey, SPLIT_VERSION};
 use crate::services::tui_o::repost::io::probe::evidence::{
-    EvidenceScope, MATCHER_VERSION, RunScope,
+    EvidenceScope, FIRST_PASS_AFTER, MATCHER_VERSION, RunScope,
 };
 use crate::services::tui_o::repost::io::probe::matcher::{AttributionSnapshot, ObservedMessage};
 use crate::services::tui_o::repost::io::probe::{ProbeRead, ProbeSession, Progress as Pass};
@@ -490,11 +491,14 @@ impl<'a> Replay<'a> {
         let Some(_held) = lease.try_acquire(channel, serial) else {
             return Ok(Progress::Held("agy delivery lease busy".into()));
         };
-        let held = |ambiguous, reason| UnconfirmedPost {
-            serial,
-            is_card: false,
-            ambiguous,
-            reason,
+        let held = |ambiguous, reason| {
+            let incident = UnconfirmedPost {
+                serial,
+                is_card: false,
+                ambiguous,
+                reason,
+            };
+            post_held(port, self.gate, self.epoch, self.lease.key, incident)
         };
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
@@ -519,15 +523,7 @@ impl<'a> Replay<'a> {
                         self.commit(|state| state.attempt = Some(Attempt::Prepared))?;
                         return Ok(Progress::Held(reason));
                     }
-                    Post::Unknown(_) => {
-                        return post_held(
-                            port,
-                            self.gate,
-                            self.epoch,
-                            self.lease.key,
-                            held(false, "post_acknowledgment_missing"),
-                        );
-                    }
+                    Post::Unknown(_) => return held(false, "post_acknowledgment_missing"),
                 }
             }
             Some(attempt) => {
@@ -537,24 +533,15 @@ impl<'a> Replay<'a> {
                         (floor, true, serial)
                     }
                     Attempt::HandedOffWithHistory { .. } => {
-                        return post_held(
-                            port,
-                            self.gate,
-                            self.epoch,
-                            self.lease.key,
-                            held(false, "attempt_bot_changed"),
-                        );
+                        return held(false, "attempt_bot_changed");
                     }
-                    _ => (
-                        HistoryFloor::After(
-                            state
-                                .receipts
-                                .last()
-                                .map_or(self.plan.key.id, |receipt| receipt.message),
-                        ),
-                        false,
-                        serial,
-                    ),
+                    _ => {
+                        let prior = state
+                            .receipts
+                            .last()
+                            .map_or(self.plan.key.id, |r| r.message);
+                        (HistoryFloor::After(prior), false, serial)
+                    }
                 };
                 let confirmed =
                     confirm_piece((self.gate, self.epoch), port, piece, bot, floor, state);
@@ -567,26 +554,14 @@ impl<'a> Replay<'a> {
                         });
                     }
                     Err(Error::PostEvidence { ambiguous, reason }) => {
-                        return post_held(
-                            port,
-                            self.gate,
-                            self.epoch,
-                            self.lease.key,
-                            held(ambiguous, reason),
-                        );
+                        return held(ambiguous, reason);
                     }
                     Err(error) => return Err(error),
                 }
             }
         };
         if self.journal.state().has_receipt(message) {
-            return post_held(
-                port,
-                self.gate,
-                self.epoch,
-                self.lease.key,
-                held(true, "receipt_already_used"),
-            );
+            return held(true, "receipt_already_used");
         }
         let result = self.commit(|state| {
             let receipt = Receipt { message, bot };
@@ -624,6 +599,13 @@ impl<'a> Replay<'a> {
     }
 }
 
+fn missing(reason: &'static str) -> Error {
+    Error::PostEvidence {
+        ambiguous: false,
+        reason,
+    }
+}
+
 async fn confirm_piece(
     (gate, epoch): (&OwnershipGate, u64),
     port: &(impl Transport + Sync),
@@ -632,137 +614,24 @@ async fn confirm_piece(
     (after, anchored, serial): (HistoryFloor, bool, u64),
     state: &State,
 ) -> Result<Option<NonZeroU64>, Error> {
-    let (from, floor) = match after {
-        HistoryFloor::Empty => (0, None),
-        HistoryFloor::After(id) => (snowflake_millisecond_start(id.get()), Some(id)),
+    use super::confirm::bounded;
+    use tokio::time::Instant;
+
+    let floor = match after {
+        HistoryFloor::Empty => None,
+        HistoryFloor::After(id) => Some(id),
     };
-    let channel = state.lease().key.destination.get();
-    let mut before = None;
-    let mut candidate = None;
-    let mut own = Vec::new();
-    let echo_hash = hash_echo(&piece.payload);
-    loop {
-        let page = guarded(
-            gate,
-            epoch,
-            super::confirm::bounded(port.history_before(channel, before)),
-            || Ok(()),
-        )
-        .await?
-        .map_err(|_| Error::PostEvidence {
-            ambiguous: false,
-            reason: "history_unavailable",
-        })?;
-        if let Some(before) = before
-            && page.iter().any(|evidence| evidence.id >= before)
-        {
-            return Err(Error::PostEvidence {
-                ambiguous: false,
-                reason: "history_no_progress",
-            });
-        }
-        let sent = page.iter().filter(|evidence| evidence.bot == bot.get());
-        own.extend(sent.map(|evidence| evidence.id));
-        for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
-            if evidence.channel != channel
-                || evidence.bot != bot.get()
-                || Some(evidence.id) == floor
-                || hash_echo(&evidence.content) != echo_hash
-                || state.has_receipt(evidence.id)
-            {
-                continue;
-            }
-            if candidate.is_some_and(|id| id != evidence.id) {
-                return Err(Error::PostEvidence {
-                    ambiguous: true,
-                    reason: "multiple_matching_messages",
-                });
-            }
-            candidate = Some(evidence.id);
-        }
-        let oldest = page.iter().map(|evidence| evidence.id).min();
-        if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from) {
-            if anchored && page.is_empty() && candidate.is_some() {
-                guarded(
-                    gate,
-                    epoch,
-                    super::confirm::bounded(port.check_history_access(channel)),
-                    || Ok(()),
-                )
-                .await?
-                .map_err(|_| Error::PostEvidence {
-                    ambiguous: false,
-                    reason: "history_unavailable",
-                })?;
-            }
-            if candidate.is_none() {
-                let reader = HistoryReader(port, bot);
-                let proof = Box::pin(proven_absent(
-                    reader,
-                    piece,
-                    (serial, epoch),
-                    (floor, own),
-                    state,
-                ));
-                let allowed =
-                    (anchored || !state.receipts.is_empty()) && !state.reposted.contains(&serial);
-                if !(allowed && guarded(gate, epoch, proof, || Ok(())).await?) {
-                    return Err(Error::PostEvidence {
-                        ambiguous: false,
-                        reason: "matching_message_missing",
-                    });
-                }
-            }
-            return Ok(candidate);
-        }
-        before = oldest;
-    }
-}
-
-struct HistoryReader<'a, P>(&'a P, NonZeroU64);
-
-impl<P: Transport + Sync> ProbeRead for HistoryReader<'_, P> {
-    fn credentials(&self) -> String {
-        self.1.to_string()
-    }
-
-    async fn message(&self, channel: u64, id: u64) -> Result<Option<ObservedMessage>, String> {
-        let page = self.history(channel, id.checked_add(1), 1).await?;
-        Ok(page.into_iter().find(|message| message.id == id))
-    }
-
-    async fn history(
-        &self,
-        channel: u64,
-        before: Option<u64>,
-        _: u8,
-    ) -> Result<Vec<ObservedMessage>, String> {
-        let before = before.and_then(NonZeroU64::new);
-        let page = self.0.history_before(channel, before).await?.into_iter();
-        Ok(page
-            .map(|message| ObservedMessage {
-                id: message.id.get(),
-                channel_id: message.channel,
-                author_id: message.bot,
-                content: message.content,
-                rich_embeds: 0,
-                footers: Vec::new(),
-                nonce: None,
-            })
-            .collect())
-    }
-}
-
-async fn proven_absent(
-    reader: HistoryReader<'_, impl Transport + Sync>,
-    piece: &Piece,
-    (serial, epoch): (u64, u64),
-    (floor, own): (Option<NonZeroU64>, Vec<NonZeroU64>),
-    state: &State,
-) -> bool {
+    let mut reader = HistoryReader {
+        port,
+        bot,
+        head: Vec::new(),
+        started: AtomicBool::new(false),
+        empty: AtomicBool::new(false),
+    };
     let turn = state.lease().key;
+    let channel = turn.destination.get();
     let unit = UnitKey {
-        channel_id: turn.destination.get(),
+        channel_id: channel,
         provider: ShadowProvider::Claude,
         native_key: piece.nonce.clone(),
         kind: UnitKind::Body,
@@ -774,12 +643,12 @@ async fn proven_absent(
         credentials: reader.credentials(),
         evidence_generation: epoch,
     };
-    let from = floor.map_or(0, |id| snowflake_millisecond_start(id.get()));
+    let from = floor.map_or(0, |id| id.get() >> 22 << 22);
     let scope = EvidenceScope {
         key: key(0),
         payload_sha256: payload_sha256(&piece.payload),
         echo_sha256: payload_sha256(echo_text(&piece.payload)),
-        sender_id: reader.1.get(),
+        sender_id: bot.get(),
         identity_version: IDENTITY_VERSION,
         split_version: SPLIT_VERSION,
         matcher_version: MATCHER_VERSION,
@@ -788,42 +657,165 @@ async fn proven_absent(
         original_anchor: from.saturating_sub(1),
         run: run.clone(),
     };
-    let settled = own
+    let cards = state.live.iter().flat_map(|live| &live.cards);
+    let settled = state
+        .receipts
         .iter()
-        .filter(|id| Some(**id) == floor || state.has_receipt(**id));
+        .chain(&state.footer)
+        .chain(cards.filter_map(|card| card.receipt.as_ref()));
     let snapshot = AttributionSnapshot::Known {
-        receipts: settled.map(|id| (id.get(), key(1))).collect(),
+        receipts: settled
+            .map(|r| r.message)
+            .chain(floor)
+            .map(|id| (id.get(), key(1)))
+            .collect(),
         same_payload: Vec::new(),
     };
-    let proof_ids: Vec<u64> = own
-        .iter()
-        .take(super::confirm::PROOF_IDS)
-        .map(|id| id.get())
-        .collect();
-    let lost = || LOST_POSTS.lock().unwrap_or_else(PoisonError::into_inner);
-    let slot = (turn, serial);
-    let saved = {
-        let mut lost = lost();
-        let at = lost.iter().position(|(at, ..)| *at == slot);
-        at.map(|at| lost.swap_remove(at))
+    let probe = async {
+        let lost = || LOST_POSTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = (turn, serial);
+        let saved = {
+            let mut lost = lost();
+            let at = lost.iter().position(|(at, ..)| *at == slot);
+            at.map(|at| lost.swap_remove(at))
+        };
+        let allowed = (anchored || !state.receipts.is_empty()) && !state.reposted.contains(&serial);
+        let mut timed = saved
+            .filter(|(_, begun, _)| allowed && *begun == epoch)
+            .map(|(_, _, session)| session);
+        let mut immediate: Option<ProbeSession> = None;
+        let mut proof_ids = Vec::new();
+        loop {
+            if let Some(session) = immediate.as_mut().or(timed.as_mut()) {
+                match session.advance(&reader, &run, &snapshot).await {
+                    Pass::Partial => continue,
+                    Pass::Present => {
+                        let found = &session.attribution().found;
+                        if found.len() > 1 {
+                            return Err(Error::PostEvidence {
+                                ambiguous: true,
+                                reason: "multiple_matching_messages",
+                            });
+                        }
+                        if anchored && reader.empty.load(Relaxed) {
+                            bounded(port.check_history_access(channel))
+                                .await
+                                .map_err(|_| missing("history_unavailable"))?;
+                        }
+                        let id = found.keys().next().copied().and_then(NonZeroU64::new);
+                        return id
+                            .map(Some)
+                            .ok_or_else(|| missing("matching_message_missing"));
+                    }
+                    Pass::Absent(_) => return Ok(None),
+                    Pass::FirstPassDone { .. } => break,
+                    Pass::Incomplete(_) if reader.started.load(Relaxed) => {
+                        return Err(missing("history_unavailable"));
+                    }
+                    Pass::Incomplete(_) | Pass::Waiting { .. } => {}
+                }
+            }
+            proof_ids = reader.prime(channel, from).await?;
+            if proof_ids.is_empty() {
+                break;
+            }
+            immediate = Some(ProbeSession::new(
+                scope.clone(),
+                proof_ids.clone(),
+                Instant::now() - FIRST_PASS_AFTER,
+            ));
+        }
+        if allowed {
+            let mut session =
+                timed.unwrap_or_else(|| ProbeSession::new(scope, Vec::new(), Instant::now()));
+            session.update_proof_ids(&proof_ids);
+            lost().push((slot, epoch, session));
+        }
+        Err(missing("matching_message_missing"))
     };
-    let mut session = match saved {
-        Some((_, begun, session)) if begun == epoch => session,
-        _ => ProbeSession::new(scope, Vec::new(), tokio::time::Instant::now()),
-    };
-    session.update_proof_ids(&proof_ids);
-    let absent = matches!(
-        session.advance(&reader, &run, &snapshot).await,
-        Pass::Absent(_)
-    );
-    if !absent {
-        lost().push((slot, epoch, session));
-    }
-    absent
+    guarded(gate, epoch, Box::pin(probe), || Ok(())).await?
 }
 
-fn snowflake_millisecond_start(id: u64) -> u64 {
-    id >> 22 << 22
+struct HistoryReader<'a, P> {
+    port: &'a P,
+    bot: NonZeroU64,
+    head: Vec<ObservedMessage>,
+    started: AtomicBool,
+    empty: AtomicBool,
+}
+
+impl<P: Transport + Sync> HistoryReader<'_, P> {
+    async fn page(
+        &self,
+        channel: u64,
+        before: Option<u64>,
+    ) -> Result<Vec<ObservedMessage>, String> {
+        let before = before.and_then(NonZeroU64::new);
+        let page = self.port.history_before(channel, before).await?;
+        Ok(page
+            .into_iter()
+            .map(|message| ObservedMessage {
+                id: message.id.get(),
+                channel_id: message.channel,
+                author_id: message.bot,
+                content: message.content,
+                rich_embeds: 0,
+                footers: Vec::new(),
+                nonce: None,
+            })
+            .collect())
+    }
+
+    async fn prime(&mut self, channel: u64, from: u64) -> Result<Vec<u64>, Error> {
+        use super::confirm::{HISTORY_PAGE, PROOF_IDS, bounded};
+        let mut before = None;
+        loop {
+            let page = bounded(self.page(channel, before))
+                .await
+                .map_err(|_| missing("history_unavailable"))?;
+            if before.is_some_and(|id| page.iter().any(|m| m.id >= id)) {
+                return Err(missing("history_no_progress"));
+            }
+            let own = page
+                .iter()
+                .filter(|m| m.author_id == self.bot.get() && m.channel_id == channel);
+            let ids: Vec<_> = own.take(PROOF_IDS).map(|m| m.id).collect();
+            before = page.iter().map(|m| m.id).min();
+            if !ids.is_empty() || page.len() < HISTORY_PAGE || before.is_some_and(|id| id < from) {
+                self.head = page;
+                return Ok(ids);
+            }
+        }
+    }
+}
+
+impl<P: Transport + Sync> ProbeRead for HistoryReader<'_, P> {
+    fn credentials(&self) -> String {
+        self.bot.to_string()
+    }
+
+    async fn message(&self, channel: u64, id: u64) -> Result<Option<ObservedMessage>, String> {
+        if !self.head.is_empty() {
+            return Ok(self.head.iter().find(|m| m.id == id).cloned());
+        }
+        let page = self.page(channel, id.checked_add(1)).await?;
+        Ok(page.into_iter().find(|message| message.id == id))
+    }
+
+    async fn history(
+        &self,
+        channel: u64,
+        before: Option<u64>,
+        _: u8,
+    ) -> Result<Vec<ObservedMessage>, String> {
+        self.started.store(true, Relaxed);
+        if before.is_none() && !self.head.is_empty() {
+            return Ok(self.head.clone());
+        }
+        let page = self.page(channel, before).await?;
+        self.empty.store(page.is_empty(), Relaxed);
+        Ok(page)
+    }
 }
 
 async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
