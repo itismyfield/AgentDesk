@@ -207,7 +207,7 @@ pub async fn available(channel: u64, provider: &str) -> bool {
         use crate::services::session_resume::background::listed;
         return listed(&id, Some(channel), "", Some(at.home)).await == Some(false);
     }
-    let mut list = tokio::process::Command::new("lsof");
+    let mut list = tokio::process::Command::new(pane_probe::LSOF);
     list.args(["-w", "-nP", "-t", "--"])
         .arg(at.path)
         .kill_on_drop(true);
