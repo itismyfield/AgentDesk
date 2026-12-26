@@ -313,11 +313,16 @@ async fn gateway_takeover() {
         let claim = std::thread::spawn(move || {
             let _channels = share();
             at_claim.send(()).unwrap();
-            peek_o_owns_tui_output_for_channel(raced, Some(CodexTui))
+            let result = peek_o_owns_tui_output_for_channel(raced, Some(CodexTui));
+            let _ = at_claim.send(());
+            result
         });
         reached.recv().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        *slot.lock().unwrap() = Some((!claim.is_finished(), claim));
+        let waiting = matches!(
+            reached.recv_timeout(Duration::from_millis(200)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        *slot.lock().unwrap() = Some((waiting, claim));
         Ok(())
     });
     let raced_rollout = rollout(rollouts.path(), "rollout-raced.jsonl");

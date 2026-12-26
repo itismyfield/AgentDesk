@@ -1473,26 +1473,31 @@ mod tests {
         wait_until(|| ready_path.exists(), "producer lock holder readiness");
 
         let endpoint_for_post = endpoint.clone();
+        let (posted, publication) = mpsc::channel();
         let post = std::thread::spawn(move || {
-            enqueue_ordered_hook_relay_request(
+            let result = enqueue_ordered_hook_relay_request(
                 &endpoint_for_post,
                 "claude",
                 "PostToolUse",
                 session_id,
                 json!({"ordinal": 1}),
                 None,
-            )
+            );
+            posted.send(result).unwrap();
         });
-        std::thread::sleep(Duration::from_millis(100));
         assert!(
-            !post.is_finished(),
+            matches!(
+                publication.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
             "producer must wait while retention owns the exclusive lock"
         );
 
         std::fs::write(&release_path, b"release").unwrap();
         assert!(holder.wait().unwrap().success());
-        let (published_queue_dir, _) = post
-            .join()
+        post.join().unwrap();
+        let (published_queue_dir, _) = publication
+            .try_recv()
             .unwrap()
             .expect("producer publishes after retention releases the lock");
         assert_eq!(published_queue_dir, queue_dir);
@@ -1582,10 +1587,17 @@ mod tests {
         );
         assert_eq!(receiver.join().unwrap(), 1);
         wait_until(
-            || queue_request_paths(&queue_dir).is_ok_and(|paths| paths.is_empty()),
+            || {
+                queue_ingress_paths(&queue_dir).is_ok_and(|paths| paths.is_empty())
+                    && queue_request_paths(&queue_dir).is_ok_and(|paths| paths.is_empty())
+            },
             "double-scanner drain",
         );
-        std::thread::sleep(Duration::from_millis(300));
+        let scan =
+            scan_ordered_hook_relay_queues(&crate::config::runtime_root().unwrap(), false).unwrap();
+        assert_eq!(scan.active_queue_count, 0);
+        drop(second);
+        drop(first);
         assert!(
             crate::services::claude_tui::hook_relay::tests::failure_markers(
                 "claude",
@@ -1594,8 +1606,6 @@ mod tests {
             .is_empty(),
             "a second scanner must not replay the already-completed effect"
         );
-        drop(second);
-        drop(first);
     }
 
     #[test]

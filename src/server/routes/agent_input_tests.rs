@@ -635,7 +635,7 @@ pub(super) mod desktop_handoff {
     const BEARER: &str = "Bearer desktop-handoff-fixture";
     const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
-import json, sys, time
+import json, socket, sys
 from pathlib import Path
 tool, args = sys.argv[2], json.load(sys.stdin)
 with Path(__file__).with_name("driver.log").open("a") as log:
@@ -644,10 +644,13 @@ marker = Path(__file__).with_name(tool + ".fail")
 if marker.exists():
     marker.unlink()
     sys.exit(1)
-marker = Path(__file__).with_name(tool + ".slow")
+marker = Path(__file__).with_name(tool + ".sock")
 if marker.exists():
-    marker.unlink()
-    time.sleep(1)
+    with socket.socket(socket.AF_UNIX) as gate:
+        gate.settimeout(1)
+        gate.connect(str(marker))
+        marker.unlink()
+        assert gate.recv(1) == b"+"
 marker = Path(__file__).with_name(tool + (".foreground" if args.get("delivery_mode") == "foreground" else ".refuse"))
 if marker.exists():
     marker_code = marker.read_text() or "background_unavailable"
@@ -666,6 +669,13 @@ if tool == "end_session":
     context.unlink(missing_ok=True)
 print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "drag") else "confirmed"}))
 "#;
+
+    async fn driver_call(listener: &tokio::net::UnixListener) -> tokio::net::UnixStream {
+        await_within(listener.accept(), std::time::Duration::from_secs(1))
+            .await
+            .unwrap()
+            .0
+    }
 
     fn handoff_app(
         root: &std::path::Path,
@@ -1598,13 +1608,11 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
 
         let done = at("done");
         let input = at("input");
-        let after = |millis: u64| tokio::time::sleep(std::time::Duration::from_millis(millis));
-        let finish = async || {
-            after(100).await;
-            send(&app, "POST", &done, TAILNET, &viewer, json!({})).await
-        };
-        std::fs::write(root.path().join("press_key.slow"), "").unwrap();
-        let (busy, left, right, late) = tokio::join!(
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::UnixListener;
+        let pressing = UnixListener::bind(root.path().join("press_key.sock")).unwrap();
+        let closing = UnixListener::bind(root.path().join("end_session.sock")).unwrap();
+        let (busy, (left, right, late)) = tokio::join!(
             send(
                 &app,
                 "POST",
@@ -1613,19 +1621,29 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 &viewer,
                 json!({"key": "Return"})
             ),
-            finish(),
-            finish(),
             async {
-                after(200).await;
-                send(
-                    &app,
-                    "POST",
-                    &input,
-                    TAILNET,
-                    &viewer,
-                    json!({"text": "late"}),
-                )
-                .await
+                let mut key = driver_call(&pressing).await;
+                let finish = || send(&app, "POST", &done, TAILNET, &viewer, json!({}));
+                let (left, right) = (finish(), finish());
+                tokio::pin!(left, right);
+                assert!(futures::poll!(&mut left).is_pending());
+                assert!(futures::poll!(&mut right).is_pending());
+                key.write_all(b"+").await.unwrap();
+                tokio::join!(left, right, async {
+                    let mut close = driver_call(&closing).await;
+                    let late = send(
+                        &app,
+                        "POST",
+                        &input,
+                        TAILNET,
+                        &viewer,
+                        json!({"text": "late"}),
+                    );
+                    tokio::pin!(late);
+                    assert!(futures::poll!(&mut late).is_pending());
+                    close.write_all(b"+").await.unwrap();
+                    late.await
+                })
             }
         );
         assert_eq!(busy.status(), StatusCode::NO_CONTENT);
@@ -1874,7 +1892,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             (2000_u32 as u8, StatusCode::CONFLICT),
             (42, StatusCode::NO_CONTENT),
         ] {
-            std::fs::write(root.path().join("drag.slow"), "").unwrap();
+            let dragging = tokio::net::UnixListener::bind(root.path().join("drag.sock")).unwrap();
             std::fs::write(
                 root.path().join("drag.foreground"),
                 "target_focus_unconfirmed",
@@ -1883,8 +1901,10 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let (moved, ()) = tokio::join!(
                 send(&app, "POST", &input, TAILNET, &viewer, drag.clone()),
                 async {
-                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    use tokio::io::AsyncWriteExt;
+                    let mut drag = driver_call(&dragging).await;
                     capture.paint(2000, pixel);
+                    drag.write_all(b"+").await.unwrap();
                 }
             );
             assert_eq!(moved.status(), expected);
