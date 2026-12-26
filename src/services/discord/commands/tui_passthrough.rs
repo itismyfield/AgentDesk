@@ -11,7 +11,7 @@ pub(super) mod herdr_settings;
 
 use super::super::{Context, Error, SharedData, check_auth};
 use super::channel_settings::{SettingOutcome::*, SettingResult, Target};
-use super::config::{effective_provider_for_channel, fallback_channel_name_for_feature_toggle};
+use super::config::feature_target;
 use super::effort_capability::DEFAULT_EFFORT;
 
 const COMPACT: &str = "/compact";
@@ -210,31 +210,6 @@ fn provider_preflight_notice(provider: &ProviderKind) -> Option<String> {
         .map(str::to_owned)
 }
 
-async fn resolve_effective_provider_and_tmux_name(
-    ctx: Context<'_>,
-) -> (ProviderKind, Option<String>) {
-    let channel_id = ctx.channel_id();
-    let channel_name_hint = fallback_channel_name_for_feature_toggle(ctx, channel_id).await;
-    let effective_provider = effective_provider_for_channel(
-        &ctx.data().shared,
-        channel_id,
-        &ctx.data().provider,
-        channel_name_hint.as_deref(),
-    )
-    .await;
-    let session_channel_name = {
-        let data = ctx.data().shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
-    };
-    let tmux_name = session_channel_name
-        .as_deref()
-        .or(channel_name_hint.as_deref())
-        .map(|channel_name| effective_provider.build_tmux_session_name(channel_name));
-    (effective_provider, tmux_name)
-}
-
 #[doc = "/compact — Compact the conversation in the current provider session."]
 #[poise::command(slash_command, rename = "compact")]
 pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Result<(), Error> {
@@ -246,7 +221,7 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
 
     log_command_received!(ctx.channel_id().get(), user_name, COMPACT);
 
-    let (effective_provider, logical_name) = resolve_effective_provider_and_tmux_name(ctx).await;
+    let (effective_provider, channel_name) = feature_target(ctx).await;
     if let Some(notice) = provider_preflight_notice(&effective_provider) {
         text_reply::say(ctx, notice).await?;
         return Ok(());
@@ -258,11 +233,12 @@ pub(in crate::services::discord) async fn cmd_compact(ctx: Context<'_>) -> Resul
         text_reply::say(ctx, compact::agy_notice(ctx).await).await?;
         return Ok(());
     }
-    let Some(logical_name) = logical_name else {
+    let Some(channel_name) = channel_name else {
         text_reply::say(ctx, live_session_required_notice(&effective_provider)).await?;
         return Ok(());
     };
     ctx.defer().await?;
+    let logical_name = effective_provider.build_tmux_session_name(&channel_name);
     #[cfg(unix)]
     let notice = compact::notice(
         &ctx.data().shared,
@@ -289,7 +265,7 @@ async fn autocomplete_effort(
         return poise::serenity_prelude::CreateAutocompleteResponse::new();
     }
     super::autocomplete::complete(ctx, partial, async {
-        let (provider, _) = resolve_effective_provider_and_tmux_name(ctx).await;
+        let (provider, _) = feature_target(ctx).await;
         let (shared, channel) = (&ctx.data().shared, ctx.channel_id());
         let levels = super::config::effort_entry_choices(shared, &provider, channel, partial);
         let levels = levels.await.into_iter();
@@ -323,9 +299,9 @@ pub(in crate::services::discord) async fn cmd_effort(
         user_name,
         format!("/effort {}", level.escape_debug())
     );
-    let (provider, _) = resolve_effective_provider_and_tmux_name(ctx).await;
-    let (shared, token) = (&ctx.data().shared, &ctx.data().token);
     ctx.defer().await?;
+    let (provider, _) = feature_target(ctx).await;
+    let (shared, token) = (&ctx.data().shared, &ctx.data().token);
     let notice = effort_save_notice(shared, token, ctx.channel_id(), &provider, &level).await;
     text_reply::say(ctx, notice).await?;
     Ok(())

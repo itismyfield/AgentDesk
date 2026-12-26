@@ -265,18 +265,6 @@ pub async fn disconnect_cancelled_turn_pg(
     .map(drop)
 }
 
-pub async fn disconnect_unhosted_pg(pool: &PgPool, session_key: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected'
-         WHERE session_key = $1 AND hosted_execution IS NULL",
-    )
-    .bind(session_key)
-    .execute(pool)
-    .await
-    .map(drop)
-}
-
 pub async fn release_failed_delivery_pg(
     pool: &PgPool,
     thread_channel_id: &str,

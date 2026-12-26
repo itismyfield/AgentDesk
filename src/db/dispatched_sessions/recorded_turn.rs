@@ -16,7 +16,8 @@ impl RecordedTurn<'_> {
         tokens: Option<i64>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW(),
+            "UPDATE sessions SET status=session_idle_status(sessions, hosted_execution),
+                    active_turn_nonce=NULL, last_heartbeat=NOW(),
                     tokens=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN $5 ELSE tokens END,
                     tokens_updated_at=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN NOW() ELSE tokens_updated_at END
              WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'

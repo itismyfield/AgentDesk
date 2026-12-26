@@ -2248,6 +2248,44 @@ async fn exact_host_end_ignores_stale_turn_metadata_but_keeps_another_dispatch_p
     db.drop().await;
 }
 
+#[tokio::test]
+async fn terminal_hook_disconnects_a_session_retired_mid_turn_pg() {
+    use crate::db::dispatched_session_canonical_identity::upsert_hook_session_terminal_pg;
+
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (id, status) in [(437, "idle"), (438, "awaiting_bg")] {
+        let key = &format!("claude/{TOKEN}/test-node:AgentDesk-claude-exit-{id}");
+        let owner = owner(&id.to_string());
+        let bound = record(&owner, "n1", HostedState::Bound);
+        test_support::seed_session_row_keyed(&pool, key, id, Some(wire(&bound))).await;
+        let channel = &owner.channel_id;
+        let row = || actor_pin_session_snapshot(&pool, key);
+        let mut start = params(key, channel);
+        start.status = "turn_active";
+        start.turn_start_nonce = Some("t1");
+        upsert_hook_session_with_identity_pg(&pool, start, Some(identity(channel)))
+            .await
+            .unwrap();
+        let seen = observe(&pool, key).await;
+        assert_eq!(
+            retire_pg(&pool, &seen, &owner, "n1").await,
+            Ok(HostedCasOutcome::Written)
+        );
+        assert_eq!(row().await["status"], "turn_active");
+        let end = HookSessionUpsert {
+            status,
+            ..params(key, channel)
+        };
+        upsert_hook_session_terminal_pg(&pool, end, Some(identity(channel)), "t1")
+            .await
+            .unwrap();
+        assert_eq!(row().await["status"], "disconnected", "{status}");
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
@@ -2268,7 +2306,7 @@ async fn retired_row_refuses_late_active_hooks_until_a_new_turn_pg() {
         (Some("t1"), "same", "disconnected/"),
         (Some("t2"), "new", "turn_active/new"),
         (None, "beat", "turn_active/beat"),
-        (None, "idle", "idle/idle"),
+        (None, "idle", "disconnected/idle"),
         (None, "pending", "turn_active/pending"),
     ] {
         if info == "pending" {

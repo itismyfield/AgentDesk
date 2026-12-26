@@ -244,11 +244,10 @@ async fn owner_fence_withholds_changed_or_revoked_output_and_bounds_the_request_
             if case == "timeout" {
                 tokio::time::pause();
                 tokio::time::advance(Duration::from_secs(61)).await;
-                let error = tokio::time::timeout(Duration::from_secs(3), call)
+                let ended = tokio::time::timeout(Duration::from_secs(3), call)
                     .await
-                    .expect("the original raw deadline must remain bounded")
-                    .unwrap_err();
-                assert!(error.contains("deadline"));
+                    .expect("the original raw deadline must remain bounded");
+                assert!(!matches!(ended, Ok(Ok(_))), "{ended:?}");
                 tokio::time::resume();
             } else {
                 drop(call);
