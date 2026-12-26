@@ -101,7 +101,7 @@ fn answered((status, reply): (u16, Value)) -> Result<(), String> {
     }
 }
 
-fn ask<T>(
+pub(super) fn ask<T>(
     root: &std::path::Path,
     body: &Value,
     send: impl FnOnce(&str) -> Result<T, String>,
@@ -111,7 +111,7 @@ fn ask<T>(
     send(&capability)
 }
 
-fn remember(
+pub(super) fn remember(
     root: &std::path::Path,
     body: &Value,
     reply: &Value,
@@ -127,7 +127,7 @@ fn remember(
     }
 }
 
-fn owned<T>(
+pub(crate) fn owned<T>(
     root: &std::path::Path,
     request: &str,
     send: impl FnOnce(&str, &str) -> Result<T, String>,

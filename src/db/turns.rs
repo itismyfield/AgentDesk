@@ -416,12 +416,12 @@ pub struct OriginReceipt {
     pub terminal_confirmed_at: chrono::DateTime<chrono::Utc>,
 }
 
-pub async fn find_origin_receipt(
-    pool: &PgPool,
+pub async fn find_origin_receipt<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     origin_id: &str,
     agent_id: &str,
     channel_ids: &[String],
-) -> Result<Option<OriginReceipt>> {
+) -> sqlx::Result<Option<OriginReceipt>> {
     origin_receipt(pool, origin_id, agent_id, channel_ids, false).await
 }
 
@@ -431,16 +431,18 @@ pub async fn find_agent_input_receipt(
     agent_id: &str,
     channel_ids: &[String],
 ) -> Result<Option<OriginReceipt>> {
-    origin_receipt(pool, origin_id, agent_id, channel_ids, true).await
+    origin_receipt(pool, origin_id, agent_id, channel_ids, true)
+        .await
+        .map_err(|e| anyhow!("read turn receipt failed: {e}"))
 }
 
-async fn origin_receipt(
-    pool: &PgPool,
+async fn origin_receipt<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     origin_id: &str,
     agent_id: &str,
     channel_ids: &[String],
     require_matching_scope: bool,
-) -> Result<Option<OriginReceipt>> {
+) -> sqlx::Result<Option<OriginReceipt>> {
     sqlx::query_as(
         "SELECT turn_id, COALESCE(thread_id, channel_id) AS channel_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason FROM (
             SELECT turn_id, channel_id, thread_id, agent_id, provider, terminal_outcome, terminal_confirmed_at, retained_reason, 0 AS tier
@@ -461,7 +463,6 @@ async fn origin_receipt(
     .bind(require_matching_scope)
     .fetch_optional(pool)
     .await
-    .map_err(|e| anyhow!("read turn receipt failed: {e}"))
 }
 
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {

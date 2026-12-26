@@ -262,10 +262,12 @@ async fn postgres_campaign_decision_waits_replay_choices_and_expiry_after_reconn
             recipient: None,
             stage_run_id: None,
         };
-        let requests::Stored::Created(id) = requests::create_once(&pool, &ask).await.unwrap()
+        let mut tx = pool.begin().await.unwrap();
+        let requests::Stored::Created(id) = requests::store_once(&mut tx, &ask).await.unwrap()
         else {
             panic!("expected a new request for {node}");
         };
+        tx.commit().await.unwrap();
         ids.insert(node, id);
         let due_in = chrono::Duration::days(if node == "expired" { -1 } else { 1 });
         nodes.push(

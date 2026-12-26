@@ -160,6 +160,15 @@ pub(crate) async fn close(
             false => Err(Refused::Conflict("decision_already_closed")),
         };
     }
+    close_locked(tx, id, conclusion, posted.is_some()).await
+}
+
+pub(crate) async fn close_locked(
+    mut tx: Transaction<'_, Postgres>,
+    id: Uuid,
+    conclusion: &str,
+    posted: bool,
+) -> Result<bool, Refused> {
     sqlx::query(
         "UPDATE decision_requests SET closed_at = NOW(), uploads = '{}', conclusion = $2 WHERE request_id = $1",
     )
@@ -182,7 +191,7 @@ pub(crate) async fn close(
     .bind(id)
     .execute(&mut *tx)
     .await?;
-    if posted.is_some() {
+    if posted {
         let body = format!("결론: {conclusion}");
         queue(&mut tx, id, ("conclusion", "close"), &body, None).await?;
     }
