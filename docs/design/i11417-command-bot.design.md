@@ -1,277 +1,229 @@
-# #11417: command 봇 단일 슬래시 진입점 설계
+# #11417 명령봇 하나로 두 노드의 슬래시 명령 처리
 
-예상 제품 순증 +391줄(+501/-110), 400줄 이내. 이 문서만 변경하며 제품 코드 실측은 0줄이다.
+Refs #11417 · [이슈 본문과 완료 기준 6개](https://github.com/itismyfield/AgentDesk/issues/11417) · 설계 7de1f60 개정 · 코드 기준 main 4daf038a68. 문서 변경의 제품 순증은 0줄, 구현 예상은 **+272줄**이다(§10).
 
-- 기준: origin/main 0f33fc4de4a6ac372bd4bbe2801f9e6e1c3478e7 (초기 조사 07b25bfd49bed8ed8f5027ec7fc73e0ef1b62852 이후 병합). 관련 변경은 framework_setup.rs:71의 기존 stale session GC 호출 및 spawns 구현/시험으로, 신규 command 설계의 코드 좌표와 계약은 그대로다.
-- #11417 본문 전체를 다시 읽었다. 본문 DoD 체크박스 6개이며, 미지원·무소속 채널 안내도 별도로 검증한다.
-- #11416(commands/tool_call.rs, OPEN) 착지 뒤 실제 23개 명령의 개정 정의를 다시 확인하고 한 묶음으로 구현한다.
-- 사용자 12-26 09:31: command bot의 연결 중단, 장애 대비, 다른 노드의 인계, 상태 점검 표시 및 그 시험은 범위 밖이다.
-- 명령 전달 중 실행 노드/발신 노드 재시작과 동일 interaction 중복 실행 방지는 범위 안이다.
-- 시험 인스턴스 등록 정리는 별도 i11417-test-bot-commands의 책임이다. 이 문서는 운영 단일 command app 설계만 다룬다.
-- 기존 명령별 처리/권한/실행 계약을 재사용한다. 명령마다 새 처리 코드나 provider별 신규 실행 분기를 만들지 않는다.
-- 코드를 읽어 얻은 시간 제약과 설계 추정만 적는다. Rust/Discord/운영 실측은 수행하지 않았다.
+두 맥이 같은 command 앱으로 각각 gateway에 연결한다. 고정 노드 한 곳만 명령을 등록하고, 각 노드는 자신이 맡은 interaction만 처리한다. 보통은 세션 소유 노드, `/allowall`은 해당 provider의 메시지 gateway 노드가 맡는다. 실행 노드가 Discord에 직접 답한다. 노드 간 명령 전달, 실행 영수증 표, HTTP만으로 만든 Poise 실행 문맥은 없다.
 
-## 1. 현재 생산·소비 경계
+이 설계는 정상 시 한 번 실행하고, 소유권 경합이나 재시작 때 중복 실행을 막는다. 명령봇 장애 감시·인계·상태 표시와 세션 호스트 변경은 범위 밖이다. 구현 전에는 #11416의 최종 인자와 아래 전수표를 다시 대조한다.
 
-D = src/services/discord/
-C = D/commands/
+## 0. 구현 첫 조각에서 확인할 가정
 
-| 경계 | 기준 file:line | 현재 동작과 변경 |
+[Discord Gateway의 Sharding 절](https://docs.discord.com/developers/events/gateway#sharding)은 같은 `[shard_id, num_shards]`로 여러 세션을 열 수 있고 배포 때 새 연결로 넘길 수 있다고 설명한다. [오류 코드 표](https://docs.discord.com/developers/topics/opcodes-and-status-codes#json-json-error-codes)에서 40060은 이미 응답한 interaction을 뜻한다. 다음 두 가지는 **가정**이다. 이 문서 단계에서 실제 Discord를 측정하지 않았다.
+
+1. 같은 shard의 두 세션에 같은 ID의 명령·버튼·선택 메뉴·자동완성 이벤트가 모두 도착한다.
+2. 같은 ID로 첫 응답을 경합시키면 정확히 하나만 성공하고 다른 하나는 40060으로 거절된다.
+
+### 0.1 사람이 수행할 격리 시험
+
+1. 구현 첫 조각에서 운영 앱과 격리한 시험 guild와 기존 시험 인스턴스의 시험 봇만 사용한다. 시험 인스턴스의 자동 등록 금지를 유지한다. 승인된 사람이 시험용 명령 하나(자동완성 인자와 버튼·메뉴가 있는 무해한 응답)를 그 guild에만 일시 등록하고 종료 시 해당 등록만 제거해 전후 목록을 대조한다. 제품에 시험 모드나 정리 코드를 넣지 않는다.
+2. 다른 소비자를 멈춘 격리 환경에서 같은 앱·같은 `[0, 1]`로 독립 연결 A와 B를 열고 Identify 제한을 지켜 양쪽 READY를 확인한다. [Interactions 수신 방식](https://docs.discord.com/developers/interactions/receiving-and-responding#receiving-an-interaction)에 따라 HTTP 수신 endpoint와 병용하지 않는다. 토큰·URL·이벤트 본문·입력값은 기록하지 않는다.
+3. 사람이 명령 제출 **10회**, 버튼 **10회**, 메뉴 변경 **10회**, 자동완성 입력 **10회**를 한 번에 한 동작씩 시도한다. 자동완성은 입력마다 후보 응답을 기다린다. 입력 하나가 여러 ID를 만들면 전부 집계하고 종류별 서로 다른 ID가 10개 미만이면 보충한다. 화면상 동작도 기록해 양쪽 모두 미수신한 시도를 빠뜨리지 않는다.
+4. 시험기에서만 소유 판정과 §4의 실행 제한을 빼고 두 연결이 같은 ID로 첫 응답을 각각 한 번 시도한다. 같은 시험기에서 두 연결을 열고 ID별로 두 수신이 모이면 동시에 전송한다. 생성 후 2.3초까지 짝이 안 오면 누락으로 기록하고 도착한 쪽만 응답한다. 명령은 type 5 뒤 시험 패널 편집, 버튼·메뉴는 type 6, 자동완성은 type 8을 쓴다. 실제 handler나 기기 동작은 호출하지 않는다.
+5. 종류별로 시도 수, 고유 ID 수, 양쪽·A만·B만·양쪽 누락 수, A/B별 ACK 성공·40060·기타 오류·결과 불명 수, 양쪽 성공·양쪽 실패 수와 생성부터 ACK까지 최대 시간을 남긴다. 한쪽만 성공한 경우도 두 결과를 **같은 ID끼리** 대조한다.
+
+각 종류에서 누락 0, 모든 ID 양쪽 수신, ID마다 3초 안에 성공 1건과 40060 거절 1건, 기타·불명 0일 때만 통과한다. 표본 통과로 상시 보장을 추론하지 않는다. **통과 기록이 없으면 운영 전환 금지**다. 실패하면 이전 등록을 유지하고 관측치와 대안을 DESIGN_DELTA로 보고한다.
+
+### 0.2 가정이 틀릴 때
+
+| 관측 | 실제 처리와 한계 | 가장 작은 대응과 추가 제품 줄 수 |
 |---|---|---|
-| 기동 | src/cli/dcserver.rs:717,824-852,898-914 | utility HTTP 초기화 및 provider run_bot. 지정 노드에서 command interaction gateway 하나만 시작 |
-| 명령 정의 | D/runtime_bootstrap/framework_setup.rs:81-115 | Poise 정의 23개; 한 정의 목록 유지 |
-| 등록 | D/runtime_bootstrap/framework_setup.rs:15-35,118-170 | ready.guilds마다 등록, global 별도 조회·정리; 역할별 등록 대상 구분 |
-| framework | D/runtime_bootstrap/gateway_runtime.rs:47-64,112-127 | provider Data 고정 및 일반 event handler; command interaction 수신과 대상 Data 분리 |
-| Utility HTTP | D/health.rs:256-279,460-484 | command/notify HTTP 및 ID 조회; 그대로 재사용 |
-| 실행 Data | D/bot_runtime.rs:112-140 | SharedData, token, provider; 요청당 검증한 대상값 구성 |
-| 실제 provider IO | D/health/runtime_resolve.rs:147-203,233-285,321-335 | 채널 runtime/credentials 해석; runner가 gateway context 없이도 실행 가능 |
-| 채널 정책 | D/runtime_bootstrap/gateway_runtime/command_guard.rs:157-231 | payload/cache/REST, 부모 확인; 실제 대상 settings로 provider 유일 판정 |
-| 권한 | D/discord_io.rs:10-57 | owner 존재·allow_all·허용 사용자·owner; 원래 사람 ID 유지 |
-| 소유 노드 | C/session_owner.rs:17-86,88-105,131-188 | clear/설정 변경 foreign owner 보호, 소유 노드 조회; 기존 권위를 재사용 |
-| 노드 전달 | src/services/session_forwarding.rs:127-179,235-263,301-340,622-657 | 등록 node/capability 검증 및 수신 owner fence; 공통 명령 전달 |
-| 명령 응답 | D/formatting/text_reply.rs:42-72 | initial/followup native interaction 응답; command app만 응답 |
-| 결과 수신 | D/router/intake_gate/gate.rs:181-209, D/catch_up/classification.rs:5-30 | 종류, self, 등록 slash, 인간 멘션 필터; 구조화된 interaction 결과 거절 |
-| 텍스트 명령 | D/router/intake_gate.rs:607-614; C/text_commands.rs:33-108 | 기존 provider 메시지 진입점 유지 |
+| 한 연결에만 도착 | 맡은 쪽이면 정상 처리한다. 다른 쪽만 받으면 응답·실행 0으로 시간 초과한다. 무수신도 같다. | 수신 여부나 상대 침묵으로 소유권을 바꾸지 않는다(+0). 유실이 확인되면 두 노드 지원을 충족하지 못한다. 단일 노드에 세션과 수신을 모으는 운영 축소안(+0)은 두 맥 기준을 포기하므로 전환하지 않는다. |
+| 두 첫 응답 모두 성공 가능 | 소유 조회 시차나 동일 ID 재수신이 겹치면 ACK만으로는 중복 실행을 막을 수 없다. | §4의 기존 감사 키 한 번 삽입(+19, 본안 포함)으로 ACK 시도 전 실행 후보를 하나로 좁힌다. Discord가 모든 콜백을 성공시켜도 효과는 최대 한 번이다. |
+| 첫 응답 거절·불명 | 40060, 만료, 단절, timeout, 응답 유실이면 실행 0이다. | 재전송·다른 노드 인계 없음(+0). 사용자가 상태를 확인한 뒤 새로 누른 동작만 새 ID로 받는다. |
 
-## 2. 어느 노드가 Command gateway를 연결하는가
+## 1. 연결과 등록의 수명
 
-- src/domain/bot_role.rs:4-35의 UtilityBotRole::Command 사용.
-- command/notify는 D/health.rs:460-484의 REST client와 신원 확인만 있다. Notify는 변경하지 않는다.
-- 기존 provider 연결 선택에는 두 계층이 있다. config/runtime_profile.rs:23-40의 gateway enabled profile과 D/runtime_bootstrap/gateway_lease.rs:27-66의 기존 선호 노드 설정 비교, 그리고 provider 전용 lease/실행 자격 관리.
-- 다음 공통 값만 재사용: cluster.enabled, runtime_profile.modules().gateway, gateway_preferred_instance_id, 정규화한 실제 instance ID. src/services/cluster/node_registry.rs:443-459 및 gateway_lease/admission.rs:66-75에는 ID 조회 근거가 있다.
-- 단일 노드 설치에서는 gateway profile의 로컬 인스턴스.
-- cluster 설치에서는 명시된 gateway_preferred_instance_id와 검증된 로컬 instance ID가 일치하고 gateway profile인 노드 한 곳에서만 시작한다.
-- 선호값이 없는 다중 노드 구성에는 기존 설정 키에 하나의 고정 대상 노드를 지정해야 한다(새 설정 키 없음). 안정적 ID를 확인할 수 없는 경우 hostname/PID 추정을 고정 대상의 근거로 사용하지 않는다.
-- 이는 시작 시 고정 선택이지 다른 노드가 연결을 이어받는 설계가 아니다. 초기 설정을 바꾸려면 정상 배포 절차를 따른다.
-- 현재 provider gateway runner를 통째로 command에 사용하지 않는다. D/runtime_bootstrap.rs:184-193에서 utility는 provider 실행을 건너뛴다.
-- D/runtime_bootstrap/gateway_lease/admission.rs:26-64의 provider CLI/host 실행 자격, gateway_lease.rs:574-606의 writer/owner 정리 및 :657-702의 provider lease 루프를 command에 추가할 필요가 없다.
-- src/cli/dcserver.rs의 provider 시작 옆에서 registry 및 command HTTP를 이용해 별도 interaction 전용 Serenity gateway 시작. 기존 provider reconcile barrier 수, queue/writer, host 실행 책임을 건드리지 않는다.
-- 기존 Poise 명령 목록을 등록에 사용하며, interaction 수신 후 공통 adapter로 대상 Data를 구성하기 전 자동 provider handler를 호출하지 않는다.
-- 두 노드의 고정 대상 설정이 같은지 배포 전에 확인한다. 초기 대상 노드 선택과 실제 command app 신원을 검증한다. 명령 실행의 1회성은 연결 수 추정이 아닌 제4절의 영속 claim으로 보장한다.
+- `src/cli/dcserver.rs:716-717,824-852,898-914`의 utility 초기화 뒤 각 gateway 활성 노드에서 프로세스당 command 클라이언트 하나를 시작한다. provider별 반복문·lease 획득·reconcile 참여자 수와 분리한다. 두 맥 모두 gateway profile과 같은 command 신원이 필요하다. 기존 `UtilityBotRole::Command` 자격 및 검증된 Discord HTTP 구성을 쓴다. notify는 REST 전송만 유지한다.
+- 단일 설치의 고정 노드는 로컬이다. cluster에서는 두 맥에 동일하게 지정한 `gateway_preferred_instance_id`와 안정적인 실제 instance ID가 일치하는 한 곳이다. 미설정·불일치·중복이면 전환하지 않는다. PID나 먼저 READY가 온 순서로 뽑지 않는다. 고정 노드가 내려가도 다른 노드가 등록을 넘겨받지 않는다.
+- [Gateway Intents](https://docs.discord.com/developers/events/gateway#gateway-intents)의 `GUILDS`를 켜 채널·스레드 cache를 채운다. 메시지 본문 수신은 필요 없다. READY에서 앱 신원을 확인하고 고정 노드만 허가된 guild에 기존 전체 정의를 등록한다. 이벤트 처리는 `InteractionCreate`의 명령·자동완성·§5의 component로 한정한다. 시험 인스턴스는 운영 command gateway를 열지 않는다.
+- `src/services/discord/runtime_bootstrap/framework_setup.rs:15-46,86-133`의 `run_bot_build_slash_commands` 하나에서 등록 정의와 `known_slash_commands` 이름을 얻는다. main에 합쳐진 #11435의 `sync_slash_commands` 시험 인스턴스 차단은 새 등록 위치에도 적용한다. provider·notify에서 빈 목록 덮어쓰기, global 정리, 새 등록을 모두 하지 않는다. 전환 순서는 §8을 따른다.
 
-## 3. 공통 채널·provider·노드 전달
+## 2. 양쪽에서 같은 Poise 처리 코드 호출
 
-### 3.1 대상 provider와 채널
+Serenity 0.12.5의 [Context 정의](https://docs.rs/serenity/0.12.5/src/serenity/client/context.rs.html#31-42)는 `ShardMessenger`를 요구한다. `src/services/discord/test_fixtures.rs:63-99`도 모의 gateway에 연결한다. provider gateway가 모두 대기 중인 맥에서도 다음 경로가 성립해야 한다.
 
-1. 수신한 interaction의 실제 app, guild, channel, 인간 actor 및 명령 종류를 확인.
-2. command_guard.rs:157-231의 payload → cache → 제한 REST 경로를 재사용. 기존 DM 및 remote-agent 별도 제한 유지.
-3. thread의 부모는 settings/agent/provider 정책 키로만 사용. 실제 execution/response/owner는 원래 child ID.
-4. D/settings/validation.rs:72-105의 allowlist·agent role·provider match를 대상의 실제 settings로 검증.
-5. 유일하게 검증되는 registry provider 및 runtime 선택. runtime resolver의 미바인딩 단일 후보 fallback을 실제 채널 권한의 증거로 사용하지 않는다. command_guard.rs:233-241의 default settings 기반 안내용 추정은 실행 권한 근거가 아니다.
-6. 원격 노드에도 유효 바인딩을 검증하고 원래 요청 채널의 소유권을 확인하게 한다. gateway의 추정만으로 handler를 실행하지 않는다.
-7. 대상 없음, 중복, 조회 실패, 미지원이면 실제 사용자에게 한 줄 이유를 알리고 효과 0.
-8. 지원 여부는 기존 capability 검사 사용. C/model_picker.rs:54-68의 model override, C/tui_passthrough.rs:193-207의 compaction preflight 등. 새로운 provider별 if/match 없음.
+1. command 클라이언트에 Serenity `Framework` 하나를 붙인다. `init`에서 해당 client의 `shard_manager`를 받고 `dispatch`에서 실제 command `Context`를 받는다. Poise 자동 dispatch를 중복 연결하지 않는다. provider의 일반 `handle_event`도 호출하지 않는다.
+2. `src/services/discord/runtime_bootstrap.rs:253-276,302-350,373-406`에서 provider별 shared와 자격이 준비되고 standby도 registry에 들어간다. `src/services/discord/health.rs:281-306`의 실행 환경 중 §3에서 검증한 하나로 요청별 `Data(shared, token, provider)`를 만든다. 전역 Data를 바꾸지 않는다.
+3. `src/services/discord/runtime_bootstrap/gateway_runtime/slash_command_tests.rs:237-305`처럼 실제 command Context·manager·공통 options·대상 Data를 Poise 0.7의 `FrameworkContext`에 넣는다. 원래 interaction·actor·options·invocation data를 유지해 `dispatch_interaction` 또는 `dispatch_autocomplete`를 호출한다. 기존 권한·명령 checks와 오류 처리를 거친다. 자동완성은 §5, 나머지는 §4의 첫 응답 결과에 따른다.
+4. 명령 결과·편집·메뉴 message ID는 command 앱의 native 응답에서만 얻는다. provider 별도 작업에는 `QueueTransport::from_runtime`과 `intake_deps`(`src/services/discord/queue_io/transport.rs:7-38`)의 provider HTTP·token과 선택적 cache를 쓴다. standby에 `cached_serenity_ctx`가 없어도 `serenity_http_or_token_fallback`을 쓸 수 있다. command Context를 provider로 저장하지 않는다.
 
-### 3.2 실제 소유 노드
+특히 `src/services/discord/commands/control.rs:609`의 clear, `src/services/discord/commands/fast_mode.rs:87`과 `src/services/discord/commands/config.rs:141`의 설정 조회, `src/services/discord/commands/system_prompt/reconstruct.rs:48`의 부모 조회를 provider HTTP로 바꾼다. `src/services/discord/commands/skill.rs:123-206`의 restore와 입력, `src/services/discord/commands/restart.rs:120-148,337-344`의 시작 입력, `src/services/discord/commands/tui_passthrough/compact.rs:12-20`의 agy 경로도 같다. `src/services/discord/session_runtime.rs:113-161`과 `src/services/discord/router/message_handler/headless_turn.rs:82,102,373,442-443,493,501`에서 실제로 쓰는 HTTP·선택적 cache를 공통 인자로 좁힌다. 기존 provider 호출부도 이 경계를 공유한다. 새 Poise 실행기나 provider별 처리 코드를 만들지 않는다.
 
-- C/session_owner.rs:131-147의 resolve_session_owner를 공통 entry에서도 사용. hosted execution/ledger 보호를 유지한다.
-- 활성/유효 owner에 전달. 세션 없는 명령은 기존 배정/권위 있는 실행 노드 결정 사용. stale·ambiguous·unread는 로컬 임의 대체 금지.
-- src/services/session_forwarding.rs:301-340의 일반 helper는 owner/local 공백을 Local로 돌려줄 수 있으므로 그 경우를 command 실행 권위로 삼지 않는다.
-- 등록된 online target, capability, configured origin 및 pinned transport 확인을 재사용.
-- receiver에서 고정 command gateway node 신원, 대상 provider, 원래 actor/채널, 현재 owner/fence/claim 재검증. forwarded header만으로 인증하지 않는다.
-- 기존 /stop(C/control.rs:416-486)의 원격 취소와 로컬 재검증, /resume(C/session.rs:18-81)의 기존 dispatcher 재사용.
-- /clear(C/control/clear_audit.rs:26-66)는 현재 foreign owner 거부. 검사 삭제가 아니라 올바른 owner로 전달한 뒤 원래 검사·처리 실행.
-- /status(C/diagnostics/mod.rs:34-49, diagnostics/reports.rs:195-238)는 로컬 runtime 조회. /model, /node, /skill도 target runtime과 node-local 상태에 의존하므로 gateway node의 데이터를 대상 데이터로 오인하지 않는다.
-- 하나의 typed command/component/choice 요청 경계를 추가한다. 새로운 일반 실행 API나 arbitrary URL·shell dispatch가 아니다.
-- src/services/session_forwarding.rs:143-153,155-179,660-685의 실제 peer·owner 확인과 기존 node request 인증을 이용한다. 발신 인증과 capability/owner fence 유지; 다른 경로의 일반 전달 권한만 보유한 요청을 새 command 실행 권한으로 확대하지 않는다.
+## 3. 채널과 실행 노드
 
-### 3.3 전송의 신뢰 경계
+### 3.1 채널·권한 확인
 
-- src/services/session_forwarding/trusted_target.rs:287-310는 명시적 private HTTP 예외를 지원한다. Interaction token은 응답 권한이므로 private 주소만으로 기밀성을 가정할 수 없다.
-- 최소안: 인증·기밀성이 입증된 trusted node transport에 한해 해당 interaction의 제한된 응답 권한을 메모리로 전달하여 기존 Poise dispatch 사용. 인증서/peer 검증, pinned target 및 no redirect 규칙을 완화하지 않는다.
-- node config/운영 endpoint를 읽지 않았으므로 현재 mac 두 대의 이 조건 충족 여부는 미확인. 승인된 보안 경로를 실기 착지의 선행 조건으로 확인한다.
-- token, 전체 bot credential, private 요청 본문을 로그·receipt에 쓰거나 제3의 노드에 넘기지 않는다. 원래 actor, app, guild, child, 명령 종류 등 필요한 식별·상태만 저장한다.
-- 기밀성이 입증되지 않으면 민감 데이터 전달과 실행을 하지 않는다. 그 구성에서는 command 등록 전환을 하지 않는다.
-- token을 gateway에만 두는 범용 원격 response port가 대안이나 후속 응답·menu ID의 왕복 연결이 추가되어 별도 예산 산정이 필요하다. 이 최소안은 이미 있는 안전한 node 전달을 전제로 한다.
+- 원래 command application ID, 허가된 guild, 채널, 사람 ID와 interaction 종류를 검증한다. DM은 제외한다. remote-agent 채널의 기존 `/stop`·`/clear` 예외만 보존한다.
+- `src/services/discord/runtime_bootstrap/gateway_runtime/command_guard.rs:93-231`의 payload → 동일 guild cache → 제한된 REST 조회를 재사용한다. 스레드면 부모 ID와 이름이 필요하다. command 봇이 부모를 못 보거나 cache가 비면 **각 수신 노드 자신의 registry**에서 후보 provider의 HTTP로 보충한다. standby도 §2의 provider 자격으로 읽는다. 같은 부모 ID·guild를 확인하고 조회 결과를 재사용한다. 후보를 순차로 기다리며 기한을 늘리지 않는다.
+- `src/services/discord/settings/validation.rs:72-105`로 실제 settings·부모 allowlist·agent 역할·provider를 대조해 유일하게 검증된 runtime만 쓴다. 부모는 정책·상속 키다. 소유 조회·세션·응답·패널 대상은 원래 자식 ID다. 단일 미바인딩 runtime이나 기본 settings로 추정하지 않는다. 부모 확인 실패·무소속·복수 후보면 고정 노드만 한 줄 안내, 자동완성은 빈 목록, 실행 0이다.
+- `src/services/discord/discord_io.rs:10-57`의 실제 대상 provider와 원래 사람에 대한 검사를 유지한다. owner 미설정은 허가하지 않는다. `/help`의 기존 채널 내 공개 범위와 `/allowall`의 owner 전용 조건을 구분한다. provider의 capability와 설정 변경 검사를 그대로 통과시킨다. 미지원이면 한 줄 이유를 주고 변경하지 않는다.
 
-### 3.4 기존 handler, HTTP-only runner
+### 3.2 소유자 판정과 복구
 
-- gateway_runtime/slash_command_tests.rs:189-206,225-265,289-298은 ApplicationContext와 FrameworkContext를 조립하여 poise::dispatch::dispatch_interaction 등을 직접 호출하는 기존 시험 근거다. Poise 0.7.0의 기존 definitions/dispatch를 사용한다.
-- 공통 adapter는 원래 actor/arguments/app/interaction ID 및 원래 child를 그대로 보존하고 해당 runtime의 Data(shared, token, provider)를 구성한다.
-- interaction reply는 command app의 검증된 HTTP 및 response context, provider 효과는 대상 provider의 HTTP/cache/token/shared만 사용한다. 전역 Data 교체, command bot을 가짜 provider로 사용, provider 앱으로 command interaction 응답 금지.
-- registry에는 대상 runtime이 있지만 그것이 gateway를 실행한다는 보장은 없다. D/health/runtime_resolve.rs:385-425의 worker 시험은 cached_serenity_ctx가 없어도 실제 채널의 owner credentials로 실행함을 검증한다.
-- D/health.rs:354-362, D/health/runtime_resolve.rs:147-203,233-285의 유일한 target runtime, owner HTTP와 cached token 해석을 재사용한다. 명령마다 독립적인 runtime 탐색을 만들지 않는다.
-- D/queue_io/transport.rs:7-38의 QueueTransport/IntakeDeps는 provider gateway context를 선택적으로 갖는다. /skill(C/skill.rs:123-153,186-208)의 기존 restore 및 intake 효과를 이 실제 owner transport에 붙인다.
-- D/session_runtime.rs:113-161의 auto_restore_session 및 auto_restore_session_force가 현재 Context를 HTTP/cache 조회용으로 쓴다. 공용 HTTP/optional cache 경계를 추출하고 기존 provider 호출부는 같은 함수를 계속 사용하며 HTTP-only owner도 같은 동작을 얻도록 한다.
-- C/control.rs:588-619 등의 provider 부수효과 호출은 실제 target HTTP로 유지. model_picker.rs:79-95 및 node.rs:324-348의 posted message ID는 native command app interaction 결과를 사용.
-- 원격 수신자는 같은 등록 명령의 Poise dispatch 및 기존 command guard/handler 인증을 유지한다. ctx.defer와 최초 ACK 상태가 중복되지는 않는지 모의 시험으로 검증한다.
-- 상대 노드에서 별도 command gateway 연결을 만들지 않는다. command app 응답 context는 기존 utility HTTP로 구성하고, provider context를 요구하는 동작은 실제 owner HTTP/cache 경계를 사용한다.
-- 여기에는 기존 command 23개에 대한 reply/side-effect IO 사용처 전수 검토가 포함된다. 실제 provider별 본문 처리 복제 없음.
+두 노드가 `src/services/discord/commands/session_owner.rs:131-147`의 `resolve_session_owner`를 같은 provider·원래 채널로 조회한다. 유일한 활성 소유자는 해당 instance만 응답한다. 상대 소유이면 즉시 끝낸다. 소유 없음·낡은 기록·조회 불명은 고정 노드가 맡아 **기존 명령별 검사**를 거친다. 이때 응답할 수 없는 다른 노드는 소유 조회 실패를 로컬 실행 허가로 해석하지 않는다. 활성 소유자 충돌이나 실행 자격 불일치는 고정 노드에서 이유를 알리고 강제 실행하지 않는다. 각 노드는 자기 실행 자격도 확인한다. 고정 노드 선택은 다른 노드의 활성 권한을 무효화하지 않는다.
 
-## 4. 명령 하나의 실행 1회와 전달 도중 재시작
+`/clear`의 경로를 정하는 세션 소유 조회는 최대 1초로 제한한다. `StaleOwners`나 이 조회의 시간 초과면 고정 노드가 ACK 후 기존 `ClearCommand::Slash.run`과 `check_clear_owner`를 그대로 호출한다. `src/services/discord/commands/session_owner.rs:17-36,40-86,149-188`은 활성 ledger의 타 노드를 먼저 거부하고, 뒤의 세션 검사만 1초가 지나면 진행한다. 낡은 기록만 남아도 진행한다. 활성 타 소유·충돌·ledger 읽기 실패를 timeout으로 바꾸지 않는다. 설정 변경의 stale 거절(:88-105)도 유지한다.
 
-- Discord interaction ID를 요청 정본으로 하여 공유 PG의 영속 receipt를 원자 claim한다.
-- 레코드는 app ID, guild, execution channel, actor, 명령/interaction 종류, 정규화된 검증 인자의 digest 및 target owner/fence에 바인딩한다. 사용자 원문이나 token은 저장하지 않는다.
-- 기존 C/control/clear_audit.rs:82-100은 매 호출 임의 UUID를 만들며 src/db/discord_audit.rs:72-138은 감사 UPSERT/스풀이라 기존 receipt의 대체 근거가 아니다.
-- PG가 없거나 claim/owner proof가 실패하면 새 실행을 허용하지 않는다. 최초 claim 성공한 하나의 실행 경로만 해당 slash/component의 응답 권한을 맡는다. 같은 ID 중복은 새 handler 진입 또는 새 부작용 없음. 같은 ID에 바인딩 불일치는 거부.
-- 수신/전달/권한/현재 owner 검증 전에는 실행하지 않는다. 검증된 실행 노드가 ACK 및 claim 상태를 확인하고 claimed→executing CAS로 handler에 진입한다.
-- 초기 응답 실패 시 아직 시작하지 않은 실행은 effect 0으로 종료. 성공한 ACK와 실제 실행 완료 상태는 구별한다.
-- 원격 수신 전에 발신 노드 재시작: 전송되지 않았다는 추정만으로 자동 실행하지 않는다. receipt가 실행 전인지 확정되는 경우에만 명시적으로 같은 작업을 재배치할 수 있다.
-- 원격 실행 후 응답 유실 또는 실행 노드 재시작: 실행이 시작됐거나 완료됐으면 같은 ID 자동 재실행 금지.
-- 효과가 실제 발생했는지 확인되지 않는 executing 기록은 후속 조회/중복 요청에서 indeterminate로 처리한다. 별도 장애 감시/재시도 서비스 추가 금지.
-- 완료 시 필요한 정산 상태를 receipt에 기록한다. 응답 유실 때문에 이미 수행한 /clear 등의 효과를 반복하지 않는다.
-- 만료된 interaction을 새 요청으로 다시 받지 않는다. receipt retention은 기존 interaction 처리/중복 허용 기간보다 짧지 않게 한다. 절대 interaction age에 따른 신규 claim 거부를 먼저 강제하고, 만료된 영속 기록은 같은 DB helper의 제한된 정리로 제거해 별도 관리 루프 없이 누적을 제한한다.
-- 새 사용자의 새 interaction ID는 새로운 의도이므로 기존 검사를 다시 거친다.
+`/allowall`은 `src/services/discord/gateway_holder.rs`의 `registered_gateway_holder`로 대상 bot의 실제 lease 보유자를 찾는다. 단일 설치는 로컬의 연결된 provider를 쓴다. **세션 소유자와 선호 노드는 이 판정에 쓰지 않는다.** 보유자가 불명확하면 고정 노드가 안내만 한다. 실행 직전에도 로컬 gateway 자격을 확인한다. `src/services/discord/commands/config.rs:535-607`이 변경한 메모리와 로컬 설정을 `src/services/discord/router/intake_gate.rs:443`이 다음 사람 글부터 읽어야 한다. 다른 노드로 설정을 복제하지 않는다. 공개 허용은 해당 노드의 정책이다. 세션 노드에서 사용자가 owner나 명시적 허용 사용자가 아니면 공개 설정에 의존하기 전에 그 노드가 실제 메시지 gateway인지 확인한다. 대기 노드의 낡은 공개 설정으로는 승인하지 않는다. 따라서 공개 설정만으로 접근하는 사용자는 다른 노드의 세션에서 거절될 수 있다.
 
-정상 1회 실행; 중복/경합 및 불확실한 재시작의 최대 1회 효과를 보장하는 경계다. DB 완료와 외부 효과 사이 crash에서 무조건 exactly-once 성공을 약속하지 않는다. 미확정은 확인되지 않은 성공으로 표시하지 않는다.
+### 3.3 명령 23개 전수표
 
-## 5. Discord 3초와 선택 화면·자동완성
+‘세션’은 §3.2의 활성 소유 노드 및 고정 노드 규칙, ‘gateway’는 실제 provider 메시지 수신 노드다. 마지막 열의 ‘없음’은 명령 결과에 붙는 버튼·메뉴가 없다는 뜻이다. Discord 고정 인자 선택지는 별개다.
 
-[Discord Receiving and Responding](https://docs.discord.com/developers/interactions/receiving-and-responding): 최초 응답 3초, 후속 응답 15분, 자동완성 최대 25개.
+| 명령 | 실행 노드 | 유지할 동작 | 후속 UI |
+|---|---|---|---|
+| `/resume` | 세션 | 현재 경로·기존 resume dispatcher | 없음 |
+| `/status` | 세션 | 채널의 로컬 실행 상태 | 없음 |
+| `/clear` | 세션 | §3.2의 복구와 소유 검사 | 없음 |
+| `/stop` | 세션 | 현재 턴과 기존 취소·재검증 | 없음 |
+| `/cancel-queued` | 세션 | 해당 mailbox의 대기 입력만 취소 | 없음 |
+| `/skill` | 세션 | skills cache·restore·입력 | 없음 |
+| `/model` | 세션 | 지원 모델과 채널 설정 | 모델 메뉴, 적용·초기화·취소 버튼 |
+| `/node` | 세션 | 다음 세션 배정, 현재 소유 유지 | 노드·기본값 메뉴 |
+| `/sidecar` | 세션 | 패널을 연 프로세스가 선택한 Mac을 조작 | Mac·기기 메뉴, 연결·해제 버튼 |
+| `/fast` | 세션 | provider 기능·설정 소유 검사 | 없음 |
+| `/tool-call` | 세션 | 해당 실행 환경의 도구 카드 설정 | 없음 |
+| `/thinking` | 세션 | 해당 실행 환경의 생각 줄 설정 | 없음 |
+| `/effort` | 세션 | 실제 모델 지원 단계 | 없음 |
+| `/compact` | 세션 | 활성 세션의 압축 기능 | 없음 |
+| `/queue` | 세션 | 해당 runtime의 현재 채널 또는 all 범위 | 없음 |
+| `/health` | 세션 | 해당 runtime 진단 | 없음 |
+| `/allowall` | gateway | on·off·status 모두 메시지 권한 판정 위치 | 없음 |
+| `/usage` | 세션 | 해당 노드의 사용량 수집 | 없음 |
+| `/usage-footer` | 세션 | 채널별 공유 설정 | 없음 |
+| `/help` | 세션 | 대상 provider와 전체 명령 목록 | 없음 |
+| `/system-prompt` | 세션 | 현재 채널 문맥 | 없음 |
+| `/restart` | 세션 | 기존 세션 재시작·시작 입력 | 없음 |
+| `/terminal` | 세션 | 기존 엔진 전환 | 없음 |
 
-| 단계 | 현재 코드와 시간 제약 | 설계 |
+## 4. 한 번만 실행하는 경계
+
+`src/services/cluster/intake_router_hook/session_owner.rs:56-139`는 자기 instance를 살아 있다고 보고 상대는 worker 목록으로 판정한다. 목록 지연이나 소유 교체 중에는 두 노드가 서로 다른 결론을 낼 수 있다. 프로세스 메모리의 ID 집합은 재시작 때 사라지고, 실행 중에만 잡는 잠금은 늦게 도착한 중복을 막지 못한다.
+
+1. §3을 통과한 실행 후보만 첫 응답 전에 기존 공유 PG의 **명령 수락 감사 이벤트**를 한 번 삽입한다. `migrations/postgres/0222_audit_logs_detail.sql:2`의 `audit_logs.discord_event_key`는 이미 UNIQUE다. 키는 고정 접두어와 앱 ID·interaction ID로만 만든다. 노드·소유자·채널·인자에 따라 키를 바꾸지 않는다. actor ID, 대상 채널 ID, 명령 종류 정도만 감사에 쓰고 원문·자격·응답 token은 남기지 않는다.
+2. 단일 문장의 `ON CONFLICT (discord_event_key) DO NOTHING RETURNING id`로 커밋된 신규 삽입 한 건을 확인한 호출만 진행한다. `src/db/discord_audit.rs:86-138`의 일반 stage는 UPSERT·로컬 spool도 성공할 수 있어 이 판정에 쓸 수 없다. 기존 clear 결과 감사와 키를 분리한다. 새 테이블·migration·완료 상태·조회 후 재실행 절차는 없다. 버튼·메뉴도 클릭마다 새 interaction ID로 같은 검사를 한다. 읽기 전용 자동완성은 감사 쓰기에서 제외한다.
+3. 중복은 무응답으로 끝낸다. 공유 PG 부재, 삽입 실패·시간 초과·커밋 불명은 효과 0이다. 두 맥이 같은 유일성 제약을 사용하는지 배포 전에 확인한다. 단일 설치도 명령 실행에는 이 저장소가 필요하다. §3.2의 세션 조회 지연과 수락 기록 실패는 별개다. ID 생성 시각으로 만료를 먼저 거르고 수락 기록은 재수신 가능 시간 동안 삭제하지 않는다.
+4. 수락한 쪽만 첫 응답을 보낸다. 명시적인 성공을 기한 내 확인해야 handler에 들어간다. 거절·불명 때는 오류 처리기도 새 첫 응답을 보내지 않는다. 권한·소유 변경을 발견하면 적용하지 않는다. 응답을 보낸 뒤에도 기존 명령의 ledger, 설정 소유권, revision, 실행 자격 검사를 생략하지 않는다.
+5. 삽입 직후나 ACK 직후 죽으면 실행 0일 수 있다. 효과 직후 응답 유실·재시작·같은 ID 재수신에도 자동 재실행은 없다. 감사 키는 수락만 뜻하므로 완료 증거로 세지 않는다. 정상 실행은 실제 세션 변화로 확인한다. 별개 클릭 두 번은 다른 요청이다.
+
+명령을 넘기는 HTTP endpoint, 수신 인증 경로, 노드 간 interaction token 전송이 없다. 사설 HTTP의 기밀성 판정이나 상대 노드 왕복 시간은 전환 조건에서 빠진다. 기존 `/stop`·`/resume`이 내부에서 쓰는 세션 작업 API에는 command interaction이나 응답 자격을 싣지 않는다.
+
+## 5. 첫 응답과 후속 입력
+
+[Discord의 응답 계약](https://docs.discord.com/developers/interactions/receiving-and-responding#interaction-response)은 최초 응답 3초, 후속 응답 token 유효 시간 15분이다. `src/services/discord/commands/autocomplete.rs:14-34,58-107`처럼 interaction 생성 시각에서 이미 지난 시간을 뺀 **2.3초**를 조회·검사 마감으로 잡는다. 남은 0.7초는 전송 여유다. 실측 지연값이 아니다. 노드 판정·cache 및 REST·권한 lock·§4 삽입을 포함해 한 기한을 공유하며 단계마다 초기화하지 않는다. 수신 시 만든 절대 기한과 검증한 채널 정책을 Poise invocation data로 넘긴다. guard에서 부모와 소유 대상을 다시 탐색하지 않는다. 실행에 필요한 검사가 늦으면 실행하지 않는다. 이미 3초가 지난 ID는 폐기한다.
+
+### 5.1 슬래시와 자동완성
+
+- 슬래시는 type 5 defer 성공 후 느린 조회·변경을 시작한다. Poise의 `command_check`에서 공통 검사를 끝내고 `defer_response` 결과를 확인한다. Poise 0.7의 `ApplicationContext::defer_response`가 설정한 `has_sent_initial_response`를 같은 호출에서 공유하면 기존 handler의 defer는 다시 보내지 않는다. 이 검사 실패와 거부 응답은 `on_error`가 중복 송신하지 않게 한다. 일반 거부는 한 줄로 끝낸다. 오류 로그와 안내에 응답 token이 포함될 수 있는 원본 HTTP 오류·URL을 싣지 않는다.
+- 공개 범위를 첫 응답 때 정한다. `/sidecar`, `/usage-footer`, 일반 스킬 실행은 비공개다. `/skill` 내장 명령, `/tool-call`·`/thinking`의 status, `/compact`의 agy 경로는 기존 분기의 공개 범위 판정을 읽기 전용으로 분리해 공통 검사에서 defer한다. 판정 자체가 기한을 넘으면 비공개 실패로 끝낸다. 공개 defer 뒤 비공개 자료를 붙이지 않는다.
+- 자동완성은 defer 없이 type 8 한 번만 보낸다. §3에서 선택한 노드의 실제 callback과 Poise checks를 쓴다. `/skill skill`은 로컬 cache, `/resume session_id`·`cwd`는 catalog와 작업 경로, `/effort level`은 모델별 단계, `/cancel-queued message_id`는 대기 입력이다. 마지막 두 callback의 `authorized` 대기도 공통 기한 안에 넣는다. catalog는 200ms 먼저 부분 결과를 내고 정렬·중복 제거·25개 상한을 지킨다.
+- Poise 0.7의 `run_autocomplete`가 응답을 송신하기 전에 검사·후보 계산만 제한한다. 권한 거부·지연이면 빈 목록으로 확정하고 늦은 결과를 버린다. 송신을 시작한 future 전체를 취소한 뒤 두 번째 응답을 보내지 않는다. 다른 노드는 침묵한다. 소유 판단이 갈려 두 응답이 성공하더라도 자동완성은 세션·대기열을 변경하지 않는다.
+
+### 5.2 패널 세 종류
+
+command gateway에서 §3.3의 세 종류만 기존 component handler로 연결한다. 원래 채널로 현재 담당 노드를 먼저 고른다. **비담당 노드는 pending이 없어도 만료 응답을 보내지 않는다.** 담당 노드에서 command 앱·guild·message ID·원래 사용자·provider·자식 채널·권한·30분 TTL을 확인한다. 기존 pending에 빠진 대상 키만 보강한다. 재시작·소유 이동으로 해당 로컬 pending이 없거나 대상이 다르면 비공개로 새 명령을 안내한다. custom ID만으로 상태를 복원하지 않는다.
+
+유효한 클릭은 §4를 거쳐 **type 6 Acknowledge 성공 뒤** pending 변경·저장·실제 작업을 한다. 기존 `create_response(UpdateMessage)`는 원본 편집으로, ACK 뒤 사용자 전용 오류는 비공개 followup으로 바꾼다. ACK 전 검증 실패는 비공개 첫 응답 한 번으로 끝낸다.
+
+| 명령과 근거 | 최초 응답 뒤 | 새 interaction 처리 |
 |---|---|---|
-| ingress budget | C/autocomplete.rs:14-34,58-107: interaction age를 뺀 2.3초 | 최초 age/deadline 보존, 전달 후 리셋 금지 |
-| binding | command_guard.rs:29-90,157-231: 같은 deadline에서 payload/cache/REST | 동일 예산 내 확인; unknown 거부 |
-| actor | D/discord_io.rs:10-46: settings lock 대기 | 권한 대기 포함 |
-| /model | C/model_picker.rs:45-95: 메뉴 생성·전송 후 pending | authorized ACK 먼저, owner에서 menu 생성·후속 응답 |
-| /node | C/node.rs:273-350: PG 목록/revision 및 menu 생성 | ACK 먼저, 기존 operation CAS 유지 |
-| /skill | C/skill.rs:61-84: 권한·skills cache; :123-183: 실행 defer 늦음 | owner cache 선택, 실행은 ACK 먼저 |
-| /resume | C/session/autocomplete.rs, docs/discord-slash-autocomplete.md:39-43: catalog 조기 200ms | owner의 실제 catalog, 기존 두 option/상한 |
-| /effort | C/tui_passthrough.rs:228-244: auth가 complete timeout 밖 | auth도 전체 예산 안, 늦으면 empty |
-| forward | src/services/session_forwarding/trusted_target.rs:12,302-310: 기본 10초 | deadline의 남은 시간, 10초 대기는 autocomplete에 금지 |
+| `/model` · `src/services/discord/commands/model_picker.rs:45-95`, `src/services/discord/commands/config.rs:393-507`, `src/services/discord/model_picker_interaction.rs:158-332` | 실제 모델 목록으로 패널을 만들고 게시 ID를 shared에 보관 | 선택은 미리보기, 적용·초기화는 설정 소유 확인 후 저장, 취소는 패널 닫기 |
+| `/node` · `src/services/discord/commands/node.rs:272-492` | 온라인 후보·현재 home revision을 읽어 패널 게시 | `agentdesk:node-picker`에서 후보를 재검증하고 기존 operation·revision CAS로 다음 세션 배정만 변경 |
+| `/sidecar` · `src/services/discord/commands/sidecar.rs:20-49`, `src/services/discord/sidecar_interaction.rs:19-31,273-330,419-565` | **비공개 defer부터** 하고 로컬 기기 목록을 최대 **8초** 기다린다. 패널 ID·사용자·대상·허용 기기를 게시 프로세스에 보관 | `sidecar:mac`은 ACK 뒤 선택을 비우고 해당 Mac 목록을 최대 8초 조회한다. 선택이 바뀌면 늦은 결과를 버린다. `sidecar:device`는 허용 목록만 받는다. `sidecar:connect`·`sidecar:disconnect`는 ACK 뒤 기존 실행기로 최대 20초 대기해 결과를 편집하고 패널을 닫는다. 원격 결과 불명은 재시도하지 않는다. |
 
-- 일반 slash 및 component: 처리 노드를 먼저 확정하고 기존 권한·claim 확인 뒤 ACK/defer. 메뉴 조회나 실제 mutation을 기다려 ACK를 늦추지 않는다.
-- 원격 slash는 확인된 owner에게 초기 응답 책임도 한 번만 승격한다. gateway가 전달한 요청의 결과가 모호하면 동시에 별도의 ACK 또는 효과를 실행하지 않는다.
-- 이미 처리 노드에 넘겨준 요청이 기한을 넘었다면 재실행하지 않는다. 전달 전에 확정된 실패는 gateway에서 한 줄 안내.
-- 허용된 원래 공개/ephemeral 응답 정책을 유지. command effect는 ACK 성공 후만 시작. ACK state를 기존 Poise defer와 일치시켜 첫 응답 중복 0.
-- autocomplete는 read-only이며 선 defer 불가. gateway가 최초 응답의 유일한 소유자로 남고 실제 owner에서 인증된 choices만 반환.
-- Poise 0.7.0의 공개 [CommandParameter](https://docs.rs/poise/0.7.0/poise/structs/struct.CommandParameter.html) autocomplete_callback은 CreateAutocompleteResponse를 반환한다. 기존 callback 함수를 그대로 써 owner에서 결과만 조회한다. 이 read-only 요청은 interaction token 없이 actor/app/channel/선택 인자만 전달하며, owner가 실제 Discord callback을 송신하지 않도록 한다.
-- callback을 호출하기 전에 공통 command_guard의 실제 route 검증, 기존 authorization 및 각 command의 추가 checks를 유지한다. checks를 건너뛰는 context rerun은 사용하지 않는다. #11416 이후 정의에 추가 제한이 생겼으면 같이 보존하는지 전수 시험한다.
-- 현재 23개 poise::command 선언은 slash_command/rename이며 관련 autocomplete 함수가 각자 권한 검증을 한다(C/autocomplete.rs:48-55, skill.rs:65-67, session/autocomplete.rs, tui_passthrough.rs:232-235). route 판단(거절 시 기존 command_guard의 직접 송신을 호출하지 않는 공통 결과 형태)과 결과 callback을 분리해 gateway만 실제 autocomplete 응답을 송신한다. autocomplete의 모든 추가 권한 검사가 유지되고 owner의 non-callback HTTP write가 없음을 단언한다.
-- 기존 callback과 정제/정렬/25개 상한을 재사용. 노드 조회/인증/실제 callback이 남은 2.3초 안에 반환하지 않으면 gateway는 빈 목록 한 번. 늦은 결과 무시. 실제 owner에 mutation 없음.
-- 0.7초는 3초에서 2.3초를 뺀 전송 여유이며, 측정한 네트워크 성능이 아니다. 임의로 timeout 창을 늘리지 않는다.
-- D/model_picker_interaction.rs:158-230,273-298 및 C/node.rs:27-58,352-409,436-478의 pending message ID·사용자 owner·target·TTL·revision CAS 유지.
-- picker의 후속 component는 새 interaction ID로 claim하고 실제 command app 및 원래 message/actor/channel을 확인한 뒤 owner에게 보낸다. owner가 바뀌었거나 재시작 뒤 pending 없다면 만료 안내 및 새 명령 요청. custom ID 추측으로 복원하지 않는다.
-- D/router/intake_gate.rs:123-170 및 component_events.rs:32-69의 기존 provider 카드 처리는 그대로 유지한다.
-- 실제 지연은 미측정. 구현 시험에서 정상·지연·old interaction age를 구분하여 ACK 및 autocomplete callback 각 1회, late callback 0 단언. 실기에서 age/lookup/auth/remote RTT/ACK timestamp를 별도 측정한다(내용·token 제외).
+`/sidecar`에서 선택한 Mac은 기기 동작의 대상이다. 패널 처리 프로세스는 바뀌지 않는다. 나머지 20개 명령은 응답에 버튼·메뉴를 붙이지 않는다. provider의 일반 카드·페어링·의사결정·modal은 기존 이벤트 경로를 유지한다.
 
-## 6. 명령 결과 에코 차단
+## 6. 명령 결과가 턴을 열지 않게 하기
 
-- D/turn_admission.rs:37-53은 command bot의 정상 메시지를 에이전트 입력으로 허용한다. 이 계약은 유지.
-- D/formatting/text_reply.rs:42-72의 native interaction initial/follow-up 응답과 Discord [Message Resource](https://docs.discord.com/developers/resources/message)의 interaction_metadata를 사용.
-- 텍스트·접두사·표시 이름·작성자 ID만으로 거르지 않는다.
-- 모든 command 결과는 native reply/edit/followup 경로를 통과하게 한다. 원래 provider 쪽 부수 알림 및 정상 운영 입력은 기존 transport.
-- D/router/intake_gate/gate.rs:181-209의 공통 turn_message_rejection에 bot/application-authored interaction result의 typed rejection 추가.
-- 현재 system-kind 거절을 유지하고 Regular/InlineReply 결과도 확인. interaction_metadata가 없는 일반 command bot 운영 입력은 그대로 규칙에 따라 허용.
-- command ID 조회 실패가 결과 provenance를 없애지 않게 구조화된 metadata 증거 이용. application_id 하나만 있는 일반 webhook을 결과로 오인하지 않는다.
-- 소비 경로: D/router/intake_gate.rs:308-322, router/intake_gate/remote_agent.rs:55, catch_up/classification.rs:5-30 및 recovery.rs의 classification match.
-- 최신 main #11393 forwarded message 변환(D/router/intake_gate/gate.rs:216-253 및 catch_up/recovery.rs:265-282)은 유지한다. 원래 메시지의 interaction provenance를 공통 gate에서 판정하며, 사용자가 정상 전달한 메시지를 snapshot의 내용만 보고 거르지 않는다.
-- initial, followup, component, catch-up 모두 동일 typed rejection 적용. 기존 mention/operational alert/등록 slash text 정책 유지.
-- 상이 출처의 동일한 본문에 대해 결과 turn 0, 일반 운영 입력 1을 검증한다. 실제 Discord 결과 metadata의 제공 여부를 착지 실기에서 확인.
+1. `src/services/discord/formatting/text_reply.rs:42-72`의 native reply·edit·followup만 command 결과에 쓴다. `src/services/discord/formatting/delivery.rs:5-79`는 긴 글 두 번째 조각부터 일반 채널 글을 보낸다. 슬래시 경로를 기존 `send_long_message_reply_ctx`로 통합해 모든 조각에 응답 출처를 남긴다. 조각 간 기존 500ms는 유지한다. provider가 보내는 스킬 입력 확인 등은 §2의 별도 작업이다.
+2. [Discord Message의 interaction_metadata](https://docs.discord.com/developers/resources/message#message-object)와 Serenity의 같은 필드를 사용한다. `src/services/discord/router/intake_gate/gate.rs:181-209`의 `turn_message_rejection`이 봇·앱이 쓴 interaction 결과를 거부한다. system 종류뿐 아니라 Regular·InlineReply, 후속 글·패널 편집도 포함한다. 앱 ID 하나, 표시 이름, 본문 패턴, 사용자가 전달한 snapshot만으로 결과로 판정하지 않는다.
+3. 실시간·remote-agent·catch-up이 같은 판정을 소비한다(`src/services/discord/router/intake_gate.rs:308-322`, `src/services/discord/router/intake_gate/remote_agent.rs:55`, `src/services/discord/catch_up/classification.rs:5-30`). 원래 명령봇의 일반 운영 입력은 `src/services/discord/turn_admission.rs:37-53`을 유지한다. 실제 후속 글의 출처가 누락돼 이 구분이 깨지면 전환하지 않는다.
 
-## 7. 텍스트 명령과 사람 권한
+## 7. 환경과 실패 경로
 
-- !clear·!stop·!restart는 D/router/intake_gate.rs:607-614, router/message_handler/control.rs:3 및 C/text_commands.rs:33-108의 기존 provider 메시지 진입점 경유.
-- command interaction gateway를 이 텍스트 명령의 처리 조건으로 만들지 않는다. 기존 provider message 처리와 실행 계약을 변경하지 않는다.
-- D/discord_io.rs:10-57의 check_auth 및 check_owner 유지. owner 미설정 시 allow_all도 승인하지 않는다.
-- 원래 사람 Discord ID와 실제 대상 provider의 settings/allowlist, thread 부모 정책, 현재 owner를 검증한다. command app 권한으로 사람 권한을 대체하지 않는다.
-- 요청/수신 노드 양쪽에서 원래 명령 actor와 허가된 gateway node/대상 channel을 확인하고 실제 대상 settings에 따른 기존 검사를 적용.
-- C/config.rs:542,552 등 기존 owner-only 조건, picker 사용자/target/TTL, node revision 및 remote-agent 예외 범위를 유지한다.
-- 기존 명령이 요구하는 승인 절차, grant 및 capability에 새로운 예외를 넣지 않는다.
+아래는 구현 시 §9 시험에 넣을 조건이다. 별도 helper 시험을 늘리지 않는다.
 
-## 8. 전환 및 롤백
-
-- #11416 착지 후 한 묶음으로 제품을 구현한다. 시험 인스턴스 등록 정리는 별도 레인에서 먼저 해결한다.
-- 실제 command app과 제거 대상 provider/notify app의 신원 및 의도한 guild 범위를 각각 확인한다. 동일 신원/미확인일 때 삭제하지 않는다.
-- 지정 node의 command app에 기존 full command definitions를 등록한 뒤 제한된 실기 채널에서 기능과 응답을 확인한다.
-- Claude/Codex/agy 및 thread, 두 노드, 사용자 권한, 결과 provenance, picker/autocomplete가 확인되기 전 provider 등록을 제거하지 않는다.
-- 두 등록이 검증 중 공존하는 동안 실제로 두 app의 항목을 각각 누르면 서로 다른 interaction ID의 별개 요청이다. 같은 ID의 duplicate 실행만 막고, 서로 다른 인간 의도를 임의로 합치지 않는다.
-- 새 provider 시작에서는 신규 등록 및 빈 목록 덮어쓰기를 모두 하지 않으므로 검증 중에는 이미 Discord에 있는 등록이 사라지지 않는다. 기존 정의와 handler는 공용 dispatcher 및 known_slash_commands에 유지되어 중첩 기간에도 같은 처리 계약을 쓴다. 예전 binary를 쓰는 재시작 경로를 정상 운영 전환 절차로 정리한 뒤 승인된 이전 provider/notify guild 등록을 일회성 운영 정리로 제거한다.
-- framework_setup.rs:15-35의 known_slash_commands는 실제 등록과 독립 유지. 등록 성공/실패를 사실대로 기록.
-- global 등록은 framework_setup.rs:118-170의 별도 감사 및 명시적 정리 대상. provider 시작 시 global을 자동 삭제하지 않는다. 새 command app의 기존 global 감사/정리 정책은 유지한다. 자동 전환용 삭제기나 상시 cleanup 플래그는 추가하지 않는다. 승인된 이전 등록과 app/guild scope만 제거하며 무차별 삭제 금지.
-- 최종 상태: command app 한 곳만 슬래시 등록. provider의 기존 non-slash 역할, provider 카드 component 및 notify REST 전송은 유지.
-- 롤백은 provider 명령 재등록 → 실기 실행/권한 확인 → command 신규 등록 종료 및 command 등록 제거 순서로 한다. 등록 0개인 공백을 만들지 않는다.
-- 이중 등록 전환기는 운영 절차로만 다룬다. 영구적인 이중 fallback/전환 모듈을 남기지 않는다.
-
-### 사람의 작업
-
-- 기존 gateway_preferred_instance_id가 cluster에서 비어 있으면 기존 키에 고정 대상 지정 및 양쪽의 안정적 instance ID 확인.
-- 원격 interaction 응답 권한을 전달하는 node 경로의 기밀성·인증 확인. 현재 실제 endpoint 읽지 않음.
-- command app이 의도한 guild에 설치돼 있는지, bot + applications.commands scope가 허가됐는지 확인. [Discord OAuth2](https://docs.discord.com/developers/topics/oauth2)의 bot scope는 applications.commands를 포함한다.
-- 기존 channel/thread 접근 및 사용자 Use Application Commands, app/role/channel override 확인. [Discord app permissions](https://support-apps.discord.com/hc/en-us/articles/26501864012951-Moderating-Apps-on-Discord).
-- 실제 app 권한을 조회하지 않았으므로 재초대가 꼭 필요하다고 단정하지 않는다. 신규 Administrator 또는 Message Content privileged intent는 슬래시 전용 gateway를 위해 요구하지 않는다.
-- 어떤 앱의 권한을 올리거나 실제 registration/API 요청을 보내지 않는 문서다.
-
-## 9. 상태 차트 및 실행 실패 경로
-
-`docs/statecharts/command-interaction/CommandInteraction.tla` (제안)은 구현 단계에서 추가한다. 이 모델은 하나의 interaction을 수신해 소유 노드로 전달하고 실행·응답하는 과정에서 발생하는 경합을 다룬다.
-기존 docs/statecharts/chat-cards/ChatCardInteraction.tla: picker 상태·owner/TTL/revision 경합 검토·갱신.
-기존 docs/statecharts/catch-up-frontier/CatchUpCommandReplay.tla: 처리된 명령 replay 의미를 유지하고, command interaction 결과에 대한 non-turn 검증을 별도 모델에 연결. 기존 reply 증거를 약화하지 않는다.
-기존 GatewayLease/GatewayBootShutdown 계열은 이번 변경의 대상이 아니다. 모델 및 cfg, expected TSV는 구현 때 갱신한다.
-
-| 전이 | 생산/소비 경계 | 불변식 |
+| 의존성 또는 실패 | 기대 동작 | 시험에서 관측할 결과 |
 |---|---|---|
-| Received→Resolved→Authorized | command_guard.rs:29-90,157-231; discord_io.rs:10-57 | 부모 정책·자식 실행 분리, unknown/거부 효과 0 |
-| Authorized→Claimed | 공통 command adapter·영속 receipt | app/ID immutable, duplicate 새 claim 0 |
-| Claimed→OwnerValidated→Acked→Executing | session_owner.rs:131-188; session_forwarding.rs:155-179,301-340; receiver | 현재 owner/fence, ACK 1회, CAS로 효과 1회 |
-| Executing→Settled→Responded | 기존 handler와 text_reply.rs:42-72 | 정상 1회 완료·응답 |
-| Claimed→Denied / Executing→Indeterminate | receipt guarded transition | 발신/실행 노드 재시작 중 모르던 결과 자동 실행 0 |
-| AutocompleteQuery→Returned/Empty | autocomplete.rs:14-34,58-107과 공통 callback 반환 | 동일 원래 deadline, 실제 callback 1회, mutation 0 |
-| PickerPending→Applied/Expired | model_picker_interaction.rs:158-230,273-298; node.rs:352-409,436-478 | 잘못된 actor/target/owner/revision/TTL 적용 0 |
-| Response→IgnoredInput | gate.rs:181-209; classification.rs:5-30 | 결과 turn 0, 정상 운영 입력 1 |
+| 환경 변수 상속 | 실제 앱과 instance 신원 검증, 시험 인스턴스 등록 차단 | 다른 앱·시험 환경으로 기동해 운영 등록 0 |
+| 임시 디렉터리 | 노드 로컬 파일로 중복 여부를 판정하지 않음 | 서로 다른 임시 루트와 재시작에서도 동일 ID 효과 최대 1 |
+| 노드 HTTP endpoint 부재 | command 전달 의존성 없음 | 상대 endpoint 없이 소유 노드의 상태 응답 성공 |
+| Discord endpoint 단절·응답 유실 | 첫 응답 불명이면 실행 금지 | mock이 요청 수신 뒤 끊어도 변경 0 |
+| provider gateway 대기 | 실제 command Context와 로컬 provider HTTP 사용 | 모든 provider가 standby인 소유 노드에서도 명령·후보 응답 |
+| 부모 채널 권한 부족 | provider 조회로 보충, 전부 실패하면 거부 | command 403·provider 성공은 자식만 실행, 둘 다 403은 변경 0 |
+| 소유 기록 지연·충돌 | §3.2의 복구와 활성 소유 보호 | stale·1초 지연 시 clear 성공, 활성 타 ledger면 거부 |
+| 공유 저장소 실패·중복 | 삽입 확정 한 건만 진행 | 삽입 결과 불명은 실행 0, 두 후보의 같은 ID는 최대 1 |
+| 권한 lock·후보 지연 | 원래 기한 적용 | 빈 자동완성 1회, 늦은 응답·쓰기 0 |
+| CLI 링크·기기 실행기 없음 | 기존 미지원·실패 안내 | 다른 provider나 호스트에서 대신 실행 0 |
+| 프로세스 종료·재시작 | 수락한 ID 재실행 금지, 사라진 패널 만료 | ACK 전후·효과 직후 재시작해도 중복 0 |
+| 대상이 아닌 턴·텍스트 명령 | 일반 입력과 `!clear`·`!stop`·`!restart`는 provider가 계속 처리 | 명령 결과 턴 0, 같은 본문 운영 글 1, 기존 텍스트 동작 유지 |
+| 잘못된 앱·guild·등록 실패 | 기존 등록 삭제 금지 | 실패 주입 시 기존 항목 유지, 무관한 앱 변경 0 |
 
-| 환경/실패 | 기대 동작 | 구현 시험 |
+## 8. 전환과 롤백
+
+1. §0 통과 기록을 확인한다. 두 맥의 고정 노드 값·ID·공유 PG·앱 신원과 guild 범위, command 앱 설치·`applications.commands`·사용자의 명령 사용 권한·채널 override를 확인한다. 추가 관리자 권한을 전제하지 않는다. 시험 봇의 기존 등록 일회 정리는 별도 레인이다.
+2. 첫 운영 배포에서 두 맥의 command 수신을 열고 고정 노드에서만 등록한다. provider의 신규 등록·global 정리를 중단하되 기존 Discord 등록과 기존 handler는 이 배포까지만 둔다. 구 binary가 다시 등록할 수 있는 기동 경로를 정리한다. 중첩 기간에 다른 앱을 각각 누르면 별개 요청이다.
+3. command 항목을 직접 골라 §9의 세 provider·두 맥·스레드·패널·자동완성·권한·결과 차단을 확인한다. 실패하면 기존 등록을 지우지 않는다. 성공 후에만 승인된 운영자가 이전 provider·notify의 해당 guild 등록과 중복 global 등록을 한 번 제거한다. command 자체의 중복 global도 대조한다. 일부 실패 시 남은 대상만 다시 정리한다. `/clear` 한 항목을 화면으로 남긴다.
+4. **정리 배포에서 provider 실행 경로를 끊는다.** `src/services/discord/runtime_bootstrap/gateway_runtime.rs:47-64,112-127`의 provider Poise options에는 명령을 넣지 않는다. slash·자동완성 guard와 오류 처리는 command 쪽에만 연결한다. `src/services/discord/framework_setup.rs:15-46`에는 등록과 무관하게 이름 집합과 기존 provider 기동 작업을 유지한다. 비어 있는 provider options에서 이름을 읽지 않고 공통 정의 목록에서 추출한다. `src/services/discord/router/intake_gate.rs:163-195`의 node·sidecar 분기와 `src/services/discord/router/intake_gate/component_events.rs:32-69`의 model 분기를 command 쪽으로 옮긴다. 예전 패널은 다시 열게 한다.
+5. `src/services/discord/command_guard.rs:233-241,243-260`의 `target_provider`와 `guidance` **27줄** 및 호출을 제거한다. 한 봇만 있는 상태에서 다른 봇을 고르라는 안내는 없다. 최종 binary에서 provider 이벤트에 슬래시·자동완성·세 패널을 주입해 처리 0과 일반 카드·메시지 처리를 함께 확인한다.
+6. 롤백은 필요하면 앞 배포의 provider 처리 경로를 먼저 복원하고 provider 재등록·실행을 확인한 다음 command 등록과 수신을 내린다. 정리·복원은 운영 절차다. 전환용 플래그, 호환 분기, 자동 삭제기, 별도 전환 모듈을 제품에 남기지 않는다.
+
+## 9. 리뷰 판정과 완료 기준
+
+‘닫힘’은 설계의 수정 여부다. 아래 시험은 **구현 때 수행할 계획**이다. 기존 slash dispatcher·picker·등록·intake 시험을 확장한다. 번호는 시험 정책의 ① 회귀, ② 전달 불변식, ④ 권한, ⑤ 외부 계약, ⑥ 실기·통합 범주다.
+
+| 지적 | 판정·수정 절 | 대표 시험과 결과 단언 |
 |---|---|---|
-| 환경 변수 상속·tmp 별개 runtime | 기존 credential/instance 격리 유지, 임의 상속 권한으로 실행 0 | cross-instance authority fixture |
-| endpoint 없음·stale/불명확 owner | 명령 실행 전 거부, 임의 로컬 fallback 0 | trusted forwarding mock |
-| 전달 기밀성 미입증 | token 전달·효과 0 | insecure endpoint 거부 |
-| target runtime의 provider gateway context 없음 | owner의 기존 HTTP/cache(optional)/token 사용 | worker without gateway context mock |
-| CLI/link/host 없음 | 기존 capability/refusal, 다른 provider 자동 선택 0 | fake provider 상태 |
-| 실행/전달 노드 재시작·owner 경합 | claim/fence, 모호한 실행 재시도 없음, pending 만료 | 동일 interaction before/after restart |
-| 권한 거부·settings lock/REST 지연 | 안내/빈 autocomplete, 효과 0 | 기존 사용자 권한 및 2.3초 deadline |
-| 명령 아닌 턴 또는 무소속 채널 | 기존 정상 입력, 대상 없는 명령 한 줄/효과 0 | same-text ops vs result, no binding |
-| Discord ACK 거부·interaction 만료 | 아직 실행 전이면 효과 0, 중복 callback 금지 | delayed callback / receipt |
-| 잘못된 app/guild 등록 대상·구 binary | 승인되지 않은 삭제 0, 등록 전환 순서 유지 | register/rollback mock |
+| P1-1 gateway 없는 실행 문맥 | 닫힘 §1–2 | ① `standby_owner_dispatches_with_command_gateway` — 두 모의 gateway 중 provider 연결이 하나도 없는 소유 노드에서 clear·skill 후보가 동작하고, 응답은 command 앱, 세션 효과는 provider 하나에만 발생 |
+| P1-2 allowall 위치 | 닫힘 §3.2–3.3 | ④ `allowall_off_blocks_next_message_on_gateway` — 세션과 gateway를 서로 다른 맥에 두고 owner가 off한 직후 허용 목록 밖 사람의 글이 턴을 열지 않음. 비소유자 변경·보유자 불명 시 성공 응답 0, 대기 노드에 남은 공개 권한으로 실행 0 |
+| P1-3 sidecar 누락 | 닫힘 §3.3, §5.2 | ⑤ `sidecar_ack_precedes_slow_devices_and_controls` — 기기 목록이 8초 대기 끝에 시간 초과해도 3초 안에 비공개 ACK, 정상 목록에서 Mac·기기 선택 후 연결·해제 각각 한 번, 만료·다른 사용자·ACK 실패 시 실행 0 |
+| P2-1 기밀성 조건 | 닫힘 §2, §4 | ④ `interaction_credentials_stay_on_receiving_node` — 상대 HTTP 없이 소유 노드 명령 성공, 관측한 callback 외 요청·로그·감사에 interaction 자격 노출 0 |
+| P2-2 clear 복구 | 닫힘 §3.2 | ① `clear_recovers_stale_or_slow_sessions_but_respects_ledger` — 실제 소유 노드 종료로 stale을 만들거나 sessions 읽기만 1초 넘게 지연한다. 활성 타 ledger가 없으면 고정 노드에서 한 번 초기화, 있으면 타 세션 불변 |
+| P2-3 부모 채널 | 닫힘 §1, §3.1 | ④ `thread_uses_provider_parent_visibility` — 빈 cache·command 403에서 provider가 부모를 확인하면 자식만 실행, 부모 불일치·전부 거부 시 효과 0 |
+| P2-4 잘못된 안내와 잔존 경로 | 닫힘 §8 | ⑤ `only_command_app_registers_and_handles_slash` — 양쪽 READY와 전환 후 구 앱 interaction을 재현한다. 명령봇 한 곳만 등록·처리, 무소속은 한 줄 안내, provider의 명령 응답 0과 일반 카드·텍스트 명령 정상 처리 |
+| P2-5 응답 기한 | 닫힘 §4–5 | ⑤ `interaction_age_bounds_ack_and_choices` — 소비한 시간·느린 권한 조회·느린 catalog를 주입한다. 남은 기한으로 첫 응답 또는 빈 후보 하나만 보내고 늦은 callback·만료 후 실행 0 |
 
-구현 뮤턴트: duplicate claim 허용, receiver fence 제거, parent를 execution ID로 사용, deadline reset, typed provenance 제거가 각 시험에서 실패해야 한다.
-변경 모델/cfg 범위만 TLC 실행 후 STEP_RC=0 및 기대 TSV 일치 검증. 이번 설계에는 모델 실행 0.
+### 완료 기준별 증거
 
-## 10. 예산·DoD
+| 이슈 기준 | 구현·착지에서 남길 증거 |
+|---|---|
+| 1. `/clear` 하나 | P2-4와 guild·global 정리 후 command 앱 한 항목의 화면 갈무리 |
+| 2. 세 provider와 스레드 | ① `bound_child_commands_leave_siblings_untouched` — 각 채널과 자식에서 clear·stop·status의 대상과 부모·형제 불변 확인. 무소속·미지원은 이유 한 줄과 효과 0 |
+| 3. 두 맥에서 한 번 | ② `same_interaction_has_one_effect_across_owners_and_restart` — 실제 공유 제약을 쓰는 격리 fixture에서 소유 전환·시차로 두 후보를 만들고 모든 ACK에 성공하는 모의를 붙인다. 동일 ID 동시·순차 재수신에도 토글 결과 한 번, 수락·ACK·효과 직후 재시작해도 추가 실행 0. ACK 유실은 0, 새 ID는 별건. §0과 두 맥 실기 기록 병행 |
+| 4. 선택 창·자동완성 | ⑤ `picker_and_choices_follow_channel_owner` — 두 노드에서 model 선택·적용, node 변경·revision 충돌, 소유 이동 후 패널 만료와 자동완성 5개 인자의 실제 후보·상한·권한 거부 확인. P1-3·P2-5 병행 |
+| 5. 결과 글의 턴 차단 | ① `interaction_results_do_not_start_turns` — 초기·편집·분할 후속·component 결과를 실시간과 catch-up에 넣어 턴 0, 같은 본문 정상 command 운영 입력은 턴 1 |
+| 6. 시험 인스턴스 | ⑥ 별도 레인의 기동 전·종료 후 목록 불증가와 시험 봇 잔여 등록 제거 증거 확인. §0의 임시 시험 등록을 정리한 상태에서 비교 |
 
-| 파일/조각(앞 표의 기존 함수 좌표) | 예상 추가 | 삭제 | 순증 |
+### 착지 실기 시나리오
+
+| Provider | 양쪽 맥에 번갈아 세션을 둔 시나리오 | 확인 결과 |
+|---|---|---|
+| Claude | clear·stop·status, model 적용, skill·resume 후보, allowall off | 해당 세션만 한 번 변경, 다음 비허용 글 차단 |
+| Codex | clear·stop·status, model·node, skill·effort·cancel-queued 후보 | 실제 모델·대기열과 일치, 중복 적용 0 |
+| agy | clear·stop·status, model·skill, 미지원 기능, sidecar 패널 | 지원 동작 한 번, 미지원 안내 한 줄, 느린 목록보다 ACK 우선 |
+| 스레드 | 세 provider 각각에서 부모 설정·형제 세션을 두고 자식 clear·stop·status와 패널 조작 | 부모·형제 불변, command가 부모를 못 봐도 provider가 검증하면 자식만 적용 |
+
+실기에는 interaction ID별 수신 노드·응답 결과·경과 시간과 실제 대상 변화만 남긴다. 이 문서 레인에서는 실기·빌드·시험 코드·상태 차트 변경이 없다.
+
+## 10. 구현 예상 제품 줄 수
+
+앞 설계 +391에서 리뷰는 전달·수신 -96, migration -14, HTTP 전용 문맥·자동완성 중계 -26, 소유 판단·선응답 +40, 안내 삭제 -27을 반영해 +268을 추정했다. 아래는 최신 코드에서 다시 나눈 최종 상태 추정이다. 이동한 코드는 원래 위치의 삭제까지 세고, 시험기·운영 정리·문서·시험 코드는 제외했다.
+
+| 파일·작업 | 추가 | 삭제 | 순증 |
 |---|---:|---:|---:|
-| cli/dcserver.rs, discord/runtime_bootstrap.rs, gateway_runtime.rs, framework_setup.rs: 기존 선호 노드 값·profile 기반 command 초기 기동, 단일 등록 | 70 | 23 | 47 |
-| gateway_runtime/command_guard.rs, bot_runtime.rs, 새 공통 command_interaction adapter, 기존 runtime resolver 접근: provider/route/context | 88 | 20 | 68 |
-| commands/session_owner.rs, services/session_forwarding.rs와 trusted_target.rs, server/routes/domains/runtime.rs와 인증된 command receiver, DB receipt helper: 전달/fence/claim | 118 | 22 | 96 |
-| commands/autocomplete.rs, model_picker.rs, node.rs, skill.rs, tui_passthrough.rs, model_picker_interaction.rs, intake_gate.rs와 component_events.rs: ACK·공통 callback 결과·picker/followup/deadline | 100 | 15 | 85 |
-| router/intake_gate/gate.rs, catch_up/classification.rs/recovery.rs, remote_agent.rs 등 rejection match: provenance | 23 | 13 | 10 |
-| 기존 command handlers, formatting/text_reply.rs, session_runtime.rs 및 기존 QueueTransport: reply/실제 provider 부수효과/HTTP-only owner context 분리(앞 행의 ACK/route 중복 제외) | 88 | 17 | 71 |
-| 새 PG receipt migration | 14 | 0 | 14 |
-| 합계 | 501 | 110 | 391 |
+| dcserver, gateway_runtime, framework_setup · 두 연결과 고정 등록, provider 명령 옵션 제거 | 78 | 23 | +55 |
+| command_guard, health · 부모·provider·권한 확인 통합, 잘못된 안내 27줄 포함 삭제 | 105 | 58 | +47 |
+| session_owner, gateway_holder 연동 · 실행 노드와 clear 복구 분기 | 58 | 4 | +54 |
+| discord_audit · 기존 고유 키로 중복 수락 차단 | 19 | 0 | +19 |
+| Poise dispatch, autocomplete, text_reply · 공통 기한과 첫 응답·공개 범위 | 86 | 34 | +52 |
+| intake_gate, component_events, model_picker_interaction, node · 패널 경로 이동 및 ACK 뒤 편집 | 73 | 78 | -5 |
+| sidecar 명령·interaction · 비공개 선응답, 대상 검증과 메뉴 처리 | 18 | 5 | +13 |
+| provider 작업 · 명령별 HTTP 사용처, restore, QueueTransport, headless 입력 공통화 | 83 | 31 | +52 |
+| delivery, gate, catch_up · 긴 글 통합과 결과 차단 | 23 | 38 | -15 |
+| **합계** | **543** | **271** | **+272** |
 
-이전 예상 +488 대비 공통 gateway 생명주기/health +170 범위를 제거하고 고정 초기 기동 +47, HTTP-only runner 실제 경로 +16, gateway callback 단일 소유 +10을 반영: +391.
-제품 예상 +391로 400 이내이나 여유 9줄이므로 구현 시 추가 요구를 섞지 않는다. 전송 기밀성 미충족으로 별도 response port가 필요하거나 실설계가 +400을 넘으면 구현 전에 보고한다.
-LEAN_PROD_NET=+391 (설계 예상).
-LEAN_SMALLER=기존 선호 gateway 설정·provider runtime/QueueTransport·Poise callback 그대로 재사용하고 초기 기동만 추가; 명령별 구현 복제 없음.
-현재 문서 과제의 제품 실측=0.
-
-### DoD와 회귀시험 계획(기존 시험 파일 확장 우선)
-
-| 원문 DoD | 시험 이름·기준 위치 | RED → GREEN |
-|---|---|---|
-| 1 command bot 한 항목 | command_registration_cutover_requires_verified_ready, framework_setup.rs:173-185 | provider 23개 등록, command 0 → 초기 지정 node만 command full 등록, provider 등록/삭제 호출 0, 확인 뒤 일회성 이전 등록 제거와 rollback은 실기 절차 |
-| 2 provider·thread | command_router_executes_only_bound_provider_and_child, gateway_runtime/slash_command_tests.rs:225-307, router/intake_gate/live_entry_tests.rs | 고정 Data/parent 오적용/remote local 조회 → 실제 child runtime의 clear/stop/status |
-| 3 두 노드 1회 | same_interaction_id_executes_once_across_request_restart, server/routes/api_transport_tests.rs 및 queue_api_forwarding_tests.rs | 공통 owner dispatch/영속 claim 없음 → 실제 owner 1회, 발신/수신 재시작·중복·stale/unknown 효과 0 |
-| 4 picker·autocomplete | remote_model_node_picker_and_autocomplete_respect_deadline, gateway_runtime/slash_command_tests.rs:225-307 및 기존 picker/node tests | 지역 view/늦은 ACK/10초 전달 → actual owner pending, 원래 deadline, 결과 하나/expiry |
-| 5 결과 turn 0 | interaction_result_never_admitted_but_ops_message_is, router/intake_gate/live_entry_tests.rs와 catch_up 기존 tests | command author Regular 결과 입력 후보 → metadata rejection, 동일 본문 정상 운영 입력 허용 |
-| 6 시험 인스턴스 목록 불증가 | 별도 i11417-test-bot-commands의 착지/실기 기록 | 본 문서에서 구현·시험 추가하지 않음, #11417 최종 점검에서 선행 기록 확인 |
-| 본문 미지원 안내 | missing_or_unsupported_provider_refuses_without_side_effect, gateway_runtime/slash_command_tests.rs | 고정 provider·안내 추정 → 무소속/미지원 한 줄·실행 0 |
-
-추가: command_gateway_starts_only_on_configured_node(초기 고정 노드 판정), command_dispatch_uses_owner_http_without_provider_gateway, command_text_entry_preserved.
-fixture는 synthetic app/user IDs 및 mock/격리 node만 사용. 실제 provider/command credentials를 사용하지 않는다.
-기존 23개 명령의 handler·ACL·실행·결과 계약 전수 시험 보존. #11416 이후 명령 목록/인자를 최신화한다.
-
-### 착지 후 실기(이 문서 단계에서는 실행하지 않음)
-
-| Provider | 시나리오 | 기대 |
-|---|---|---|
-| Claude | 두 노드의 clear/stop/status/model/node/skill/resume/effort, 허용·거부, 동일 interaction 중복 | command 한 앱, 올바른 실행 노드/채널, 정상 1회, 3초 이내 최초 응답·autocomplete |
-| Codex | 동일, 실제 Codex option/capability 유지 | 같은 계약, 새 provider별 분기 0 |
-| agy | 동일, 미지원 명령 포함 | 정의된 실행 또는 한 줄 미지원, 효과 0 |
-| 스레드 | 부모 allowlist, child ID, remote owner, picker 및 다른 스레드 동시 요청 | 정확한 child만 적용, 부모/형제 불변 |
-
-코디 착지 단계에서 /clear 목록 화면 갈무리, 두 노드의 interaction/실행 receipt 1회 및 ACK/자동완성 timestamp, 동일 정상 운영 command 입력 대조, 시험 인스턴스 분리 레인의 증거를 확인한다.
-이 문서 작성 중 Rust build/test/check/clippy/nextest/TLC, 실제 Discord API, 운영 설정·키·DB 접근, 운영 서버 조작 0.
+더 작은 안은 소유 노드 선택과 ACK만으로 처리하는 +253줄이다. 두 첫 응답이 모두 성공할 때 경합·재시작 중 중복을 막지 못하므로 채택하지 않는다. 선택한 +272줄에는 §0 시험 결과와 무관하게 필요한 +19줄과 sidecar +13줄이 들어 있다. 구현 예상이 1.5배인 +408줄을 넘을 전망이면 완성 전에 원인과 함께 보고한다.
 
 <!-- doc-path-refs: removed C/autocomplete.rs C/config.rs C/control.rs C/control/clear_audit.rs C/diagnostics/mod.rs C/model_picker.rs C/node.rs C/session.rs C/session/autocomplete.rs C/session_owner.rs C/skill.rs C/text_commands.rs C/tui_passthrough.rs D/bot_runtime.rs D/catch_up/classification.rs D/discord_io.rs D/formatting/text_reply.rs D/health.rs D/health/runtime_resolve.rs D/model_picker_interaction.rs D/queue_io/transport.rs D/router/intake_gate.rs D/router/intake_gate/gate.rs D/runtime_bootstrap.rs D/runtime_bootstrap/framework_setup.rs D/runtime_bootstrap/gateway_lease.rs D/runtime_bootstrap/gateway_lease/admission.rs D/runtime_bootstrap/gateway_runtime.rs D/runtime_bootstrap/gateway_runtime/command_guard.rs D/session_runtime.rs D/settings/validation.rs D/turn_admission.rs -->
+
+<!-- doc-path-refs: removed src/services/discord/command_guard.rs src/services/discord/framework_setup.rs -->
