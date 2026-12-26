@@ -465,13 +465,7 @@ impl HerdrTarget {
             .expected
             .as_ref()
             .ok_or("provider evidence missing")?;
-        match pane_probe::recorded_process(self.0.os.as_ref(), &expected.provider_process) {
-            pane_probe::RecordedProcess::ExactAlive => Ok(false),
-            pane_probe::RecordedProcess::ProvenAbsent | pane_probe::RecordedProcess::Replaced => {
-                Ok(true)
-            }
-            pane_probe::RecordedProcess::Unreadable => Err("provider unreadable".into()),
-        }
+        pane_probe::process_ended(self.0.os.as_ref(), &expected.provider_process)
     }
 
     pub fn pane_id(&self) -> &str {
@@ -751,6 +745,19 @@ impl AdoptedPane for HerdrTarget {
     }
 }
 
+pub(super) fn adopted_marker_absent(logical_key: &str) -> Result<(), HerdrGateRefusal> {
+    match super::pane_state::stored_host_kind(logical_key) {
+        HostKindMarker::Absent => {}
+        HostKindMarker::Known(_) => return Err(HerdrGateRefusal::MarkerOtherHost),
+        _ => return Err(HerdrGateRefusal::MarkerUnverified),
+    }
+    match pane_probe::stored_nonce_exists(logical_key) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(HerdrGateRefusal::OtherNonce),
+        Err(_) => Err(HerdrGateRefusal::MarkerUnverified),
+    }
+}
+
 /// The close of `pane`; every close this gate sends is built here.
 pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
@@ -827,6 +834,7 @@ impl Reads<'_> {
             provider,
             nonce,
             external: self.external,
+            root_may_run_it: false,
             launched_at: UNIX_EPOCH,
             witness,
             window,
@@ -1059,16 +1067,7 @@ impl PaneGate {
         let Some(record) = &self.adopted else {
             return Ok(());
         };
-        let now = || {
-            let sid = record.external()?.provider_session_id.as_str();
-            let pid = record.expected.as_ref()?.provider_process.pid;
-            let root = super::adopted::provider_root(record)?;
-            let provider = &record.owner.provider;
-            let now =
-                pane_probe::current_conversation(self.os.as_ref(), provider, pid, root.parent()?)?;
-            Some(now == sid)
-        };
-        match now() {
+        match super::adopted::same_conversation(record, self.os.as_ref()) {
             Some(true) => Ok(()),
             Some(false) => Err(HerdrGateRefusal::ConversationMoved),
             None => Err(HerdrGateRefusal::ConversationUnproven),
@@ -1082,26 +1081,13 @@ impl PaneGate {
         }
     }
 
-    fn adopted_marker_absent(&self) -> Result<(), HerdrGateRefusal> {
-        match super::pane_state::stored_host_kind(&self.logical_key) {
-            HostKindMarker::Absent => {}
-            HostKindMarker::Known(_) => return Err(HerdrGateRefusal::MarkerOtherHost),
-            _ => return Err(HerdrGateRefusal::MarkerUnverified),
-        }
-        match pane_probe::stored_nonce_exists(&self.logical_key) {
-            Ok(false) => Ok(()),
-            Ok(true) => Err(HerdrGateRefusal::OtherNonce),
-            Err(_) => Err(HerdrGateRefusal::MarkerUnverified),
-        }
-    }
-
     /// The host marker and endpoint policy select the server every later read and write must reach.
     fn restore_witness(&self, mutation: Mutation) -> Result<ServerWitness, HerdrGateRefusal> {
         if mutation == Mutation::Terminate {
             self.refuse_external_close()?;
         }
         if let Some(adoption) = self.adopted.as_ref().and_then(HostedExecution::external) {
-            self.adopted_marker_absent()?;
+            adopted_marker_absent(&self.logical_key)?;
             let witness = self.policy_witness()?;
             return match witness.identity_text() == adoption.server_identity {
                 true => Ok(witness),
