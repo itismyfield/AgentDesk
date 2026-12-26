@@ -1,10 +1,29 @@
 use super::{Projection, ShadowProvider, origin, project, record};
 
 #[test]
+fn discord_uploads_never_post_as_direct_input() {
+    use crate::services::tui_input::human_frame::plain_inject;
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let body = "[File uploaded] a.txt → /tmp/a.txt (3 bytes)\n\n확인해줘";
+    for tag in ["d34f3605", ""] {
+        let prompt = plain_inject("discord", "8", "bob", tag, body);
+        let pasted =
+            format!("<pasted_content id=\"a733\">\n{prompt}\n</pasted_content id=\"a733\">");
+        for text in [prompt, pasted] {
+            let row = record("relay-native", &text);
+            let notice = project(&mut Projection::for_tests(), &row).unwrap();
+            assert!(notice.is_none(), "{text}");
+            assert!(!super::needs_origin(&row));
+        }
+    }
+}
+
+#[test]
 fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     for typed in [
-        "[User: bob (ID: 8) · deadbeef] hi",
+        "typed in the terminal",
+        "[User: bob (ID: 8) · beef] hi",
         "이 형식을 검토해줘: [User: bob (ID: 8) · deadbeef] hi",
     ] {
         let row = record("typed-native", typed);
@@ -15,12 +34,6 @@ fn an_unrecorded_tagged_header_in_typed_input_keeps_its_notice() {
             "{typed}"
         );
     }
-    let relay = record("relay-native", "[User: bob (ID: 8)] hi");
-    assert!(
-        project(&mut Projection::for_tests(), &relay)
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -33,7 +46,7 @@ fn a_quoted_idle_header_after_another_header_keeps_the_notice() {
     let pasted = |outer: &str| {
         format!("{outer}<pasted_content id=\"a733\">\n{v1}\n</pasted_content id=\"a733\">{outer}")
     };
-    let tagged = format!("[User: ann (ID: 7) · deadbeef] {quote}");
+    let tagged = format!("quote: [User: ann (ID: 7) · deadbeef] {quote}");
     let nested = "[User: a [b (ID: 5)] hi".to_string();
     for typed in [v1.clone(), pasted(""), pasted("\n\n"), tagged, nested] {
         let row = record("typed-native", &typed);
