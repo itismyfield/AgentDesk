@@ -1,5 +1,3 @@
-//! Deployment preflight uses the daemon's file selection before a new binary exists.
-
 #[path = "../src/config/config_path/selection.rs"]
 mod selection;
 
