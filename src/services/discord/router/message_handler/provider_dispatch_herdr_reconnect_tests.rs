@@ -1045,6 +1045,7 @@ mod outside_claude {
     use axum::http::Uri;
 
     use super::*;
+    use crate::config::TestRuntimeRootGuard;
     use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
     use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
     use crate::db::test_postgres_db::TestPostgresDb;

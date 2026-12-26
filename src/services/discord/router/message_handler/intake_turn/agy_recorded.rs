@@ -29,7 +29,7 @@ use crate::services::tui_o::{
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
         ApprovedTurn, Effect, Placement, ProduceFailure, Projection, PromptHandedOff, SettledInput,
-        TranscriptSource, TurnLease, finish_recorded, idle_scan_complete, prepare_recorded,
+        TranscriptSource, TurnLease, finish_live_recorded, idle_scan_complete, prepare_recorded,
         produce_recorded, settled_input, unfinished,
     },
 };
@@ -586,8 +586,8 @@ impl Handoff {
             &leases,
         )
         .await;
-        let plan = match plan {
-            Ok(plan) => plan,
+        let (plan, live) = match plan {
+            Ok(pair) => pair,
             Err(ProduceFailure::Held(error)) => {
                 if let Some(owner) = owned() {
                     owner.settle(OwnedEnd::NextTurn).await;
@@ -596,17 +596,9 @@ impl Handoff {
             }
             Err(failure) => return unsent(recorded_failure(failure)).await,
         };
-        let completed = finish_recorded(
-            root,
-            gate,
-            epoch.get(),
-            &plan,
-            &self.port,
-            &leases,
-            &projection,
-        )
-        .await
-        .map_err(|error| Internal(format!("{error:?}")))?;
+        let completed = finish_live_recorded(live, &plan, &self.port, &leases, &projection)
+            .await
+            .map_err(|error| Internal(format!("{error:?}")))?;
         delivery_result(completed).map_err(Internal)?;
         Ok(IntakeExecution::Executed)
     }
@@ -623,7 +615,7 @@ fn delivery_result(completed: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::tui_o::writer::agy_delivery::custody_open;
+    use crate::services::tui_o::writer::agy_delivery::{custody_open, finish_recorded};
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -2321,6 +2313,83 @@ mod tests {
                 if owed.outcome == TerminalOutcome::Cancelled),
             "{found:?}"
         );
+
+        use crate::services::discord::{
+            mailbox_finish::mailbox_clear_channel, queue_io::mailbox_try_start_turn_behind_queue,
+            turn_view_reconciler::note_intake_turn_started_current,
+        };
+        use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+        let message = MessageId::new(100_000_009_307_064);
+        let queued = waiting_input(&shared, message, "discarded V2 input".into());
+        let input = original(&provider, channel, None, &queued).unwrap();
+        assert!(matches!(
+            input.admit(&mailbox).await,
+            Admission::Accepted(_)
+        ));
+        let (claimed, settled) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let token = Arc::new(CancelToken::new());
+        assert!(
+            mailbox_try_start_turn_behind_queue(
+                &shared,
+                channel,
+                token.clone(),
+                serenity::UserId::new(7),
+                message,
+                Some(claimed.front().clone()),
+            )
+            .await
+        );
+        let http = offline_http();
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                channel,
+                message,
+                "agy_v2_actual_start",
+            )
+            .await
+        );
+        let visible = || {
+            shared
+                .turn_view_reconciler
+                .ops()
+                .iter()
+                .rev()
+                .find(|op| op.target.message_id == message && op.emoji == '⏳')
+                .map(|op| op.add)
+        };
+        assert_eq!(visible(), Some(true));
+        let discarded = mailbox_clear_channel(&shared, &provider, channel).await;
+        assert!(discarded.persistence.failed.is_empty());
+        assert!(discarded.discarded_message_ids.contains(&message));
+        assert_eq!(visible(), Some(false));
+        assert!(matches!(
+            mailbox.v2_input_location(message.get()).await,
+            Ok(InputLocation::Left)
+        ));
+        claimed.settle(OwnedEnd::HandOff).await;
+        assert!(
+            settled.await.unwrap().is_err(),
+            "a discarded claim cannot hand off"
+        );
+        let _ = original(&provider, channel, None, &queued)
+            .unwrap()
+            .admit(&mailbox)
+            .await;
+        assert!(matches!(
+            mailbox.v2_input_location(message.get()).await,
+            Ok(InputLocation::Left)
+        ));
+        assert!(
+            mailbox
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2872,6 +2941,8 @@ mod tests {
         Settlement { releases: bool },
         SlowReaction,
         ActiveCancel,
+        ActiveDiscarded,
+        CompletedBeforeClear,
         ReleasedQueue,
     }
 
@@ -2892,6 +2963,8 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn clear_active_agy_cancels_and_settles_both_inputs_before_reset_pg() {
         Box::pin(clear_after_footer(FooterOverlap::ActiveCancel)).await;
+        Box::pin(clear_after_footer(FooterOverlap::ActiveDiscarded)).await;
+        Box::pin(clear_after_footer(FooterOverlap::CompletedBeforeClear)).await;
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -3011,13 +3084,17 @@ mod tests {
                             ))
                             .await
                         }
-                        FooterOverlap::ActiveCancel => {
+                        FooterOverlap::ActiveCancel
+                        | FooterOverlap::ActiveDiscarded
+                        | FooterOverlap::CompletedBeforeClear => {
                             Box::pin(clear_active_prompt(
                                 &shared,
                                 root.path(),
                                 channel,
                                 execution,
                                 &key,
+                                matches!(other, FooterOverlap::CompletedBeforeClear),
+                                matches!(other, FooterOverlap::ActiveCancel),
                             ))
                             .await
                         }
@@ -3098,12 +3175,11 @@ mod tests {
             let clear = clear_channel_session_state(&http, &shared, &provider, channel, "!clear");
             tokio::pin!(clear);
             if releases {
-                let transition = shared.session_transition_locks.lock(channel);
                 tokio::select! {
                     result = &mut clear => panic!("clear returned before settlement: {:?}", result.unwrap()),
-                    () = tokio::time::sleep(adk_test_support::test_support::wait::WAIT_CAP) => panic!("clear did not enter the channel transition"),
+                    () = tokio::time::sleep(adk_test_support::test_support::wait::WAIT_CAP) => panic!("clear did not start"),
                     () = async {
-                        while transition.try_lock().is_ok() {
+                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
                             tokio::task::yield_now().await;
                         }
                     } => {}
@@ -3143,12 +3219,45 @@ mod tests {
                 assert!(start().await);
                 assert!(!start().await);
             } else {
-                let started = tokio::time::Instant::now();
-                assert_eq!(
-                    clear.await.unwrap().reply(),
-                    "이전 실행을 정리했어요.\n⚠️ 일부 정리를 완료하지 못했어요. 재시작 후 대기 메시지나 이전 세션이 복원될 수 있어요."
+                let mut held = pool.begin().await.unwrap();
+                sqlx::query("LOCK TABLE sessions IN SHARE MODE")
+                    .execute(&mut *held)
+                    .await
+                    .unwrap();
+                projection.permit.add_permits(1);
+                tokio::select! {
+                    result = &mut finish => panic!("writer escaped held settlement: {result:?}"),
+                    result = &mut clear => panic!("clear returned before deadline: {:?}", result.unwrap()),
+                    () = async {
+                        while crate::services::herdr_launch::clear_epoch::snapshot(provider.as_str(), &shared.token_hash, channel.get()).unchanged() {
+                            tokio::task::yield_now().await;
+                        }
+                    } => {}
+                }
+                tokio::select! {
+                    result = &mut finish => panic!("writer escaped held settlement: {result:?}"),
+                    result = &mut clear => panic!("clear returned while the database is locked: {:?}", result.unwrap()),
+                    reached = crate::test_support::wait::poll_within(
+                        async || sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE relation=to_regclass('sessions') AND NOT granted AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))"
+                        ).fetch_one(&pool).await.unwrap().then_some(()).ok_or_else(|| "settlement has not reached its database lock".to_owned()),
+                        crate::test_support::wait::WAIT_CAP, "held settlement"
+                    ) => reached.unwrap()
+                }
+                tokio::time::pause();
+                tokio::time::advance(adk_runtime::services::discord_http::REQUEST_LIMIT).await;
+                let report = clear.await.unwrap();
+                tokio::time::resume();
+                assert!(!report.confirmed());
+                assert!(
+                    report
+                        .failed_writes()
+                        .iter()
+                        .any(|what| what == "agy_delivery_clear")
                 );
-                assert!(started.elapsed() >= crate::services::discord::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT);
+                assert!(report.warning().is_some());
+                held.rollback().await.unwrap();
+                assert!(finish.await.unwrap());
             }
             pool.close().await;
             db.drop().await;
@@ -3161,6 +3270,8 @@ mod tests {
         channel: ChannelId,
         execution: uuid::Uuid,
         key: &str,
+        normal_first: bool,
+        complete_joined: bool,
     ) {
         use super::super::super::intake_gate::busy_inject::payload_tests::AcpSink;
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
@@ -3275,14 +3386,15 @@ mod tests {
         record_custody_scan(root, [channel.get()]);
         let partial = json!({"jsonrpc":"2.0","method":"session/update","params":{
             "sessionId":execution,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial answer"}}}});
-        let steer = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}});
-        let cancelled = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}});
+        let steer = json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":if complete_joined {"end_turn"} else {"cancelled"}}});
+        let terminal = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":if normal_first {"end_turn"} else {"cancelled"}}});
         let script = r#"while IFS= read -r frame; do
             case "$frame" in
                 *'"method":"session/cancel"'*) printf '%s
 ' "$3"; break;;
                 *'joined input'*) printf '%s
-' "$2";;
+' "$2"; if [ "$4" = "yes" ]; then printf '%s
+' "$3"; break; fi;;
                 *'"method":"session/prompt"'*) printf '%s
 ' "$1";;
             esac
@@ -3294,7 +3406,8 @@ mod tests {
                 "fixture",
                 &partial.to_string(),
                 &steer.to_string(),
-                &cancelled.to_string(),
+                &terminal.to_string(),
+                if normal_first { "yes" } else { "no" },
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -3376,7 +3489,7 @@ mod tests {
             &leases,
             &projection,
         );
-        let clear = async {
+        let join = async {
             let seat = poll_within(
                 async || active(channel.get()).ok_or_else(|| "agy steering unavailable".to_owned()),
                 WAIT_CAP,
@@ -3417,17 +3530,73 @@ mod tests {
                     .iter()
                     .any(|op| op.target.message_id == joined && op.emoji == '➕' && op.add)
             );
-            clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear")
-                .await
-                .unwrap()
+            assert_eq!(
+                shared.turn_view_reconciler.pending_injected_count(channel),
+                1
+            );
         };
-        let (settled, cleared) =
-            await_within(Box::pin(async { tokio::join!(finish, clear) }), WAIT_CAP).await;
-        assert!(settled.unwrap());
+        let clear =
+            || clear_channel_session_state(&http, shared, &shared.provider, channel, "!clear");
+        let cleared = if normal_first {
+            let (settled, ()) =
+                await_within(Box::pin(async { tokio::join!(finish, join) }), WAIT_CAP).await;
+            assert!(settled.unwrap());
+            assert!(
+                crate::services::agy_acp::steering::members(pool, turn, execution)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let visible = || {
+                let ops = shared.turn_view_reconciler.ops();
+                let mark = |message, emoji| {
+                    ops.iter()
+                        .rev()
+                        .find(|op| op.target.message_id == message && op.emoji == emoji)
+                        .is_some_and(|op| op.add)
+                };
+                mark(original, '✅') && mark(joined, '➕')
+            };
+            poll_within(
+                async || {
+                    visible().then_some(()).ok_or_else(|| {
+                        "normal marker or unfinished joined marker missing".to_owned()
+                    })
+                },
+                WAIT_CAP,
+                "ordinary settlement before clear",
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                shared.turn_view_reconciler.pending_injected_count(channel),
+                1
+            );
+            clear().await.unwrap()
+        } else {
+            let (settled, cleared) = await_within(
+                Box::pin(async {
+                    tokio::join!(finish, async {
+                        join.await;
+                        clear().await.unwrap()
+                    })
+                }),
+                WAIT_CAP,
+            )
+            .await;
+            assert!(settled.unwrap());
+            cleared
+        };
         assert_eq!(cleared.reply(), "세션을 초기화했어요.");
+        assert_eq!(
+            shared.turn_view_reconciler.pending_injected_count(channel),
+            0
+        );
         await_within(running, WAIT_CAP).await.unwrap().unwrap();
-        assert!(token.cancelled.load(Ordering::Acquire));
-        steering_tests::assert_steered(&dir, &header, turn, joined.get());
+        assert_eq!(token.cancelled.load(Ordering::Acquire), !normal_first);
+        if complete_joined {
+            steering_tests::assert_steered(&dir, &header, turn, joined.get());
+        }
         assert!(matches!(
             output::recorded_prompt(&dir, &header, turn)
                 .unwrap()
@@ -3435,8 +3604,8 @@ mod tests {
                 .terminal,
             Some((
                 _,
-                output::RecordedTerminal::Stop(output::StopReason::Cancelled)
-            ))
+                output::RecordedTerminal::Stop(reason)
+            )) if reason == if normal_first { output::StopReason::EndTurn } else { output::StopReason::Cancelled }
         ));
         {
             let posted = wire.0.lock().unwrap();
@@ -3445,21 +3614,28 @@ mod tests {
                     .iter()
                     .filter(|message| message.starts_with("-# ⏹ 중단"))
                     .count(),
-                1
+                if normal_first { 0 } else { 1 }
             );
             assert!(posted.iter().all(|message| !message.contains("⚠️ 오류")));
         }
         poll_within(
             async || {
                 let ops = shared.turn_view_reconciler.ops();
-                let stopped = [original, joined].into_iter().all(|id| {
-                    ['⏳', '➕'].into_iter().all(|emoji| {
-                        ops.iter()
-                            .rev()
-                            .find(|op| op.target.message_id == id && op.emoji == emoji)
-                            .is_some_and(|op| !op.add)
-                    })
-                });
+                let latest = |id, emoji| {
+                    ops.iter()
+                        .rev()
+                        .find(|op| op.target.message_id == id && op.emoji == emoji)
+                        .map(|op| op.add)
+                };
+                let stopped = if normal_first {
+                    latest(original, '✅') == Some(true) && latest(joined, '➕') == Some(false)
+                } else {
+                    ['⏳', '➕']
+                        .into_iter()
+                        .all(|emoji| latest(original, emoji) == Some(false))
+                        && latest(joined, '➕') == Some(false)
+                        && (!complete_joined || latest(joined, '⏳') == Some(false))
+                };
                 stopped
                     .then_some(())
                     .ok_or_else(|| format!("remaining progress marks {ops:?}"))

@@ -19,7 +19,7 @@ use super::{
 use crate::domain::provider::naming::build_hosted_session_name;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 
-const CHANNEL: u64 = 1_479_000_000_000_059_200;
+const CHANNEL: &str = "design";
 const KOREAN: &str = "개발-방";
 const SOON: Duration = Duration::from_secs(5);
 
@@ -37,13 +37,12 @@ fn argv() -> Vec<String> {
 }
 
 fn with_spec<R>(key: &str, run: impl FnOnce(&CreateSpec<'_>) -> R) -> R {
-    let name = build_hosted_session_name(CHANNEL);
     let labels = [
         ("adk_provider", "claude".to_owned()),
         ("adk_logical", KOREAN.to_owned()),
     ];
     run(&CreateSpec {
-        host_name: &name,
+        host_name: CHANNEL,
         cwd: Path::new("/work/개발-방"),
         argv: &argv(),
         env: &[("AGENTDESK_NOTE".into(), "값".into())],
@@ -93,9 +92,6 @@ fn red_host_kind_osc_and_hosted_session_name() {
 
 #[test]
 fn contract_create_naming_and_korean_channel() {
-    let name = build_hosted_session_name(CHANNEL);
-    assert_eq!(name, "adk-1479000000000059200");
-    assert!(name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
     each(|core| {
         let (host, created) = open(core);
         assert!(host.capabilities().create);
@@ -109,7 +105,7 @@ fn contract_create_naming_and_korean_channel() {
         };
         assert_eq!(
             (session.name.as_str(), session.key.as_str()),
-            (&*name, "op-1")
+            (CHANNEL, "op-1")
         );
         assert_eq!(session.argv, serde_json::json!(argv()));
         assert_eq!(session.env["AGENTDESK_NOTE"], "값");
@@ -120,10 +116,57 @@ fn contract_create_naming_and_korean_channel() {
 }
 
 #[test]
+fn same_name_launches_recover_independently_after_a_rename_and_lost_reply() {
+    each(|core| {
+        let host = core.host();
+        let start = |key| with_spec(key, |spec| host.create(spec));
+        let recover = |key| host.find_by_idempotency_key(key);
+        let first = start("first").unwrap();
+        let second = start("second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(recover("first").unwrap(), Some(first.clone()));
+        assert_eq!(recover("second").unwrap(), Some(second));
+        core.world().sessions[0].name = "renamed".into();
+        assert_eq!(recover("first").unwrap(), Some(first));
+        core.world().lose_reply = true;
+        assert!(matches!(start("third"), Err(CreateError::Indeterminate(_))));
+        assert!(recover("third").unwrap().is_some());
+        if core.kind() == HostKind::Rex {
+            core.world().sessions[1].block_label = serde_json::json!("first");
+            assert!(matches!(recover("first"), Err(HostError::Protocol(_))));
+        }
+    });
+}
+
+#[test]
+fn korean_thread_and_agy_title_reach_the_host() {
+    each(|core| {
+        with_spec("thread", |spec| {
+            core.host().create(&CreateSpec {
+                host_name: KOREAN,
+                labels: &[("adk_provider", "agy".into())],
+                ..*spec
+            })
+        })
+        .unwrap();
+        let world = core.world();
+        let session = &world.sessions[0];
+        match core.kind() {
+            HostKind::Rex => {
+                assert_eq!(session.name, KOREAN);
+                assert_eq!(session.labels, "Antigravity");
+            }
+            HostKind::HerdrCore => assert_eq!(session.labels["adk_name"], KOREAN),
+            HostKind::Herdr => unreachable!(),
+        }
+    });
+}
+
+#[test]
 fn contract_create_idempotent_recovery() {
     each(|core| {
         let host = core.host();
-        let recover = |key| host.find_by_idempotency_key(&build_hosted_session_name(CHANNEL), key);
+        let recover = |key| host.find_by_idempotency_key(key);
         core.world().lose_reply = true;
         let created = with_spec("op-1", |spec| host.create(spec));
         assert!(
@@ -571,4 +614,102 @@ fn a_program_that_fails_at_once_leaves_no_rex_session() {
         "{created:?}"
     );
     assert!(!core.world().sessions[0].live);
+}
+
+#[test]
+fn osc7501_blocked_windows_survive_root_stream_deduplication() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("hc.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let host = HerdrCoreHost::new(socket, |_| None);
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "t1",
+    };
+    let mut stream = host.subscribe_osc_events(session).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        BufReader::new(&peer).read_line(&mut String::new()).unwrap();
+        let blocked = |kind, msg| json!({"state":"blocked","kind":kind,"msg":msg});
+        let first = blocked("permission", "private text");
+        let root = json!({"state":"live","turn":4,"status":first});
+        writeln!(peer, "{}", json!({"id":1,"result":{"terminals":[root]}})).unwrap();
+        for status in [
+            first,
+            json!({"id":"task-1","state":"done"}),
+            blocked("question", "private text"),
+            blocked("question", "second prompt"),
+            blocked("auth", "second prompt"),
+            json!({"state":"working"}),
+        ] {
+            let data = json!({"status":status,"turn":4});
+            let event = json!({"method":"event","params":{"type":"status","data":data}});
+            writeln!(peer, "{event}").unwrap();
+        }
+    });
+    let mut read = || {
+        let Ok(Some(HostOscEvent::Status7501(record))) = next(&mut stream) else {
+            panic!("missing root report")
+        };
+        assert_eq!(record.state, Osc7501State::Blocked);
+        assert!(!format!("{record:?}").contains("private text"));
+        record
+    };
+    let permission = read();
+    let question = read();
+    assert_ne!(permission, question);
+    let replacement = read();
+    assert_ne!(question, replacement);
+    use super::super::model::BlockedKind;
+    assert_eq!(permission.kind, Some(BlockedKind::Permission));
+    assert_eq!(question.kind, Some(BlockedKind::Question));
+    assert_eq!(replacement.kind, Some(BlockedKind::Question));
+    assert_eq!(read().kind, Some(BlockedKind::Auth));
+    assert_eq!(state(next(&mut stream)), Osc7501State::Working);
+    join_within(server, WAIT_CAP);
+}
+
+#[test]
+fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
+    use super::super::model::BlockedKind;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let rex = dir.path().join("rex");
+    let reply = dir.path().join("reply");
+    std::fs::write(
+        &rex,
+        format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", reply.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&rex, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = RexHost::new(rex, dir.path().join("rex.sock"));
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: "session:0|block:0",
+    };
+    let read = |kind: Option<&str>, title: &str, time: u64| {
+        let result = serde_json::json!({"records":[
+            {"id":"child", "record":{"state":"done"}},
+            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "updated_at":time}}
+        ]});
+        std::fs::write(&reply, result.to_string()).unwrap();
+        let HostStatusObservation::Reported(status) = host.observe_status(session) else {
+            panic!("no status")
+        };
+        assert_eq!(status.state, Osc7501State::Blocked);
+        status
+    };
+    let first = read(Some("permission"), "one", 1);
+    assert_eq!(first.kind, Some(BlockedKind::Permission));
+    assert_eq!(first, read(Some("permission"), "one", 2));
+    assert_ne!(first, read(Some("permission"), "two", 2));
+    assert_eq!(
+        read(Some("question"), "one", 3).kind,
+        Some(BlockedKind::Question)
+    );
+    assert_eq!(read(Some("auth"), "one", 4).kind, Some(BlockedKind::Auth));
+    assert_eq!(read(None, "one", 5).kind, None);
 }

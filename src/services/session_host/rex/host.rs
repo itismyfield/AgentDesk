@@ -78,8 +78,8 @@ impl RexHost {
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let request = json!({
             "idempotency_key": spec.idempotency_key, "label": spec.host_name,
-            "initial_windows": [{"window_label": spec.idempotency_key, "layout": {"block": {
-                "flavor": "com.superlogical.terminal.shell",
+            "initial_windows": [{"window_label": spec.window_name(), "layout": {"block": {
+                "flavor": "com.superlogical.terminal.shell", "label": spec.idempotency_key,
                 "options": {
                     "shell": "none", "login": false, "command": spec.argv,
                     "cwd": spec.cwd, "env": env,
@@ -142,27 +142,33 @@ impl InteractiveSessionHost for RexHost {
         })
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        host_name: &str,
-        key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
-        let sessions = self.listed()?;
-        for listed in sessions.iter().filter(|it| it["label"] == host_name) {
+    fn find_by_idempotency_key(&self, key: &str) -> Result<Option<CreatedSession>, HostError> {
+        let mut matched = None;
+        for listed in &self.listed()? {
             let session = named(listed)?;
             let Some(view) = self.view(session)? else {
                 continue;
             };
-            let mut windows = view["windows"].as_array().into_iter().flatten();
-            let Some(ours) = windows.find(|window| window["label"] == key) else {
-                continue;
-            };
-            let Some(block) = ours["layers"][0]["layout"]["block_id"].as_str() else {
-                return Err(HostError::Protocol("session.view named no terminal".into()));
-            };
-            return Ok(self.living(session, block)?);
+            let blocks = view["windows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|w| w["layers"].as_array().into_iter().flatten())
+                .flat_map(|l| l["blocks"].as_array().into_iter().flatten());
+            for block in blocks.filter(|b| b["label"] == key) {
+                let Some(id) = block["block_id"].as_str() else {
+                    return Err(HostError::Protocol("session.view named no terminal".into()));
+                };
+                if matched.is_some() {
+                    return Err(HostError::Protocol("ambiguous operation label".into()));
+                }
+                matched = Some((session.to_owned(), id.to_owned()));
+            }
         }
-        Ok(None)
+        match matched {
+            Some((session, block)) => Ok(self.living(&session, &block)?),
+            None => Ok(None),
+        }
     }
 
     fn submit_input(

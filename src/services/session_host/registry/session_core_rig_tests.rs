@@ -58,6 +58,7 @@ enum Event {
 pub struct CoreSession {
     pub name: String,
     pub key: String,
+    pub block_label: Value,
     pub argv: Value,
     pub cwd: Value,
     pub env: Value,
@@ -126,6 +127,7 @@ impl World {
         let mut session = CoreSession {
             name: text(name),
             key: text(key),
+            block_label: Value::Null,
             argv: spec.get("argv").unwrap_or(&spec["command"]).clone(),
             cwd: spec["cwd"].clone(),
             env: spec["env"].clone(),
@@ -201,7 +203,10 @@ impl World {
         match method {
             "terminal.run" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                if self.sessions.iter().any(|it| it.live && it.name == name) {
+                if !name.is_ascii() {
+                    return Err("invalid_params");
+                }
+                if !name.is_empty() && self.sessions.iter().any(|it| it.live && it.name == name) {
                     return Err("name_taken");
                 }
                 let index = self.open(&params["name"], &params["labels"]["adk_op"], params);
@@ -293,8 +298,9 @@ impl World {
                 let earlier = self.sessions.iter().position(|it| it.key == *key);
                 let index = earlier.unwrap_or_else(|| self.open(&input["label"], key, options));
                 if earlier.is_none() {
-                    self.sessions[index].labels =
-                        input["initial_windows"][0]["window_label"].clone();
+                    let initial = &input["initial_windows"][0];
+                    self.sessions[index].labels = initial["window_label"].clone();
+                    self.sessions[index].block_label = initial["layout"]["block"]["label"].clone();
                     let closes = json!({"on_completion": true, "quick_exit_threshold_ms": 0});
                     let session = &mut self.sessions[index];
                     if !session.live && options["exit"] != closes {
@@ -316,7 +322,9 @@ impl World {
                 let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
                 let layout = json!({"rect": [0, 0, 1, 1], "block_id": format!("block:{index}")});
                 Ok(json!({"windows": [{"window_id": "window:0", "label": label,
-                    "layers": [{"kind": "tiled", "layout": layout}]}]}))
+                "layers": [{"kind": "tiled", "layout": layout, "blocks": [{
+                    "block_id":layout["block_id"], "label": self.sessions[index].block_label
+                }]}]}]}))
             }
             "session.destroy" => {
                 let index = session(field("session_id"))?;

@@ -178,6 +178,9 @@ pub async fn recover_custody(
                         .apply_translations(&mut translations)
                         .map_err(failed("thinking edit held"))?;
                 } else {
+                    if same_turn && host == Some(HostRecovery::SameExecution) {
+                        prompt.recover_display(dir, header, (gate, epoch));
+                    }
                     let (cards, thoughts) =
                         resumed_cards(root, channel, &prompt, &mut activity.changes());
                     activity
@@ -240,8 +243,7 @@ pub async fn recover_custody(
         }
         settled &= match (activity.drain_all(port, delivery).await, plan) {
             (Ok(Progress::Complete), Some(plan)) => {
-                drop(activity);
-                finish_recorded(root, gate, epoch, &plan, port, delivery, projection).await?
+                finish_live_recorded(activity, &plan, port, delivery, projection).await?
             }
             (Ok(Progress::Complete), None) => false,
             (progress, _) => {
@@ -480,25 +482,30 @@ impl LockRetry {
     }
 }
 
-pub async fn wait_for_execution(
+pub async fn wait_for_channel_writers(
     root: PathBuf,
     channel: u64,
-    (mut turn, mut execution): (Option<Uuid>, Option<Uuid>),
     deadline: tokio::time::Instant,
 ) -> Result<(), StoreError> {
     let mut retry = LockRetry::new(deadline);
     loop {
         let root = root.clone();
-        let turns = tokio::task::spawn_blocking(move || unfinished_all(&root, channel))
-            .await
-            .map_err(|error| StoreError::Rejected(error.to_string()))??;
-        execution = turns
-            .iter()
-            .find(|p| Some(p.lease.key.nonce) == turn)
-            .map(|p| p.execution)
-            .or(execution);
-        turn = None;
-        if !turns.into_iter().any(|p| Some(p.execution) == execution) {
+        let busy = tokio::task::spawn_blocking(move || {
+            for state in survey(&root, channel)? {
+                if state.live.is_some()
+                    && crate::services::tui_o::store::agy_delivery::writer_busy(
+                        &root,
+                        state.lease().key,
+                    )?
+                {
+                    return Ok::<_, StoreError>(true);
+                }
+            }
+            Ok(false)
+        })
+        .await
+        .map_err(|error| StoreError::Rejected(error.to_string()))??;
+        if !busy {
             return Ok(());
         }
         if !retry.wait().await {
@@ -518,13 +525,7 @@ pub async fn close_for_clear(
         .into_iter()
         .filter(|turn| turn.execution == expected_exec)
     {
-        let mut retry =
-            LockRetry::new(tokio::time::Instant::now() + std::time::Duration::from_millis(200));
-        while let Err(error) = close_turn(root, gate, epoch, turn, false) {
-            if !error.would_block() || !retry.wait().await {
-                return Err(error);
-            }
-        }
+        close_turn(root, gate, epoch, turn, false)?;
     }
     Ok(())
 }
@@ -578,6 +579,26 @@ pub async fn finish_recorded(
     let Some(replay) = try_custody(open, "replay custody held")? else {
         return Ok(false);
     };
+    finish_replay(replay, port, delivery, projection).await
+}
+
+pub async fn finish_live_recorded(
+    live: LiveReplay<'_>,
+    plan: &Plan,
+    port: &impl LatePort,
+    delivery: &impl DeliveryLease,
+    projection: &impl Projection,
+) -> Result<bool, StoreError> {
+    finish_replay(live.into_replay(plan)?, port, delivery, projection).await
+}
+
+async fn finish_replay(
+    replay: Replay<'_>,
+    port: &impl LatePort,
+    delivery: &impl DeliveryLease,
+    projection: &impl Projection,
+) -> Result<bool, StoreError> {
+    let plan = replay.plan;
     projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await

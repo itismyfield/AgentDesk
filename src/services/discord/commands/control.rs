@@ -317,6 +317,17 @@ async fn clear_channel_session_state_with_audit(
         &shared.token_hash,
         channel_id.get(),
     );
+    #[cfg(unix)]
+    if *provider == ProviderKind::Antigravity {
+        let deadline =
+            tokio::time::Instant::now() + adk_runtime::services::discord_http::REQUEST_LIMIT;
+        let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
+        let settled = tokio::time::timeout_at(deadline, settle).await;
+        if !matches!(settled, Ok(Ok(()))) {
+            report.fail("agy_delivery_clear", &format!("{settled:?}"));
+            return Ok(report);
+        }
+    }
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
     let deadline = tokio::time::Instant::now() + wait;
@@ -353,11 +364,6 @@ async fn clear_channel_session_state_with_audit(
     }
     if let Some(audit) = audit.as_deref_mut() {
         audit.checkpoint(None).await;
-    }
-    #[cfg(unix)]
-    if *provider == ProviderKind::Antigravity && transition_guard.is_some() {
-        let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
-        let _ = tokio::time::timeout_at(deadline, settle).await;
     }
     let cleared = clear_channel_discarding_catch_up_backlog(shared, provider, channel_id).await;
     if cleared.removed_token.is_some() {
@@ -403,6 +409,13 @@ async fn clear_channel_session_state_with_audit(
     ))
     .await;
 
+    if *provider == ProviderKind::Antigravity && report.confirmed() && report.conversation_reset {
+        shared.turn_view_reconciler.clear_busy_injected(
+            shared.clone(),
+            channel_id,
+            Some(('➕', false, "native_clear_cancelled")),
+        );
+    }
     drop(first_pause);
     clear_teardown::finish(http, shared, provider, channel_id, report).await
 }

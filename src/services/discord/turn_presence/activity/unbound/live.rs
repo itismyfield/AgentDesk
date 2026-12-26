@@ -737,13 +737,13 @@ struct QuietStamp {
 }
 
 impl Quiet {
-    pub(in crate::services::discord::turn_presence) async fn admitted_herdr(
+    pub(in crate::services::discord::turn_presence::activity) async fn admitted_herdr(
         &self,
         shared: &SharedData,
         provider: &ProviderKind,
         channel: ChannelId,
         now: Instant,
-    ) -> Option<String> {
+    ) -> Option<herdr_bound::Admitted> {
         let id = channel.get();
         let pool = shared.pg_pool.as_ref()?;
         let old = lock(&self.herdr).remove(&id);
@@ -756,19 +756,21 @@ impl Quiet {
             } else {
                 publication::channel_digest_unchanged(pool, wake, now, keys, expected).await
             };
-            let endpoint = &stamp.route.endpoint;
             if let Some((at, generation)) = sample
-                && session_host::thread_host::reattach_route_is_current(id, provider, &stamp.route)
-                && let Some(name) =
-                    herdr_bound::admitted_at(shared, provider, channel, &stamp.found, endpoint)
+                && let Some(record) =
+                    herdr_bound::admitted_on(shared, provider, channel, &stamp.found, &stamp.route)
             {
+                let admitted = herdr_bound::Admitted {
+                    record: Box::new(record.clone()),
+                    route: stamp.route.clone(),
+                };
                 (stamp.at, stamp.generation) = (at, generation);
                 lock(&self.herdr).insert(id, stamp);
-                return Some(name);
+                return Some(admitted);
             }
         }
         let generation = self.generation();
-        let (name, found, route) = herdr_bound::read_admitted(shared, provider, channel).await?;
+        let (admitted, found) = herdr_bound::read_admitted(shared, provider, channel).await?;
         let keys = vec![channel.to_string()];
         if let Ok(index) = publication::query_index(pool, Some(&keys)).await
             && generation == self.generation()
@@ -777,12 +779,12 @@ impl Quiet {
                 at: now,
                 generation,
                 found,
-                route,
+                route: admitted.route.clone(),
                 digest: (keys, index),
             };
             lock(&self.herdr).insert(id, stamp);
         }
-        Some(name)
+        Some(admitted)
     }
 
     pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {

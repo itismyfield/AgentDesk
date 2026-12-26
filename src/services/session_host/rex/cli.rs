@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::services::process::output_within;
 use crate::services::session_host::call_failure::CallFailure;
-use crate::services::session_host::model::{HostRefusal, Osc7501Record, Osc7501State};
+use crate::services::session_host::model::{HostRefusal, Osc7501Record};
 
 pub(super) const READ_WAIT: Duration = Duration::from_secs(5);
 pub(super) use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
@@ -54,9 +54,7 @@ pub(super) fn root_status(entry: &Value) -> Option<Osc7501Record> {
     if entry["id"].as_str().is_some_and(|id| !id.is_empty()) {
         return None;
     }
-    let state = entry["record"]["state"].as_str();
-    let state = Osc7501State::from_reported(state.or(entry["state"].as_str())?)?;
-    Some(Osc7501Record { state, turn: None })
+    Osc7501Record::root(entry.get("record").unwrap_or(entry), None)
 }
 
 impl RexCli {
