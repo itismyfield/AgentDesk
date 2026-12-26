@@ -819,7 +819,13 @@ mod external_adoption {
             .finish_turn(shared.queue_persistence_context(&provider))
             .await;
         let restarted = crate::services::discord::make_shared_data_for_tests();
-        external_adopt::settle_ended(&restarted, &f.pool, &provider).await;
+        let pool = f.pool.clone();
+        let restarted_provider = provider.clone();
+        tokio::spawn(async move {
+            external_adopt::settle_ended(&restarted, &pool, &restarted_provider).await;
+        })
+        .await
+        .unwrap();
         assert_eq!(
             external_adopt::list(&f.pool).await.unwrap()["bindings"][0]["bind_state"],
             "released"
