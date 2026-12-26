@@ -179,6 +179,12 @@ The scoped TLC run selected the six configurations of `AgyAcpRelay.tla`. All six
 
 `PromptReader::prompt` supplies the confirmed foreground record. The supervisor maps completion, cancellation and failure to `done`, `idle` and `error`. An unrecognized stop reason gives no reading. `recover_custody` can find an already terminal prompt before attaching a controller. It publishes that snapshot only for the same execution and turn. An open prompt remains busy while the controller handles a matching `session/request_permission`. The transient `permission_pending` reason lasts only for the automatic reply. There is no structured evidence of a human question in this flow, so question detection is unsupported.
 
+| Model transition | Code coordinate |
+|---|---|
+| Written | `src/services/agy_acp/relay/recorded_turn.rs:198,307` |
+| Publish | `src/services/agy_acp/relay/recorded_turn.rs:225-248,1403-1421`; `src/services/tui_o/writer/agy_delivery/recovery.rs:181-184` |
+| Display query | `src/services/agy_acp/relay/recorded_turn.rs:191-196`; `src/services/discord/turn_presence/supervisor.rs:180-216` |
+
 `recorded_acp_presence_follows_only_the_current_destination` exercises both supervisor queries, the automatic reply, separate parent and thread destinations, a simultaneous transcript reading and a late terminal. `recovered_prompt_after_authority_change_forwards_mailbox_stop_and_denies_permission` exercises ownership loss and recovery. `resident_reconnect_sends_only_changed_system_once` replays a previous refusal after a new turn on the same execution.
 
 ## Boot keeps the recorded execution (S3a)

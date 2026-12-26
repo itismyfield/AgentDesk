@@ -57,6 +57,18 @@ overtaken sample must never publish.
 | [Current](TurnPresence.cfg) checks the sample before publication | None |
 | [Late publication](TurnPresenceOscLate.cfg) accepts an old sample | NoLateOscPublication |
 
+The bundle's first TLC run could not find an initial predicate through
+the parameterized specification alias in the three OSC configurations.
+Each specification now exposes the same `OscInit`, `PresenceNext` and
+fairness conjunction directly. The targeted rerun matched all three
+expectations, including both mutant violations (`STEP_RC=0`).
+
+| Model transition | Code coordinate |
+|---|---|
+| OscRead | `src/services/session_host/model.rs:128`; hc `herdr_core/host.rs:178`, rex `rex/cli.rs:53`; supervised `src/services/discord/turn_presence/activity.rs:578` |
+| OscAdvance | `src/services/session_host/herdr_core/events.rs:81`; `src/services/discord/turn_presence/activity.rs:569,603-618` |
+| OscPublish | `src/services/discord/turn_presence/activity.rs:233-261` |
+
 The human session output request still calls registry capture through
 dispatched_sessions/output.rs. Turn presence, stop, deduplication and
 watching have zero terminal screen readers for deciding activity. Claude

@@ -576,10 +576,9 @@ OscFinish ==
 OscStep(mode) == /\ phase = "osc"
                  /\ OscRead(mode) \/ OscAdvance \/ OscPublish(mode) \/ OscFinish
 PresenceNext(mode) == IF phase = "osc" THEN OscStep(mode) ELSE Next
-PresenceWithOsc(mode) == OscInit /\ [][PresenceNext(mode)]_vars /\ WF_vars(OscStep(mode)) /\ WF_coreVars(Work)
-PresenceSpec == PresenceWithOsc("current")
-OscBeforeSpec == PresenceWithOsc("before")
-OscLateSpec == PresenceWithOsc("late")
+PresenceSpec == OscInit /\ [][PresenceNext("current")]_vars /\ WF_vars(OscStep("current")) /\ WF_coreVars(Work)
+OscBeforeSpec == OscInit /\ [][PresenceNext("before")]_vars /\ WF_vars(OscStep("before")) /\ WF_coreVars(Work)
+OscLateSpec == OscInit /\ [][PresenceNext("late")]_vars /\ WF_vars(OscStep("late")) /\ WF_coreVars(Work)
 OscDisplayMatches ==
     IF phase = "osc" THEN
         (history.stage = "checked" /\ OscCurrent) =>
