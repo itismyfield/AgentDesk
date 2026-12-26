@@ -1,3 +1,4 @@
+use crate::services::session_host::terminal_choice::registration;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -548,36 +549,26 @@ fn claude_transcript(session: &str, argv: &[String], cwd: &Path, home: &Path) ->
 }
 
 pub fn changed(channel: u64, provider: &str) -> bool {
-    let Some(intent) = crate::services::session_host::thread_host::registration(channel) else {
-        return false;
-    };
-    let Some(at) = intent.original else {
+    let Some((at, id)) = registration(channel).and_then(|m| Some((m.original?, m.native_session)))
+    else {
         return false;
     };
     pane_probe::process_ended(&HostOs, &at.process) == Ok(false)
         && current_conversation(&HostOs, provider, at.process.pid, &at.home)
-            .is_some_and(|now| now != intent.native_session)
+            .is_some_and(|now| now != id)
 }
 
 pub async fn available(channel: u64, provider: &str) -> bool {
-    let Some(intent) = crate::services::session_host::thread_host::registration(channel) else {
-        return true;
-    };
-    let Some(at) = intent.original else {
+    let Some((at, id)) = registration(channel).and_then(|m| Some((m.original?, m.native_session)))
+    else {
         return false;
     };
     if !at.path.is_file() || pane_probe::process_ended(&HostOs, &at.process) != Ok(true) {
         return false;
     }
     if provider == "claude" {
-        return crate::services::session_resume::background::listed(
-            &intent.native_session,
-            Some(channel),
-            "",
-            Some(at.home),
-        )
-        .await
-            == Some(false);
+        use crate::services::session_resume::background::listed;
+        return listed(&id, Some(channel), "", Some(at.home)).await == Some(false);
     }
     let mut list = tokio::process::Command::new("lsof");
     list.args(["-nP", "-t", "--"])

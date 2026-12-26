@@ -177,7 +177,7 @@ fn resumed_session(
     };
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
-    if session_host::thread_host::registration(turn.channel_id).is_none()
+    if session_host::terminal_choice::registration(turn.channel_id).is_none()
         && !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)?
     {
         return Ok(lost(session, Lost::OtherAccount));
@@ -403,7 +403,7 @@ pub(crate) fn launch_on<T: Seat>(
         None
     };
     let spent = super::dead_resume::spent(turn, &observed.record);
-    let registered = session_host::thread_host::registration(channel);
+    let registered = session_host::terminal_choice::registration(channel);
     let stale = registered.is_none()
         && super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {

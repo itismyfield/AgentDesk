@@ -316,21 +316,21 @@ impl<'a> Place<'a> {
             labels: &labels,
         };
         let available = async {
-            use crate::db::dispatched_sessions::hosted_execution::external;
-            matches!(
-                external::detached(self.pool, &self.owner.channel_id).await,
-                Ok(false)
-            ) && super::herdr::external_probe::available(self.channel, &self.owner.provider).await
+            use crate::db::dispatched_sessions::hosted_execution::external::detached;
+            !detached(self.pool, &self.owner.channel_id)
+                .await
+                .unwrap_or(true)
+                && super::herdr::external_probe::available(self.channel, &self.owner.provider).await
         };
-        let made = if super::thread_host::registration(self.channel).is_some()
-            && !self.runtime.block_on(available)
-        {
-            Made::Nothing("the registered conversation is unavailable".into())
-        } else {
-            match reserved.checked.begin_effect() {
-                Ok(_permit) => make(host, &spec),
-                Err(why) => Made::Nothing(why),
+        let made = match reserved.checked.begin_effect() {
+            Ok(_permit)
+                if super::thread_host::registration(self.channel).is_none()
+                    || self.runtime.block_on(available) =>
+            {
+                make(host, &spec)
             }
+            Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),
+            Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
             Ok(HerdrLaunchOutcome::Indeterminate {

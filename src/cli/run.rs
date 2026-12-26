@@ -152,6 +152,7 @@ fn command_supports_json(command: &Commands) -> bool {
     }
 }
 
+use super::{client::cmd_api, herdr::ADOPT_ROUTE};
 pub(crate) fn execute(
     command: Commands,
     json: bool,
@@ -478,7 +479,6 @@ pub(crate) fn execute(
             super::direct::cmd_release_migrate_postgres(),
         )),
         Commands::Bind { channel } => {
-            use super::{client::cmd_api, herdr::ADOPT_ROUTE};
             let body = serde_json::json!({"pid":std::process::id(),"parent_channel_id":channel});
             exit_for_cli(cmd_api("POST", ADOPT_ROUTE, Some(&body.to_string()), None))
         }
@@ -490,12 +490,7 @@ pub(crate) fn execute(
             let path = format!("{}/{id}", super::herdr::ADOPT_ROUTE);
             exit_for_cli(super::client::cmd_api("DELETE", &path, None, None))
         }
-        Commands::Bindings => exit_for_cli(super::client::cmd_api(
-            "GET",
-            super::herdr::ADOPT_ROUTE,
-            None,
-            None,
-        )),
+        Commands::Bindings => exit_for_cli(cmd_api("GET", ADOPT_ROUTE, None, None)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::Project(command) => {

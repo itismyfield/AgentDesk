@@ -323,17 +323,13 @@ pub(super) async fn unbind(
         Ok(caller) => caller,
         Err(refusal) => return refusal,
     };
-    if let (
-        Ok(Path(key)),
-        Ok(Query(UnbindQuery {
-            pid: Some(pid),
-            force_offline: false,
-        })),
-    ) = (&thread, &query)
+    if let (Ok(Path(key)), Ok(Query(q))) = (&thread, &query)
+        && let Some(pid) = q.pid
+        && !force_offline
         && key == "self"
         && !is_forwarded_request(&caller.headers)
     {
-        return reply(external_adopt::binding::release_self(caller.pool, *pid).await);
+        return reply(external_adopt::binding::release_self(caller.pool, pid).await);
     }
     let thread = thread.ok().and_then(|Path(key)| key.parse::<u64>().ok());
     let (Some(thread @ 1..), Ok(Query(UnbindQuery { pid: None, .. }))) = (thread, query) else {

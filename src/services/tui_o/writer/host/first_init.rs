@@ -442,13 +442,12 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
 ) -> Result<bool, String> {
     #[cfg(unix)]
     if let Some(intent) = crate::services::session_host::thread_host::registration(channel) {
-        use crate::services::session_host::{adopted, herdr::external_probe};
-        let name = if provider == ShadowProvider::Claude {
-            "claude"
-        } else {
-            "codex"
-        };
-        if !external_probe::available(channel, name).await {
+        use crate::services::session_host::adopted;
+        if !io
+            .producer_observation(channel, provider)
+            .await
+            .is_some_and(|r| r.presence == ProducerPresence::Absent)
+        {
             return Err("waiting for external session".into());
         }
         let path = intent.original.ok_or("missing registration")?.path;

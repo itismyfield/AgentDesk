@@ -306,7 +306,7 @@ pub fn overlay_from_tmux_session(
                 .and_then(|(_, channel)| channel.parse().ok())
         });
     if let Some(at) = channel_id
-        .and_then(crate::services::session_host::thread_host::registration)
+        .and_then(crate::services::session_host::terminal_choice::registration)
         .and_then(|m| m.original)
     {
         return Ok(crate::services::provider_auth_profile::overlay_for_home(

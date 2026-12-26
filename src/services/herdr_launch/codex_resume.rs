@@ -31,8 +31,8 @@ pub(super) fn prepare(
         .ok_or("Codex resume requires explicit restart intent")?;
     let native = native.ok_or("Codex restart has no native session")?;
     let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
-    let registered =
-        crate::services::session_host::thread_host::registration(channel).is_some_and(|intent| {
+    let registered = crate::services::session_host::terminal_choice::registration(channel)
+        .is_some_and(|intent| {
             intent.native_session == native
                 && intent.operation == start.operation
                 && observed.record == HostedRecord::Legacy

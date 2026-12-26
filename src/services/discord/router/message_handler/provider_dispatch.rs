@@ -132,20 +132,13 @@ pub(super) fn execute(
 ) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let original = crate::services::session_host::thread_host::registration(turn.channel_id)
-            .and_then(|m| m.original);
-        let working_dir = original
-            .as_ref()
-            .and_then(|original| original.cwd.to_str())
-            .unwrap_or(turn.working_dir);
-        start_failure::run(
-            StreamingTurn {
-                working_dir,
-                ..turn
-            },
-            sender,
-            owner,
-        )
+        use crate::services::session_host::thread_host::registration;
+        let original = registration(turn.channel_id).and_then(|m| m.original);
+        let mut turn = turn;
+        if let Some(dir) = original.as_ref().and_then(|at| at.cwd.to_str()) {
+            turn.working_dir = dir;
+        }
+        start_failure::run(turn, sender, owner)
     }
     #[cfg(not(unix))]
     {
