@@ -389,19 +389,24 @@ async fn onboarding_has_agents_pg(pool: &sqlx::PgPool) -> Result<bool, String> {
 }
 
 async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, String> {
-    let agents: Vec<_> = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT id, name, discord_channel_id FROM agents ORDER BY id",
+    use crate::db::agents::AgentChannelBindings;
+    use sqlx::Row;
+
+    let agents = sqlx::query(
+        "SELECT id, name, provider, provider_channels, discord_channel_id,
+                discord_channel_alt, discord_channel_cc, discord_channel_cdx
+         FROM agents ORDER BY id",
     )
+    .try_map(|row: sqlx::postgres::PgRow| {
+        Ok(OnboardingAgent {
+            agent_id: row.try_get("id")?,
+            name: row.try_get("name")?,
+            channel_id: AgentChannelBindings::from_row(&row)?.primary_channel(),
+        })
+    })
     .fetch_all(pool)
     .await
-    .map_err(|error| format!("load postgres onboarding agents: {error}"))?
-    .into_iter()
-    .map(|(agent_id, name, channel_id)| OnboardingAgent {
-        agent_id,
-        name,
-        channel_id,
-    })
-    .collect();
+    .map_err(|error| format!("load postgres onboarding agents: {error}"))?;
     let mut saved: std::collections::HashMap<String, String> =
         sqlx::query_as("SELECT key, value FROM kv_meta WHERE key = ANY($1)")
             .bind(
