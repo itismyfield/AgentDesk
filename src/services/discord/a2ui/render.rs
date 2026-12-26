@@ -1,4 +1,5 @@
 use super::{Surface, SurfaceError, component_index, components, fields, text};
+use crate::domain::message_split::byte_index_at_discord_message_units as unit_end;
 use crate::domain::message_split::{UnicodeWidthStr, discord_message_units};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -66,6 +67,14 @@ pub enum Control {
     },
 }
 
+#[derive(Clone, Copy)]
+pub enum Phase<'a> {
+    Live,
+    Disabled,
+    Refused(&'a str),
+    Pressed(&'a str, usize),
+}
+
 impl Control {
     pub fn button_action_at(&self, timestamp: DateTime<Utc>) -> Option<Value> {
         let Self::Button { action } = self else {
@@ -78,14 +87,14 @@ impl Control {
 }
 
 pub(super) fn validate(surface: &Surface) -> Result<(), SurfaceError> {
-    message(surface, |_, i| i.to_string(), true, false).map(drop)
+    message(surface, |_, i| i.to_string(), true, Phase::Live).map(drop)
 }
 
 pub(super) fn message<'a>(
     surface: &'a Surface,
     mut custom_id: impl FnMut(&'a Value, usize) -> String,
     strict: bool,
-    disabled: bool,
+    phase: Phase<'_>,
 ) -> Result<RenderedSurface, SurfaceError> {
     if !surface.model.is_object() {
         return Err(SurfaceError("data model must be an object"));
@@ -99,6 +108,8 @@ pub(super) fn message<'a>(
     };
     let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
+    let mut names = [const { Vec::new() }; 3];
+    let owned = |label: &Value| label.as_str().unwrap_or_default().to_owned();
     let mut mount =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
@@ -127,8 +138,16 @@ pub(super) fn message<'a>(
                 return Err(SurfaceError("invalid or duplicate custom ID"));
             }
             payload["custom_id"] = json!(id);
-            if disabled {
+            if matches!(phase, Phase::Disabled | Phase::Pressed(..)) {
                 payload["disabled"] = json!(true);
+            }
+            let pressed = matches!(phase, Phase::Pressed(_, index) if index == controls.len());
+            if let Some(options) = payload["options"].as_array() {
+                let chosen = options.iter().filter(|option| option["default"] == true);
+                names[usize::from(!pressed)].extend(chosen.map(|option| owned(&option["label"])));
+            } else if pressed && let Phase::Pressed(word, _) = phase {
+                names[2].push(owned(&payload["label"]));
+                payload["label"] = json!(word);
             }
             controls.insert(id, control);
             Ok(payload)
@@ -288,6 +307,17 @@ pub(super) fn message<'a>(
     }
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
+    }
+    let sent = names.iter().find(|labels| !labels.is_empty());
+    let sent = sent.map_or(String::new(), |labels| labels.join(", "));
+    let line = match phase {
+        Phase::Pressed(word, _) => format!("{word} · {}", sent.replace('\n', " ")),
+        Phase::Refused(reason) => reason.to_owned(),
+        _ => String::new(),
+    };
+    let line = &line[..unit_end(&line, TEXT_LIMIT.saturating_sub(characters))];
+    if !line.is_empty() && count < COMPONENT_LIMIT {
+        parts.push(json!({"type":10,"content":line}));
     }
     let mut message = DiscordMessage::container(parts, json!({"parse":[]}));
     if let Some(color) = accent {

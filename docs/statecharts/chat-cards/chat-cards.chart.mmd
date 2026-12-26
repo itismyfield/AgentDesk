@@ -1,12 +1,13 @@
 stateDiagram-v2
     [*] --> Active
-    Active --> Pending: authorized live revision wins CAS
+    Active --> Pending: authorized live revision wins CAS / show sending
     Pending --> Pending: refusal, admission_pending, lost receipt or restart / retry same origin
-    Pending --> Unknown: unconfirmed or admission_unknown
+    Pending --> Unknown: unconfirmed, admission_unknown or rejection of an admitted origin / show unconfirmed
+    Pending --> Active: rejected and never admitted / show reason
     Pending --> Confirmed: started, queued or injected
     Confirmed --> Confirmed: transient edit failure / retry edit
-    Confirmed --> Active: edit displays new revision
-    Confirmed --> Closed: oneShot or 403 / 404
+    Confirmed --> Active: oneShot false or stored without oneShot / edit displays new revision
+    Confirmed --> Closed: oneShot (default for new cards) / show sent labels, or 403 / 404
     Pending --> Expired: stop retries
     Confirmed --> Expired: stop edits
     Closed --> [*]

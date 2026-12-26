@@ -27,12 +27,14 @@ Click(r, permitted, live, enabled) ==
 
 Dispatch ==
     /\ running /\ ~expired /\ delivery_state = "pending"
-    /\ \E result \in {"refused", "lost", "unknown", "confirmed"}:
-        /\ delivery_state' = IF result \in {"refused","lost"} THEN "pending" ELSE result
-        /\ uncertain' = IF result = "unknown" THEN revision ELSE uncertain
+    /\ \E result \in {"refused", "lost", "unknown", "confirmed", "rejected"}:
+        /\ delivery_state' = CASE result \in {"refused","lost"} -> "pending"
+              [] result = "rejected" -> IF delivery_count[revision] = 0 THEN "idle" ELSE "unknown"
+              [] OTHER -> result
+        /\ uncertain' = IF delivery_state' = "unknown" THEN revision ELSE uncertain
         /\ IF result = "confirmed" THEN status' \in {"active","closed"} ELSE status' = status
         /\ \E accepted \in BOOLEAN:
-            /\ result = "refused" => ~accepted
+            /\ result \in {"refused","rejected"} => ~accepted
             /\ result = "confirmed" => accepted
             /\ IF accepted /\ delivery_count[revision] = 0
                THEN delivery_count' = [delivery_count EXCEPT ![revision] = @ + 1]
@@ -42,7 +44,7 @@ Expire ==
     /\ running /\ expired' = TRUE
     /\ UNCHANGED <<card, running, saved, violation, uncertain>>
 Edit ==
-    /\ running /\ ~expired /\ delivery_state = "confirmed" /\ displayed_revision < revision
+    /\ running /\ ~expired /\ delivery_state # "pending" /\ displayed_revision < revision
     /\ \/ /\ displayed_revision' = revision /\ UNCHANGED <<status, expired>>
        \/ /\ status' = "closed" /\ expired' = TRUE /\ UNCHANGED displayed_revision
     /\ UNCHANGED <<delivery_state, revision, delivery_count, winners, running, saved, violation, uncertain>>
@@ -59,5 +61,6 @@ AtMostOnceSessionDelivery == \A o \in 1..2: delivery_count[o] <= 1
 SingleWinnerPerRevision == \A r \in 0..1: winners[r] <= 1
 NoUnknownNewOrigin == uncertain # 0 => revision = uncertain /\ delivery_state = "unknown"
 NoExpiredOrUnauthorizedAccept == ~violation
+RevivedOnlyIfUndelivered == delivery_state = "idle" /\ revision > 0 => delivery_count[revision] = 0
 RestartPreservesActiveCard == ~running => saved = card
 =============================================================================
