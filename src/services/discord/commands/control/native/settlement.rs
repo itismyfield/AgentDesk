@@ -170,7 +170,7 @@ pub(super) async fn commit_verified_clear_host(
     result: ClearHostResult,
     apply_memory: ApplyMemory,
 ) -> Result<(), String> {
-    let (discarded, superseded, deferred) = {
+    let (discarded, superseded, deferred, ended) = {
         let mut state = owner.lock().await;
         let clear = progress(&state, request)?;
         if clear.selector_result().is_none()
@@ -190,11 +190,26 @@ pub(super) async fn commit_verified_clear_host(
             .fence()
             .cancel_after_host()
             .then(|| clear.fence().clone());
-        if clear.host_result().is_none() {
-            ack(&mut state, ClearAck::Host(result)).await?;
-        }
-        (discarded, superseded, deferred)
+        let ended = if clear.host_result().is_none() {
+            ack(&mut state, ClearAck::Host(result.clone())).await?;
+            match result {
+                ClearHostResult::ExactEnd(host) if shared.provider == ProviderKind::Codex => {
+                    Some(host.execution)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        (discarded, superseded, deferred, ended)
     };
+    if let Some(execution) = ended
+        && let Err(error) = crate::services::codex_tui::execution_end::herdr::record_clear(
+            channel.get(), &execution,
+        )
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+    }
     if let Some(fence) = deferred {
         settle_episode(owner, &fence, true).await?;
     }
