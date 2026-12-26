@@ -147,7 +147,11 @@ function ProjectDetail({ id, language, tr }: { id: string; language: string; tr:
                 ) : null}
               </div>
               {project.description ? <Cap className="max-w-[72ch] whitespace-pre-wrap">{project.description}</Cap> : null}
-              {project.sources.github.status !== "ok" ? <Cap>{tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}</Cap> : null}
+              {project.sources.github.status !== "ok" ? (
+                <Cap className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {project.sources.github.error?.message ?? tr("GitHub 정보가 최신이 아닐 수 있어요.", "GitHub details may be out of date.")}
+                </Cap>
+              ) : null}
             </header>
             <div className="w-full border-b border-[var(--line-soft)]">
               <div className="w-full sm:w-80">

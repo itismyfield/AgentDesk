@@ -2445,3 +2445,50 @@ async fn i8468_canonical_tuple_without_key_does_not_scan_aliases_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_late_heartbeat_never_reopens_a_retired_inactive_row_pg() {
+    let Some(test_db) = CanonicalIdentityPgDatabase::create().await else {
+        return;
+    };
+    let pool = test_db.migrate().await;
+    for (state, status, after) in [
+        (Some("retired"), "disconnected", "disconnected"),
+        (Some("retired"), "idle", "idle"),
+        (Some("retired"), "awaiting_bg", "awaiting_bg"),
+        (Some("retired"), "awaiting_user", "awaiting_user"),
+        (Some("retired"), "turn_active", "turn_active"),
+        (Some("pending"), "idle", "turn_active"),
+        (None, "idle", "turn_active"),
+    ] {
+        let key = format!("claude/tool-{}-{status}", state.unwrap_or("legacy"));
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, active_turn_nonce)
+             VALUES ($1, 'claude', $2, 'ordering-turn')",
+        )
+        .bind(&key)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+        set_raw(&pool, &key, state.map(|state| json!({ "state": state }))).await;
+        let heartbeat = HookSessionUpsert {
+            instance_id: None,
+            status: "turn_active",
+            channel_id: None,
+            ..params(&key, "")
+        };
+        upsert_hook_session_with_identity_pg(&pool, heartbeat, None)
+            .await
+            .unwrap();
+        let actual: String =
+            sqlx::query_scalar("SELECT status FROM sessions WHERE session_key = $1")
+                .bind(&key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, after, "{key}");
+    }
+    pool.close().await;
+    test_db.drop().await;
+}

@@ -10,6 +10,7 @@ import { useOfflineRecheck } from "../../lib/liveChanges";
 import ProjectsPage from "./ProjectsPage";
 import { projectFixture, projectItemFixture } from "./projectFixtures";
 import { useProjectLive } from "./projectLive";
+import { projectKey } from "./projectQueries";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 vi.mock("../../contexts/WorkspaceContext", () => ({ useWorkspaceAgents: () => [] }));
@@ -97,6 +98,18 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.useRealTimers();
+});
+
+it("shows the issue and line when only part of a project synced", async () => {
+  const message = "완료 기준을 확인하세요.\nowner/repo#7 18줄";
+  const github = { status: "stale", as_of: null, error: { reason: "github_sync_failed", message } };
+  await act(async () => { client.setQueryData(projectKey("p1"), { ...project(), sources: { github } }); });
+  await settle();
+  expect(container.textContent).toContain("owner/repo#7 18줄");
+  expect(columns().구현).toEqual(["a", "b"]);
+  await act(async () => { client.setQueryData(projectKey("p1"), project()); });
+  await settle();
+  expect(container.textContent).not.toContain("owner/repo#7 18줄");
 });
 
 it("moves a card when the next revision arrives, before the card itself is read again", async () => {
