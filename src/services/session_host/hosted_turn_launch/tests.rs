@@ -1092,11 +1092,15 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
 async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
     use std::process::{Command, Stdio};
 
-    let shells = [("cat >/dev/null", true), ("read held", false)];
+    let shells = [
+        ("cat >/dev/null", true, false),
+        ("read held", false, false),
+        ("read held", false, true),
+    ];
     let cases = CORES
         .into_iter()
         .flat_map(|kind| shells.map(|shell| (kind, shell)));
-    for ((kind, (script, busy)), channel) in cases.zip(7_583_181..) {
+    for ((kind, (script, busy, closes)), channel) in cases.zip(7_583_181..) {
         let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
@@ -1114,6 +1118,11 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
             std::thread::yield_now();
         }
         rig.core(kind).world().pid = Some(shell.id());
+        if closes {
+            let core = CoreExecution::of(&rig.record()).unwrap();
+            block_in_place(|| core.end()).unwrap();
+            assert!(!rig.core(kind).world().sessions[0].live, "{kind:?} closed");
+        }
         let retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
         let kept = rig.core(kind).world().sessions[0].live;
         drop(shell.stdin.take());

@@ -629,7 +629,19 @@ impl CoreExecution {
     pub fn end(&self) -> Result<(), NotEnded> {
         self.closable()
             .map_err(|why| NotEnded::Refused(format!("{why:?}")))?;
-        end_session(self.host(), self.session(), &|| self.liveness())
+        end_session(self.host(), self.session(), &|| self.liveness())?;
+        #[cfg(unix)]
+        self.sweep();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn sweep(&self) {
+        match self.end_left_shell() {
+            Ok(false) => {}
+            Ok(true) => tracing::info!(nonce = self.nonce, "restored shell ended"),
+            Err(why) => tracing::warn!(nonce = self.nonce, why, "restored shell kept"),
+        }
     }
 
     #[cfg(unix)]
@@ -867,16 +879,17 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
 }
 
 #[cfg(unix)]
-pub async fn end_left_shell(record: &HostedExecution) {
-    let Some(core) = CoreExecution::of(record) else {
-        return;
-    };
-    let ended = tokio::task::spawn_blocking(move || core.end_left_shell()).await;
-    match ended.unwrap_or_else(|error| Err(error.to_string())) {
-        Ok(false) => {}
-        Ok(true) => tracing::info!(nonce = record.execution_nonce, "restored shell ended"),
-        Err(why) => tracing::warn!(nonce = record.execution_nonce, why, "restored shell kept"),
+pub async fn retire_proven(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    proof: &Proof,
+) -> Result<Retired, RetireRefusal> {
+    let retired = retire::on_reading(pool, row, record, &proof.reading, proof.ended).await?;
+    if let Some(core) = CoreExecution::of(record) {
+        let _ = tokio::task::spawn_blocking(move || core.sweep()).await;
     }
+    Ok(retired)
 }
 
 #[cfg(unix)]
@@ -888,11 +901,11 @@ pub async fn retire(
     let HostedRecord::Known(record) = &row.record else {
         return Err(RetireRefusal::NoRow("unreadable record"));
     };
-    let Proof { reading, ended } = prove(row).await?;
-    if scope == Scope::Missing && !matches!(reading, PaneReading::Missing) {
+    let proof = prove(row).await?;
+    if scope == Scope::Missing && !matches!(proof.reading, PaneReading::Missing) {
         return Err(RetireRefusal::Unproven("pane is not confirmed missing"));
     }
-    let retired = retire::on_reading(pool, row, record, &reading, ended).await?;
+    let retired = retire_proven(pool, row, record, &proof).await?;
     if scope == Scope::Missing {
         retire::note_missing(record);
     }

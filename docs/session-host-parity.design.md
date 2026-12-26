@@ -669,7 +669,7 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | C2 Codex 새 실행·이어받기 | `src/services/discord/router/message_handler/provider_dispatch.rs:310` → `src/services/session_host/hosted_turn_launch.rs:116` | C1과 같은 `Place::create` | `src/services/codex/herdr_turn.rs:193` → `launch_as`(C1과 같음) | Codex 업무 채널과 그 스레드가 모두 옮긴 뒤 / `src/services/codex/herdr_turn.rs:220`, `src/services/codex/herdr_turn/replacement.rs:56` |
 | C3 자리를 못 찾은 생성 회수 | 다음 턴(C1·C2), 재시작 복구 `src/services/discord/recovery_engine/herdr_reader.rs:207` | `src/services/session_host/hosted_turn_launch.rs:365` → `src/services/session_host/hosted_turn_launch.rs:385` | `src/services/claude/herdr_turn/pending.rs:106`, `src/services/codex/herdr_turn.rs:543`, `src/services/discord/recovery_engine/herdr_reader.rs:443` → `src/services/herdr_launch/unplaced.rs:268` | C1·C2와 함께 / 생성 키로 다시 찾는 `find_by_idempotency_key`, `src/services/herdr_launch/unplaced.rs:34` |
 | C4 agy 중계 프로세스 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:237` → `src/services/tui_o/writer/agy_delivery/producer.rs:392` | 해당 없음. agy 채널은 `/terminal`을 거절한다 `src/services/session_host/terminal_switch.rs:121` | `src/services/tui_o/writer/agy_delivery/producer.rs:664` → `launch_as`(C1과 같음) | agy 중계를 Herdr 없이 띄우기로 정한 뒤. 지금 그 결정이 없다 / ACP 중계 자체(`src/services/agy_acp/relay/`)는 호스트 효과가 아니므로 남는다 |
-| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs:394`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:200` → 증거 읽기 `src/services/session_host/registry.rs:409`, 연결과 부팅 `src/services/session_host/registry.rs:730`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:234` | 찾기 `src/services/session_host/herdr/external_probe.rs:168`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs:450` → 연결과 부팅 `src/services/session_host/registry.rs:732` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs:68` |
+| C5 외부 세션 입양 | `src/server/routes/herdr_terminate.rs:236` → `src/services/discord/external_adopt.rs:394`, 부팅 `src/services/discord/runtime_bootstrap/owner_execution.rs:157` | 찾기 `src/services/session_host/herdr/external_probe.rs:200` → 증거 읽기 `src/services/session_host/registry.rs:409`, 연결과 부팅 `src/services/session_host/registry.rs:742`. Claude만 된다. Codex는 거절한다 `src/services/session_host/herdr/external_probe.rs:234` | 찾기 `src/services/session_host/herdr/external_probe.rs:168`(어댑터 안) → 승인 저장 `src/services/discord/external_adopt.rs:450` → 연결과 부팅 `src/services/session_host/registry.rs:744` | 묶어 둔 Herdr 세션이 모두 풀리고 Codex도 hc·rex에서 묶을 수 있게 된 뒤(#11414) / 입양 기록 `adopt_external_pg`, `src/services/session_host/adopted.rs:68` |
 | C6 서버 띄우기·정책 확인 | 입력 보류 확인 `src/services/discord/recovery_engine/herdr_server_replaced.rs:447`, 회수 `src/services/discord/recovery_engine/herdr_server_replaced.rs:308` | hc는 소켓이 없으면 `hc ls`로 깨운다 `src/services/session_host/herdr_core/transport.rs:58`. rex는 스스로 띄우지 않는다 `src/services/session_host/rex/cli.rs:64` | `src/services/discord/recovery_engine/herdr_server_replaced.rs:232`, `src/services/discord/recovery_engine/herdr_server_replaced.rs:100` | Herdr 실행 행이 하나도 남지 않은 뒤 / 없음 |
 
 #### 입력
@@ -687,11 +687,11 @@ hc·rex 칸은 모두 통과다. Herdr 칸은 통과라고 적은 것 말고는 
 | 경로 | 운영 진입점 | hc·rex | Herdr | 지울 때 / 남길 것 |
 |---|---|---|---|---|
 | O1 턴 시작 전 묶인 실행 확인 | `src/services/session_host/thread_launch.rs:118` | 보지 않고 넘긴다. 다음 단계 C1·C2가 확인한다 | `src/services/session_host/thread_launch.rs:190` | 마지막 Herdr 채널을 옮긴 뒤 / `judge` |
-| O2 살아 있나 | `src/services/discord/health/thread_turn.rs:315`, `src/services/discord/shared_data.rs:61` | `src/services/session_host/registry.rs:829` | `src/services/session_host/registry.rs:830` | 〃 / `registry::execution_alive` |
-| O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:742` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
-| O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:928` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
-| O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:837`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:847`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
-| O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, API `src/services/dispatched_sessions/output.rs:164`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:811`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤 / `capture_execution` |
+| O2 살아 있나 | `src/services/discord/health/thread_turn.rs:315`, `src/services/discord/shared_data.rs:61` | `src/services/session_host/registry.rs:841` | `src/services/session_host/registry.rs:842` | 〃 / `registry::execution_alive` |
+| O3 작업 폴더 | `src/services/discord/session_runtime/restore_cwd.rs:352`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:199`, 정리 보호 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:23` | `src/services/session_host/registry.rs:754` | 같은 함수의 trait 구현(통과). 서버 전체 목록만 우회 `src/services/maintenance/jobs/worktree_orphan_sweep/live_owners.rs:56` | 〃 / `RecordedExecution` |
+| O4 재시작 뒤 다시 붙기 | `src/services/discord/recovery_engine/herdr_reader.rs:729` | `src/services/session_host/registry.rs:941` | `src/services/session_host/recover.rs:103` | 〃 / 비교 함수 `src/services/session_host/recover.rs:194` |
+| O5 끝났나 | 다음 글 `src/services/discord/router/message_handler/intake_turn/owned_busy/dead_bound.rs:79`, 대기 중 화면 `src/services/discord/router/message_handler/intake_turn/owned_busy/missing_watch.rs:30`, 답 도중 종료 `src/services/discord/turn_finalizer/active_supply.rs:1068`, 명령 전 확인 `src/services/discord/herdr_terminate.rs:339` | `src/services/session_host/registry.rs:849`, `src/services/discord/herdr_terminate.rs:328` | `src/services/session_host/registry.rs:859`, `src/services/discord/herdr_terminate.rs:285` | 〃 / `registry::prove`, `registry::retire` |
+| O6 운영자가 보는 화면과 상태 | `/status` `src/services/discord/admin_host_guard.rs:9`, API `src/services/dispatched_sessions/output.rs:164`, `agentdesk herdr status` `src/cli/herdr.rs:260` | `src/services/session_host/registry.rs:823`. 화면은 두 호스트 모두 없다고 답한다 | 같은 함수(통과), CLI만 우회 | CLI는 Herdr 행이 없어진 뒤 / `capture_execution` |
 | O7 주인 없는 활동 판정 | `src/services/discord/turn_presence/activity/unbound/live.rs:99` | 저장된 표식과 행만 본다 | 위 두 가지에 더해 떠 있는 Herdr 서버에 못 적은 실행이 있는지 본다 `src/services/discord/turn_presence/activity/unbound/live.rs:301` | C6과 함께 / 판정표 `src/services/discord/turn_presence/activity/unbound/live_scope.rs:115` |
 
 #### 중단
@@ -814,13 +814,13 @@ agy의 중단은 ACP `session/cancel`이라 호스트 효과가 아니다.
 | `src/services/session_host/idle_workspaces.rs:94` | `sweep_channel` | 종료 1 | T9 |
 | `src/services/session_host/recover.rs:97` | `of` | 대상 1 | O4 |
 | `src/services/session_host/recover.rs:119` | `read_pane_with_peer` | 관찰 1 | O4 |
-| `src/services/session_host/registry.rs:732` | `adopted_pane` | 대상 1 | C5 |
-| `src/services/session_host/registry.rs:778` | `fence` | 준비 1 | T8 |
-| `src/services/session_host/registry.rs:786` | `check_child_close` | 준비 1 | T1 |
-| `src/services/session_host/registry.rs:794` | `execution_host` | 대상 1 | 공통 창구 |
-| `src/services/session_host/registry.rs:830` | `execution_alive` | 관찰 1 | O2 |
-| `src/services/session_host/registry.rs:844,847` | `end_reader` | 관찰 1 대상 1 | O5 |
-| `src/services/session_host/registry.rs:912` | `reader_of` | 대상 1 | O4 |
+| `src/services/session_host/registry.rs:744` | `adopted_pane` | 대상 1 | C5 |
+| `src/services/session_host/registry.rs:790` | `fence` | 준비 1 | T8 |
+| `src/services/session_host/registry.rs:798` | `check_child_close` | 준비 1 | T1 |
+| `src/services/session_host/registry.rs:806` | `execution_host` | 대상 1 | 공통 창구 |
+| `src/services/session_host/registry.rs:842` | `execution_alive` | 관찰 1 | O2 |
+| `src/services/session_host/registry.rs:856,859` | `end_reader` | 관찰 1 대상 1 | O5 |
+| `src/services/session_host/registry.rs:925` | `reader_of` | 대상 1 | O4 |
 | `src/services/session_host/thread_launch.rs:190` | `observe_bound` | 관찰 1 | O1 |
 | `src/services/termination_audit/host_terminate.rs:146` | `terminate_herdr_once` | 종료 1 | T6 |
 | `src/services/termination_audit/host_terminate.rs:156` | `terminate_placed_recovery_once` | 종료 1 | C4·T10 |
