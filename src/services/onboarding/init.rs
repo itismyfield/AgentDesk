@@ -180,12 +180,12 @@ pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id
     config.agy_acp.enabled = true;
     let herdr = &mut config.session_hosts.herdr;
     if cfg!(unix)
-        && let Some(endpoint) = &herdr.default_endpoint
+        && let Some(key) = &herdr.default_endpoint
+        && let Some(host) = herdr.endpoints.get(key)
+        && config.cluster.instance_id.as_deref().map(str::trim) == Some(host.execution_node.trim())
     {
-        herdr
-            .channels
-            .entry(channel_id.to_string())
-            .or_insert_with(|| endpoint.clone());
+        let channels = &mut herdr.channels;
+        channels.entry(channel_id.into()).or_insert(key.clone());
     }
 }
 

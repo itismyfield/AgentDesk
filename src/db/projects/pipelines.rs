@@ -90,15 +90,15 @@ pub async fn save(
     why: &str,
 ) -> Result<Saved> {
     let mut tx = pool.begin().await?;
-    let p = lock(&mut tx, project).await?;
-    let saved = save_locked(&mut tx, p, wanted, source, actor, why, false).await?;
+    let mut p = lock(&mut tx, project).await?;
+    let saved = save_locked(&mut tx, &mut p, wanted, source, actor, why, false).await?;
     tx.commit().await?;
     Ok(saved)
 }
 
 pub async fn save_locked(
     tx: &mut PgConnection,
-    mut project: Project,
+    project: &mut Project,
     (expected, dry_run): (i64, bool),
     definition: &Value,
     actor: &str,
@@ -130,8 +130,8 @@ pub async fn save_locked(
             return Err(conflict("rule_approval_required", rule));
         }
         project.pipeline_revision += 1;
-        revise(tx, &project, definition, actor, reason).await?;
-        write(tx, &project).await?;
+        revise(tx, project, definition, actor, reason).await?;
+        write(tx, project).await?;
         let saved = json!({"revision": project.pipeline_revision, "reason": reason});
         record(tx, project.at(), "pipeline_saved", actor, saved).await?;
     }
@@ -155,8 +155,8 @@ pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) ->
               AND edit->>'path' ~ '^(/[a-zA-Z0-9_-]+)+$'
               AND ($1 #> path IS NOT NULL OR jsonb_typeof($1 #> path[1:cardinality(path)-1])='object')
         )
-        SELECT edit || jsonb_build_object('before',before,'kind',CASE WHEN path[1]='stages'
-                    THEN coalesce(path[3],'stage') ELSE path[1] END),
+        SELECT jsonb_build_object('path',edit->'path','reason',edit->'reason','value',val,'before',before,
+                    'brief',edit->>'path' ~ '^/stages/[0-9]+/run/brief$' AND stage->'run' ? 'agent'),
                CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
                CASE WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'
                     AND jsonb_typeof(val)='number' AND jsonb_typeof(before)='number'

@@ -53,13 +53,13 @@ pub enum Stored {
     Conflict,
 }
 
-pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    if let Some(request_id) = create_on_tx(&mut tx, new).await? {
-        tx.commit().await?;
+pub async fn store_once(
+    tx: &mut Transaction<'_, Postgres>,
+    new: &NewRequest<'_>,
+) -> Result<Stored, sqlx::Error> {
+    if let Some(request_id) = create_on_tx(tx, new).await? {
         return Ok(Stored::Created(request_id));
     }
-    tx.rollback().await?;
     let held: Option<HeldRequest> = sqlx::query_as(
         "SELECT r.request_id, r.payload_sha256, r.capability_sha256,
                 COALESCE(p.state, 'pending') AS publication, p.forum_id, p.forum_thread_id,
@@ -70,7 +70,7 @@ pub async fn create_once(pool: &PgPool, new: &NewRequest<'_>) -> Result<Stored, 
     .bind(new.agent_id)
     .bind(new.logical_channel_id.to_string())
     .bind(new.idempotency_key)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
     Ok(match held {
         Some(row)

@@ -34,7 +34,7 @@ use crate::db::turns::{TerminalOutcome, TurnReceipt, discord_turn_id, record_tur
 use crate::github::GitHubAdapter;
 use crate::github::sync::sync_projects_with_adapter;
 use crate::server::routes::queue_api;
-use crate::services::discord::decisions::{ask_for_run, followup};
+use crate::services::discord::decisions::followup;
 use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::pg_wakeup::{Topic, subscribe};
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
@@ -74,14 +74,32 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    fn told(&self, command: &str) -> &str {
+    pub fn told(&self, command: &str) -> &str {
         let mut quoted = self.prompt.split('`').skip(1).step_by(2);
         quoted.find(|line| line.contains(command)).unwrap()
     }
 
     pub fn run(&self) -> String {
-        let id = self.told("run show").split_whitespace().last().unwrap();
+        let id = self.told("run submit").split_whitespace().nth(4).unwrap();
         format!("/project-runs/{id}")
+    }
+
+    pub fn task(&self) -> Value {
+        serde_json::from_str(self.prompt.lines().last().unwrap()).unwrap()
+    }
+
+    pub fn decision(&self) -> Value {
+        let task = self.task();
+        let options = task["options"].as_array().unwrap();
+        let mut spec = decision(options.len());
+        for (i, option) in options.iter().enumerate() {
+            spec["options"][i]["key"] = if option["key"].is_null() {
+                option["label"].clone()
+            } else {
+                option["key"].clone()
+            };
+        }
+        spec
     }
 }
 
@@ -158,9 +176,33 @@ impl RoutineBotHttpPort for Bots {
     }
 }
 
-async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str, agent: &str) -> anyhow::Result<()> {
-    let turn_id = finish_turn(pool, turn, TerminalOutcome::Completed, agent, Utc::now()).await?;
-    record_choice(pool, turn, &turn_id, choice, agent).await
+pub fn decision(count: usize) -> Value {
+    let options: Vec<_> = (1..=count)
+        .map(|i| json!({"label":format!("방법 {i}"),"effect":format!("결과 {i}")}))
+        .collect();
+    json!({"title":"계속할까요?", "what":"실패했습니다.", "state":"멈췄습니다.",
+        "context":"실패했습니다.\n멈췄습니다.\n다음 작업에 필요합니다.\n재시도를 권합니다.",
+        "why_now":"다음 작업에 필요합니다.","recommend":"재시도를 권합니다.","options":options})
+}
+
+pub async fn answer_limit(
+    pool: &PgPool,
+    turn: &Turn,
+    choice: &str,
+    agent: &str,
+) -> Result<Value, crate::db::projects::ProjectError> {
+    let id = turn.origin.split(':').nth(1).unwrap().parse().unwrap();
+    let token = turn.told("run submit").split_whitespace().nth(8);
+    let config = crate::config::snapshot().unwrap();
+    let report = match choice {
+        "retry" => json!({"choice":"retry","reason":"src/a.rs 입력/출력 기준 누락을 보완합니다."}),
+        _ => json!({"decision":turn.decision()}),
+    };
+    let owner = crate::domain::pipeline::digest(&turn.origin);
+    crate::services::discord::decisions::project::submit(
+        pool, &config, id, agent, token, &report, &owner,
+    )
+    .await
 }
 
 pub(super) async fn finish_turn(
@@ -184,41 +226,6 @@ pub(super) async fn finish_turn(
     };
     record_turn_receipt(pool, &receipt).await?;
     Ok(turn_id)
-}
-
-async fn record_choice(
-    pool: &PgPool,
-    turn: &Turn,
-    turn_id: &str,
-    choice: &str,
-    agent: &str,
-) -> anyhow::Result<()> {
-    let id = turn.origin.split(':').nth(1).unwrap();
-    let reason = "src/a.rs 입력/출력 기준 누락을 보완합니다 file:///srv/demo/note \
-        https://example.test/blob?sig=demo-only C:\\drafts\\demo 결과 경로=/Users/example/private_build";
-    let text = json!({"run_id": id, "choice": choice, "reason": reason}).to_string();
-    transcript(pool, turn, turn_id, &text, agent).await
-}
-
-pub(super) async fn transcript(
-    pool: &PgPool,
-    turn: &Turn,
-    turn_id: &str,
-    text: &str,
-    agent: &str,
-) -> anyhow::Result<()> {
-    sqlx::query(
-        "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
-                 VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(turn_id)
-    .bind(turn.channel.to_string())
-    .bind(&turn.provider)
-    .bind(agent)
-    .bind(json!([{"kind":"assistant","content":text},{"kind":"result","status":"success","content":text}]))
-    .execute(pool)
-    .await?;
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -673,16 +680,13 @@ impl World {
         let bots = self.bots();
         let loops = async move {
             let pool = connect_test_pool_with_max_connections(&url, "project loops", 4).await;
-            let (pool, asking) = (pool.clone().unwrap(), pool.unwrap());
+            let pool = pool.unwrap();
             let woken = || subscribe(&pool, Topic::ProjectEngine).into_stream();
             let engine = Engine {
+                close_decision: crate::services::discord::decisions::project::conclude,
                 pool: pool.clone(),
                 node: node.clone(),
                 bots: Some(bots),
-                post: Box::new(move |question| {
-                    let pool = asking.clone();
-                    Box::pin(async move { ask_for_run(&pool, question).await })
-                }),
             };
             let runner = runner_at(pool.clone(), node, dir, port);
             let runner = runner_loop(runner, woken(), most);
@@ -859,18 +863,6 @@ impl World {
 
     pub async fn answer_limit(&self, turn: &Turn, choice: &str) {
         answer_limit(&self.site.pool, turn, choice, "lab-agent")
-            .await
-            .unwrap();
-    }
-
-    pub async fn record_choice(&self, turn: &Turn, turn_id: &str, choice: &str) {
-        record_choice(&self.site.pool, turn, turn_id, choice, "lab-agent")
-            .await
-            .unwrap();
-    }
-
-    pub async fn foreign_limit(&self, turn: &Turn) {
-        answer_limit(&self.site.pool, turn, "retry", "fixture-other-agent")
             .await
             .unwrap();
     }

@@ -238,7 +238,7 @@ impl Campaign {
 }
 
 pub async fn blocked_until(
-    pool: &PgPool,
+    conn: &mut sqlx::PgConnection,
     wait: &serde_json::Value,
 ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
     sqlx::query_scalar(
@@ -251,7 +251,7 @@ pub async fn blocked_until(
            AND (node->>'due_at')::TIMESTAMPTZ > NOW()",
     )
     .bind(wait)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await
 }
 

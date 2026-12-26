@@ -1,8 +1,6 @@
-use anyhow::{Context, Error as AnyError, Result, ensure};
+use anyhow::{Context, Error as AnyError, Result};
 use chrono::{DateTime, Duration, Utc};
-use poise::serenity_prelude::{
-    AutoArchiveDuration, ChannelId, ChannelType, CreateThread, EditThread, Error, Http, StatusCode,
-};
+use poise::serenity_prelude::{ChannelId, EditThread, Error, StatusCode};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -13,7 +11,9 @@ use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
 use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
 use crate::services::discord::internal_api;
-use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
+use crate::services::routines::discord_port::{
+    RoutineInputClaim, RoutineInputTarget, RoutineTurnStartRequest,
+};
 use crate::services::routines::provider_choice::{
     AgentProviderChannels, ProviderChoice, channel_snowflake,
 };
@@ -32,7 +32,7 @@ fn thread_of(run: &Run) -> Option<u64> {
     run.evidence["thread_id"].as_str()?.parse().ok()
 }
 
-pub(super) async fn parent_of<'e>(
+pub async fn parent_of<'e>(
     pool: impl sqlx::PgExecutor<'e>,
     agent: &str,
     by: Option<&str>,
@@ -47,11 +47,16 @@ pub(super) async fn parent_of<'e>(
     Ok((route.provider.as_str().to_owned(), parent))
 }
 
-async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) -> Result<u64> {
+async fn opened(
+    target: &RoutineInputTarget,
+    parent: u64,
+    known: Option<u64>,
+    name: &str,
+) -> Result<u64> {
     if let Some(known) = known {
         let awake = EditThread::new().archived(false).locked(false);
         match adk_runtime::services::discord_http::admitted(
-            ChannelId::new(known).edit_thread(http, awake),
+            ChannelId::new(known).edit_thread(&target.owner_http, awake),
         )
         .await
         {
@@ -60,14 +65,7 @@ async fn opened(http: &Http, parent: ChannelId, known: Option<u64>, name: &str) 
             Err(error) => return Err(error.into()),
         }
     }
-    let new = CreateThread::new(name.chars().take(100).collect::<String>())
-        .kind(ChannelType::PublicThread)
-        .auto_archive_duration(AutoArchiveDuration::OneDay);
-    let thread =
-        adk_runtime::services::discord_http::admitted(parent.create_thread(http, new)).await?;
-    let ours = thread.parent_id == Some(parent) && thread.kind == ChannelType::PublicThread;
-    ensure!(ours, "thread does not match its parent and public type");
-    Ok(thread.id.get())
+    target.open_thread(parent, name).await
 }
 
 fn allowed(pool: &PgPool, run: &Run) -> RoutineInputClaim {
@@ -203,7 +201,7 @@ impl Engine {
         let earlier = open.case.runs.iter().rev().filter(mine);
         let known = thread_of(&run).or_else(|| earlier.filter_map(thread_of).next());
         let name = work::title(open, &run);
-        let thread = opened(&target.owner_http, ChannelId::new(parent), known, &name).await?;
+        let thread = opened(&target, parent, known, &name).await?;
         let told = work::feedback(&open.case, &run).len();
         if thread_of(&run) != Some(thread) {
             mark(&self.pool, config, &run, |run, _| {

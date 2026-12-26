@@ -89,7 +89,7 @@ async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
 }
 
 fn reviewing(run: &Run) -> bool {
-    decision::owner_review(run) && run.evidence["limit_review"]["sent"] == true
+    decision::owner_review(run) && decision::review_thread(run).is_some()
 }
 
 impl Room {

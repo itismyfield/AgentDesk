@@ -129,8 +129,27 @@ pub(crate) fn send(base: &str, args: ProjectArgs) -> Result<(u16, Value), String
             file,
         }) => {
             let path = format!("/api/project-runs/{id}/result");
-            let body = json!({"token": token, "report": read_json(&file, "project run")?});
-            post_local_with(base, &path, &body, read, Some((AGENT, &agent)))
+            let mut body = json!({"token": token, "report": read_json(&file, "project run")?});
+            let post = |body| post_local_with(base, &path, body, read, Some((AGENT, &agent)));
+            if body["report"]["decision"].is_object() {
+                let spec = &body["report"]["decision"];
+                let fields = ["what", "state", "why_now", "recommend"]
+                    .map(|name| spec[name].as_str().unwrap_or_default());
+                body["report"]["decision"]["context"] = json!(fields.join("\n"));
+                let root = crate::config::runtime_root().ok_or("decision: no runtime root")?;
+                let scope = json!({"agent_id":agent,"ref":id,"record_only":true});
+                let cap = super::decision::ask(&root, &scope, |cap| Ok(cap.to_owned()))?;
+                body["owner"] = json!(crate::services::discord::decisions::requester::hash(&cap));
+                let sent = post(&body);
+                if let Ok((200..=299, reply)) = &sent
+                    && reply["request_id"].is_string()
+                {
+                    super::decision::remember(&root, &scope, reply, Some(&cap))?;
+                }
+                sent
+            } else {
+                post(&body)
+            }
         }
         ProjectCommand::Artifact(ArtifactCommand::Put { agent, media, file }) => {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
