@@ -77,7 +77,7 @@ export function accountLimits(data: ClaudeAccountsResponse | null, t: TFunction,
       const measured = windows.some((window) => window.pct !== null);
       return {
         account,
-        name: account.label.replace(/^#(\d+)$/, t(msg("$1번", "#$1"))),
+        name: account.number == null ? t(msg("Claude 계정", "Claude account")) : t(msg(`${account.number}번`, `#${account.number}`)),
         windows: measured ? windows : [],
         reason: measured ? null : unmeasuredWindowReason(account, t),
       };
@@ -101,18 +101,12 @@ function WhyUnread({ t, text }: { t: TFunction; text: string | null }) {
   );
 }
 
-export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: TFunction; allowSwitch?: boolean; className?: string }) {
+export function useClaudeAccounts(t: TFunction, view: "stats" | "settings", enabled = true) {
   const [load, setLoad] = useState<Load>({ status: "loading", data: null, error: null, hint: null });
   const [busy, setBusy] = useState(true);
   const [nonce, setNonce] = useState(0);
-  const [confirmAccount, setConfirmAccount] = useState<ClaudeAccount | null>(null);
-  const [switching, setSwitching] = useState(false);
-  const [switchFeedback, setSwitchFeedback] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
-  const pauseRule = autoPauseRule(useLiveRead(loadRuntimeConfig, NO_TOPICS).data);
-  const { warnAt, dangerAt } = pauseMeterScale(pauseRule);
-  const pausePct = pauseRule?.enabled && pauseRule.pct !== null && pauseRule.pct < 100 ? Math.round(dangerAt * 100) : null;
-
   useEffect(() => {
+    if (!enabled) return;
     let controller: AbortController | null = null;
     const read = async () => {
       controller?.abort();
@@ -130,36 +124,28 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
       } finally { if (!current.signal.aborted) setBusy(false); }
     };
     void read();
-    const stop = pollWhileVisible(() => void read(), 30_000);
-    return () => { controller?.abort(); stop(); };
-  }, [nonce]);
+    const stop = view === "stats" ? pollWhileVisible(() => void read(), 30_000) : undefined;
+    return () => { controller?.abort(); stop?.(); };
+  }, [nonce, view, enabled]);
 
-  const { status, data, error, hint } = load;
+  const { data } = load;
   const now = Date.now();
   const rows = accountLimits(data, t, now);
   const fetchedAt = data?.fetchedAt ? new Date(data.fetchedAt).getTime() : Number.NaN;
   const stale = Boolean(data?.usageDataStale) || (Number.isFinite(fetchedAt) && now - fetchedAt > STALE_MS);
 
-  const runSwitch = async (target: ClaudeAccount) => {
-    if (target.number == null || switching) return;
-    setSwitching(true); setSwitchFeedback(null);
-    try {
-      await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true }, z.object({ status: z.literal("ok"), switched: z.boolean() }));
-      setConfirmAccount(null);
-      setSwitchFeedback({ tone: "ok", message: t(msg(`${target.number}번 계정으로 전환했어요.`, `Switched to account #${target.number}.`)) });
-      setNonce((v) => v + 1);
-    } catch (err) {
-      const body = (err instanceof ApiRequestError && typeof err.body === "object" && err.body ? err.body : {}) as { error?: string };
-      setSwitchFeedback({ tone: "err", message: t(msg(`계정 전환 실패: ${body.error ?? (err instanceof Error ? err.message : String(err))}`, `Could not change account: ${body.error ?? String(err)}`)) });
-    } finally { setSwitching(false); }
-  };
+  return { ...load, t, view, rows, fetchedAt, stale, busy, refresh: () => setNonce((v) => v + 1) };
+}
 
+export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: TFunction; allowSwitch?: boolean; className?: string }) {
+  const source = useClaudeAccounts(t, "stats");
+  const { status, error, hint, rows, fetchedAt, busy, refresh } = source;
   return (
     <SectionCard title={t(msg("Claude 계정 한도", "Claude account limits", "Claude アカウントの上限", "Claude 账号上限"))} testId="stats-claude-accounts" className={className} aside={
       <span className="ml-auto flex min-w-0 items-center gap-1">
         {Number.isFinite(fetchedAt) ? <Cap className="font-display tabular-nums">{formatClock(fetchedAt)}</Cap> : null}
         <span className="-my-3 -mr-1.5 inline-flex">
-          <Button variant="ghost" icon={<RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : undefined} />} aria-label={t(msg("Claude 계정 사용량 새로고침", "Refresh Claude accounts", "Claude アカウント使用量を更新", "刷新 Claude 账号用量"))} disabled={busy} style={ICON_BTN_STYLE} onClick={() => setNonce((v) => v + 1)} />
+          <Button variant="ghost" icon={<RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : undefined} />} aria-label={t(msg("Claude 계정 사용량 새로고침", "Refresh Claude accounts", "Claude アカウント使用量を更新", "刷新 Claude 账号用量"))} disabled={busy} style={ICON_BTN_STYLE} onClick={refresh} />
         </span>
       </span>
     }>
@@ -172,66 +158,98 @@ export function StatsAccountLimits({ t, allowSwitch = false, className }: { t: T
       ) : rows.length === 0 ? (
         <CardNote>{t(msg("등록된 Claude 계정이 없어요", "No Claude accounts registered", "登録された Claude アカウントがありません", "没有已注册的 Claude 账号"))}</CardNote>
       ) : (
-        <div className="border-t border-[var(--line-soft)]">
-          {stale || status === "failed" ? (
-            <div className="border-b border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--warn)] sm:px-4">
-              {t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}<WhyUnread t={t} text={data?.staleReason ?? error} />
-            </div>
-          ) : null}
-          <ul aria-label={t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限"))} className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
-            {rows.map(({ account, name, windows, reason }) => {
-              const switchable = allowSwitch && !account.active && typeof account.number === "number";
-              const confirming = switchable && confirmAccount?.number === account.number;
-              return (
-                <li key={account.number ?? name} className="flex min-w-0 flex-col gap-1.5 px-3 py-2 sm:px-4">
-                  <div className="flex min-h-7 min-w-0 items-center gap-2">
-                    <span className="shrink-0 text-[13px] leading-5 font-medium text-[var(--fg)]">{account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name}</span>
-                    {reason ? <Cap className="min-w-0 flex-1 [word-break:keep-all]">{reason}</Cap> : <span className="flex-1" />}
-                    {switchable && !confirming ? (
-                      <Button size="sm" variant="ghost" className="min-h-11! shrink-0 min-[900px]:min-h-7!" disabled={switching} data-testid={`stats-claude-switch-${account.number}`} aria-label={t(msg(`${name} 계정으로 전환`, `Use account ${name}`))} onClick={() => { setSwitchFeedback(null); setConfirmAccount(account); }}>
-                        {t(msg("전환", "Use", "切り替え", "切换"))}
-                      </Button>
-                    ) : null}
-                  </div>
-                  {windows.map((window) => {
-                    const state = window.pct === null ? null : limitState(window.pct, warnAt, dangerAt, pausePct, t);
-                    const color = state && state.tone !== "accent" ? `var(--${state.tone})` : undefined;
-                    return (
-                      <div key={window.key} className="flex min-w-0 flex-col gap-1 pb-1">
-                        <div className="flex min-w-0 items-center gap-3 text-xs leading-4">
-                          <span className="w-[38%] min-w-0 truncate text-[var(--fg-dim)]" title={window.label}>{window.label}</span>
-                          <MeterBar ratio={(window.pct ?? 0) / 100} tone={state?.tone ?? "muted"} className="min-w-0 flex-1" />
-                          <Num className="w-10 shrink-0 text-right" style={{ color }}>{window.pct === null ? "—" : `${window.pct}%`}</Num>
-                        </div>
-                        {state?.text || window.note ? (
-                          <span className="text-[11px] leading-4 text-[var(--fg-muted)]">
-                            {state?.text ? <span style={{ color }}>{state.text}</span> : null}{state?.text && window.note ? " · " : ""}{window.note}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {confirming ? (
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-1" data-testid="stats-claude-switch-confirm">
-                      <span className="min-w-0 flex-1 text-[13px] leading-5 text-[var(--fg)] [word-break:keep-all]">{t(msg(`${name} 계정으로 바로 전환할까요?`, `Switch to account ${name} now?`))}</span>
-                      <span className="flex shrink-0 items-center gap-1.5">
-                        <Button size="sm" variant="ghost" className="min-h-11! min-[900px]:min-h-7!" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
-                        <Button size="sm" variant="primary" className="min-h-11! min-[900px]:min-h-7!" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(account)}>{t(msg("전환", "Confirm"))}</Button>
-                      </span>
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-          {switchFeedback ? (
-            <p role={switchFeedback.tone === "err" ? "alert" : "status"} data-testid="stats-claude-switch-feedback" className="m-0 flex items-center gap-1.5 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 [word-break:keep-all] sm:px-4">
-              <StatusDot tone={switchFeedback.tone} />{switchFeedback.message}
-            </p>
-          ) : null}
-          {pausePct !== null ? <p className="m-0 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--fg-muted)] sm:px-4">{t(msg("자동 진행은 AI 서비스 사용량을 보고 멈춰요", "Auto-run pauses are judged by provider usage"))}</p> : null}
-        </div>
+        <ClaudeAccountList source={source} allowSwitch={allowSwitch} />
       )}
     </SectionCard>
+  );
+}
+
+export function ClaudeAccountList({ source, allowSwitch, onSwitched }: {
+  source: ReturnType<typeof useClaudeAccounts>; allowSwitch: boolean; onSwitched?: () => void;
+}) {
+  const { t, view, rows, data, stale, status, error, refresh } = source;
+  const limits = view === "stats";
+  const [confirmAccount, setConfirmAccount] = useState<ClaudeAccount | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [switchFeedback, setSwitchFeedback] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
+  const pauseRule = autoPauseRule(useLiveRead(loadRuntimeConfig, NO_TOPICS, limits).data);
+  const { warnAt, dangerAt } = pauseMeterScale(pauseRule);
+  const pausePct = pauseRule?.enabled && pauseRule.pct !== null && pauseRule.pct < 100 ? Math.round(dangerAt * 100) : null;
+
+  const runSwitch = async (target: ClaudeAccount) => {
+    if (target.number == null || switching) return;
+    setSwitching(true); setSwitchFeedback(null);
+    try {
+      await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true }, z.object({ status: z.literal("ok"), switched: z.boolean() }));
+      setConfirmAccount(null);
+      setSwitchFeedback({ tone: "ok", message: t(msg(`${target.number}번 계정으로 전환했어요.`, `Switched to account #${target.number}.`)) });
+      refresh();
+      onSwitched?.();
+    } catch (err) {
+      const body = (err instanceof ApiRequestError && typeof err.body === "object" && err.body ? err.body : {}) as { error?: string };
+      setSwitchFeedback({ tone: "err", message: t(msg(`계정 전환 실패: ${body.error ?? (err instanceof Error ? err.message : String(err))}`, `Could not change account: ${body.error ?? String(err)}`)) });
+    } finally { setSwitching(false); }
+  };
+
+  return (
+    <div className="border-t border-[var(--line-soft)]">
+      {stale || status === "failed" ? (
+        <div className="border-b border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--warn)] sm:px-4">
+          {t(msg("최신이 아닌 사용량이에요", "Showing stale usage data", "古い使用量データを表示中", "正在显示过期用量数据"))}<WhyUnread t={t} text={data?.staleReason ?? error} />
+        </div>
+      ) : null}
+      <ul aria-label={!limits ? "cswap" : t(msg("계정별 한도", "Limits by account", "アカウント別の上限", "按账号划分的上限"))} className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
+        {rows.map(({ account, name, windows, reason }) => {
+          const switchable = allowSwitch && !account.active && typeof account.number === "number";
+          const confirming = switchable && confirmAccount?.number === account.number;
+          return (
+            <li key={account.number ?? name} className="flex min-w-0 flex-col gap-1.5 px-3 py-2 sm:px-4">
+              <div className="flex min-h-7 min-w-0 items-center gap-2">
+                <span className="shrink-0 text-[13px] leading-5 font-medium text-[var(--fg)]">{account.active ? `${name} · ${t(msg("사용 중", "In use", "使用中", "使用中"))}` : name}</span>
+                {limits && reason ? <Cap className="min-w-0 flex-1 [word-break:keep-all]">{reason}</Cap> : <span className="flex-1" />}
+                {switchable && !confirming ? (
+                  <Button size="sm" variant="ghost" className="min-h-11! shrink-0 min-[900px]:min-h-7!" disabled={switching} data-testid={`stats-claude-switch-${account.number}`} aria-label={t(msg(`${name} 계정으로 전환`, `Use account ${name}`))} onClick={() => { setSwitchFeedback(null); setConfirmAccount(account); }}>
+                    {t(msg("전환", "Use", "切り替え", "切换"))}
+                  </Button>
+                ) : null}
+              </div>
+              {limits && windows.map((window) => {
+                const state = window.pct === null ? null : limitState(window.pct, warnAt, dangerAt, pausePct, t);
+                const color = state && state.tone !== "accent" ? `var(--${state.tone})` : undefined;
+                return (
+                  <div key={window.key} className="flex min-w-0 flex-col gap-1 pb-1">
+                    <div className="flex min-w-0 items-center gap-3 text-xs leading-4">
+                      <span className="w-[38%] min-w-0 truncate text-[var(--fg-dim)]" title={window.label}>{window.label}</span>
+                      <MeterBar ratio={(window.pct ?? 0) / 100} tone={state?.tone ?? "muted"} className="min-w-0 flex-1" />
+                      <Num className="w-10 shrink-0 text-right" style={{ color }}>{window.pct === null ? "—" : `${window.pct}%`}</Num>
+                    </div>
+                    {state?.text || window.note ? (
+                      <span className="text-[11px] leading-4 text-[var(--fg-muted)]">
+                        {state?.text ? <span style={{ color }}>{state.text}</span> : null}{state?.text && window.note ? " · " : ""}{window.note}
+                      </span>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {confirming ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-1" data-testid="stats-claude-switch-confirm">
+                  <span className="min-w-0 flex-1 text-[13px] leading-5 text-[var(--fg)] [word-break:keep-all]">{t(msg(`${name} 계정으로 바로 전환할까요?`, `Switch to account ${name} now?`))}</span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <Button size="sm" variant="ghost" className="min-h-11! min-[900px]:min-h-7!" disabled={switching} data-testid="stats-claude-switch-cancel" onClick={() => setConfirmAccount(null)}>{t(msg("취소", "Cancel"))}</Button>
+                    <Button size="sm" variant="primary" className="min-h-11! min-[900px]:min-h-7!" loading={switching} disabled={switching} data-testid="stats-claude-switch-submit" onClick={() => void runSwitch(account)}>{t(msg("전환", "Confirm"))}</Button>
+                  </span>
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      {switchFeedback ? (
+        <p role={switchFeedback.tone === "err" ? "alert" : "status"} data-testid="stats-claude-switch-feedback" className="m-0 flex items-center gap-1.5 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 [word-break:keep-all] sm:px-4">
+          <StatusDot tone={switchFeedback.tone} />{switchFeedback.message}
+        </p>
+      ) : null}
+      {pausePct !== null ? <p className="m-0 border-t border-[var(--line-soft)] px-3 py-2.5 text-xs leading-4 text-[var(--fg-muted)] sm:px-4">{t(msg("자동 진행은 AI 서비스 사용량을 보고 멈춰요", "Auto-run pauses are judged by provider usage"))}</p> : null}
+    </div>
   );
 }
