@@ -6,7 +6,7 @@ mod owned_backstop_tests;
 
 #[cfg(unix)]
 #[path = "queue_io/input_owner/ingress_tests.rs"]
-mod ingress_tests;
+pub(super) mod ingress_tests;
 
 #[path = "turn_finalizer/native_input_tests.rs"]
 pub(super) mod native_input_tests;

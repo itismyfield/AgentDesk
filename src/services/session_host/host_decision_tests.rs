@@ -267,9 +267,7 @@ async fn set_up_launch_execution(
 #[tokio::test]
 async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
     use super::super::thread_launch::HerdrLaunchKind;
-    use crate::db::dispatched_sessions::hosted_execution::{
-        list_local_unplaced_pending_pg, test_support,
-    };
+    use crate::db::dispatched_sessions::hosted_execution::{list_local_unplaced_pg, test_support};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -331,7 +329,7 @@ async fn codex_fresh_thread_denies_tmux_and_own_pending_stays_on_herdr_pg() {
         .await
         .unwrap();
     let resume = decide().await;
-    let listed = list_local_unplaced_pending_pg(&pool, "test-node")
+    let listed = list_local_unplaced_pg(&pool, "test-node", "pending")
         .await
         .unwrap();
     assert!(
