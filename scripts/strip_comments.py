@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remove Rust comments except safety notes, license notices and consumed markers."""
+"""Find Rust and TypeScript comments that are not safety notes, license notices or consumed markers; strip the Rust ones."""
 
 from __future__ import annotations
 
@@ -24,10 +24,26 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 MARKER_FILE = Path(__file__).with_name("comment_markers.txt")
 LICENSE = re.compile(
     r"^[ \t]*(?://[!/]?|/\*[!*]?|\*)?[ \t]*"
-    r"(?:SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
-    r"Licensed under\b|License[ \t]*:|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
+    r"(?:@license[ \t]+\S|SPDX-License-Identifier:|SPDX-FileCopyrightText:|Copyright\b|"
+    r"Licensed under\b|License[ \t]*:|MIT License,|All rights reserved\b|Ported from [^\r\n]+ \(MIT\):)",
     re.IGNORECASE | re.MULTILINE,
 )
+TS_EXPRESSION_WORDS = set("await case default delete do else in instanceof new return throw typeof void yield".split())
+TS_BLOCK_STARTS = {";", "=>", ">", "do", "else", "void"}
+TS_REGEX = re.compile(r"(?P<value>/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/\w*)")
+TSX_OPEN = r"<[\w$.:-]*"
+TSX_TAG = re.compile(r"(?P<push>(?!<(?:const\s|([\w$]+)\s*(?:[,=]|extends\b|>\s*\((?![\s\S]*</\2\s*>))))"
+                     r"(?=<[\w$>])" + TSX_OPEN + ")")
+TS_COMMENT = r"(?P<comment>//[^\r\n]*|/\*[\s\S]*?(?:\*/|\Z))|"
+TS_CODE = re.compile(
+    TS_COMMENT + r"""(?P<value>"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|\]|(?:\.\s*)?[\w$]+)|"""
+    r"(?P<skip>\s+|\+\+|--|!(?!=))|(?P<push>[{(`])|(?P<pop>[})])|(?P<operator>=>|[\s\S])")
+TS_NESTED = {
+    "`": re.compile(r"(?P<push>\$\{)|(?P<pop>`)|(?P<skip>(?:\\[\s\S]|\$(?!\{)|[^\\`$])+)"),
+    "<": re.compile(TS_COMMENT + r"""(?P<push>[{<])|(?P<pop>/\s*>)|(?P<body>>)|(?P<skip>"[^"]*"|'[^']*'|[\s\S])"""),
+    ">": re.compile(r"(?P<body></)|(?P<push>\{|" + TSX_OPEN + r")|(?P<skip>[^<{]+)"),
+    "T": re.compile(TS_COMMENT + r"""(?P<push>[<`])|(?P<pop>>)|(?P<skip>=>|"[^"]*"|'[^']*'|[\s\S])"""),
+}
 
 
 @dataclass(frozen=True)
@@ -66,6 +82,39 @@ def comments(text: str) -> Iterator[Comment]:
         raise ValueError(f"unterminated block comment at line {first}")
 
 
+def ts_comments(text: str, jsx: bool) -> Iterator[Comment]:
+    modes, expression, word, offset = [";"], True, ";", 0
+    while modes and offset < len(text):
+        token = expression and (TS_REGEX.match(text, offset) or jsx and TSX_TAG.match(text, offset))
+        token = token or TS_NESTED.get(modes[-1], TS_CODE).match(text, offset)
+        kind, value = token.lastgroup, token.group()
+        if kind == "comment":
+            yield Comment(*token.span(), *(text.count("\n", 0, edge) + 1 for edge in token.span()))
+        elif kind == "push":
+            if value[0] == "<":
+                mode = "T" if modes[-1] in {"<", "T"} else "<"
+            elif word + value in {"for(", "if(", "while(", "with("}:
+                mode = ")"
+            elif value == "{" and modes[-1] not in TS_NESTED and (
+                not expression or word in TS_BLOCK_STARTS or word + modes[-1] == ":;"
+            ):
+                mode = ";"
+            else:
+                mode = value[-1]
+            modes.append(mode)
+            expression, word = mode not in TS_NESTED, mode
+        elif kind == "pop":
+            expression, word = modes.pop() in {";", ")"}, ";"
+        elif kind == "body":
+            modes[-1] = "T" if modes[-1] == ">" else ">"
+        elif kind != "skip":
+            loop_of = value == "of" and modes[-1] == ")" and not expression
+            expression, word = kind == "operator" or value in TS_EXPRESSION_WORDS or loop_of, value
+        offset = token.end()
+    if len(modes) != 1:
+        raise ValueError("unbalanced TypeScript nesting")
+
+
 def blank_block_comments(text: str, spans: list[Comment]) -> str:
     parts = []
     cursor = 0
@@ -88,15 +137,16 @@ def runtime_doc_lines(text: str, path: str) -> dict[str, set[int]]:
 
 def removable_comments(text: str, path: str, markers) -> Iterator[Comment]:
     rules = [(marker, context) for scope, marker, context in markers if scope.fullmatch(path)]
-    docs = runtime_doc_lines(text, path)
+    typescript = path.endswith((".ts", ".tsx"))
+    docs = {"clap": set(), "poise": set()} if typescript else runtime_doc_lines(text, path)
     safety_line, safety_indent = 0, None
-    for comment in comments(text):
+    for comment in ts_comments(text, path.endswith(".tsx")) if typescript else comments(text):
         value = text[comment.start:comment.end]
         line_start = text.rfind("\n", 0, comment.start) + 1
         prefix = text[line_start:comment.start]
         standalone = not prefix.strip() and value.startswith("//") and not value.startswith(("///", "//!"))
         continuation = standalone and comment.first_line == safety_line + 1 and prefix == safety_indent
-        if value.startswith("// SAFETY:") or continuation:
+        if not typescript and (value.startswith("// SAFETY:") or continuation):
             safety_line = comment.last_line
             safety_indent = prefix if standalone else None
             continue
