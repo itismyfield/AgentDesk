@@ -21,6 +21,15 @@ pub struct HostedIdlePolicy {
     pub minimum_idle_minutes: fn() -> u64,
 }
 
+impl HostedIdlePolicy {
+    pub(super) const fn live(local_execution_enabled: fn(&HostedExecution) -> bool) -> Self {
+        Self {
+            local_execution_enabled,
+            minimum_idle_minutes: || crate::config::session_idle().close_minutes,
+        }
+    }
+}
+
 pub fn idle_cleanup_support(
     row: &CleanupRow,
     local_execution_enabled: fn(&HostedExecution) -> bool,

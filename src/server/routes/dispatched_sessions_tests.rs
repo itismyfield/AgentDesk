@@ -833,7 +833,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                     .bind(format!("{key}:child:lost")).bind(id).execute(&pool).await.unwrap();
             }
             if case == IdleScanCase::RoutineThread {
-                sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '2 hours' WHERE id = $1")
+                sqlx::query("UPDATE sessions SET last_heartbeat = NOW() - INTERVAL '75 minutes' WHERE id = $1")
                     .bind(id).execute(&pool).await.unwrap();
                 assert!(!supported().await);
                 sqlx::query("INSERT INTO routines (id, agent_id, script_ref, name) VALUES ('fixture', 'routine-owner', 'script', 'test')")
@@ -860,7 +860,16 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
                 sqlx::query("UPDATE sessions SET status='idle' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
             }
             assert!(supported().await);
-            let idle_minutes = if case == IdleScanCase::RoutineThread { 60 } else { 360 };
+            let idle_minutes = match case {
+                IdleScanCase::RoutineThread => 60,
+                IdleScanCase::Occupied | IdleScanCase::Unowned | IdleScanCase::Ended => {
+                    let mut updated = (*state.config).clone();
+                    updated.session_idle.close_minutes = 360;
+                    crate::config_live_reload::install(updated);
+                    360
+                }
+                _ => 90,
+            };
             for (status, minutes) in [("turn_active", 420), ("idle", idle_minutes - 1), ("idle", idle_minutes), ("idle", idle_minutes + 1)] {
                 sqlx::query("UPDATE sessions SET status = $2, last_heartbeat = NOW() - $3 * INTERVAL '1 minute' WHERE id = $1")
                     .bind(id).bind(status).bind(f64::from(minutes)).execute(&pool).await.unwrap();
