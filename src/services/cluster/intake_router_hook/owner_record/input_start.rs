@@ -2,28 +2,67 @@ use super::{OwnerIdentity, custody};
 use crate::db::replay_disposition::write;
 use sqlx::PgPool;
 
-pub async fn start_delivery(
+#[derive(sqlx::FromRow)]
+pub struct StoredDelivery {
+    pub id: i64,
+    pub routing_state: String,
+    pub target_instance_id: String,
+    matches_input: bool,
+    pub waiting: bool,
+    pub local: bool,
+    pub done: bool,
+}
+
+pub async fn admit_source(
     pool: &PgPool,
     input: &write::CanonicalInput,
-    delivery: i64,
-) -> Result<bool, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let id = OwnerIdentity::new(&input.provider, &input.channel);
-    custody::lock(&mut tx, &id).await?;
+    worker: Option<(i64, bool)>,
+    front: Option<serde_json::Value>,
+) -> Result<Option<StoredDelivery>, sqlx::Error> {
+    let (delivery, enqueue) = worker.unzip();
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    let started = sqlx::query(
-        "UPDATE intake_outbox r SET replay_disposition='started_unclassified', replay_owner_incarnation=$8,
-           replay_preserved=r.replay_preserved || jsonb_build_object('projection',jsonb_build_object(
-             'nonce',r.replay_episode_nonce,'binding',jsonb_build_object('delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation)))
-         FROM intake_outbox d JOIN intake_session_owners o ON o.provider=d.provider AND o.raw_channel_id=d.channel_id
-           AND o.owner_instance_id=d.owner_instance_id AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL
-         WHERE d.id=$1 AND d.routing_state='admitted' AND d.status='spawned' AND d.target_instance_id=$2 AND d.owner_instance_id=$2
-           AND r.id=d.routing_receipt_id AND r.provider=d.provider AND r.channel_id=d.channel_id
-           AND r.replay_disposition='registered_not_started' AND r.replay_request_key=$3
-           AND r.replay_source_message_ids=$4 AND r.user_text=$5 AND r.provider=$6 AND r.channel_id=$7")
-        .bind(delivery).bind(local).bind(&input.request_key).bind(&input.sources).bind(&input.original_text)
-        .bind(&input.provider).bind(&input.channel)
-        .bind(crate::services::cluster::readiness::boot_id()).execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(started.rows_affected() == 1)
+    let query = sqlx::query_as(
+        "WITH delivery AS (
+           SELECT d.id,d.routing_state,d.status,d.target_instance_id,r.id AS receipt,r.replay_disposition,r.replay_preserved,
+             (r.replay_source_message_ids=$2 AND r.user_text=$3 AND r.provider=$4 AND r.channel_id=$5) AS matches_input,
+             jsonb_build_object('delivery',d.id,'owner',d.owner_instance_id,'generation',d.owner_generation,'front',$6::jsonb) AS binding,
+             EXISTS(SELECT 1 FROM intake_session_owners o WHERE o.provider=d.provider AND o.raw_channel_id=d.channel_id
+               AND o.owner_instance_id=$7 AND d.target_instance_id=$7 AND d.owner_instance_id=$7
+               AND o.generation=d.owner_generation AND o.status='active' AND o.routing_cleanup IS NULL) AS owned
+           FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id AND r.provider=d.provider AND r.channel_id=d.channel_id
+           WHERE r.replay_request_key=$1 AND ($8::bigint IS NULL OR d.id=$8)
+         ), eligible AS (
+           SELECT * FROM delivery WHERE matches_input AND owned AND routing_state='admitted'
+             AND (($8 IS NOT NULL AND status='spawned') OR ($6 IS NOT NULL AND status IN ('spawned','done')))
+         ), started AS (
+           UPDATE intake_outbox r SET replay_disposition='started_unclassified', replay_owner_incarnation=$9,
+             replay_preserved=r.replay_preserved || jsonb_build_object('projection',jsonb_build_object(
+               'nonce',r.replay_episode_nonce,'binding',e.binding))
+           FROM eligible e WHERE NOT $10 AND r.id=e.receipt AND r.replay_disposition='registered_not_started' RETURNING r.id
+         ), completed AS (
+           UPDATE intake_outbox d SET status='done', completed_at=NOW()
+           FROM started s WHERE $6 IS NOT NULL AND d.routing_receipt_id=s.id AND d.status='spawned'
+         )
+         SELECT id,routing_state,target_instance_id,matches_input,status='done' AS done,
+           (target_instance_id=$7 AND (routing_state='held' OR (owned AND status IN ('pending','claimed','accepted')))) AS waiting,
+           EXISTS(SELECT 1 FROM started) OR EXISTS(SELECT 1 FROM eligible WHERE ($10 AND replay_disposition='registered_not_started')
+             OR ($6 IS NOT NULL AND replay_disposition='started_unclassified' AND replay_preserved #> '{projection,binding}'=binding)) AS local
+         FROM delivery")
+        .bind(&input.request_key).bind(&input.sources).bind(&input.original_text).bind(&input.provider).bind(&input.channel)
+        .bind(&front).bind(local).bind(delivery).bind(crate::services::cluster::readiness::boot_id()).bind(enqueue.unwrap_or(false));
+    let stored: Option<StoredDelivery> = if front.is_none() && worker.is_none() {
+        query.fetch_optional(pool).await?
+    } else {
+        let mut tx = pool.begin().await?;
+        let id = OwnerIdentity::new(&input.provider, &input.channel);
+        custody::lock(&mut tx, &id).await?;
+        let row = query.fetch_optional(&mut *tx).await?;
+        tx.commit().await?;
+        row
+    };
+    if stored.as_ref().is_some_and(|row| !row.matches_input) {
+        let error = "routed input source or body changed";
+        return Err(sqlx::Error::Protocol(error.into()));
+    }
+    Ok(stored)
 }

@@ -443,5 +443,11 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "session_hosts": {"herdr_core": {"endpoints": {hc["endpoint_key"]: {
             "execution_node": instance_id, "socket_path": str(hc_socket(root)),
         }}, "channels": dict.fromkeys(channels, hc["endpoint_key"])}},
+        "runtime": {
+            "herdr_turn_enabled": True,
+            "herdr_codex_turn_enabled": True,
+            "herdr_cancel_enabled": True,
+            "herdr_terminate_enabled": True,
+        },
         "config_hot_reload": False,
     }
