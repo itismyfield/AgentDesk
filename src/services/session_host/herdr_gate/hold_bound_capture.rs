@@ -46,7 +46,9 @@ fn require(proven: bool, why: IdleCleanupRefusal) -> Result<(), IdleCleanupRefus
     proven.then_some(()).ok_or(why)
 }
 
-use crate::services::session_host::{herdr_endpoints, herdr_host::HostedIdleGuard};
+use crate::services::session_host::{
+    herdr::transport::socket_witness, herdr_host::HostedIdleGuard,
+};
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, binding_events::SourceId};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -113,7 +115,7 @@ fn refusals() -> MutexGuard<'static, HashMap<String, Refusal>> {
 }
 
 impl HostedIdleGuard {
-    pub async fn retry_deferred(&self) -> bool {
+    pub async fn retry_deferred(&self, alive: fn(&HostedExecution) -> bool) -> bool {
         let session = &self.record.owner.logical_key;
         let waits = refusals()
             .get(session)
@@ -124,11 +126,8 @@ impl HostedIdleGuard {
         let guard = self.clone();
         tokio::task::spawn_blocking(move || {
             let record = &guard.record;
-            let alive = herdr_endpoints()
-                .view(record)
-                .is_some_and(|view| !view.ended(record, &view.read_execution()));
             let evidence = Evidence::observe(record);
-            alive
+            alive(record)
                 && refusals()
                     .get(&record.owner.logical_key)
                     .is_some_and(|last| last.guard == guard && last.evidence == evidence)
@@ -137,9 +136,12 @@ impl HostedIdleGuard {
         .unwrap_or(false)
     }
 
-    pub fn prove_before_close(&self, target: &HerdrTarget) -> Result<(), IdleCleanupRefusal> {
+    pub fn prove_before_close(
+        &self,
+        target: Option<&HerdrTarget>,
+    ) -> Result<(), IdleCleanupRefusal> {
         let evidence = Evidence::observe(&self.record);
-        let result = target.idle_cleanup_proven(&self.record, self.minutes());
+        let result = HerdrTarget::idle_execution(target, &self.record, Some(self.minutes()));
         let now = Instant::now();
         let mut refusals = refusals();
         refusals.retain(|_, last| last.until + MAX_DELAY > now);
@@ -224,7 +226,7 @@ impl HerdrTarget {
     }
 
     pub fn closed_episode_process_idle(&self, record: &HostedExecution) -> bool {
-        self.idle_execution(record, None).is_ok()
+        Self::idle_execution(Some(self), record, None).is_ok()
     }
 
     pub fn idle_cleanup_proven(
@@ -232,17 +234,17 @@ impl HerdrTarget {
         record: &HostedExecution,
         minimum_idle_minutes: u64,
     ) -> Result<(), IdleCleanupRefusal> {
-        self.idle_execution(record, Some(minimum_idle_minutes))
+        Self::idle_execution(Some(self), record, Some(minimum_idle_minutes))
     }
 
     fn idle_execution(
-        &self,
+        target: Option<&Self>,
         record: &HostedExecution,
         cleanup_after: Option<u64>,
     ) -> Result<(), IdleCleanupRefusal> {
         let owner = &record.owner;
         let session = &owner.logical_key;
-        let nonce = self.execution_nonce();
+        let nonce = target.map_or(record.execution_nonce.as_str(), Self::execution_nonce);
         let nonce_matches = || {
             matches!(binding_context::observe_spawn_nonce_marker(session),
                 binding_context::SpawnNonceMarker::Known(marked) if marked == nonce)
@@ -275,8 +277,11 @@ impl HerdrTarget {
         };
         let latest = || tui_turn_state::latest_provider_record_unix_nanos(&provider, path);
         let last = latest().ok_or(Record)?;
-        let server = || self.0.transport.server_witness();
-        let witness = server().map_err(|_| Witness)?;
+        let server = || match target {
+            Some(pane) => pane.0.transport.server_witness().ok(),
+            None => socket_witness(Path::new(&record.location.as_ref()?.socket_addr)).ok(),
+        };
+        let witness = server().ok_or(Witness)?;
         require(context.tmux_session == *session, Session)?;
         require(context.owner_runtime_root == owner.runtime_root, Root)?;
         let channel = context.channel_id.map(|id| id.to_string());
@@ -291,7 +296,9 @@ impl HerdrTarget {
         let codex = hosted == (&ProviderKind::Codex, RuntimeHandoffKind::CodexTui);
         match cleanup_after {
             None => {
-                let idle = self.foreground_idle().ok_or(ForegroundUnknown)?;
+                let idle = target
+                    .and_then(Self::foreground_idle)
+                    .ok_or(ForegroundUnknown)?;
                 require(idle, ForegroundBusy)?;
                 require(claude, RuntimeKind)?;
             }
@@ -302,7 +309,7 @@ impl HerdrTarget {
             },
             Some(_) => require(codex, RuntimeKind)?,
         }
-        require(server().as_ref() == Ok(&witness), RecheckWitness)?;
+        require(server().as_ref() == Some(&witness), RecheckWitness)?;
         require(nonce_matches(), RecheckNonce)?;
         let current = read_binding();
         require(

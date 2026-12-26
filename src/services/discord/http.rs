@@ -59,6 +59,11 @@ pub fn is_unknown_message(error: &serenity::Error) -> bool {
         if response.status_code.as_u16() == 404 && response.error.code == 10008)
 }
 
+pub fn is_missing_message_or_channel(error: &serenity::Error) -> bool {
+    matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if response.status_code.as_u16() == 404 && matches!(response.error.code, 10003 | 10008))
+}
+
 pub(in crate::services::discord) fn discord_content_or_zwsp(
     content: &str,
 ) -> Result<&str, &'static str> {

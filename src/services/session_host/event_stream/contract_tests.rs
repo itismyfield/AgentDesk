@@ -693,7 +693,7 @@ fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     let read = |kind: Option<&str>, title: &str, time: u64| {
         let result = serde_json::json!({"records":[
             {"id":"child", "record":{"state":"done"}},
-            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "updated_at":time}}
+            {"id":"", "record":{"state":"blocked", "kind":kind, "title":title, "msg":"approve Bash: make", "updated_at":time}}
         ]});
         std::fs::write(&reply, result.to_string()).unwrap();
         let HostStatusObservation::Reported(status) = host.observe_status(session) else {
@@ -704,6 +704,7 @@ fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     };
     let first = read(Some("permission"), "one", 1);
     assert_eq!(first.kind, Some(BlockedKind::Permission));
+    assert!(first.says("approve Bash: make"));
     assert_eq!(first, read(Some("permission"), "one", 2));
     assert_ne!(first, read(Some("permission"), "two", 2));
     assert_eq!(
@@ -712,4 +713,30 @@ fn rex_root_status_preserves_the_prompt_across_repeated_reports() {
     );
     assert_eq!(read(Some("auth"), "one", 4).kind, Some(BlockedKind::Auth));
     assert_eq!(read(None, "one", 5).kind, None);
+}
+
+#[test]
+fn a_core_names_the_window_it_shows_and_takes_one_choice_key_at_a_time() {
+    use super::super::model::BlockedKind;
+    each(|core| {
+        let (host, created) = open(core);
+        let shown = "approve Bash: rm -rf build";
+        core.world().sessions[0].ask("permission", shown);
+        let HostStatusObservation::Reported(status) = host.observe_status(at(&*host, &created))
+        else {
+            panic!("no window")
+        };
+        assert_eq!(status.kind, Some(BlockedKind::Permission));
+        assert!(status.says(shown) && !status.says("approve Bash: rm -rf /"));
+        for key in [HostKey::digit(1), HostKey::digit(9), Some(HostKey::Escape)] {
+            let sent = host.send_keys(at(&*host, &created), &[key.unwrap()]);
+            assert_eq!(sent.unwrap(), HostMutation::Confirmed);
+        }
+        let escape = match host.kind() {
+            HostKind::Rex => "escape",
+            _ => "esc",
+        };
+        assert_eq!(core.world().sessions[0].keys, ["1", "9", escape]);
+    });
+    assert_eq!((HostKey::digit(0), HostKey::digit(10)), (None, None));
 }
