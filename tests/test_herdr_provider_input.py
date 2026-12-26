@@ -1,9 +1,11 @@
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+import http.client
 import json
 import os
 from pathlib import Path
 import select
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,27 @@ class ProviderInputTest(unittest.TestCase):
         if not data:
             self.fail(proc.stderr.read().decode())
         return data
+
+    def test_attachment_proxy_keeps_ca_after_unrelated_connect(self):
+        proxy = Path(__file__).parent / "e2e/attachment_proxy.py"
+        with tempfile.TemporaryDirectory() as tmp, subprocess.Popen(
+            [sys.executable, proxy], stdout=subprocess.PIPE, text=True, env=dict(os.environ, TMPDIR=tmp)
+        ) as proc:
+            try:
+                self.assertTrue(select.select([proc.stdout], [], [], 5)[0])
+                port, ca = proc.stdout.readline().strip().split(" ", 1)
+                with closing(http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)) as other:
+                    other.request("CONNECT", "other.invalid:443")
+                    self.assertEqual(other.getresponse().status, 403)
+                context = ssl.create_default_context(cafile=ca)
+                client = http.client.HTTPSConnection("127.0.0.1", int(port), timeout=5, context=context)
+                with closing(client) as cdn:
+                    cdn.set_tunnel("cdn.discordapp.com", 443)
+                    cdn.request("GET", "/attachments/9284/1/one.txt")
+                    self.assertEqual(cdn.getresponse().read(), b"one")
+                ssl.create_default_context(cafile=ca)
+            finally:
+                proc.kill()
 
     def test_native_receipt_replay_answers_without_server_logs(self):
         incident = Path(__file__).parent / "fixtures/e2e_replay/incident_20261220_2343_native_receipt.json"

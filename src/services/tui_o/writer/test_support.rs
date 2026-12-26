@@ -70,6 +70,7 @@ pub struct FakePort {
     pub(super) message_reads: AtomicUsize,
     pub on_construct: Mutex<Option<Box<dyn Fn() + Send>>>,
     pub delay: Mutex<Option<std::time::Duration>>,
+    pub(super) enforced_nonces: OnceLock<Mutex<Vec<Option<String>>>>,
     pub reply_to: Mutex<Vec<Option<u64>>>,
     pub(crate) joined: Mutex<Vec<u64>>,
     pub(super) attachments: Mutex<Vec<(String, Vec<u8>)>>,
@@ -141,6 +142,10 @@ impl DiscordPort for FakePort {
         self.usage_footer_pool.get()
     }
 
+    fn enforces_nonce(&self) -> bool {
+        self.enforced_nonces.get().is_some()
+    }
+
     fn post_origin_reply(
         &self,
         channel: u64,
@@ -149,9 +154,12 @@ impl DiscordPort for FakePort {
             crate::services::cluster::intake_router_hook::owner_record::output::Artifact,
         >,
         reply_to: Option<u64>,
-        _nonce: Option<String>,
+        nonce: Option<String>,
         _: bool,
     ) -> impl Future<Output = PostOutcome> + Send + 'static {
+        if let Some(sent) = self.enforced_nonces.get() {
+            sent.lock().unwrap().push(nonce);
+        }
         self.reply_to.lock().unwrap().push(reply_to);
         self.post_origin(channel, content, origin)
     }

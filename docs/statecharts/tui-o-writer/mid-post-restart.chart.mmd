@@ -1,0 +1,22 @@
+---
+title: "Claude·Codex 턴 요약 게시 중 서버 재시작"
+---
+stateDiagram-v2
+    [*] --> Prepared: 요약 본문과 지원되는 nonce를 함께 저장
+    Prepared --> Posted: Discord 게시 확인
+    Prepared --> Recovered: 결과 기록 전 서버 재시작
+    Recovered --> Scan: 저장된 nonce가 있고 전송기가 중복 방지를 지원
+    Recovered --> Settle: nonce가 없거나 중복 방지 미지원
+    Scan --> Posted: 이력에서 기존 게시 확인
+    Scan --> Ambiguous: 게시를 하나로 특정할 수 없음
+    Scan --> Resume: 일치 없음, 앞선 동문 미확정 게시 없음, 제외되지 않은 120초 미만의 요청
+    Scan --> Settle: 이력 조회 실패 또는 재개 조건 미충족
+    Resume --> Resume: 전송 권한 또는 임대 대기
+    Resume --> Posted: 저장한 nonce와 본문으로 같은 게시 확인
+    Resume --> Rejected: Discord 거절
+    Resume --> Settle: 게시 결과 미확정
+    Settle --> Posted: 기존 이력 확인 절차에서 게시 확인
+    Settle --> Retry: 게시 부재 확인 및 재전송 예산 남음
+    Settle --> Ambiguous: 미확정 또는 후보 중복
+    Retry --> Prepared: 기존 기한에 저장한 본문 재전송
+    Posted --> [*]: 다음 답 진행
