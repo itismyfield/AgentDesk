@@ -132,7 +132,7 @@ impl Engine {
         .await?;
         match pin {
             None => return Ok(false),
-            Some(true) => return Ok(true),
+            Some(true) => return Ok(runs::get(&self.pool, run.id).await?.open()),
             Some(false) => {}
         }
         let Some(bots) = &self.bots else {
@@ -163,7 +163,7 @@ impl Engine {
                 let live: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM stage_runs r JOIN project_items i ON i.uid=r.item_uid JOIN projects p ON p.id=i.project_id
                     WHERE r.id=$1 AND r.state<>'settled' AND r.kind='limit' AND r.executor->>'type'='decision'
                     AND r.control_epoch=$2 AND p.control_epoch=$2 AND p.control='running' AND i.status<>'cancelled'
-                    AND r.evidence#>>'{limit_review,origin}'=$3 AND r.evidence#>'{limit_review,recipient}'=$4
+                    AND r.evidence#>>'{limit_review,origin}'=$3 AND r.evidence#>'{limit_review,recipient}'=$4 AND r.evidence#>>'{limit_review,sent}' IS DISTINCT FROM 'true'
                     AND p.id=$5 AND p.workspace_id=$6 AND COALESCE(p.decision_agent,$7)=$4->>0)")
                     .bind(id).bind(epoch).bind(from).bind(claim).bind(project).bind(workspace).bind(fallback).fetch_one(&pool).await?;
                 Ok(live

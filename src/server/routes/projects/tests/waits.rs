@@ -117,7 +117,7 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             body["pipeline"]["stages"][0]["limit"] = json!(3);
         })
         .await;
-    for id in ["retry", "escalate", "silent"] {
+    for id in ["retry", "escalate", "foreign", "silent"] {
         world.answers(
             &format!("lane-{id}"),
             &json!({"status":"ok",
@@ -158,9 +158,15 @@ async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
             assert_eq!(question["id"], limit["id"]);
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 1);
         } else {
-            world.add("code", "free", "초안").await;
-            world.status("code", "free", "done").await;
+            if id == "foreign" {
+                world.foreign_limit(&turn).await;
+            }
+            let witness = format!("free-{id}");
+            world.add("code", &witness, "초안").await;
+            world.status("code", &witness, "done").await;
+            world.status("code", id, "needs_decision").await;
             assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
+            world.called(&format!("lane-{id}"), 3).await;
             assert!(world.quiet());
         }
     }

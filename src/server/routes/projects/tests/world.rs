@@ -140,7 +140,7 @@ impl RoutineBotHttpPort for Bots {
                 prompt: request.prompt,
             };
             if turn.origin.starts_with("project-limit:") && self.auto_limit.load(Ordering::SeqCst) {
-                answer_limit(&self.pool, &turn, "escalate").await?;
+                answer_limit(&self.pool, &turn, "escalate", "lab-agent").await?;
             } else {
                 self.started.send(turn)?;
             }
@@ -151,7 +151,7 @@ impl RoutineBotHttpPort for Bots {
     }
 }
 
-async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str) -> anyhow::Result<()> {
+async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str, agent: &str) -> anyhow::Result<()> {
     let id = turn.origin.split(':').nth(1).unwrap();
     let channel = turn.channel.to_string();
     let turn_id = discord_turn_id(turn.channel, Utc::now().timestamp_micros() as u64);
@@ -159,12 +159,13 @@ async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str) -> anyhow::Resul
         json!({"run_id": id, "choice": choice, "reason": "기준 누락을 보완합니다"}).to_string();
     sqlx::query(
         "INSERT INTO session_transcripts (turn_id, channel_id, provider, agent_id, events_json)
-                 VALUES ($1, $2, $3, 'lab-agent', $4)",
+                 VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(&turn_id)
     .bind(&channel)
     .bind(&turn.provider)
-    .bind(json!([{"kind":"result", "status":"success", "content":text}]))
+    .bind(agent)
+    .bind(json!([{"kind":"assistant","content":text},{"kind":"result","status":"success","content":text}]))
     .execute(pool)
     .await?;
     record_turn_receipt(
@@ -172,7 +173,7 @@ async fn answer_limit(pool: &PgPool, turn: &Turn, choice: &str) -> anyhow::Resul
         &TurnReceipt {
             turn_id: &turn_id,
             channel_id: &channel,
-            agent_id: Some("lab-agent"),
+            agent_id: Some(agent),
             provider: &turn.provider,
             session_key: None,
             started_at: None,
@@ -806,7 +807,15 @@ impl World {
     }
 
     pub async fn answer_limit(&self, turn: &Turn, choice: &str) {
-        answer_limit(&self.site.pool, turn, choice).await.unwrap();
+        answer_limit(&self.site.pool, turn, choice, "lab-agent")
+            .await
+            .unwrap();
+    }
+
+    pub async fn foreign_limit(&self, turn: &Turn) {
+        answer_limit(&self.site.pool, turn, "retry", "fixture-other-agent")
+            .await
+            .unwrap();
     }
 
     pub async fn turn(&mut self) -> Turn {
