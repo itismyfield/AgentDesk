@@ -2,7 +2,7 @@
 
 예상 제품 순증 +391줄(+501/-110), 400줄 이내. 이 문서만 변경하며 제품 코드 실측은 0줄이다.
 
-- 기준: origin/main 07b25bfd49bed8ed8f5027ec7fc73e0ef1b62852.
+- 기준: origin/main 0f33fc4de4a6ac372bd4bbe2801f9e6e1c3478e7 (초기 조사 07b25bfd49bed8ed8f5027ec7fc73e0ef1b62852 이후 병합). 관련 변경은 framework_setup.rs:71의 기존 stale session GC 호출 및 spawns 구현/시험으로, 신규 command 설계의 코드 좌표와 계약은 그대로다.
 - #11417 본문 전체를 다시 읽었다. 본문 DoD 체크박스 6개이며, 미지원·무소속 채널 안내도 별도로 검증한다.
 - #11416(commands/tool_call.rs, OPEN) 착지 뒤 실제 23개 명령의 개정 정의를 다시 확인하고 한 묶음으로 구현한다.
 - 사용자 12-26 09:31: command bot의 연결 중단, 장애 대비, 다른 노드의 인계, 상태 점검 표시 및 그 시험은 범위 밖이다.
@@ -179,7 +179,7 @@ C = D/commands/
 - 두 등록이 검증 중 공존하는 동안 실제로 두 app의 항목을 각각 누르면 서로 다른 interaction ID의 별개 요청이다. 같은 ID의 duplicate 실행만 막고, 서로 다른 인간 의도를 임의로 합치지 않는다.
 - 새 provider 시작에서는 신규 등록 및 빈 목록 덮어쓰기를 모두 하지 않으므로 검증 중에는 이미 Discord에 있는 등록이 사라지지 않는다. 기존 정의와 handler는 공용 dispatcher 및 known_slash_commands에 유지되어 중첩 기간에도 같은 처리 계약을 쓴다. 예전 binary를 쓰는 재시작 경로를 정상 운영 전환 절차로 정리한 뒤 승인된 이전 provider/notify guild 등록을 일회성 운영 정리로 제거한다.
 - framework_setup.rs:15-35의 known_slash_commands는 실제 등록과 독립 유지. 등록 성공/실패를 사실대로 기록.
-- global 등록은 framework_setup.rs:118-170의 별도 감사 및 명시적 정리 대상. 자동 전환용 삭제기나 상시 cleanup 플래그는 추가하지 않는다. 승인된 이전 등록과 app/guild scope만 제거하며 무차별 삭제 금지.
+- global 등록은 framework_setup.rs:118-170의 별도 감사 및 명시적 정리 대상. provider 시작 시 global을 자동 삭제하지 않는다. 새 command app의 기존 global 감사/정리 정책은 유지한다. 자동 전환용 삭제기나 상시 cleanup 플래그는 추가하지 않는다. 승인된 이전 등록과 app/guild scope만 제거하며 무차별 삭제 금지.
 - 최종 상태: command app 한 곳만 슬래시 등록. provider의 기존 non-slash 역할, provider 카드 component 및 notify REST 전송은 유지.
 - 롤백은 provider 명령 재등록 → 실기 실행/권한 확인 → command 신규 등록 종료 및 command 등록 제거 순서로 한다. 등록 0개인 공백을 만들지 않는다.
 - 이중 등록 전환기는 운영 절차로만 다룬다. 영구적인 이중 fallback/전환 모듈을 남기지 않는다.
