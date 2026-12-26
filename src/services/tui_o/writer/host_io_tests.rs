@@ -6,6 +6,37 @@ use crate::services::tui_o::writer::binding::{
 };
 use crate::services::tui_o::writer::{PostOutcome, SeenMessage};
 
+pub type DeliveryWriterGuard = Box<dyn Send + Sync>;
+
+pub async fn ready_delivery_writer(
+    pool: &sqlx::PgPool,
+    row: &crate::db::intake_outbox::IntakeOutboxRow,
+) -> DeliveryWriterGuard {
+    use crate::services::tui_o::ownership::execution;
+
+    let channel = row.channel_id.parse().unwrap();
+    let permit = execution::read(pool, &row.provider, channel, &row.target_instance_id)
+        .await
+        .unwrap()
+        .expect("promoted delivery has an execution owner");
+    assert_eq!(Some(permit.generation), row.owner_generation);
+    let boot = cutover::boot_snapshot().unwrap();
+    boot.install_execution(channel, Some(Ok(permit)));
+    let gate = boot.execution(channel).unwrap().permit.unwrap().gate();
+    let readiness = process_readiness();
+    let claim = readiness.claim_for_test(channel);
+    let stopping = locked(&readiness.hosted)[&channel].stop.1.clone();
+    let (resumed_tx, resumed) = watch::channel(true);
+    let owed = OwedView {
+        published: watch::channel(None).1,
+        demand: Demand::default(),
+    };
+    let watched = (resumed, watch::channel(None).1, owed, stopping);
+    readiness.track(channel, gate, watched);
+    readiness.set(channel, true);
+    Box::new((claim, resumed_tx))
+}
+
 pub async fn wait_for_missing_evidence(
     io: &impl HostIo,
     channel: u64,

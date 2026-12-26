@@ -392,6 +392,7 @@ pub(super) async fn refresh(
             .zip(local.as_ref().ok())
             .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, row))
     };
+    let readiness = crate::services::tui_o::writer::host::process_readiness();
     let mut changed = Vec::new();
     for channel in channels {
         if stable(channel) {
@@ -436,7 +437,12 @@ pub(super) async fn refresh(
                         "execution owner refresh read failed"
                     );
                 }
+                let retire = !error.temporary;
                 snapshot.suspend_execution_observation(channel, error);
+                if retire {
+                    let _ = tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
+                        .await;
+                }
                 continue;
             }
             Ok(permit) => permit,
@@ -446,36 +452,20 @@ pub(super) async fn refresh(
             record_readmission(provider.as_str(), channel);
             continue;
         }
-        if let Some(view) = snapshot.execution(channel) {
+        if permit.is_some() || snapshot.execution(channel).is_some() {
             record_hold(provider.as_str(), channel);
-            const CHANGED: &str = "execution identity changed";
-            if view.permit.as_ref().err().map(String::as_str) != Some(CHANGED) {
-                tracing::warn!(
-                    provider = provider.as_str(),
-                    channel_id = channel,
-                    prior_permit = view.verified().is_some(),
-                    next_permit = permit.is_some(),
-                    "execution identity changed; admission suspended"
-                );
+            if let Some(old) = snapshot.execution(channel).and_then(|view| view.verified()) {
+                old.gate().close();
             }
-            snapshot.suspend_execution(channel, CHANGED.into(), false);
-            let readiness = crate::services::tui_o::writer::host::process_readiness();
-            let lease = crate::services::tui_o::ownership::gate(provider.as_str());
-            if readiness.hosted_under(channel, &lease) {
-                record_retirement(provider.as_str(), channel, "lease_host_install");
-            } else if tokio::time::timeout(Duration::from_secs(3), async {
-                while readiness.is_hosted(channel) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await
-            .is_err()
+            snapshot.suspend_execution(channel, "execution identity changed".into(), true);
+            if tokio::time::timeout(Duration::from_secs(3), readiness.retire(channel))
+                .await
+                .is_err()
             {
                 record_retirement(provider.as_str(), channel, "wait_timeout_continue");
                 continue;
-            } else {
-                record_retirement(provider.as_str(), channel, "retired_host_install");
             }
+            record_retirement(provider.as_str(), channel, "retired_host_install");
         }
         snapshot.install_execution(channel, permit.map(Ok));
         remember_installed(&snapshot, provider, channel);
