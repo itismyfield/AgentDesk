@@ -1,9 +1,12 @@
 use super::*;
-use crate::services::channel_roles::config_projection::inherited_settings_parent;
+use crate::services::channel_roles::config_projection::{
+    inherited_settings_parent, remember_channel_identity,
+};
 use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
 use crate::services::tui_o::cutover;
+use adk_runtime::services::discord_http::admitted;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
 
@@ -178,10 +181,16 @@ impl serenity::Framework for CommandBot {
     async fn dispatch(&self, ctx: serenity::Context, event: serenity::FullEvent) {
         match event {
             serenity::FullEvent::Ready { data_about_bot }
-                if self.leader()
-                    && Some(data_about_bot.application.id) == ctx.http.application_id() =>
+                if Some(data_about_bot.application.id) == ctx.http.application_id() =>
             {
-                framework_setup::register_commands(&ctx, self.guild, &self.options.commands).await;
+                match admitted(ctx.http.get_channels(self.guild)).await {
+                    Ok(channels) => channels.iter().for_each(remember_channel_identity),
+                    Err(_) => tracing::warn!("Command gateway channel names unavailable"),
+                }
+                if self.leader() {
+                    framework_setup::register_commands(&ctx, self.guild, &self.options.commands)
+                        .await;
+                }
             }
             serenity::FullEvent::InteractionCreate { interaction }
                 if interaction.guild_id() == Some(self.guild)
@@ -235,7 +244,19 @@ impl CommandBot {
         self.cluster.leader_epoch().is_some()
     }
 
-    async fn owns(&self, data: &Data, channel: ChannelId) -> Result<bool, ()> {
+    async fn gateway(&self, data: &Data) -> Result<Option<String>, ()> {
+        let pool = data.shared.pg_pool.as_ref().ok_or(())?;
+        let (token, provider) = (&data.shared.token_hash, data.provider.as_str());
+        gateway_holder::registered_gateway_holder(pool, token, provider)
+            .await
+            .map_err(|_| ())
+    }
+
+    async fn owns(&self, data: &Data, channel: ChannelId, name: &str) -> Result<bool, ()> {
+        let gateway = self.gateway(data).await?;
+        if name == "allowall" && self.cluster.is_clustered() {
+            return Ok(gateway.ok_or(())? == self.cluster.instance_id());
+        }
         let (shared, provider) = (&data.shared, &data.provider);
         let pool = shared.pg_pool.as_ref().ok_or(())?;
         let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
@@ -246,7 +267,8 @@ impl CommandBot {
             HostDecision::Unconfigured => [None, chosen.await.map_err(|_| ())?, home],
             HostDecision::Hold(_) => return Err(()),
         };
-        let target = command_target(pool, provider.as_str(), [channel, policy], nodes).await;
+        let target =
+            command_target(pool, provider.as_str(), gateway, [channel, policy], nodes).await;
         let target = target.map_err(|_| ())?;
         Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
     }
@@ -261,11 +283,10 @@ impl CommandBot {
         if !check_auth(user.id, &user.name, &data.shared, &data.token).await {
             return Ok(false);
         }
-        if name == "allowall" {
-            if !check_owner(user.id, &data.shared).await {
-                return Ok(false);
-            }
-        } else if data
+        if name == "allowall" && !check_owner(user.id, &data.shared).await {
+            return Ok(false);
+        }
+        if data
             .shared
             .settings
             .read()
@@ -280,15 +301,7 @@ impl CommandBot {
                 .bot_connected
                 .load(std::sync::atomic::Ordering::SeqCst));
         }
-        let pool = data.shared.pg_pool.as_ref().ok_or(())?;
-        let holder = gateway_holder::registered_gateway_holder(
-            pool,
-            &data.shared.token_hash,
-            data.provider.as_str(),
-        )
-        .await
-        .map_err(|_| ())?;
-        Ok(holder.as_deref() == Some(self.cluster.instance_id()))
+        Ok(self.gateway(data).await?.as_deref() == Some(self.cluster.instance_id()))
     }
 
     async fn receive(&self, ctx: &serenity::Context, event: &Interaction) {
@@ -327,7 +340,7 @@ impl CommandBot {
                 name,
             )
             .await?;
-            if !self.owns(&data, channel).await? {
+            if !self.owns(&data, channel, name).await? {
                 return Ok(None);
             }
             Ok::<_, ()>(Some(data))

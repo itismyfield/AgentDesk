@@ -73,12 +73,13 @@ pub(super) async fn resolve_channel(
 pub async fn command_target(
     pool: &PgPool,
     provider: &str,
+    gateway: Option<String>,
     [channel, policy]: [poise::serenity_prelude::ChannelId; 2],
     [hosted, chosen, home]: [Option<String>; 3],
 ) -> Result<Option<String>, IntakeBlockedReason> {
     let enforced = effective_intake_routing_config().mode_is_enforce();
     if hosted.is_none() && home.is_none() && !enforced {
-        return Ok(None);
+        return Ok(gateway);
     }
     let node = hosted.or(chosen).or(home);
     let ctx = Placement {
@@ -86,13 +87,17 @@ pub async fn command_target(
         provider,
         channel_id: &channel.to_string(),
         policy_channel_id: &policy.to_string(),
+        leader_instance_id: gateway.as_deref().unwrap_or_default(),
         node_override_instance_id: node.as_deref(),
         command: true,
         ..Default::default()
     };
     match resolve_target(pool, &ctx, enforced).await {
         Ok((_, Destination::Remote(node, ..))) => Ok(Some(node)),
+        Err(IntakeRouterDecision::Blocked {
+            reason: IntakeBlockedReason::OverrideUnavailable { .. },
+        }) => Ok(None),
         Err(IntakeRouterDecision::Blocked { reason }) => Err(reason),
-        _ => Ok(None),
+        _ => Ok(gateway),
     }
 }

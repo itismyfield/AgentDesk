@@ -116,10 +116,16 @@ pub(super) async fn route_by_preference(
     let target = match selection {
         IntakeRouteTarget::Worker { instance_id } => instance_id,
         IntakeRouteTarget::Local { reason } => {
-            if !ctx.command
-                && (!requirements.is_empty() || preferred_node.is_some())
+            if (!requirements.is_empty() || preferred_node.is_some())
                 && reason == LocalRouteReason::NoEligibleWorker
             {
+                if ctx.command {
+                    return Err(IntakeRouterDecision::Blocked {
+                        reason: IntakeBlockedReason::OverrideUnavailable {
+                            target_instance_id: preferred_node.unwrap_or_default().into(),
+                        },
+                    });
+                }
                 if waiting_for_first_evidence {
                     return Err(IntakeRouterDecision::Blocked {
                         reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),

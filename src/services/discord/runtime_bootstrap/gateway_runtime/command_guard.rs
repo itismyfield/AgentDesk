@@ -1,7 +1,7 @@
 use super::session_runtime::is_actual_thread_kind as is_thread;
 use super::*;
 use crate::services::channel_roles::config_projection::{
-    remember_channel_name, remember_thread_parent,
+    channel_name, remember_channel_name, remember_thread_parent,
 };
 use crate::services::discord::commands::autocomplete::{mark_routed, query_deadline, routed_name};
 use crate::services::discord::text_reply;
@@ -233,25 +233,20 @@ async fn channel_policy(
             if parent == id || restricted && remote(parent.get()) {
                 return Err(());
             }
-            if providers.is_some()
-                && direct_role_binding(parent, None).is_some_and(|role| role.provider.is_some())
+            let name = match channel_info(ctx, guild, providers, parent, None).await {
+                Ok(info) if is_thread(info.kind) => return Err(()),
+                Ok(info) => info.name,
+                Err(()) => providers.and_then(|_| channel_name(parent.get())),
+            };
+            if let Some(name) = &name {
+                remember_channel_name(parent, name);
+            } else if providers.is_none()
+                || direct_role_binding(parent, None).is_none_or(|role| role.provider.is_none())
             {
-                remember_thread_parent(id, parent);
-                return Ok(ChannelPolicy {
-                    binding: parent,
-                    name: channel.name,
-                    provider_name: None,
-                    is_dm,
-                });
-            }
-            let info = channel_info(ctx, guild, providers, parent, None).await?;
-            if is_thread(info.kind) {
                 return Err(());
             }
-            let name = info.name.ok_or(())?;
             remember_thread_parent(id, parent);
-            remember_channel_name(parent, &name);
-            Some(name)
+            name
         }
         None => channel.name.clone(),
     };
