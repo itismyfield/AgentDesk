@@ -289,7 +289,7 @@ fn node_summary(
     };
     let count = nodes.len();
     format!(
-        "{current}\n사용 가능한 intake 노드 {count}개를 찾았습니다. 선택한 노드는 다음 일반 메시지부터 적용됩니다."
+        "{current}\n사용할 수 있는 노드가 {count}개 있어요. 선택한 노드는 다음 일반 메시지부터 적용돼요."
     )
 }
 

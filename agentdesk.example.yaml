@@ -157,7 +157,6 @@ agents:
         reasoning_effort: null
         peer_agents: null
         thread_inherit: true
-        a2ui_enabled: false
         dispatch_profile: null
         isolate_override: null
         name: "td-cc"
