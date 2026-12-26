@@ -80,6 +80,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn register(provider: &ProviderKind, channels: &[u64]) {
+    let _ = crate::services::cluster::node_registry::CHANNEL_PRESENCE.set(snapshot);
     if channels.is_empty() {
         return;
     }
@@ -169,6 +170,14 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
+pub fn snapshot() -> serde_json::Value {
+    let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
+    channels.extend(lock(&PRESENCE).keys().copied());
+    let signal = |p: &Presence| serde_json::json!([p.state(), p.known.1.map(|at| at.timestamp())]);
+    let read = |id: u64| Some((id.to_string(), query(id, signal)?));
+    channels.into_iter().filter_map(read).collect()
+}
+
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
     let channel = channel?.trim().parse().ok()?;
     match query(channel, |p| p.activity)? {
@@ -179,7 +188,6 @@ pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
 }
 
 fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
-    use adk_runtime::services::session_host::Osc7501State::*;
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         let presence = lock(&PRESENCE).get(&channel)?.clone();
         return Some(read(&lock(&presence)));
@@ -193,24 +201,16 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
     {
         return None;
     }
-    let state = match &turn.terminal {
-        None if turn.permission_pending() => Blocked,
-        None => Working,
-        Some(Stop(StopReason::Cancelled)) => Idle,
+    let mut presence = Presence::default();
+    (presence.observed_at, presence.known.1) = (turn.since, turn.state_since);
+    (presence.activity, presence.reason) = match turn.terminal {
+        None if turn.permission_pending => (Activity::Busy, "permission_pending"),
+        None => (Activity::Busy, "working"),
+        Some(Stop(StopReason::Cancelled)) => (Activity::Idle, "idle"),
         Some(Stop(StopReason::Other(_))) => return None,
-        Some(Stop(StopReason::Refusal)) => Error,
-        Some(Stop(_)) if !turn.failed => Done,
-        Some(_) => Error,
-    };
-    let mut presence = Presence::new();
-    presence.activity_since = turn.since?;
-    presence.observed_at = turn.since;
-    (presence.activity, presence.reason) = match state {
-        Working => (Activity::Busy, "working"),
-        Blocked => (Activity::Busy, "permission_pending"),
-        Done => (Activity::Idle, "done"),
-        Idle => (Activity::Idle, "idle"),
-        Error => (Activity::Idle, "error"),
+        Some(Stop(StopReason::Refusal)) => (Activity::Idle, "error"),
+        Some(Stop(_)) if !turn.failed => (Activity::Idle, "done"),
+        Some(_) => (Activity::Idle, "error"),
     };
     Some(read(&presence))
 }
@@ -226,7 +226,7 @@ pub struct Presence {
     observed_at: Option<DateTime<Utc>>,
     session: Option<String>,
     source: Option<String>,
-    activity_since: DateTime<Utc>,
+    known: (&'static str, Option<DateTime<Utc>>),
     generation: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
@@ -244,15 +244,15 @@ pub struct Presence {
     mismatch: Option<(String, String)>,
 }
 
-impl Presence {
-    pub fn new() -> Self {
+impl Default for Presence {
+    fn default() -> Self {
         Self {
             activity: Activity::Unknown,
             reason: "not_observed",
             observed_at: None,
             session: None,
             source: None,
-            activity_since: Utc::now(),
+            known: ("unknown", None),
             generation: 0,
             next_typing_at: None,
             sending: None,
@@ -270,6 +270,19 @@ impl Presence {
             mismatch: None,
         }
     }
+}
+
+impl Presence {
+    fn state(&self) -> &'static str {
+        match self.reason {
+            "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
+            | "permission_pending" => "blocked",
+            "osc_done" | "done" | "closed" => "done",
+            _ if self.activity == Activity::Busy => "working",
+            _ if self.activity == Activity::Idle => "idle",
+            _ => "unknown",
+        }
+    }
 
     pub fn json(&self) -> serde_json::Value {
         let held = self.queue_held.as_ref();
@@ -279,7 +292,7 @@ impl Presence {
             "observed_at": self.observed_at,
             "session": self.session,
             "source_id": self.source,
-            "activity_since": self.activity_since,
+            "activity_since": self.known.1,
             "generation": self.generation,
             "typing": {
                 "sent_ok_total": self.sent_ok_total,
@@ -448,9 +461,10 @@ impl<E: Effects> Supervisor<E> {
 
     pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
-            let mut state = Presence::new();
-            state.notice = Some(notices::Owner::get(self.effects.notice_scope(channel)));
-            let presence = Arc::new(Mutex::new(state));
+            let presence = Arc::new(Mutex::new(Presence {
+                notice: Some(notices::Owner::get(self.effects.notice_scope(channel))),
+                ..Presence::default()
+            }));
             lock(&PRESENCE).insert(channel, presence.clone());
             presence
         });
@@ -670,8 +684,7 @@ pub fn apply(
     agent: Option<String>,
 ) -> Vec<Action> {
     let (token, head, owned) = mailbox;
-    let observed = reading.observed;
-    let mut actions = Vec::new();
+    let (observed, mut actions) = (reading.observed, Vec::new());
     let first = presence.observed_at.is_none();
     let moved = presence.activity != observed.activity;
     presence.observed_at = Some(Utc::now());
@@ -693,15 +706,19 @@ pub fn apply(
         }
         presence.next_typing_at = None;
         presence.activity = observed.activity;
-        presence.activity_since = Utc::now();
-        presence.woken_head = None;
+        (presence.woken_head, presence.queue_held) = (None, None);
         presence.busy_woken = None;
-        presence.queue_held = None;
         presence.held_noticed = false;
-        match observed.activity {
-            Activity::Busy => actions.push(Action::Typing(presence.generation)),
-            Activity::Idle | Activity::Unknown => {}
+        if observed.activity == Activity::Busy {
+            actions.push(Action::Typing(presence.generation));
         }
+    }
+    let state = presence.state();
+    if observed.reason == "closed" {
+        let end = reading.closed_boundary().ok().and_then(|end| end.ended_at);
+        presence.known = (state, end);
+    } else if state != "unknown" && presence.known.0 != state {
+        presence.known = (state, (presence.known.0 != "unknown").then(Utc::now));
     }
     if let Some(notice) = &presence.notice {
         let unknown =
