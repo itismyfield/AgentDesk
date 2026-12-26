@@ -47,7 +47,7 @@ export interface ChannelAssignment {
 }
 
 type ProviderCheck = Extract<OnboardingProviderCheckResponse, { installed: boolean }>;
-export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version">>;
+export type ProviderStatus = Pick<ProviderCheck, "installed" | "logged_in"> & Partial<Pick<ProviderCheck, "version" | "install" | "login">>;
 
 type OnboardingDraftLocation = Pick<OnboardingConnectionStatus, "owner_id" | "guild_id">;
 

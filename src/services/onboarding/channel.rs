@@ -348,6 +348,28 @@ mod tests {
         assert!(!crate::runtime_layout::config_dir(root.path()).exists());
     }
 
+    #[tokio::test]
+    async fn onboarding_complete_requires_postgres_before_any_apply() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let state = AppState::<()> {
+            pg_pool: None,
+            config: std::sync::Arc::new(config()),
+            broadcast_tx: crate::eventbus::new_broadcast(),
+            batch_buffer: Default::default(),
+            health_registry: None,
+            cluster_instance_id: None,
+        };
+        let mut body = request();
+        body.channels.clear();
+        let (status, Json(response)) = super::super::complete(&state, body).await;
+        let response = json!(response);
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(response["error"].as_str().unwrap().contains("PostgreSQL"));
+        assert_eq!(response["partial_apply"], false);
+        assert!(response["completion_state"].is_null());
+        assert!(!crate::runtime_layout::config_dir(root.path()).exists());
+    }
+
     #[test]
     fn onboarding_routing_guild_override_preserves_runtime_and_artifacts() {
         use crate::services::onboarding;

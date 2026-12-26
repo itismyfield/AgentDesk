@@ -30,16 +30,17 @@ describe("Step2ProviderVerification", () => {
       { provider: "codex", token: "tok-2", botInfo: null },
     ];
     const providerStatuses: Record<string, ProviderStatus> = {
-      claude: { installed: true, logged_in: true, version: "1.0.24" },
-      codex: { installed: true, logged_in: false, version: "0.9.1" },
+      claude: { installed: true, logged_in: true, version: "1.0.24", install: { kind: "open", value: "https://example.test/claude" }, login: "claude login" },
+      codex: { installed: true, logged_in: false, version: "0.9.1", install: { kind: "run", value: "fixture-install" }, login: "codex login" },
     };
 
-    const readiness = buildCliReadiness(["claude", "codex"], providerStatuses, true, ko);
+    const readiness = buildCliReadiness(["claude", "codex"], providerStatuses, ko);
     expect(readiness.map((row) => [row.id, row.state, row.tone, row.label])).toEqual([
       ["claude", "ready", "ok", "준비됨"],
       ["codex", "sign-in", "warn", "로그인 필요"],
     ]);
-    expect(buildCliReadiness(["claude"], {}, true, ko)[0]).toMatchObject({ state: "unchecked", tone: "neutral", label: "확인 전" });
+    expect(buildCliReadiness(["claude"], {}, ko)[0]).toMatchObject({ state: "unchecked", tone: "neutral", label: "확인 전" });
+    expect(buildCliReadiness(["claude"], { claude: { installed: true, logged_in: true } }, ko)[0].state).toBe("unchecked");
 
     const goToStep = vi.fn();
     const onCheckProviders = vi.fn(async () => undefined);
@@ -55,7 +56,6 @@ describe("Step2ProviderVerification", () => {
         checkingProviders={false}
         providerBots={providerBots}
         goToStep={goToStep}
-        isKo
         onCheckProviders={onCheckProviders}
         providerStatuses={providerStatuses}
         providersReady={false}
@@ -91,11 +91,16 @@ describe("Step2ProviderVerification", () => {
     expect(onCheckProviders).toHaveBeenCalledTimes(1);
     expect(goToStep).toHaveBeenCalledWith(3);
 
-    const missingCodex = { ...providerStatuses, codex: { installed: false, logged_in: false } };
-    expect(buildCliReadiness(["codex"], missingCodex, true, ko)[0]).toMatchObject({ state: "missing", tone: "err" });
+    const missingCodex = { ...providerStatuses, codex: { ...providerStatuses.codex, installed: false, logged_in: false } };
+    expect(buildCliReadiness(["codex"], missingCodex, ko)[0]).toMatchObject({ state: "missing", tone: "err" });
     await act(async () => root.render(cloneElement(verification, { providerStatuses: missingCodex })));
     expect(rows()[1][0]).toBe("missing");
     expect(rows()[1][1]).toContain("설치되지 않음");
+    expect(rows()[1][1]).toContain("fixture-install");
+    await act(async () => root.render(cloneElement(verification, {
+      providerStatuses: { ...missingCodex, codex: { ...missingCodex.codex, install: { kind: "open", value: "https://example.test/provider" } } },
+    })));
+    expect(list.querySelector('a[href="https://example.test/provider"]')).not.toBeNull();
 
     await act(async () => root.render(cloneElement(verification, { checkingProviders: true })));
     expect(list.textContent).toContain("확인 중…");
@@ -119,9 +124,8 @@ describe("Step2ProviderVerification", () => {
           checkingProviders={false}
           providerBots={[{ provider: "antigravity", token: "tok-g", botInfo: null }]}
           goToStep={() => undefined}
-          isKo={false}
           onCheckProviders={async () => undefined}
-          providerStatuses={{ antigravity: { installed: true, logged_in: true, version: "1.6.4" } }}
+          providerStatuses={{ antigravity: { installed: true, logged_in: true, version: "1.6.4", install: { kind: "open", value: "https://example.test/agy" }, login: "agy login" } }}
           providersReady={true}
           stepBox={ONBOARDING_WIZARD_STYLES.stepBox}
           stepHeadingRef={createRef<HTMLHeadingElement>()}
