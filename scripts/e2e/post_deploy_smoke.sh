@@ -872,10 +872,8 @@ _report_post_deploy_smoke_failure() {
         printf '## 무엇이 달라지나요\n- 검사에서 실패한 기능을 복구합니다.\n\n'
         printf '## 완료 기준\n- [ ] 같은 범위로 기능 검사를 다시 실행하면 실패한 항목이 모두 통과합니다.\n\n'
         printf '<details>\n<summary>자세한 내용</summary>\n\n'
-        printf -- '- Detected: `%s`\n' "$POST_DEPLOY_SMOKE_STAMP"
-        printf -- '- Node: `%s`\n' "$node_name"
-        printf -- '- Commit: `%s`\n' "$commit_sha"
-        printf -- '- Port: `%s`\n' "$REL_PORT"
+        printf -- '- Detected: `%s`\n- Node: `%s`\n- Commit: `%s`\n- Port: `%s`\n' \
+            "$POST_DEPLOY_SMOKE_STAMP" "$node_name" "$commit_sha" "$REL_PORT"
         printf -- '- Evidence: `%s`\n\n' "$POST_DEPLOY_SMOKE_EVIDENCE"
         printf -- '- Relay wedge coverage: `%s`\n\n' "${POST_DEPLOY_SMOKE_WEDGE_COVERAGE:-not run: wedge check did not execute}"
         printf -- "- Durable record coverage: \`%s\`\n\n" "${POST_DEPLOY_SMOKE_DURABLE_COVERAGE:-unevaluable: E-35 did not run}"
@@ -884,8 +882,7 @@ _report_post_deploy_smoke_failure() {
         for finding in ${POST_DEPLOY_SMOKE_FAILURES[@]+"${POST_DEPLOY_SMOKE_FAILURES[@]}"}; do
             printf -- '- %s\n' "$finding"
         done
-        printf '\n## Deploy disposition\n\n'
-        printf 'Fail-open: the health-confirmed release was not rolled back and peer propagation/source-manifest work continued.\n\n</details>\n'
+        printf '\n## Deploy disposition\n\nFail-open: the health-confirmed release was not rolled back and peer propagation/source-manifest work continued.\n\n</details>\n'
     } > "$draft_path"; then
         echo "⚠ Post-deploy smoke issue draft write FAILED: $draft_path"
         draft_path="unavailable"

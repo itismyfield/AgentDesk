@@ -222,7 +222,8 @@ impl IssueDraft {
             return Err(errors);
         }
         let body = lines.join("\n");
-        let parsed = acceptance(&body).map_err(|e| vec![format!("body · {e}")])?;
+        let parsed =
+            read_criteria(&body, ReadMode::Publish).map_err(|e| vec![format!("body · {e}")])?;
         if !parsed.is_some_and(|criteria| criteria.iter().map(|c| &c.text).eq(&self.dod)) {
             return Err(vec![
                 "dod · 본문에서 원문을 복원할 수 없습니다. 기준과 줄바꿈을 확인하세요.".into(),
@@ -253,17 +254,24 @@ fn checkbox(line: &str) -> Option<(bool, &str)> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Publish,
+    Sync,
+}
+
 #[derive(Default)]
 struct Document<'a> {
     visible: Vec<(usize, &'a str)>,
-    originals: BTreeMap<usize, String>,
+    originals: BTreeMap<usize, (usize, String)>,
     malformed: Option<usize>,
 }
 
-fn scan(body: &str) -> Document<'_> {
+fn scan(body: &str, mode: ReadMode) -> Document<'_> {
+    let publishing = mode == ReadMode::Publish;
     let mut doc = Document::default();
     let mut lines = body.split_inclusive('\n').enumerate().peekable();
-    let mut depth = 0usize;
+    let mut details = Vec::new();
     let mut comment = false;
     while let Some((index, raw)) = lines.next() {
         let line = raw.trim_end_matches(['\r', '\n']);
@@ -271,21 +279,19 @@ fn scan(body: &str) -> Document<'_> {
         let pos = index + 1;
         if comment || text.starts_with("<!--") {
             comment = !text.contains("-->");
-            if depth == 0 {
+            if publishing && details.is_empty() {
                 doc.malformed.get_or_insert(pos);
             }
             continue;
         }
-        if let Some(quote) = text.strip_prefix('>') {
-            let quoted = quote.trim();
-            let sentence = checkbox(quoted).map_or(quoted, |(_, text)| text);
-            if depth == 0 && !sentence.is_empty() && validate_public(sentence).is_err() {
+        if text.starts_with('>') {
+            if publishing && details.is_empty() {
                 doc.malformed.get_or_insert(pos);
             }
             continue;
         }
         if let Some(mark) = fence(text) {
-            if depth == 0 {
+            if publishing && details.is_empty() {
                 doc.malformed.get_or_insert(pos);
             }
             if !lines.any(|(_, l)| l.trim().starts_with(mark) && fence(l.trim()) == Some(l.trim()))
@@ -294,29 +300,27 @@ fn scan(body: &str) -> Document<'_> {
             }
             continue;
         }
-        if text == "<details>" {
-            if line != "<details>" {
+        let tag = text.to_ascii_lowercase();
+        if tag.starts_with("<details>") || tag.starts_with("<details ") {
+            if publishing
+                && (line != "<details>"
+                    || !details.is_empty()
+                    || lines.peek().is_none_or(|(_, l)| l.trim_end() != SUMMARY))
+            {
                 doc.malformed.get_or_insert(pos);
             }
-            depth += 1;
-            if depth > 1 || lines.peek().is_none_or(|(_, l)| l.trim_end() != SUMMARY) {
+            if !tag.contains("</details>") {
+                details.push(pos);
+            }
+            continue;
+        }
+        if tag == "</details>" {
+            if details.pop().is_none() {
                 doc.malformed.get_or_insert(pos);
             }
             continue;
         }
-        if text == "</details>" {
-            if depth == 0 {
-                doc.malformed.get_or_insert(pos);
-            }
-            depth = depth.saturating_sub(1);
-            continue;
-        }
-        if text.to_ascii_lowercase().starts_with("<details") {
-            doc.malformed.get_or_insert(pos);
-            depth += 1;
-            continue;
-        }
-        if depth == 0 {
+        if details.is_empty() {
             if !text.is_empty() {
                 doc.visible.push((pos, line));
             }
@@ -355,21 +359,27 @@ fn scan(body: &str) -> Document<'_> {
             if raw.ends_with("\r\n") && original.ends_with('\r') {
                 original.pop();
             }
-            doc.originals.insert(n, original);
-        } else if text != SUMMARY
-            && (text.to_lowercase().contains("<summary")
-                || text.to_lowercase().contains("details>"))
+            doc.originals.insert(n, (pos, original));
+        } else if publishing
+            && text != SUMMARY
+            && (tag.contains("<summary") || tag.contains("details>"))
         {
             doc.malformed.get_or_insert(pos);
         }
     }
-    if depth != 0 || comment {
+    if let Some(open) = details.first() {
+        doc.malformed.get_or_insert(*open);
+    }
+    if comment {
         doc.malformed.get_or_insert(body.lines().count());
     }
     doc
 }
 
-fn remaining(rows: Vec<(bool, &str)>, mut originals: BTreeMap<usize, String>) -> Vec<Criterion> {
+fn remaining(
+    rows: Vec<(bool, &str)>,
+    mut originals: BTreeMap<usize, (usize, String)>,
+) -> Vec<Criterion> {
     rows.into_iter()
         .enumerate()
         .filter(|(_, (done, _))| !*done)
@@ -377,14 +387,21 @@ fn remaining(rows: Vec<(bool, &str)>, mut originals: BTreeMap<usize, String>) ->
             let n = i + 1;
             Criterion {
                 id: format!("dod-{n}"),
-                text: originals.remove(&n).unwrap_or_else(|| text.to_owned()),
+                text: originals
+                    .remove(&n)
+                    .map_or_else(|| text.to_owned(), |(_, original)| original),
             }
         })
         .collect()
 }
 
 pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
-    let doc = scan(body);
+    read_criteria(body, ReadMode::Sync)
+}
+
+fn read_criteria(body: &str, mode: ReadMode) -> Result<Option<Vec<Criterion>>> {
+    let publishing = mode == ReadMode::Publish;
+    let doc = scan(body, mode);
     let visible = doc.visible;
     let has = |heading: &str| visible.iter().any(|(_, line)| line.trim() == heading);
     let v2 = [WHY, WHAT, DONE]
@@ -408,50 +425,74 @@ pub(super) fn acceptance(body: &str) -> Result<Option<Vec<Criterion>>> {
     if let Some(line) = doc.malformed {
         bail!("{line}줄 · 접힘, 표지 또는 원문 형식을 확인하세요.");
     }
-    if let Some(i) = body.lines().position(|line| line.contains(PROGRESS)) {
+    if publishing && let Some(i) = body.lines().position(|line| line.contains(PROGRESS)) {
         bail!("{}줄 · 진행 표지는 자동 댓글로 옮기세요.", i + 1);
     }
     let mut section = 0;
     let mut count = 0;
     let mut rows = Vec::new();
-    static STATUS: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^진행 [0-9]+개 중 [0-9]+개 끝남$").unwrap());
+    let mut last_heading = 1;
+    let mut after_criteria = false;
     for (pos, line) in visible {
-        if line.starts_with("## ") {
+        let text = line.trim();
+        ensure!(
+            !text.starts_with("### 기준 "),
+            "{pos}줄 · 기준 원문을 접힌 칸에 넣으세요."
+        );
+        if matches!(text, WHY | WHAT | DONE) {
             ensure!(
-                count > 0 && [WHY, WHAT, DONE].get(section) == Some(&line),
+                (!publishing || count > 0) && [WHY, WHAT, DONE].get(section) == Some(&text),
                 "{pos}줄 · 공개 제목의 내용과 순서를 확인하세요."
             );
             section += 1;
+            last_heading = pos;
             count = 0;
         } else if section == 3 {
-            let Some((checked, text)) = checkbox(line) else {
+            if let Some((checked, criterion)) = checkbox(line) {
+                ensure!(
+                    !after_criteria,
+                    "{pos}줄 · 체크 목록을 완료 기준 한 곳에 모으세요."
+                );
+                ensure!(
+                    !criterion.trim().is_empty(),
+                    "{pos}줄 · 빈 완료 기준을 채우세요."
+                );
+                if publishing {
+                    ensure!(
+                        line.chars().count() <= 100,
+                        "{pos}줄 · 완료 기준을 100자 이내로 줄이고 원문을 접으세요."
+                    );
+                    validate_public(criterion).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
+                }
+                rows.push((checked, criterion));
+            } else if publishing
+                || text.starts_with("- [")
+                || TASK.is_match(text)
+                || text.starts_with("## DoD")
+            {
                 bail!("{pos}줄 · 완료 기준을 - [ ] 문장으로 한 줄씩 적으세요.");
-            };
+            } else if text.starts_with("## ") || text.starts_with("# ") {
+                after_criteria = true;
+            }
+        } else if publishing {
             ensure!(
-                line.chars().count() <= 100,
-                "{pos}줄 · 완료 기준 {}자, 100자 이내로 줄이고 원문을 접으세요.",
-                line.chars().count()
-            );
-            validate_public(text).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
-            rows.push((checked, text));
-        } else {
-            ensure!(
-                section != 0 || count == 0 || (count == 1 && STATUS.is_match(line)),
-                "{pos}줄 · 요약과 진행은 각 한 줄만 적으세요."
+                section != 0 || count == 0,
+                "{pos}줄 · 요약은 한 줄만 적으세요."
             );
             validate_public(line).map_err(|e| anyhow::anyhow!("{pos}줄 · {e}"))?;
             count += 1;
+        } else if TASK.is_match(text) || text.starts_with("## DoD") {
+            bail!("{pos}줄 · 체크 목록을 완료 기준 한 곳에 모으세요.");
         }
     }
     ensure!(
         section == 3 && !rows.is_empty(),
-        "왜 하나요, 무엇이 달라지나요, 완료 기준을 순서대로 채우세요."
+        "{last_heading}줄 · 왜 하나요, 무엇이 달라지나요, 완료 기준을 순서대로 채우세요."
     );
-    for n in doc.originals.keys() {
+    for (n, (pos, _)) in &doc.originals {
         ensure!(
             (1..=rows.len()).contains(n),
-            "기준 {n} 원문 · 순번을 확인하세요."
+            "{pos}줄 · 기준 {n} 원문 순번을 확인하세요."
         );
     }
     Ok(Some(remaining(rows, doc.originals)))
@@ -497,7 +538,10 @@ mod tests {
                 .replace("</details>\n```", "<!-- adk-progress:start -->\n```"),
             format!("{}\nproject/issue-1", issue.body()),
         ] {
-            assert!(acceptance(&changed).is_err(), "{changed}");
+            assert!(
+                read_criteria(&changed, ReadMode::Publish).is_err(),
+                "{changed}"
+            );
         }
     }
 
@@ -549,6 +593,18 @@ mod tests {
                 serde_json::json!([{"id":"dod-2","text":"조건 하나\n조건 둘"},{"id":"dod-4","text":"동일"}])
             );
         }
+        let edited = body
+            .replace(
+                "이유",
+                "이슈/PR/댓글 사진 src/main.rs\n\n```md\n- [ ] 예시\n```\n<!-- 변경 -->",
+            )
+            .replace(SUMMARY, "<summary>조사 기록</summary>")
+            .replace("동일", &"한".repeat(101));
+        let criteria = acceptance(&edited).unwrap().unwrap();
+        assert_eq!(criteria.len(), 2);
+        assert_eq!(criteria[0].text, "조건 하나\n조건 둘");
+        assert_eq!(criteria[1].id, "dod-4");
+        assert_eq!(criteria[1].text, "한".repeat(101));
         let many = format!("{HEAD}{}", "- [ ] 동일\n".repeat(58)).replace('\n', "\r\n");
         assert_eq!(acceptance(&many).unwrap().unwrap().len(), 58);
         assert_eq!(
@@ -557,6 +613,8 @@ mod tests {
         );
         for extra in [
             "## 완료 기준\n- [ ] 추가",
+            "## 별도 기록\n- [ ] 예시",
+            "### 기준 4 원문\n```text\n원문\n```",
             "  - [ ] 중첩",
             "- [ ] ",
             "<details>",

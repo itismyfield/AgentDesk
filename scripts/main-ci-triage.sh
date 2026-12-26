@@ -413,11 +413,7 @@ render_log_snippet() {
 }
 
 build_issue_body() {
-  local identifier="$1"
-  local run_url="$2"
-  local head_sha="$3"
-  local job_url="$4"
-  local log_path="$5"
+  local identifier="$1" run_url="$2" head_sha="$3" job_url="$4" log_path="$5"
   local snippet repro background fence
 
   snippet="$(render_log_snippet "$identifier" "$log_path")"
@@ -1172,6 +1168,15 @@ write_cancelled_event_payload() {
 EOF
 }
 
+run_triage_fixture() {
+  local scenario_dir="$1"
+  PATH="$scenario_dir:$PATH" \
+    GITHUB_REPOSITORY="test/repo" \
+    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
+    GH_TOKEN="test-token" \
+    bash "$0"
+}
+
 scenario_two_run_failure_creates_issue() {
   local scenario_dir="$TMP_DIR/selftest-create"
   mkdir -p "$scenario_dir"
@@ -1194,11 +1199,7 @@ test server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
   assert_contains "CI Main ID: server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_live_state" "$scenario_dir/issue-create.txt"
@@ -1229,13 +1230,9 @@ test server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    AGENTDESK_API_URL="https://agentdesk.example" \
+  AGENTDESK_API_URL="https://agentdesk.example" \
     AGENTDESK_API_TOKEN="sync-token" \
-    bash "$0"
+    run_triage_fixture "$scenario_dir"
 
   assert_contains "--request POST --header Authorization: Bearer sync-token https://agentdesk.example/api/github/repos/test/repo/sync" "$scenario_dir/curl.log"
 }
@@ -1264,11 +1261,7 @@ EOF
 [{"number":9461,"title":"검사를 복구한다","body":"<details>\n<summary>자세한 내용</summary>\n\nCI Main ID: server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning\n\n</details>"}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "issue comment 9461 --repo test/repo" "$scenario_dir/issue-comment.txt"
   if [[ -f "$scenario_dir/issue-create.txt" ]]; then
@@ -1302,12 +1295,8 @@ EOF
 [{"number":9461,"title":"검사를 복구한다","body":"<details>\n<summary>자세한 내용</summary>\n\nCI Main ID: server::routes::routes_tests::transition_to_done_records_true_negative_in_postgres_review_tuning\n\n</details>"}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    AGENTDESK_API_URL="https://agentdesk.example" \
-    bash "$0"
+  AGENTDESK_API_URL="https://agentdesk.example" \
+    run_triage_fixture "$scenario_dir"
 
   assert_contains "--request POST https://agentdesk.example/api/github/repos/test/repo/sync" "$scenario_dir/curl.log"
 }
@@ -1336,11 +1325,7 @@ EOF
 [{"number":9462,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "issue comment 9462 --repo test/repo" "$scenario_dir/issue-comment.txt"
   assert_contains "issue close 9462 --repo test/repo" "$scenario_dir/issue-close.txt"
@@ -1377,11 +1362,7 @@ EOF
 [{"number":9471,"title":"[ci-red] infra::job::Full tests (ubuntu-latest) 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "issue comment 9471 --repo test/repo" "$scenario_dir/issue-comment.txt"
   assert_contains "issue close 9471 --repo test/repo" "$scenario_dir/issue-close.txt"
@@ -1409,11 +1390,7 @@ EOF
 [{"number":9480,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "issue comment 9480 --repo test/repo" "$scenario_dir/issue-comment.txt"
   if [[ -f "$scenario_dir/issue-create.txt" ]]; then
@@ -1443,11 +1420,7 @@ EOF
 [{"number":9481,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""},{"number":9482,"title":"[ci-red] infra::job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "issue close 9481 --repo test/repo" "$scenario_dir/issue-close.txt"
   assert_contains "issue close 9482 --repo test/repo" "$scenario_dir/issue-close.txt"
@@ -1477,11 +1450,7 @@ EOF
 [{"number":9463,"title":"[ci-red] server::routes::routes_tests::force_transition_to_ready_cancels_live_dispatches_and_skips_auto_queue_entries 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   if [[ -f "$scenario_dir/issue-create.txt" || -f "$scenario_dir/issue-comment.txt" || -f "$scenario_dir/issue-close.txt" ]]; then
     echo "assertion failed: cancelled run must not mutate ci-red issues" >&2
@@ -1503,11 +1472,7 @@ EOF
 [{"number":9464,"title":"[ci-red] job::High-risk recovery 실패 (main)","body":""}]
 EOF
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   if [[ -f "$scenario_dir/issue-create.txt" || -f "$scenario_dir/issue-comment.txt" || -f "$scenario_dir/issue-close.txt" ]]; then
     echo "assertion failed: skipped lane must not count toward recovery" >&2
@@ -1532,11 +1497,7 @@ test server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   if [[ -f "$scenario_dir/issue-create.txt" || -f "$scenario_dir/issue-comment.txt" || -f "$scenario_dir/issue-close.txt" ]]; then
     echo "assertion failed: single failure must stay pending without issue mutation" >&2
@@ -1645,11 +1606,7 @@ exit 1
 EOF
   chmod +x "$scenario_dir/gh"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   # 3 distinct issues created — one per gate identifier
   local create_count
@@ -1716,11 +1673,7 @@ Error: The process '/usr/bin/just' failed with exit code 143
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   if [[ -f "$scenario_dir/issue-create.txt" || -f "$scenario_dir/issue-comment.txt" || -f "$scenario_dir/issue-close.txt" ]]; then
     echo "assertion failed: SIGTERM/infra-termination job failure must be skipped as flaky, not promoted to ci-red" >&2
@@ -1773,11 +1726,7 @@ Error: The process '/usr/bin/just' failed with exit code 143
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
   assert_contains "CI Main ID: infra::job::Full tests (ubuntu-latest)" "$scenario_dir/issue-create.txt"
@@ -1828,11 +1777,7 @@ error: test failed, to rerun pass `-p agentdesk --lib`
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   if [[ -f "$scenario_dir/issue-create.txt" || -f "$scenario_dir/issue-comment.txt" || -f "$scenario_dir/issue-close.txt" ]]; then
     echo "assertion failed: a broken infra streak (2 of 3 runs) must stay skipped, not promoted to ci-red" >&2
@@ -1869,11 +1814,7 @@ test server::routes::routes_tests::postgres_force_transition_to_ready_cleans_up_
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   # Normal 2-consecutive real-failure promotion is unaffected by the cost guard.
   assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
@@ -1926,11 +1867,7 @@ Error: The process '/usr/bin/just' failed with exit code 143
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
   assert_contains "CI Main ID: pipeline::tests::sigterm_noise_regression" "$scenario_dir/issue-create.txt"
@@ -1983,11 +1920,7 @@ Error: The process '/usr/bin/just' failed with exit code 143
 EOF
   echo '[]' >"$scenario_dir/open-issues.json"
 
-  PATH="$scenario_dir:$PATH" \
-    GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" \
-    GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
 
   assert_contains "--title $MAIN_TITLE" "$scenario_dir/issue-create.txt"
   assert_contains "CI Main ID: job::Full tests (ubuntu-latest)" "$scenario_dir/issue-create.txt"
@@ -2026,9 +1959,7 @@ scenario_aggregate_failure() {
     [[ "$mode" != "source-only" ]] || echo 'echo "aggregate-only: upstream=full_non_pg result=$SWEEP_RESULT"' >"$scenario_dir/log-$run_id-2.txt"
   done
   echo '[]' >"$scenario_dir/open-issues.json"
-  PATH="$scenario_dir:$PATH" GITHUB_REPOSITORY="test/repo" \
-    GITHUB_EVENT_PATH="$scenario_dir/event.json" GH_TOKEN="test-token" \
-    bash "$0"
+  run_triage_fixture "$scenario_dir"
   issue_count="$(grep -c '^issue create ' "$scenario_dir/gh.log" || true)"
   if [[ -z "$expected" ]]; then
     [[ "$issue_count" == "0" ]] || { echo "assertion failed: two infra failures plus aggregates must create no issue" >&2; exit 1; }

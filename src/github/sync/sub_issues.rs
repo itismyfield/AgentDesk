@@ -350,10 +350,6 @@ pub(super) async fn save_project(
     read_at: DateTime<Utc>,
     (Umbrella(umbrella, mut children), pulls): (Umbrella, Value),
 ) -> Result<()> {
-    for child in &mut children {
-        child.acceptance = issue_format::acceptance(&child.body)
-            .map_err(|e| anyhow::anyhow!("GitHub #{} 완료 기준 · {e}", child.number))?;
-    }
     let mut tx = pool.begin().await?;
     let current: Option<Json<Project>> = sqlx::query_scalar(
         "SELECT to_jsonb(p) FROM projects p WHERE id = $1 AND COALESCE(github_synced_at < $2, true)
@@ -370,13 +366,22 @@ pub(super) async fn save_project(
         return Ok(());
     };
     let mut refused = None;
-    for child in &children {
+    let mut invalid = Vec::new();
+    for child in &mut children {
+        child.acceptance = match issue_format::acceptance(&child.body) {
+            Ok(criteria) => criteria,
+            Err(error) => {
+                tracing::warn!(issue=child.number, %error, "sub-issue criteria not synced");
+                invalid.push(format!("{}#{} {error}", child.repo(), child.number));
+                continue;
+            }
+        };
         let mut savepoint = tx.begin().await?;
         match follow(&mut savepoint, workspaces, &project, child).await {
             Ok(ours) => {
                 savepoint.commit().await?;
                 if !ours {
-                    refused = Some(ELSEWHERE);
+                    refused = Some(ELSEWHERE.to_owned());
                 }
             }
             Err(error) => {
@@ -397,6 +402,12 @@ pub(super) async fn save_project(
                 }
             }
         }
+    }
+    if !invalid.is_empty() {
+        if refused.is_some() {
+            invalid.push("다른 프로젝트에 속한 서브이슈도 있습니다.".to_owned());
+        }
+        refused = Some(format!("github_sync_failed:{}", invalid.join("\n")));
     }
     let state = umbrella["state"].as_str().map(str::to_lowercase);
     sqlx::query(
