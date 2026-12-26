@@ -62,7 +62,8 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
     };
     let result = sqlx::query(
         "UPDATE message_outbox
-            SET status = $4,
+            SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
+                dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
                 sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
                 attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
                 attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,

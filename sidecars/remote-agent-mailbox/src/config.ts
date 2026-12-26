@@ -61,6 +61,7 @@ export function config(env: NodeJS.ProcessEnv) {
     origin,
     state,
     key,
+    publishToken: service === 'dot' && /^[!-~]{32,}$/.test(env.ADK_MAILBOX_PUBLISH_TOKEN ?? '') ? env.ADK_MAILBOX_PUBLISH_TOKEN : undefined,
     owner: get('OWNER'),
     service,
     client: get('CLIENT'),
@@ -69,6 +70,6 @@ export function config(env: NodeJS.ProcessEnv) {
 }
 
 export type Config = ReturnType<typeof config>
-export const scopes = ['mailbox:read', 'mailbox:write', 'mailbox:events']
+export const scopes = ['mailbox:read', 'mailbox:write', 'mailbox:events', 'mailbox:publish']
 export const limit = 600_000
 export const timeout = 4_000
