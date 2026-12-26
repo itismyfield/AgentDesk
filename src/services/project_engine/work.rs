@@ -78,9 +78,15 @@ pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
     listed
 }
 
+pub(super) fn safe_reason(text: &str) -> String {
+    let clean = crate::utils::redact::redact_known_secrets(text);
+    crate::utils::format::safe_prefix(&clean, 1024).to_owned()
+}
+
 pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
     let watched = case.runs.iter().find(|by| run.target_run_id == Some(by.id));
-    let mut listed = Vec::new();
+    let escalation = run.evidence["limit_review"]["escalation"].as_str();
+    let mut listed: Vec<_> = escalation.into_iter().map(str::to_owned).collect();
     for field in ["exception", "error"] {
         let why = watched.and_then(|by| by.evidence[field].as_str());
         listed.extend(why.map(str::to_owned));

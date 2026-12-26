@@ -321,6 +321,13 @@ fn last_declaration(events: &Value) -> Option<Value> {
         .find_map(|event| declaration(event["content"].as_str()?))
 }
 
+const RECORD_GRACE: chrono::Duration = chrono::Duration::seconds(120);
+
+pub fn awaits_record(receipt: &OriginReceipt, details: &TerminalDetails) -> bool {
+    details.answer_absence == Some(AnswerAbsenceReason::RecordMissing)
+        && chrono::Utc::now() - receipt.terminal_confirmed_at < RECORD_GRACE
+}
+
 pub async fn terminal_details(
     pool: &PgPool,
     receipt: &OriginReceipt,
