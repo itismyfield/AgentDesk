@@ -493,13 +493,7 @@ async fn self_rule_brief_saves_history_without_asking_and_can_be_restored_pg() {
     let why = history["revisions"][0]["reason"].as_str().unwrap();
     let before =
         world.site.get(&format!("{PIPE}/revisions/1")).await["pipeline"]["definition"].take();
-    for text in [
-        before.pointer(path).unwrap().as_str().unwrap(),
-        after,
-        reason,
-    ] {
-        assert!(why.contains(text), "{why}");
-    }
+    assert_eq!(why, format!("설명 수정 · {reason}"));
     let restored = world
         .site
         .send(

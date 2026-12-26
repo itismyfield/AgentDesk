@@ -146,10 +146,7 @@ pub async fn prepare(
                 continue;
             }
         };
-        let why = format!(
-            "{result} · {} → {} — {}",
-            edit["before"], edit["value"], edit["reason"]
-        );
+        let why = format!("{result} · {}", edit["reason"].as_str().ok_or_else(bad)?);
         base.definition = def.clone();
         ready.push((edit, def, why));
     }
