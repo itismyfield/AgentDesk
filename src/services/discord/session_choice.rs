@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::http::{dispatch_channel_card, dispatch_channel_edit};
 use super::{Data, Error, SharedData, pg_wakeup, session_runtime, text_reply};
-use crate::config::session_hosts::boot::local_node;
+use crate::config::session_hosts::local_node;
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::channel_roles::config_projection::channel_a2ui_enabled;
 use crate::services::claude_tui::composer_lock::try_with_composer_mutation_lock;
