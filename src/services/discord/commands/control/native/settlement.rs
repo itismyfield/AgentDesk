@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
+use crate::services::codex_tui::execution_end::herdr as codex_end;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
     ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
@@ -204,10 +205,7 @@ pub(super) async fn commit_verified_clear_host(
         (discarded, superseded, deferred, ended)
     };
     if let Some(execution) = ended
-        && let Err(error) = crate::services::codex_tui::execution_end::herdr::record_clear(
-            channel.get(),
-            &execution,
-        )
+        && let Err(error) = codex_end::record_clear(channel.get(), &execution)
     {
         tracing::warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
     }
