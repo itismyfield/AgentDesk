@@ -319,60 +319,37 @@ pub async fn repin<'a>(
     let project = lock(&mut tx, project).await?;
     project.editable()?;
     let uid = items::uid(&mut tx, &project.id, item).await?;
-    let working: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid = $1
-            AND executor->>'type' = 'agent' AND state <> 'settled')",
-    )
-    .bind(uid)
-    .fetch_one(&mut *tx)
-    .await?;
-    if working {
+    let mut open = open(&mut tx, uid, true, workspaces).await?;
+    let working = |run: &Run| run.open() && run.agent().is_some();
+    if open.case.runs.iter().any(working) {
         return Err(conflict(
             "project_session_live",
             "이 일감의 작업이나 리뷰가 끝난 뒤 다시 고정합니다.",
         ));
     }
     if let Some(redo) = redo {
-        let mut open = open(&mut tx, uid, true, workspaces).await?;
         open.notes.push(("item_action", json!(redo)));
         redo.apply(&mut open)?;
         open.save(&mut tx, actor).await?;
     }
-    let mut item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    let item = &open.item;
     if item.pipeline_revision_id.is_none() {
         return Err(conflict(
             "item_not_started",
             "아직 시작하지 않아 고정한 정의가 없습니다.",
         ));
     }
-    let revision = pipelines::get(&mut tx, &project.id, project.pipeline_revision).await?;
-    if item
-        .pinned_spec
-        .as_ref()
-        .map(|spec| &spec.input["target_files"])
-        != Some(&item.spec.input["target_files"])
+    if open.case.spec.input["target_files"] != item.spec.input["target_files"]
+        && open.case.runs.iter().any(Run::open)
     {
-        let live: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM stage_runs WHERE item_uid=$1 AND state <> 'settled')",
-        )
-        .bind(uid)
-        .fetch_one(&mut *tx)
-        .await?;
-        if live {
-            return Err(conflict(
-                "item_files_pinned",
-                "실행 중인 작업의 파일 범위는 바꾸지 않습니다.",
-            ));
-        }
+        return Err(conflict(
+            "item_files_pinned",
+            "실행 중인 작업의 파일 범위는 바꾸지 않습니다.",
+        ));
     }
-    item.pipeline_revision_id = Some(revision.id);
-    item.pinned_spec = Some(item.spec.clone());
-    items::write(&mut tx, &item).await?;
-    let mut open = open(&mut tx, uid, true, workspaces).await?;
+    let mut open = open.repinned(&mut tx, workspaces, reason).await?;
     let plan = open.replan(super::runs::NO_SEAT);
     open.save(&mut tx, actor).await?;
-    let pinned = json!({"revision": project.pipeline_revision, "reason": reason});
-    record(&mut tx, item.at(), "item_repinned", actor, pinned).await?;
     tx.commit().await?;
     Ok(plan)
 }
