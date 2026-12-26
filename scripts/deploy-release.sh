@@ -424,7 +424,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
 fi
 campaign_ledger_detail() {
     local reply status
-    reply="$(curl -sS --noproxy '*' --max-time "${1:-4}" -w $'\n%{http_code}' \
+    reply="$(curl -sS --noproxy '*' --max-time "$1" -w $'\n%{http_code}' \
         -H "Origin: http://127.0.0.1:${REL_PORT}" \
         "http://127.0.0.1:${REL_PORT}/api/health/detail")" || return 1
     status="${reply##*$'\n'}"
@@ -442,7 +442,7 @@ campaign_ledger_begin() {
         CAMPAIGN_LEDGER_STARTED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 1
     fi
     [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_STARTED" ] || return 0
-    CAMPAIGN_LEDGER_OLD_BOOT="$(campaign_ledger_detail | jq -er '.boot_incarnation | strings')" || return 1
+    CAMPAIGN_LEDGER_OLD_BOOT="$(campaign_ledger_detail 4 | jq -er '.boot_incarnation | strings')" || return 1
 }
 
 campaign_ledger_peer_witness() {
@@ -470,7 +470,7 @@ campaign_ledger_finish() {
     [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_OLD_BOOT" ] || return 0
     local witness sha="${STAGED_SOURCE_ID%% *}" digest
     digest="$(jq -er '.sha256 | strings' "$REL_BINARY.source.json")" || return 1
-    witness="$(campaign_ledger_detail | jq -ce \
+    witness="$(campaign_ledger_detail 4 | jq -ce \
         --arg previous "$CAMPAIGN_LEDGER_OLD_BOOT" --arg sha "$sha" --arg digest "$digest" \
         --arg run "$CAMPAIGN_LEDGER_RUN" --arg log_check "$CAMPAIGN_LEDGER_LOG_VERDICT" \
         --arg relay_check "$CAMPAIGN_LEDGER_RELAY_VERDICT" --arg smoke_boot "$CAMPAIGN_LEDGER_SMOKE_BOOT" \
@@ -717,6 +717,7 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
     [ "$_peer_boot_rc" != "1" ] || exit 1
 fi
 wait_for_desktop_handoffs_to_close "$REL_PORT"
+ROUTE_CALLS="$(snapshot_route_calls 2>/dev/null)" || ROUTE_CALLS=""
 # `$ADK_REL` is the sole canonical restart-marker root; `$ADK_REL/runtime` is not one.
 if ! request_restart_handoff_or_fail \
     "release" "$PLIST_REL" "$REL_PORT" "$ADK_REL" "deploy-release"; then
@@ -747,13 +748,11 @@ else
 fi
 # <<< END restart-durability gate (#5254)
 
-# Fixed compatibility indexes remain available until the retention sweep can
-# prove that no same-nonce canonical pending marker still depends on them.
-
 # Stop release only after migration and the durable persistence acknowledgement.
 echo "▸ Stopping release..."
 LAUNCHD_DOMAIN="$(_launchd_domain)"
-snapshot_route_calls
+{ [ -n "$ROUTE_CALLS" ] && printf '%s\n' "$ROUTE_CALLS" >> "$ADK_REL/logs/route-calls.jsonl"; } 2>/dev/null ||
+    echo "⚠ route calls snapshot unavailable" >&2
 if ! launchctl bootout "$LAUNCHD_DOMAIN/$PLIST_REL"; then
     echo "⚠ Release bootout failed for $LAUNCHD_DOMAIN/$PLIST_REL — checking whether release stopped" >&2
 fi

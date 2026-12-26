@@ -391,9 +391,7 @@ _select_release_source() {
 }
 
 snapshot_route_calls() {
-    local line
-    if ! { line="$(campaign_ledger_detail 3 | jq -cse 'select(length == 1) | .[0] | select((.running_binary.source_sha | strings | test("^[0-9a-f]{40}$")) and (.route_calls | type == "object")) | {at:(now | todateiso8601),sha:.running_binary.source_sha,calls:.route_calls}')" &&
-        printf '%s\n' "$line" >> "$ADK_REL/logs/route-calls.jsonl"; } 2>/dev/null; then
-        echo "⚠ route calls snapshot unavailable" >&2
-    fi
+    campaign_ledger_detail 3 | jq -cse 'select(length == 1) | .[0] | select(.route_calls | type == "object")
+        | select(.running_binary.source_sha | . == null or (strings | test("^[0-9a-f]{40}$")))
+        | {at:(now | todateiso8601),sha:.running_binary.source_sha,calls:.route_calls}'
 }
