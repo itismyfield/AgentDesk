@@ -234,13 +234,13 @@ it("omits pending and optional facts and uses only observed thread data after se
   const facts = () => container.querySelector("li dl")!.textContent;
   expect(facts()).toContain("역할심사");
   expect(facts()).not.toMatch(/started|reviewer|결과|컴퓨터|쓴 모델|판정 이유|산출물|검증|실행 로그|확인 불가|private/);
-  respond = (id) => ({ ...run(id), executor: agent, handle: null, evidence: {
-    session: { host: "mac-book-release", model: "session-model" },
+  respond = (id) => ({ ...run(id), executor: agent, handle: null, outcome: "errored", evidence: {
+    session: { host: "mac-book-release", model: agent.model },
   } });
-  await show("finished");
+  await show("no-answer");
   await expand();
-  expect(facts()).toContain("컴퓨터맥북쓴 모델session-model");
-  expect(facts()).not.toMatch(/확인 불가|private|release/);
+  expect(facts()).toContain("컴퓨터맥북쓴 모델확인 불가");
+  expect(facts()).not.toMatch(/private|release/);
   respond = (id) => ({ ...run(id), executor: agent, handle: null, evidence: { model: "turn-model", session: { model: "later" } } });
   await show("transcript");
   await expand();

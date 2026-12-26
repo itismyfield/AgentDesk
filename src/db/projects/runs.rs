@@ -371,7 +371,7 @@ impl Open {
         let known: HashMap<Uuid, &Run> = self.stored.iter().map(|run| (run.id, run)).collect();
         for run in &mut self.case.runs {
             if run.state == State::Settled && known.get(&run.id).is_some_and(|old| old.open()) {
-                record_thread_session(conn, run).await?;
+                record_thread_host(conn, run).await?;
             }
             let hash = self.workspace.as_ref().and_then(|by| tag(by, run));
             if let Some(hash) = hash.filter(|_| !known.contains_key(&run.id)) {
@@ -861,7 +861,7 @@ pub async fn thread_session(
     Ok(rows.pop())
 }
 
-async fn record_thread_session(conn: &mut PgConnection, run: &mut Run) -> Result<()> {
+async fn record_thread_host(conn: &mut PgConnection, run: &mut Run) -> Result<()> {
     let (Some(thread), Some(agent), Some(start)) = (
         run.evidence["thread_id"].as_str(),
         run.agent(),
@@ -869,11 +869,10 @@ async fn record_thread_session(conn: &mut PgConnection, run: &mut Run) -> Result
     ) else {
         return Ok(());
     };
-    let session = sqlx::query_scalar::<_, Value>(
-        "SELECT jsonb_strip_nulls(jsonb_build_object(
-                   'host', instance_id, 'model', NULLIF(model, '<synthetic>')))
-         FROM sessions WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
-           AND last_heartbeat >= $4 AND created_at <= $5
+    let host = sqlx::query_scalar::<_, String>(
+        "SELECT instance_id FROM sessions
+         WHERE thread_channel_id = $1 AND agent_id = $2 AND provider = $3
+           AND last_heartbeat >= $4 AND created_at <= $5 AND instance_id IS NOT NULL
          ORDER BY last_heartbeat DESC, id DESC LIMIT 1",
     )
     .bind(thread)
@@ -883,8 +882,8 @@ async fn record_thread_session(conn: &mut PgConnection, run: &mut Run) -> Result
     .bind(run.settled_at)
     .fetch_optional(conn)
     .await?;
-    if let Some(session) = session {
-        run.evidence["session"] = session;
+    if let Some(host) = host {
+        run.evidence["session"] = json!({"host": host});
     }
     Ok(())
 }

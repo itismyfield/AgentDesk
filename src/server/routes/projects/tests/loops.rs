@@ -374,16 +374,22 @@ async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
         .bind(&turn.provider)
         .bind(turn.channel.to_string())
         .bind(host)
-        .bind(model)
+        .bind(turn.session.as_ref().unwrap().model.as_deref().unwrap())
         .execute(&world.site.pool)
         .await
         .unwrap();
         world.report(turn, report).await;
         let shown = world.site.get(&turn.run()).await;
-        assert_eq!(
-            shown["run"]["evidence"]["session"],
-            json!({"host":host, "model":model})
-        );
+        let evidence = &shown["run"]["evidence"];
+        assert_eq!(evidence["session"], json!({"host": host}));
+        assert!(evidence["model"].is_null());
+        world.record_model(turn, model).await;
+        crate::db::projects::runs::name_models(&world.site.pool)
+            .await
+            .unwrap();
+        let updated = world.site.get(&turn.run()).await;
+        assert_eq!(updated["run"]["evidence"]["model"], model);
+        assert_eq!(updated["run"]["evidence"]["session"]["host"], host);
     };
     let mut previous = None;
     for pass in [false, true] {

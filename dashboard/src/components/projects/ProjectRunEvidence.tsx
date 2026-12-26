@@ -105,8 +105,7 @@ function Results({ item, stage, tr }: Props) {
   const host = lane && (handle.host === "mac" || handle.host === "wsl") ? handle.host : null;
   const log = host && Array.isArray(handle.log) ? handle.log.slice(-24).filter((line) => typeof line === "string" && event.test(line)) : [];
   const evidence = record(run.evidence);
-  const session = record(evidence.session);
-  const computer = host ?? publicText(session.host).replace(/-release$/, "");
+  const computer = host ?? publicText(record(evidence.session).host).replace(/-release$/, "");
   const computers: Record<string, string> = {
     "mac-book": tr("맥북", "MacBook"), "mac-mini": tr("맥 미니", "Mac mini"), mac: tr("맥", "Mac"), wsl: "WSL", "win-wsl": "WSL",
   };
@@ -136,7 +135,7 @@ function Results({ item, stage, tr }: Props) {
       {row(tr("실행 주체", "Executor"), executor.type === "agent" ? [executor.provider, executor.agent ?? executor.lane].filter(Boolean).join(" · ")
         : executor.type === "tool" ? tr("자동 도구", "Tool") : tr("사람", "Person"))}
       {row(tr("컴퓨터", "Computer"), Object.hasOwn(computers, computer) ? computers[computer] : computer, ran)}
-      {row(tr("쓴 모델", "Model used"), publicText(evidence.model) || publicText(session.model), ran)}
+      {row(tr("쓴 모델", "Model used"), publicText(evidence.model), ran)}
       {stage.attempt > 1 && row(tr("회차 / 시도", "Round / attempt"), `${stage.attempt} / ${run.attempt}`)}
       {row(tr("판정 이유", "Reasons"), [...new Set(reasons.filter(Boolean))].join("\n"), settled && (run.outcome === "failed" || run.outcome === "errored"))}
       {row(tr("산출물", "Outputs"), outputs?.length ? outputs : null, expectsOutputs && (run.outcome === "passed" || run.outcome === "rejected"))}

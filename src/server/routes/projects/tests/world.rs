@@ -941,11 +941,15 @@ impl World {
         let begun = |run: &Value| run["evidence"]["turn_id"] == *turn.origin;
         let path = format!("/project-runs/{run}");
         self.until(&path, "run", begun).await;
+        self.record_model(turn, model).await;
+        self.report(turn, report).await;
+    }
+
+    pub async fn record_model(&self, turn: &Turn, model: &str) {
         let said = "INSERT INTO session_transcripts (turn_id, events_json) VALUES ($1, $2)";
         let said = sqlx::query(said).bind(&turn.origin);
         let said = said.bind(json!([{"kind": "assistant", "model": model}]));
         said.execute(&self.site.pool).await.unwrap();
-        self.report(turn, report).await;
     }
 
     pub async fn write(&self, turn: &Turn) -> Value {
