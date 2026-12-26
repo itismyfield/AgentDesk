@@ -27,6 +27,7 @@ fn hidden_summaries_group_by_label_and_status() {
                 claude_poll: false,
                 repl_parent: None,
                 minimal: false,
+                repl_eval: None,
             },
             status,
         });
@@ -108,6 +109,7 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
                         claude_poll: false,
                         repl_parent: None,
                         minimal: false,
+                        repl_eval: None,
                     },
                     status: '✓',
                 }
@@ -283,6 +285,7 @@ async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes()
         claude_poll: false,
         repl_parent: parent.map(str::to_owned),
         minimal: false,
+        repl_eval: None,
     };
     let harness = Harness::new();
     harness.gate.acquired();

@@ -124,6 +124,7 @@ impl ToolCardRun {
             }
             self.edits.fail_settled(&id);
         }
+        self.settle_repls(value);
         if self
             .first_at
             .zip(self.observed_at)
@@ -190,9 +191,38 @@ impl ToolCardRun {
                     claude_poll: claude && name == "Poll",
                     repl_parent: self.repl_calls.parent(id),
                     minimal: false,
+                    repl_eval: None,
                 }
             })
             .collect()
+    }
+
+    fn settle_repls(&mut self, value: &Value) {
+        let result = &value["toolUseResult"];
+        if result["asyncDispatched"] == true {
+            let id = value.pointer("/message/content/0/tool_use_id");
+            let eval = result["evalId"].as_u64();
+            for meta in self.waiting() {
+                if id.and_then(Value::as_str) == Some(meta.id.as_str()) {
+                    meta.repl_eval = eval;
+                } else if meta.repl_eval == eval {
+                    meta.repl_eval = None;
+                }
+            }
+        }
+        for (eval, failed) in settled_evals(value) {
+            let settled = self.waiting().find(|meta| meta.repl_eval == Some(eval));
+            if let Some(meta) = settled {
+                meta.repl_eval = None;
+                let id = meta.id.clone();
+                self.resolve(&id, Some(failed));
+            }
+        }
+    }
+
+    fn waiting(&mut self) -> impl Iterator<Item = &mut ToolMeta> {
+        let rows = self.rows.iter_mut().chain(self.edits.rows_mut());
+        rows.map(|row| &mut row.meta)
     }
 
     pub(super) fn tool(&mut self, key: UnitKey, meta: ToolMeta) -> Vec<Derived> {
@@ -216,6 +246,15 @@ impl ToolCardRun {
             meta,
             status: '?',
         };
+        if row.meta.id.starts_with("repl-error-")
+            || !known && !self.inputs.recorded_cards.contains(&key) && self.edits.adopt(&row)
+        {
+            self.inputs.known.insert(key.clone());
+            return vec![Derived::Excluded {
+                unit_key: key,
+                reason: TOOL_CALL_PANEL.into(),
+            }];
+        }
         if self.rows.len() == MAX_ROWS
             || units(&render(
                 self.rows.iter().chain([&row]).map(Line::from),
@@ -267,6 +306,12 @@ impl ToolCardRun {
     }
 
     pub(super) fn resolve(&mut self, id: &str, failed: Option<bool>) {
+        if self
+            .waiting()
+            .any(|meta| meta.id == id && meta.repl_eval.is_some())
+        {
+            return;
+        }
         let status = match failed {
             Some(true) => '✗',
             Some(false) => '✓',
@@ -437,6 +482,27 @@ impl ReplCalls {
     }
 }
 
+fn settled_evals(value: &Value) -> Vec<(u64, bool)> {
+    let (attachment, result) = (&value["attachment"], &value["toolUseResult"]);
+    let events: Vec<&str> = if attachment["type"] == "poll_events" {
+        let envelopes = attachment["envelopes"].as_array().into_iter().flatten();
+        envelopes.filter_map(Value::as_str).collect()
+    } else if result["eventCount"].is_u64() {
+        result["content"].as_str().into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    let outcome = |event: &str| {
+        let (head, body) = event.split_once('>')?;
+        let settled = head.contains(" kind=\"repl-eval\"") && head.contains(" status=\"settled\"");
+        let eval = head.split_once(" eval=\"")?.1.split('"').next()?;
+        let failed = body.lines().any(|line| line.starts_with("<error>"));
+        settled.then_some((eval.parse().ok()?, failed))
+    };
+    let events = events.iter().flat_map(|text| text.split("<event ").skip(1));
+    events.filter_map(outcome).collect()
+}
+
 fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> Derived {
     Derived::Piece(PieceWork {
         tool_card_members,
@@ -476,6 +542,7 @@ impl ActivityTools {
             claude_poll: false,
             repl_parent: None,
             minimal: false,
+            repl_eval: None,
         };
         self.0.push((meta, status));
     }
@@ -554,7 +621,8 @@ impl<'a> From<&'a Row> for Line<'a> {
 
 impl Line<'_> {
     fn hidden_poll(&self) -> bool {
-        self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+        let quiet = self.status == '✓' || self.meta.minimal && self.status == '?';
+        self.meta.claude_poll && quiet && self.meta.summary.is_none()
     }
 
     fn hidden_inner(&self) -> bool {
