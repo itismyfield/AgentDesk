@@ -307,7 +307,7 @@ impl Rig {
             (HostedState::Pending, true),
             "{stopped:?}"
         );
-        assert_eq!(taken(&self.core(kind).world()), [(true, 0)]);
+        assert_eq!(taken(&self.core(kind).world()).last(), Some(&(true, 0)));
         left
     }
 
@@ -1025,6 +1025,28 @@ async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_i
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_thread_whose_start_came_late_takes_its_first_prompt_once() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_171..) {
+        let rig = Rig::open(kind, ProviderKind::Claude, channel, Some(7_583_100)).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        let late = rig.stop_before_the_prompt(kind);
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}: its start is logged now");
+        let now = rig.record();
+        assert_eq!(
+            (now.state, now.execution_nonce),
+            (HostedState::Bound, late.execution_nonce),
+            "{kind:?}"
+        );
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let world = rig.core(kind).world();
+        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_session_that_took_no_prompt_is_replaced_unless_it_works() {
     for (kind, channel) in CORES.into_iter().zip(7_583_151..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
@@ -1102,7 +1124,7 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
 async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
     use std::process::{Command, Stdio};
 
-    let cases = ["busy", "beside", "idle", "closed", "refused"];
+    let cases = ["busy", "beside", "idle", "closed", "refused", "exited"];
     for (case, channel) in cases.into_iter().zip(7_583_181..) {
         let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, channel).await;
         rig.answers();
@@ -1131,13 +1153,16 @@ async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
             block_in_place(|| core.end()).unwrap();
             assert!(!world().sessions[0].live, "{case}");
         }
+        if case == "exited" {
+            world().sessions[0].end(Some(0));
+        }
         let mut retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
         if case == "refused" {
             assert!(retired.is_err() && rig.record().state == HostedState::Bound);
             world().refuse_destroy = false;
             retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
         }
-        let kept = world().sessions[0].live;
+        let kept = !world().sessions[0].destroyed;
         drop(shell.stdin.take());
         shell.wait().unwrap();
         assert!(retired.is_ok(), "{case}: {retired:?}");

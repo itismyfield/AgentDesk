@@ -19,6 +19,7 @@ const OWNER_CONTROL: &str = "adk_owner_control";
 const USER_PAIRING: &str = "adk_user_pairing";
 const PROJECT_ENGINE: &str = "adk_project_engine";
 const GLOBAL_STOP: &str = "adk_global_stop";
+const SESSION_CHOICE: &str = "adk_session_choice";
 const DASHBOARD: &str = "adk_dashboard";
 const DASHBOARD_BACKLOG: usize = 256;
 
@@ -54,6 +55,7 @@ pub enum Topic {
     UserPairing,
     ProjectEngine,
     GlobalStop,
+    SessionChoice,
 }
 
 #[derive(Clone)]
@@ -88,6 +90,7 @@ pub(crate) struct Hub {
     user_pairing: Signal,
     project_engine: Signal,
     global_stop: Signal,
+    session_choice: Signal,
     dashboard: broadcast::Sender<DashboardNotice>,
     listening: watch::Sender<bool>,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
@@ -133,6 +136,7 @@ impl Hub {
         self.user_pairing.pulse();
         self.project_engine.pulse();
         self.global_stop.pulse();
+        self.session_choice.pulse();
         let _ = self.dashboard.send(DashboardNotice::Missed);
         self.wake_intake(None);
         self.listening.send_replace(true);
@@ -162,6 +166,7 @@ impl SubscriptionSource {
             Self::Topic(Topic::UserPairing) => &hub.user_pairing,
             Self::Topic(Topic::ProjectEngine) => &hub.project_engine,
             Self::Topic(Topic::GlobalStop) => &hub.global_stop,
+            Self::Topic(Topic::SessionChoice) => &hub.session_choice,
             Self::Intake(signal) => signal,
         }
     }
@@ -318,6 +323,7 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         user_pairing: Signal::default(),
         project_engine: Signal::default(),
         global_stop: Signal::default(),
+        session_choice: Signal::default(),
         dashboard: broadcast::Sender::new(DASHBOARD_BACKLOG),
         listening: watch::Sender::new(false),
         intake: Mutex::new(HashMap::new()),
@@ -383,6 +389,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             USER_PAIRING,
             PROJECT_ENGINE,
             GLOBAL_STOP,
+            SESSION_CHOICE,
             DASHBOARD,
         ])
         .await?;
@@ -411,6 +418,7 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 USER_PAIRING => connected.user_pairing.pulse(),
                 PROJECT_ENGINE => connected.project_engine.pulse(),
                 GLOBAL_STOP => connected.global_stop.pulse(),
+                SESSION_CHOICE => connected.session_choice.pulse(),
                 DASHBOARD => {
                     let changed = DashboardNotice::Changed(notice.payload().to_owned());
                     let _ = connected.dashboard.send(changed);

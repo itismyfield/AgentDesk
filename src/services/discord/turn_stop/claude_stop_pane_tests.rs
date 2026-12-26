@@ -114,7 +114,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_turn_end() {
             TuiTurnState::Streaming
         );
         let observe =
-            |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
+            |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce));
         let evidence = observe(nonce);
         assert_eq!(evidence.phase(), ActiveGeneration);
         assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
