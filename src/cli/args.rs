@@ -405,6 +405,10 @@ mod tests {
             (&["agentdesk", "guide"][..], "agentdesk guide api/runtime"),
             (&["agentdesk", "guide", "bots"][..], "SelfAuthored"),
             (
+                &["agentdesk", "guide", "commands"][..],
+                "/tool-call minimal",
+            ),
+            (
                 &["agentdesk", "guide", "api/agents/agents"][..],
                 "GET /api/agents",
             ),

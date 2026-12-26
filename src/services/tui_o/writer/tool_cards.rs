@@ -16,6 +16,7 @@ use crate::services::tui_o::store::ledger::{
     LedgerState,
     tool_cards::{Row, card_key},
 };
+use crate::services::tui_o::store::tool_card_level::Level;
 
 pub(super) mod edits;
 use edits::Edits;
@@ -28,7 +29,7 @@ const MAX_UNITS: usize = 1800;
 pub struct ToolCardInputs {
     pub known: BTreeSet<UnitKey>,
     pub recorded_cards: BTreeSet<UnitKey>,
-    pub switch: Arc<dyn Fn() -> bool + Send + Sync>,
+    pub switch: Arc<dyn Fn() -> Level + Send + Sync>,
 }
 
 pub(super) struct ToolCardRun {
@@ -188,6 +189,7 @@ impl ToolCardRun {
                     detail,
                     claude_poll: claude && name == "Poll",
                     repl_parent: self.repl_calls.parent(id),
+                    minimal: false,
                 }
             })
             .collect()
@@ -209,7 +211,7 @@ impl ToolCardRun {
             return out;
         }
         let known = self.inputs.known.contains(&key);
-        let row = Row {
+        let mut row = Row {
             key: key.clone(),
             meta,
             status: '?',
@@ -223,10 +225,13 @@ impl ToolCardRun {
             out.extend(self.close());
         }
         // Recorded Card and NonCard dispositions precede today's switch, including global off.
-        let card = !known
-            && (self.inputs.recorded_cards.contains(&key)
-                || !self.rows.is_empty()
-                || (self.inputs.switch)());
+        let mode = match self.rows.first() {
+            Some(first) if first.meta.minimal => Level::Minimal,
+            Some(_) => Level::Detail,
+            None => (self.inputs.switch)(),
+        };
+        row.meta.minimal = mode == Level::Minimal;
+        let card = !known && (self.inputs.recorded_cards.contains(&key) || mode != Level::Off);
         if !card {
             out.extend(self.close());
             self.inputs.known.insert(key.clone());
@@ -470,6 +475,7 @@ impl ActivityTools {
             detail,
             claude_poll: false,
             repl_parent: None,
+            minimal: false,
         };
         self.0.push((meta, status));
     }
@@ -515,7 +521,10 @@ fn render_payload<'a>(rows: impl Iterator<Item = Line<'a>> + Clone, posted: bool
         }
     }
     if units(&payload) > MAX_UNITS {
-        let visible = rows.clone().filter(|row| !row.hidden_poll()).count();
+        let visible = rows
+            .clone()
+            .filter(|row| !row.hidden_poll() && !row.hidden_inner())
+            .count();
         payload = format!("-# ▸ 도구 {visible}개");
     }
     if posted && payload.is_empty() {
@@ -546,6 +555,10 @@ impl<'a> From<&'a Row> for Line<'a> {
 impl Line<'_> {
     fn hidden_poll(&self) -> bool {
         self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
+    }
+
+    fn hidden_inner(&self) -> bool {
+        self.meta.minimal && self.meta.repl_parent.is_some()
     }
 
     fn is_repl(&self) -> bool {
@@ -599,7 +612,8 @@ fn fold_repl_calls(rows: &mut Vec<Line<'_>>) -> Option<String> {
     }
     let mut counts: Vec<(&str, usize)> = Vec::new();
     rows.retain(|row| {
-        let folded = row.status == '✓' && row.meta.repl_parent.as_ref() == Some(&repl.id);
+        let folded = (row.status == '✓' || row.hidden_inner())
+            && row.meta.repl_parent.as_ref() == Some(&repl.id);
         if folded {
             let label = row.meta.label.as_str();
             match counts.iter_mut().find(|(seen, _)| *seen == label) {
@@ -622,6 +636,9 @@ fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
         Layout::Boundary => None,
         _ => fold_repl_calls(&mut rows),
     };
+    if !matches!(layout, Layout::Boundary) {
+        rows.retain(|row| !row.hidden_inner());
+    }
     let mut lines = Vec::new();
     let mut at = 0;
     while let Some(row) = rows.get(at) {

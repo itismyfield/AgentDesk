@@ -66,7 +66,7 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
             UnitDeriver::new(8_800_005, provider).with_tool_cards(pieces::ToolCardInputs {
                 known: Default::default(),
                 recorded_cards: Default::default(),
-                switch: Arc::new(|| true),
+                switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
             });
         let mut start = 0;
         for line in &records[..=call_index] {
@@ -649,7 +649,7 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
             pieces::ToolCardInputs {
                 known: Default::default(),
                 recorded_cards: Default::default(),
-                switch: Arc::new(|| true),
+                switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
             },
         );
         let line = bare_tool("open", "Bash");
@@ -720,7 +720,7 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
         pieces::ToolCardInputs {
             known: Default::default(),
             recorded_cards: Default::default(),
-            switch: Arc::new(|| true),
+            switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
         },
     );
     let at = chrono::Utc::now();

@@ -26,6 +26,7 @@ fn hidden_summaries_group_by_label_and_status() {
                 detail: None,
                 claude_poll: false,
                 repl_parent: None,
+                minimal: false,
             },
             status,
         });
@@ -48,7 +49,7 @@ async fn posted_tool_card_records_each_member_key() {
         UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(ToolCardInputs {
             known: BTreeSet::new(),
             recorded_cards: BTreeSet::new(),
-            switch: Arc::new(|| true),
+            switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
         });
     for id in ["first", "second"] {
         let record = captured(serde_json::json!({
@@ -106,6 +107,7 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
                         skill: skill.then(|| "review-pr".into()),
                         claude_poll: false,
                         repl_parent: None,
+                        minimal: false,
                     },
                     status: '✓',
                 }
@@ -159,12 +161,12 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
         }))
     };
     let a_calls = [("A", 0, "Bash"), ("A", 1, "Bash"), ("A", 2, "Write")];
-    let run = |steps: &str| {
+    let run = |steps: &str, mode: Level| {
         let mut deriver =
             UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(ToolCardInputs {
                 known: BTreeSet::new(),
                 recorded_cards: BTreeSet::new(),
-                switch: Arc::new(|| true),
+                switch: Arc::new(move || mode),
             });
         let mut cards = Vec::new();
         for (at, step) in steps.split(' ').chain(["body"]).enumerate() {
@@ -175,6 +177,11 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
                 "a" | "snapshot" => vec![owned(kind == "snapshot", &a_calls)],
                 "b" => vec![owned(false, &[("B", 0, "Bash")])],
                 "repl" => vec![call(name, "REPL", false), done(name, false)],
+                "three" => vec![owned(
+                    false,
+                    &[("A", 0, "Bash"), ("A", 1, "Bash"), ("A", 2, "Bash")],
+                )],
+                "failed-repl" => vec![call(name, "REPL", false), done(name, true)],
                 _ => vec![
                     call(&id, name, kind != "plain"),
                     done(&id, kind == "failed"),
@@ -183,6 +190,7 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
             for item in records.iter().flat_map(|record| deriver.derive(record)) {
                 if let Derived::Piece(piece) = item
                     && piece.unit_key.native_key.ends_with("#card")
+                    && !piece.payload.is_empty()
                 {
                     cards.push(piece.payload.replace("-# ▸ ", ""));
                 }
@@ -213,7 +221,111 @@ fn repl_cards_fold_only_successful_calls_proven_to_belong_to_their_one_repl() {
         ("plain:Bash plain:Bash plain:Read", "Bash ×2  ✓ | Read  ✓"),
     ];
     assert_eq!(
-        cases.map(|(steps, _)| run(steps)),
+        cases.map(|(steps, _)| run(steps, Level::Detail)),
         cases.map(|(_, card)| card.to_string())
+    );
+    let steps = "repl:A three in:Bash in:Bash failed:Bash";
+    assert_eq!(
+        run(steps, Level::Detail),
+        "REPL  run A (Bash 2)  ✓ | Bash  ✗"
+    );
+    assert_eq!(run(steps, Level::Minimal), "REPL  run A (Bash 3)  ✓");
+    assert_eq!(run(steps, Level::Off), "");
+    assert_eq!(
+        run(
+            "failed-repl:A three in:Bash in:Bash failed:Bash",
+            Level::Minimal
+        ),
+        "REPL  run A (Bash 3)  ✗"
+    );
+    assert_eq!(
+        run("repl:A a body in:Bash", Level::Minimal),
+        "REPL  run A  ✓"
+    );
+    assert_eq!(
+        run("repl:A in:Bash", Level::Minimal),
+        run("repl:A in:Bash", Level::Detail)
+    );
+    assert_eq!(
+        run("plain:Bash plain:Bash plain:Read", Level::Minimal),
+        run("plain:Bash plain:Bash plain:Read", Level::Detail)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn minimal_open_and_restored_card_keep_members_hidden_when_level_changes() {
+    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
+    use std::sync::Mutex;
+
+    let level = Arc::new(Mutex::new(Level::Minimal));
+    let inputs = || {
+        let level = level.clone();
+        ToolCardInputs {
+            known: BTreeSet::new(),
+            recorded_cards: BTreeSet::new(),
+            switch: Arc::new(move || *level.lock().unwrap()),
+        }
+    };
+    let key = |id: &str| UnitKey {
+        channel_id: CHANNEL,
+        provider: ShadowProvider::Claude,
+        native_key: id.into(),
+        kind: UnitKind::Tool,
+    };
+    let meta = |id: &str, parent: Option<&str>| ToolMeta {
+        id: id.into(),
+        label: if parent.is_some() { "Bash" } else { "REPL" }.into(),
+        summary: None,
+        repl_summary: None,
+        skill: None,
+        detail: None,
+        claude_poll: false,
+        repl_parent: parent.map(str::to_owned),
+        minimal: false,
+    };
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let mut run = ToolCardRun::new(inputs());
+    deliver_all(&mut writer, &run.tool(key("root"), meta("root", None))).await;
+    *level.lock().unwrap() = Level::Detail;
+    deliver_all(
+        &mut writer,
+        &run.tool(key("inner"), meta("inner", Some("root"))),
+    )
+    .await;
+    let pieces = run.close();
+    let card = card_key(&key("inner"));
+    writer
+        .record(
+            CardEntry::Closed {
+                rows: run.closed.pop().unwrap(),
+            }
+            .into(),
+        )
+        .unwrap();
+    deliver_all(&mut writer, &pieces).await;
+    assert_eq!(harness.port.posts(), ["-# ▸ REPL  (Bash 1)  ?"]);
+    drop(writer);
+
+    *level.lock().unwrap() = Level::Off;
+    let mut writer = harness.writer();
+    let mut resumed = ToolCardRun::new(inputs());
+    resumed.restore(writer.store().ledger());
+    resumed.resolve("root", Some(true));
+    resumed.resolve("inner", Some(true));
+    let edit = resumed.edits.edit(&card);
+    assert_eq!(
+        edit.contents(),
+        (
+            "-# ▸ REPL  (Bash 1)  ✗".into(),
+            "-# ▸ REPL  (Bash 1)  ?".into()
+        )
+    );
+    assert!(writer.edit_card(&card, edit).await);
+    assert!(
+        matches!(resumed.tool(key("next"), meta("next", None)).as_slice(),
+                     [Derived::Excluded { reason, .. }] if reason == TOOL_CALL_PANEL)
     );
 }
