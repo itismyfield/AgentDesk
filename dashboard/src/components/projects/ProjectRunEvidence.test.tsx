@@ -118,7 +118,7 @@ it("keeps review evidence and masks credentials within the reason", async () => 
   const credential = ["private", "credential"].join("-");
   const pat = ["github", "pat", "a".repeat(22), "b".repeat(59)].join("_");
   const access = ["AK", "IA", "Z".repeat(16)].join("");
-  const home = "/Users/private-user";
+  const home = "/Users/private";
   respond = (id) => ({ ...run(id, "codex"), outcome: "failed",
     failures: [{ class: "default", keys: [], reasons: [reason, `접근 거부 ${pat} ${access} ${home}/src/review.rs:9`], tests: ["tests/submit.rs"], from: null }],
     verdict: { report: { reason: unavailable, criteria: [{ id: "correct", pass: false, reason: `${reason} Bearer ${credential}` }] } },
