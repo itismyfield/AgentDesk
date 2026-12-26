@@ -5,8 +5,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
 
-use super::Config;
-use super::runtime_validation::{channel_effective_tui_request, tui_binding_ids};
+use super::{Config, channel_effective_tui_request, tui_binding_ids};
 use crate::domain::host_observation::HostKind;
 
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";

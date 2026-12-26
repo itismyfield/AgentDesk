@@ -1,10 +1,9 @@
 use std::sync::{LazyLock, RwLock};
 
-use crate::config::runtime_validation::{
-    RuntimeMode, channel_effective_tui_request, channel_runtime_mode_explicit,
-    effective_tui_request,
+use crate::config::{
+    AgentChannelConfig, Config, RuntimeMode, channel_effective_tui_request,
+    channel_runtime_mode_explicit, effective_tui_request,
 };
-use crate::config::{AgentChannelConfig, Config};
 use crate::domain::provider::ProviderKind;
 
 enum_labels!(
