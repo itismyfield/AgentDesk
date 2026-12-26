@@ -16,13 +16,33 @@ pub enum SessionRef {
 }
 
 impl SessionRef {
-    pub fn from_hosted(raw: Option<&Value>) -> Option<Self> {
+    pub fn from_hosted(
+        raw: Option<&Value>,
+        provider: &str,
+        channel: &str,
+        executor: &str,
+    ) -> Result<Self, ReadError> {
         match HostedRecord::decode(raw) {
-            HostedRecord::Legacy => Some(Self::Fresh),
-            HostedRecord::Known(r) if r.external().is_some() => Some(Self::ExternalAdopted(r)),
-            HostedRecord::Known(r) if r.state == HostedState::Retired => Some(Self::Fresh),
-            HostedRecord::Known(r) if r.state == HostedState::Bound => Some(Self::Bound(r)),
-            _ => None,
+            HostedRecord::Legacy => Ok(Self::Fresh),
+            HostedRecord::Unknown(_) => Err(ReadError::identity("hosted execution is not settled")),
+            HostedRecord::Known(r) if r.external().is_some() => Ok(Self::ExternalAdopted(r)),
+            HostedRecord::Known(r)
+                if r.state != HostedState::Retired
+                    && (r.owner.provider != provider
+                        || r.owner.channel_id != channel
+                        || r.owner.owner_node != executor
+                        || r.location
+                            .as_ref()
+                            .is_some_and(|at| at.execution_node != executor)) =>
+            {
+                Err(ReadError::identity(
+                    "hosted execution does not match its owner",
+                ))
+            }
+            HostedRecord::Known(r) => Ok(match r.state {
+                HostedState::Pending | HostedState::Retired => Self::Fresh,
+                HostedState::Bound => Self::Bound(r),
+            }),
         }
     }
 }
@@ -341,35 +361,17 @@ pub async fn read_observation_on(
         return Err(ReadError::remote(executor, managed.unwrap_or(true)));
     }
     tx.rollback().await.map_err(ReadError::postgres)?;
-    let session_ref = SessionRef::from_hosted(hosted.as_ref())
-        .ok_or_else(|| ReadError::identity("hosted execution is not settled"))?;
-    match &session_ref {
-        SessionRef::ExternalAdopted(record) => {
-            if !record.adopted_by(provider, identity.raw_channel_id(), local, generation) {
-                return Err(ReadError::identity(
-                    "external adoption does not match its owner",
-                ));
-            }
-            session_host::adopted::standing(record)
-                .await
-                .map_err(|why| {
-                    ReadError::temporary(format!("adopted session is not proven: {why}"))
-                })?;
-        }
-        SessionRef::Bound(record)
-            if record.owner.provider != provider
-                || record.owner.channel_id != identity.raw_channel_id()
-                || record.owner.owner_node != local
-                || record
-                    .location
-                    .as_ref()
-                    .is_none_or(|at| at.execution_node != local) =>
-        {
+    let session_ref =
+        SessionRef::from_hosted(hosted.as_ref(), provider, identity.raw_channel_id(), local)?;
+    if let SessionRef::ExternalAdopted(record) = &session_ref {
+        if !record.adopted_by(provider, identity.raw_channel_id(), local, generation) {
             return Err(ReadError::identity(
-                "hosted execution does not match its owner",
+                "external adoption does not match its owner",
             ));
         }
-        _ => {}
+        session_host::adopted::standing(record)
+            .await
+            .map_err(|why| ReadError::temporary(format!("adopted session is not proven: {why}")))?;
     }
     Ok(Some(Arc::new(OwnerPermit {
         pool: runtime_pool.clone(),

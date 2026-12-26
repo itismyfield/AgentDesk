@@ -254,14 +254,16 @@ async fn read_authority(
     let rows =
         rows.into_iter()
             .filter_map(|(ch, managed, external, executor, generation, binding)| {
-                let owner = executor.zip(generation);
+                let binding = executor.as_deref().and_then(|node| {
+                    execution::SessionRef::from_hosted(binding.as_ref(), provider, &ch, node).ok()
+                });
                 Some((
                     ch.parse().ok()?,
                     Authority {
                         managed,
                         external,
-                        owner,
-                        binding: execution::SessionRef::from_hosted(binding.as_ref()),
+                        owner: executor.zip(generation),
+                        binding,
                     },
                 ))
             });
