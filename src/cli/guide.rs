@@ -57,6 +57,8 @@ fn operation(topic: &str) -> Option<String> {
         "automation" => {
             r#"알림이나 반복 작업은 아래 POST /api/routines의 prompt 예에서 시작한다. cron은 루틴 시간대(기본 KST)를 따른다. 요청한 사람이 조회하고 멈출 수 있도록 requester_channel_id에 현재 에이전트 채널이나 그 스레드 ID를 넣는다. 한 항목을 멈출 때는 목록에서 해당 항목의 `id`를 접두어까지 복사한다.
 
+봇이나 다른 에이전트가 연 턴에서는 `GET /api/routines?agent_id=<내 에이전트>`로 루틴을 찾아 자기 채널에서 만든 것만 `POST /api/routines/{id}/pause`로 멈춘다.
+
 내장 감시는 `name`에 조건이 맞을 때 할 일을 쓴다. 다음 두 종류는 `one_shot`을 true로 설정한다.
 - 빌드 완료는 `script_ref`에 `builtin/watch-build`, `check_input`에 `{"repo":"owner/repo","run_id":123}`을 넣는다. 인증된 gh가 필요하다.
 - 메일 도착은 `script_ref`에 `builtin/watch-mail`, `check_input`에 `{"from_contains":"example.org","subject_contains":"결과"}`를 넣는다. 메일 검사기가 연결돼 있어야 한다.
