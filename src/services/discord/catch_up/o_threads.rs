@@ -127,10 +127,7 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    let parent = match provider {
-        ProviderKind::Antigravity => agy_parent(channel).unwrap_or(channel),
-        _ => cutover::writer_policy_channel(channel),
-    };
+    let parent = policy_channel(provider, channel);
     if crate::config::remote_agents::binding(channel).is_some()
         || crate::config::remote_agents::binding(parent).is_some()
         || super::super::session_runtime::known_thread_parent(candidate.channel_id)
@@ -164,9 +161,17 @@ pub(super) fn candidate_allowed(
     .is_ok()
 }
 
+pub(super) fn policy_channel(provider: &ProviderKind, channel: u64) -> u64 {
+    match provider {
+        ProviderKind::Antigravity => agy_parent(channel).unwrap_or(channel),
+        _ => cutover::writer_policy_channel(channel),
+    }
+}
+
 pub(super) fn has_attachments(message: &Message) -> bool {
     !message.attachments.is_empty()
-        && (agy_parent(message.channel_id.get()).is_some()
+        && (router::is_forwarded(message)
+            || agy_parent(message.channel_id.get()).is_some()
             || cutover::with_boot_channels(|boot| {
                 boot.is_some_and(|b| b.kind(message.channel_id.get()).is_some())
             }))
