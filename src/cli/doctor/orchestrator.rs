@@ -32,6 +32,7 @@ mod optional_connector_checks;
 use crate::cli::dcserver;
 use crate::config;
 use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
+use optional_connector_checks::build_optional_connector_checks;
 use serde::Serialize;
 use serde_json::{Value, json};
 #[derive(Clone, Debug)]
@@ -192,22 +193,6 @@ impl Check {
             detail,
             Some(guidance.into()),
         )
-    }
-
-    fn icon(&self) -> &'static str {
-        match self.status {
-            CheckStatus::Pass => "✓",
-            CheckStatus::Warn => "!",
-            CheckStatus::Fail => "✗",
-        }
-    }
-
-    fn label(&self) -> &'static str {
-        match self.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Warn => "WARN",
-            CheckStatus::Fail => "FAIL",
-        }
     }
 
     fn with_path(mut self, path: impl Into<String>) -> Self {
@@ -560,65 +545,55 @@ fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
         .collect()
 }
 
-type CheckStage<'a> = (&'a str, Box<dyn FnOnce() -> Vec<Check> + Send + 'a>);
+type CheckStage<T> = (&'static str, fn(&T) -> Vec<Check>);
 
-fn check_stages<'a>(cfg: &'a config::Config, snapshot: &'a HealthSnapshot) -> [CheckStage<'a>; 4] {
-    [
-        (
-            "server, configuration, disk usage",
-            Box::new(move || build_core_checks(cfg, snapshot)),
-        ),
-        (
-            "providers",
-            Box::new(move || build_provider_checks(cfg, snapshot)),
-        ),
-        ("session engines", Box::new(move || core_engine_checks(cfg))),
-        (
-            "connectors",
-            Box::new(optional_connector_checks::build_optional_connector_checks),
-        ),
-    ]
-}
-
-fn run_stages<const N: usize>(
+fn run_stages<T: Sync, const N: usize>(
     options: &DoctorOptions,
     interactive: bool,
-    announce: impl Fn(&str),
-    stages: [CheckStage<'_>; N],
+    emit: impl Fn(&str),
+    prepare: impl FnOnce() -> T,
+    stages: [CheckStage<T>; N],
 ) -> Vec<Check> {
+    let announce = |target: &str| {
+        if interactive && !options.json {
+            emit(target);
+        }
+    };
+    if options.fix {
+        announce("safe fixes");
+    }
+    announce("server health");
+    let context = &prepare();
     std::thread::scope(|scope| {
         let running = stages.map(|(target, run)| {
-            if interactive && !options.json {
-                announce(target);
-            }
-            scope.spawn(run)
+            announce(target);
+            scope.spawn(move || run(context))
         });
-        let finish = |stage: std::thread::ScopedJoinHandle<'_, _>| stage.join().expect("checks");
-        running.map(finish).into_iter().flatten().collect()
+        running
+            .into_iter()
+            .flat_map(|s| s.join().expect("checks"))
+            .collect()
     })
 }
 
 fn print_group(title: &str, group: CheckGroup, checks: &[Check]) {
-    let mut checks = checks
+    let mut group_checks = checks
         .iter()
         .filter(|check| check.group == group)
         .peekable();
-    if checks.peek().is_none() {
+    if group_checks.peek().is_none() {
         return;
     }
     println!("{title}");
-    for check in checks {
-        println!(
-            "  {} [{}] {}: {}",
-            check.icon(),
-            check.label(),
-            check.name,
-            check.detail
-        );
-        if let Some(guidance) = &check.guidance {
-            if !guidance.trim().is_empty() {
-                println!("      → {}", guidance);
-            }
+    for check in group_checks {
+        let status = match check.status {
+            CheckStatus::Pass => "✓ [PASS]",
+            CheckStatus::Warn => "! [WARN]",
+            CheckStatus::Fail => "✗ [FAIL]",
+        };
+        println!("  {status} {}: {}", check.name, check.detail);
+        if let Some(guidance) = check.guidance.as_deref().filter(|s| !s.trim().is_empty()) {
+            println!("      → {guidance}");
         }
         if !check.next_steps.is_empty() {
             println!("      → try: {}", check.next_steps.join(" or "));
@@ -750,12 +725,12 @@ fn print_fix_actions(actions: &[FixAction]) {
 
     println!("Applying safe fixes");
     for action in actions {
-        let (icon, label) = match (action.skipped, action.ok) {
-            (true, _) => ("!", "SKIPPED"),
-            (_, true) => ("✓", "APPLIED"),
-            _ => ("✗", "FAILED"),
+        let status = match (action.skipped, action.ok) {
+            (true, _) => "! [SKIPPED]",
+            (_, true) => "✓ [APPLIED]",
+            _ => "✗ [FAILED]",
         };
-        println!("  {icon} [{label}] {}: {}", action.name, action.detail);
+        println!("  {status} {}: {}", action.name, action.detail);
         if let Some(reason) = &action.skipped_reason {
             println!("      → {}", reason);
         }
@@ -767,19 +742,29 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     config::test_instance::environment::refuse_service_management()?;
     let cfg = config::runtime_config();
     let mut actions = Vec::new();
-    if options.fix {
-        actions = fix_apply::apply_safe_fixes(&cfg);
-        let pre_fix_snapshot = fetch_health_snapshot(&options);
-        actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
-        actions.extend(apply_stale_mailbox_fixes(&pre_fix_snapshot, &options));
-    }
-
-    let snapshot = fetch_health_snapshot(&options);
     let mut checks = run_stages(
         &options,
         std::io::stderr().is_terminal(),
         |target| eprintln!("Checking {target}..."),
-        check_stages(&cfg, &snapshot),
+        || {
+            if options.fix {
+                actions = fix_apply::apply_safe_fixes(&cfg);
+                let before = fetch_health_snapshot(&options);
+                actions.extend(apply_service_fix(&before, &options));
+                actions.extend(apply_stale_mailbox_fixes(&before, &options));
+            }
+            (cfg, fetch_health_snapshot(&options))
+        },
+        [
+            ("server, configuration, disk usage", |(cfg, snapshot)| {
+                build_core_checks(cfg, snapshot)
+            }),
+            ("providers", |(cfg, health)| {
+                build_provider_checks(cfg, health)
+            }),
+            ("session engines", |(cfg, _)| core_engine_checks(cfg)),
+            ("connectors", |_| build_optional_connector_checks()),
+        ],
     );
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
@@ -810,12 +795,11 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
     }
 
     let report = run_doctor_report(options)?;
+    let summary = &report.summary;
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("failed to serialize doctor report: {e}"))?
-        );
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("failed to serialize doctor report: {e}"))?;
+        println!("{json}");
     } else {
         if report.fix_requested {
             print_fix_actions(&report.fixes);
@@ -830,14 +814,11 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
 
         println!(
             "  {} passed, {} warned, {} failed out of {} checks",
-            report.summary.passed,
-            report.summary.warned,
-            report.summary.failed,
-            report.summary.total
+            summary.passed, summary.warned, summary.failed, summary.total
         );
     }
 
-    let failed = report.summary.failed;
+    let failed = summary.failed;
     if failed > 0 {
         Err(format!("{failed} diagnostic check(s) failed"))
     } else {
@@ -1001,11 +982,14 @@ mod profile_filter_tests {
 
     #[test]
     fn interactive_doctor_names_each_stage_before_its_checks_finish() {
-        for (json, interactive, shown) in
-            [(false, true, "slow;"), (true, true, ""), (false, false, "")]
-        {
+        for (fix, json, interactive) in [
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
             let options = DoctorOptions {
-                fix: false,
+                fix,
                 json,
                 allow_restart: false,
                 allow_remote: false,
@@ -1014,22 +998,37 @@ mod profile_filter_tests {
                 artifact_path: None,
             };
             let output = std::sync::Mutex::new(String::new());
+            let visible = interactive && !json;
             let checks = super::run_stages(
                 &options,
                 interactive,
                 |target| *output.lock().unwrap() += &format!("{target};"),
-                ["slow", "next"].map(|id| -> super::CheckStage<'_> {
-                    let seen = || output.lock().unwrap().clone();
-                    let run = move || vec![Check::ok(id, CheckGroup::Core, id, seen())];
-                    (id, Box::new(run))
-                }),
+                || {
+                    let seen = output.lock().unwrap();
+                    assert_eq!(seen.contains("server health"), visible);
+                    assert_eq!(seen.contains("fixes"), visible && fix);
+                    &output
+                },
+                [
+                    ("slow", |log| {
+                        vec![Check::ok(
+                            "slow",
+                            CheckGroup::Core,
+                            "slow",
+                            log.lock().unwrap().clone(),
+                        )]
+                    }),
+                    ("next", |_| {
+                        vec![Check::ok("next", CheckGroup::Core, "next", "")]
+                    }),
+                ],
             );
             assert_eq!(
                 checks.iter().map(|c| c.id).collect::<Vec<_>>(),
                 ["slow", "next"]
             );
-            assert!(checks[0].detail.starts_with(shown));
-            assert_eq!(output.lock().unwrap().is_empty(), shown.is_empty());
+            assert_eq!(checks[0].detail.contains("slow"), visible);
+            assert_eq!(output.lock().unwrap().is_empty(), !visible);
         }
     }
 
