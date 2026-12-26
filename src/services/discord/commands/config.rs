@@ -138,8 +138,11 @@ pub(in crate::services::discord) async fn fallback_channel_name_for_feature_togg
     ctx: Context<'_>,
     channel_id: serenity::ChannelId,
 ) -> Option<String> {
-    super::super::session_runtime::fallback_channel_name(&ctx.serenity_context().http, channel_id)
-        .await
+    super::super::session_runtime::fallback_channel_name(
+        &ctx.data().shared.provider_http(ctx.serenity_context()),
+        channel_id,
+    )
+    .await
 }
 
 pub(in crate::services::discord) async fn channel_fast_mode_setting(

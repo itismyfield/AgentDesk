@@ -29,12 +29,21 @@ async fn check_slash_sweep(phase2: bool) {
     let clear = id(6, 30);
     let with_args = id(9, 25);
     write_checkpoint(root.path(), &provider, channel, bot.get());
+    let mut result = discord_message(channel, id(10, 75), ANNOUNCE_BOT_ID, true, "명령 결과");
+    result.interaction_metadata = Some(
+        serde_json::from_value(serde_json::json!({
+            "type": 2, "id": "42", "user": result.author, "authorizing_integration_owners": {},
+            "original_response_message_id": "43"
+        }))
+        .unwrap(),
+    );
     let messages = vec![
         discord_message(channel, command_bot, CURRENT_BOT_ID, true, "/clear"),
         discord_message(channel, unknown, HUMAN_ID, false, "/unregistered request"),
         discord_message(channel, longer_name, HUMAN_ID, false, "/clearance"),
         discord_message(channel, spaced, HUMAN_ID, false, " /clear"),
         discord_message(channel, announce, ANNOUNCE_BOT_ID, true, "/clear"),
+        result,
         discord_message(channel, ordinary_bot, INFO_BOT_ID, true, "/clear"),
         discord_message(channel, clear, HUMAN_ID, false, "/clear"),
         discord_message(channel, with_args, HUMAN_ID, false, "/clear args"),

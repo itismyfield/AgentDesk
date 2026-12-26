@@ -28,3 +28,14 @@ pub(super) async fn ephemeral_reply(
         .await?;
     Ok(())
 }
+
+pub(super) async fn private_followup(
+    ctx: &serenity::Context,
+    component: &serenity::ComponentInteraction,
+    message: impl Into<String>,
+) -> Result<(), Error> {
+    component
+        .create_followup(ctx, text_reply::followup().content(message).ephemeral(true))
+        .await?;
+    Ok(())
+}

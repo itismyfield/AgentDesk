@@ -205,7 +205,10 @@ pub(in crate::services::discord) fn turn_message_rejection(
     bot_ids: TurnBotIds<'_>,
 ) -> Option<TurnMessageRejection> {
     use super::serenity::model::channel::MessageType::{InlineReply, Regular};
-    if !matches!(message.kind, Regular | InlineReply) {
+    if !matches!(message.kind, Regular | InlineReply)
+        || (message.interaction_metadata.is_some()
+            && bot_ids.command == Some(message.author.id.get()))
+    {
         return Some(TurnMessageRejection::SystemKind);
     }
     if Some(message.author.id.get()) == current_bot_id {
