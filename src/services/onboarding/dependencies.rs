@@ -132,7 +132,7 @@ const PROGRAMS: &[CatalogRow] = &[
     ),
     Engines("hc rex"),
     Other(
-        "agentdesk agent-op herdr tmux cswap SidecarLauncher git sh bash curl npm brew pwsh powershell.exe cmd.exe ssh ssh.exe cp cat ps python3 security PlistBuddy lsof where.exe cargo hostname id kill launchctl mkfifo nssm pgrep procdump sc systemctl taskkill tasklist networksetup sample gcore plutil osascript sleep pg_config",
+        "agentdesk agent-op herdr tmux cswap SidecarLauncher git sh bash curl npm brew pwsh powershell.exe cmd.exe ssh ssh.exe cp cat ps python3 security PlistBuddy lsof where.exe cargo hostname id kill launchctl open rundll32 xdg-open mkfifo nssm pgrep procdump sc systemctl taskkill tasklist networksetup sample gcore plutil osascript sleep pg_config",
     ),
 ];
 

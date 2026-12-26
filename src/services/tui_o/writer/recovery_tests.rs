@@ -76,7 +76,7 @@ fn hop(seq: u64, a: &SourceId, b: &SourceId) -> BindingEvent {
     )
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn h4_retained_prepared_payload_identity_and_posted_delivery_survive_restoration() {
     let (harness, ids, bindings) = fixture(2);
     append(
