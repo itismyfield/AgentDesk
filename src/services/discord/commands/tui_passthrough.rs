@@ -572,13 +572,13 @@ mod host_guard_tests {
                 assert!(rig.sends().is_empty());
                 set_title("[ ! ] Action Required | work");
                 let refusal = compact::notice(&shared, &provider, thread, &logical).await;
-                assert!(!refusal.contains("전달했습니다"), "{refusal}");
+                assert_ne!(refusal, "압축을 시작했어요.");
                 assert!(rig.sends().is_empty());
                 assert!(retired_transport.take_calls().is_empty());
                 set_title("work");
             }
             let notice = compact::notice(&shared, &provider, thread, &logical).await;
-            assert!(notice.contains("전달했습니다"), "{notice}");
+            assert_eq!(notice, "압축을 시작했어요.");
             let sends = rig.sends();
             assert!(sends.iter().all(|p| p["pane_id"] == PANE));
             let (emptied, command) = sends.split_at(sends.len() - 2);

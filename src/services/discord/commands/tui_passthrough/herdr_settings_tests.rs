@@ -356,7 +356,7 @@ fn a_session_core_takes_effort_and_compact_at_rest_pg() {
                 session.report("idle");
             };
             let (told, ()) = tokio::join!(compact, rest);
-            assert!(told.contains("에 전달했습니다"), "{kind:?}: {told}");
+            assert_eq!(told, "압축을 시작했어요.", "{kind:?}");
             {
                 let session = &core.world().sessions[0];
                 assert_eq!(session.typed, ["/compact"], "{kind:?}");
@@ -1120,7 +1120,7 @@ fn setting_wait_keeps_input_after_compact_effort_and_fast_pg() {
             let settled = format!("{asked}\n{ended}\n");
             std::fs::write(&source, &settled).unwrap();
             let compact = compact::notice(&fx.shared, &provider, channel, &fx.logical).await;
-            assert!(compact.contains("에 전달했습니다"), "{compact}");
+            assert_eq!(compact, "압축을 시작했어요.");
             let early = short_wait(fx.command_level("medium")).await;
             let (bound, pool) = (fx.bound.clone(), fx.shared.pg_pool.clone().unwrap());
             let unmarked = source.clone();
