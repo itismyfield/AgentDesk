@@ -459,6 +459,7 @@ pub(super) async fn component(
 #[derive(Debug, PartialEq, Eq)]
 enum Sent {
     Busy,
+    Unread,
     Changed,
     Refused,
     Confirmed,
@@ -487,7 +488,7 @@ fn send(
     let pressed = try_with_composer_mutation_lock(&window.owner.logical_key, || {
         let seen = status();
         if matches!(seen, HostStatusObservation::Unavailable(_)) {
-            return Err(Sent::Busy);
+            return Err(Sent::Unread);
         }
         let current = seen == waiting && still_open(window, card.channel, card.prompt.request);
         if !current || !claim() {
@@ -527,16 +528,12 @@ fn outcome(
 ) -> Option<Sent> {
     let answered = card.prompt.tool_use.as_ref();
     let answered = answered.and_then(|id| choice_answer(&window.nonce, id));
+    let working = matches!(seen, HostStatusObservation::Reported(now)
+        if now.state == Osc7501State::Working);
     match (choice.answer, card.prompt.tool_use.is_some(), answered) {
-        (Answer::AllowOnce, true, None) => {
-            let HostStatusObservation::Reported(now) = seen else {
-                return None;
-            };
-            (now.state == Osc7501State::Working).then_some(Sent::Confirmed)
-        }
-        (Answer::AllowOnce, ..) | (Answer::Deny, _, None) | (Answer::Option(_), false, _) => {
-            Some(Sent::Confirmed)
-        }
+        (Answer::AllowOnce, true, None) => working.then_some(Sent::Confirmed),
+        (Answer::Deny, _, None) => (!working).then_some(Sent::Confirmed),
+        (Answer::AllowOnce, ..) | (Answer::Option(_), false, _) => Some(Sent::Confirmed),
         (Answer::Deny, _, Some(_)) => Some(Sent::Elsewhere),
         (Answer::Option(_), true, None) => None,
         (Answer::Option(_), true, Some(answers)) => {
@@ -741,6 +738,7 @@ impl Worker {
         };
         let result = match sent {
             Sent::Busy => return Ok(CONFIRM_EVERY),
+            Sent::Unread => return Ok(RETRY),
             Sent::Refused => {
                 row.change(&self.pool, |card| {
                     (card.state, card.picked) = (State::Open, None);
