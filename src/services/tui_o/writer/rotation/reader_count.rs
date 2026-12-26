@@ -1,7 +1,6 @@
 use std::sync::mpsc;
 
 use super::*;
-use crate::services::session_host::adopted;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::RetainedReaderReason;
 use crate::services::tui_o::writer::actor::automatic_age::{self, ClaudeAge};
@@ -20,11 +19,7 @@ impl<B: BindingEvents> Sources<B> {
         let current = self.replacement_current();
         let limited_history = !current && self.checkpoint.is_some() && !self.replacement_complete;
         let mut stalled = Vec::new();
-        let channel = self.channel;
-        let bound = |reader: &&mut Reader| {
-            reader.reading() && adopted::parent_of(channel, &reader.source).is_none()
-        };
-        for reader in self.readers.iter_mut().filter(bound) {
+        for reader in self.readers.iter_mut().filter(|reader| reader.reading()) {
             raw += 1;
             let may_be_replaced = limited_history
                 && self.rotation.successors.contains_key(&reader.key)

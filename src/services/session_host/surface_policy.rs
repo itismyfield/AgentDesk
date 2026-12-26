@@ -1,6 +1,5 @@
 use poise::serenity_prelude::ChannelId;
 
-use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedState};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 
 pub(crate) fn policy_channel(channel: u64) -> u64 {
@@ -106,20 +105,6 @@ impl VerifiedSurface {
         Self::checked_parent(channel).map(|parent| Self {
             destination: channel.id.get(),
             parent,
-            kind,
-        })
-    }
-
-    pub(crate) fn from_adoption(
-        record: &HostedExecution,
-        kind: RuntimeHandoffKind,
-    ) -> Option<Self> {
-        let adoption = record
-            .external()
-            .filter(|_| record.state == HostedState::Bound)?;
-        Some(Self {
-            destination: record.owner.channel_id.parse().ok()?,
-            parent: adoption.parent_channel_id.parse().ok()?,
             kind,
         })
     }

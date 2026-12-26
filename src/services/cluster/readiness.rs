@@ -288,13 +288,8 @@ pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) 
         .unwrap_or_else(|| "default".into())
 }
 
-pub(crate) fn input_auth_profile(row: &IntakeOutboxRow) -> Option<String> {
-    let adopted = row
-        .routing_plan
-        .as_ref()
-        .and_then(|plan| plan.pointer("/home_proof/auth_profile"))
-        .is_some_and(Value::is_null);
-    (!adopted).then(|| expected_auth_profile(&row.provider, &row.channel_id, &row.agent_id))
+pub(crate) fn input_auth_profile(row: &IntakeOutboxRow) -> String {
+    expected_auth_profile(&row.provider, &row.channel_id, &row.agent_id)
 }
 
 pub(crate) fn evaluate_declared(

@@ -120,25 +120,9 @@ impl ResumeStart {
 }
 
 #[cfg(unix)]
-fn adopted_start(context: &BindingContext, source: &SourceId) -> Option<Result<u64, String>> {
-    let nonce = &context.execution_nonce;
-    let held = crate::services::session_host::adopted::by_nonce(&context.provider, nonce)?;
-    let adoption = held.external()?;
-    let same = adoption.provider_session_id == source.session_id
-        && source.path == std::path::Path::new(&adoption.transcript_path);
-    Some(
-        same.then_some(adoption.parent.delivery_start)
-            .ok_or_else(|| "codex herdr adoption: transcript differs".into()),
-    )
-}
-
-#[cfg(unix)]
 pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Result<u64, String> {
     if context.launch_mode == "fresh" && context.resume_start.is_none() {
         return Ok(0);
-    }
-    if let Some(held) = adopted_start(context, source) {
-        return held;
     }
     let start = context
         .resume_start
@@ -158,8 +142,7 @@ pub(crate) fn start_offset(context: &BindingContext, source: &SourceId) -> Resul
 #[cfg(unix)]
 pub(crate) fn pending_start(nonce: &str) -> Result<Option<(SourceId, u64)>, String> {
     let context = execution_context("codex", nonce)?;
-    if matches!(context.launch_mode.as_str(), "fresh" | "adopted") && context.resume_start.is_none()
-    {
+    if context.launch_mode == "fresh" && context.resume_start.is_none() {
         return Ok(None);
     }
     let start = context

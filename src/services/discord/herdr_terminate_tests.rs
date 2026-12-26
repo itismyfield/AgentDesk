@@ -600,28 +600,22 @@ async fn retire_leaves_the_row_to_the_execution_that_took_it_pg() {
 }
 
 mod external_adoption {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
     use sqlx::PgPool;
 
-    use crate::db::dispatched_sessions::hosted_execution::{
-        HostedExecution, HostedLocation, test_support,
-    };
+    use crate::db::dispatched_sessions::hosted_execution::external;
     use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::discord::external_adopt::{Place, Refusal, commit};
+    use crate::services::discord::external_adopt::{self, Place, binding};
     use crate::services::provider::ProviderKind;
-    use crate::services::session_host::herdr::contract::ServerWitness;
-    use crate::services::session_host::herdr::external_probe::ExternalSession;
     use crate::services::tui_prompt_dedupe::binding_events;
 
     const NODE: &str = "test-node";
     const PARENT: u64 = 826_600;
     const THREAD: u64 = 826_601;
     const SID: &str = "82650000-0000-4000-8000-000000000061";
-    const NONCE: &str = "82650000000000000000000000000061";
 
     fn thread(kind: u8, archived: bool) -> Value {
         json!({"id": THREAD.to_string(), "guild_id": "1", "parent_id": PARENT.to_string(),
@@ -637,8 +631,7 @@ mod external_adoption {
         pool: PgPool,
         answer: Arc<Mutex<Value>>,
         place: Place,
-        session: ExternalSession,
-        children: PathBuf,
+        cwd: PathBuf,
     }
 
     impl Fixture {
@@ -646,13 +639,8 @@ mod external_adoption {
             let _root = crate::config::TestRuntimeRootGuard::new();
             let root = crate::config::runtime_root().unwrap();
             let events = root.join("binding-log");
-            let transcript = root.join("projects/work").join(format!("{SID}.jsonl"));
-            let children = transcript.with_extension("").join("subagents");
-            for dir in [&events, &children] {
-                std::fs::create_dir_all(dir).unwrap();
-            }
+            std::fs::create_dir_all(&events).unwrap();
             binding_events::set_test_root(Some(&events));
-            std::fs::write(&transcript, "{}\n").unwrap();
             let answer = Arc::new(Mutex::new(thread(11, false)));
             let served = answer.clone();
             let app = axum::Router::new().fallback(move || {
@@ -675,7 +663,6 @@ mod external_adoption {
                 http,
                 parent: serde_json::from_value(parent).unwrap(),
                 thread: serde_json::from_value(thread(11, false)).unwrap(),
-                created: false,
             };
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate_with_max_connections(4).await;
@@ -685,33 +672,27 @@ mod external_adoption {
                 pool,
                 answer,
                 place,
-                session: ExternalSession {
-                    provider: ProviderKind::Claude,
-                    location: HostedLocation {
-                        host: "herdr".into(),
-                        execution_node: NODE.into(),
-                        endpoint_config_key: "herdr.default".into(),
-                        socket_addr: "/adk/herdr.sock".into(),
-                        named_session: "agentdesk".into(),
-                        pane_id: "w1-1".into(),
-                    },
-                    witness: ServerWitness {
-                        socket: "/adk/herdr.sock".into(),
-                        pid: 7,
-                        start: crate::services::session_host::StartIdentity::LinuxTicks(1),
-                    },
-                    expected: test_support::expected(NONCE, 100),
-                    provider_session_id: SID.into(),
-                    transcript,
-                    cwd: root,
-                },
-                children,
+                cwd: root,
                 _root,
             }
         }
 
-        async fn commit(&self) -> Result<HostedExecution, Refusal> {
-            commit(&self.pool, &self.place, &self.session, NONCE, None).await
+        async fn commit(&self) -> Result<(), external::AdoptRefusal> {
+            let (key, owner) =
+                external_adopt::destination(&self.place, &ProviderKind::Claude).unwrap();
+            let mut tx = self.pool.begin().await.unwrap();
+            external::register(
+                &mut tx,
+                &owner,
+                &key,
+                self.cwd.to_str().unwrap(),
+                SID,
+                self.place.usable(),
+            )
+            .await
+            .unwrap()?;
+            tx.commit().await.unwrap();
+            Ok(())
         }
 
         async fn close(self) {
@@ -728,7 +709,7 @@ mod external_adoption {
             (thread(10, false), "not_a_thread"),
         ] {
             *fixture.answer.lock().unwrap() = now;
-            assert_eq!(fixture.commit().await.unwrap_err().code, code);
+            assert_eq!(fixture.commit().await.unwrap_err().code(), code);
         }
         *fixture.answer.lock().unwrap() = thread(11, false);
         fixture.commit().await.unwrap();
@@ -736,57 +717,17 @@ mod external_adoption {
     }
 
     #[tokio::test]
-    async fn unreadable_children_keep_their_past_output_out_of_the_thread_pg() {
-        let fixture = Fixture::new().await;
-        let child = fixture.children.join("agent-past.jsonl");
-        let row = json!({"type": "assistant", "sessionId": SID, "isSidechain": true});
-        std::fs::write(&child, format!("{row}\n")).unwrap();
-        let mode = |path: &PathBuf, mode| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        for (path, readable) in [(&fixture.children, 0o755), (&child, 0o644)] {
-            mode(path, 0o000);
-            let refused = fixture.commit().await;
-            mode(path, readable);
-            assert_eq!(refused.unwrap_err().code, "children_unreadable");
-        }
-        let record = fixture.commit().await.unwrap();
-        let pinned = &record.external().unwrap().children;
-        assert_eq!(pinned.len(), 1);
-        assert_eq!(
-            pinned[0].delivery_start,
-            std::fs::metadata(&child).unwrap().len()
-        );
-        fixture.close().await;
-    }
-
-    #[tokio::test]
     async fn unbind_during_answer_survives_restart_and_blocks_old_thread_pg() {
-        use crate::db::dispatched_sessions::hosted_execution::external;
         use crate::services::cluster::intake_router_hook::owner_record::{
             self, AcquireOutcome, OwnerIdentity,
         };
-        use crate::services::discord::external_adopt::{self, binding};
         use crate::services::discord::runtime_store::channel_prefs::{
             TerminalMove, begin_terminal_move, terminal_moves,
         };
         use poise::serenity_prelude::{MessageId, UserId};
         let f = Fixture::new().await;
         let provider = ProviderKind::Claude;
-        let (_, key, owner) = external_adopt::destination(&f.place, &provider).unwrap();
-        let mut tx = f.pool.begin().await.unwrap();
-        external::register(
-            &mut tx,
-            &owner,
-            &key,
-            f.session.cwd.to_str().unwrap(),
-            SID,
-            async { Ok(()) },
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        tx.commit().await.unwrap();
+        f.commit().await.unwrap();
         let shared = &f.place.shared;
         let mailbox = shared.mailbox(f.place.thread.id);
         assert!(

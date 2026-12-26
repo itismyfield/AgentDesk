@@ -129,7 +129,6 @@ impl RetiredEnd {
             pane: location.pane_id.clone(),
             nonce: record.execution_nonce.clone(),
             provider: record.owner.provider.clone(),
-            external: record.external().is_some(),
             os: os.clone(),
             next_id: AtomicU64::new(1),
         };

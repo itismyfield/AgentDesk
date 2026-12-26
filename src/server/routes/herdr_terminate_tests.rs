@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::route_tests::{
     JSON, LOOPBACK, body, capture, closed_pool, current_thread, in_child, post, post_to, refusal,
-    send_to, switch, unreachable_pool,
+    switch, unreachable_pool,
 };
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, TerminationResult, terminate_registered_herdr,
@@ -143,78 +143,6 @@ fn act_route_non_loopback_peer_or_browser_origin_refused() {
         let headers = [JSON, ("origin", origin.as_str())];
         assert_eq!(post(&open, LOOPBACK, &headers, &valid).await, forbidden);
     });
-}
-
-#[tokio::test]
-async fn a_tokenless_forward_is_taken_only_from_a_registered_node_pg() {
-    use crate::services::cluster::node_registry::force_kill::Authority;
-    use serde_json::json;
-
-    const ORIGIN: &str = "http://100.64.0.5:8791";
-    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let api = json!({"agentdesk_api": {"base_url": ORIGIN, "session_forwarding": true}});
-    Authority::register_for_test(&pool, "node-a", false, api).await;
-    let mut config = config(None);
-    let trusted = crate::config::ClusterNodeConfig {
-        trusted_forward_origin: Some(ORIGIN.into()),
-        allow_private_forwarding: true,
-        allow_insecure_http_forwarding: true,
-    };
-    config.cluster.nodes.insert("node-a".into(), trusted);
-    let registry = Some(Arc::new(HealthRegistry::new()));
-    let app = crate::server::routes::cancel_route_test_app(
-        config,
-        Some(pool.clone()),
-        registry,
-        "node-b",
-    );
-
-    let request = json!({"node": "node-b", "endpoint": "none", "pane_id": "w1:p2",
-        "parent_channel_id": "826500"})
-    .to_string();
-    let (post, get) = (("POST", ADOPT), ("GET", ADOPT));
-    let release = ("DELETE", "/sessions/adopt-external/826501");
-    let force = (
-        "DELETE",
-        "/sessions/adopt-external/826501?force_offline=true",
-    );
-    let page = Some("http://node-b:8791");
-    let cases = [
-        (post, REMOTE, "node-a", None, 404, "endpoint_unknown"),
-        (release, REMOTE, "node-a", None, 404, "not_adopted"),
-        (post, "100.64.0.6:1234", "node-a", None, 401, "unauthorized"),
-        (post, REMOTE, "node-c", None, 401, "unauthorized"),
-        (post, REMOTE, "node-a", page, 401, "unauthorized"),
-        (
-            release,
-            "100.64.0.6:1234",
-            "node-a",
-            None,
-            401,
-            "unauthorized",
-        ),
-        (get, REMOTE, "node-a", None, 403, "forbidden"),
-        (force, REMOTE, "node-a", None, 403, "forbidden"),
-    ];
-    let mut wrong = Vec::new();
-    for (route, peer, node, origin, status, result) in cases {
-        let mut headers = vec![
-            JSON,
-            ("x-agentdesk-forwarded-by", node),
-            ("x-agentdesk-session-owner", "node-b"),
-        ];
-        headers.extend(origin.map(|origin| ("origin", origin)));
-        let (got, reply) = send_to(&app, route, peer, &headers, &request).await;
-        if (got.as_u16(), reply["result"].as_str()) != (status, Some(result)) {
-            wrong.push(format!(
-                "{route:?} from {peer} as {node} {origin:?}: {got} {reply}"
-            ));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
-    pool.close().await;
-    db.drop().await;
 }
 
 type Case<'a> = (&'a [(&'a str, &'a str)], u16, Option<&'a str>);

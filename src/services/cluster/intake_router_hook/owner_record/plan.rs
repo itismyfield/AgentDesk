@@ -1,8 +1,6 @@
 use super::{OwnerIdentity, custody, fallback::Target, snapshot};
 use crate::db::channel_custody_lock;
-use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedObservation, HostedRecord, external,
-};
+use crate::db::dispatched_sessions::hosted_execution::external;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -258,26 +256,6 @@ pub(crate) async fn release_held_on_tx(
         .map_err(|error| sqlx::Error::Protocol(format!("{error:?}")))?;
     }
     Ok(())
-}
-
-pub async fn retire_external(
-    pool: &PgPool,
-    observed: &HostedObservation,
-    nonce: &str,
-    notice: &str,
-) -> Result<bool, String> {
-    let HostedRecord::Known(record) = &observed.record else {
-        return Err("external record is unreadable".into());
-    };
-    let thread = OwnerIdentity::new(&record.owner.provider, &record.owner.channel_id);
-    let failed = |error: sqlx::Error| error.to_string();
-    let mut tx = pool.begin().await.map_err(failed)?;
-    match external::retire_external_on_tx(&mut tx, observed, nonce).await {
-        Ok(HostedCasOutcome::Written) => {}
-        Ok(HostedCasOutcome::Stale) => return Ok(false),
-        Err(error) => return Err(format!("{error:?}")),
-    }
-    notify_release(tx, thread, notice, nonce).await
 }
 
 pub async fn release_thread(

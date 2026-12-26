@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::{Adoption, BootChannels, Candidate, Site};
-use crate::db::dispatched_sessions::hosted_execution::record::HostedExecution;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::{Relation, VerifiedSurface};
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -498,17 +497,6 @@ impl BootChannels {
         fresh: bool,
     ) -> bool {
         self.children.resolve(self, channel, parent, surface, fresh)
-    }
-
-    pub fn adopt_external_thread(
-        &self,
-        record: &HostedExecution,
-        kind: RuntimeHandoffKind,
-    ) -> bool {
-        VerifiedSurface::from_adoption(record, kind).is_some_and(|surface| {
-            let (thread, parent, _) = surface.relationship();
-            self.resolve_child(thread, parent, Some(surface), true)
-        })
     }
 
     pub fn reserve_boot_children(&self, threads: &[(u64, u64)]) {

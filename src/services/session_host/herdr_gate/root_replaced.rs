@@ -48,7 +48,6 @@ impl HerdrTarget {
             pane: self.0.pane.clone(),
             nonce: self.0.nonce.clone(),
             provider: record.owner.provider.clone(),
-            external: record.external().is_some(),
             os: self.0.os.clone(),
             next_id: AtomicU64::new(1),
         };

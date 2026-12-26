@@ -324,7 +324,6 @@ impl<B: BindingEvents> Sources<B> {
         }
         #[cfg(all(any(test, feature = "test-support"), unix))]
         boundary_pause("capture");
-        self.attach_children(writer)?;
         self.replay_refined(writer, deriver, owed)?;
         let mut evaluated = HashSet::new();
         let mut left: Vec<usize> = (0..self.readers.len()).collect();

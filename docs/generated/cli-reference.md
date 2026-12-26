@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 30
-- Commands including nested subcommands: 61
+- Commands including nested subcommands: 58
 
 ## Global options
 
@@ -65,9 +65,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
 | [`agentdesk herdr retire`](#agentdesk-herdr-retire) | Retire a channel's execution once its pane is gone or only its shell is left |  |
 | [`agentdesk herdr terminate`](#agentdesk-herdr-terminate) | Ask the local server to close one execution's pane and retire it; needs the live switch |  |
-| [`agentdesk herdr adopt`](#agentdesk-herdr-adopt) | Bind an externally started pane to an unused thread: Claude on Herdr, hc or rex, Codex on Herdr |  |
-| [`agentdesk herdr unbind`](#agentdesk-herdr-unbind) | Release an adopted pane; its process keeps running |  |
-| [`agentdesk herdr list-adopted`](#agentdesk-herdr-list-adopted) | List adopted panes and their threads |  |
 | [`agentdesk herdr probe-user-default`](#agentdesk-herdr-probe-user-default) | Check the execution user's own herdr server once; reads no AgentDesk config or database |  |
 | [`agentdesk bind`](#agentdesk-bind) | Continue this Claude or Codex conversation in a new thread after exit |  |
 | [`agentdesk unbind`](#agentdesk-unbind) | Detach this conversation or a thread after its reply |  |
@@ -526,9 +523,6 @@ Subcommands:
 - `status` — Each local Herdr row, its pane as read now and the held inputs; changes nothing
 - `retire` — Retire a channel's execution once its pane is gone or only its shell is left
 - `terminate` — Ask the local server to close one execution's pane and retire it; needs the live switch
-- `adopt` — Bind an externally started pane to an unused thread: Claude on Herdr, hc or rex, Codex on Herdr
-- `unbind` — Release an adopted pane; its process keeps running
-- `list-adopted` — List adopted panes and their threads
 - `probe-user-default` — Check the execution user's own herdr server once; reads no AgentDesk config or database
 
 ### `agentdesk herdr status`
@@ -559,39 +553,6 @@ Usage: `agentdesk herdr terminate [OPTIONS]`
 | `--execution-nonce <EXECUTION_NONCE>` (required) | `String` |  | Execution nonce the row must still record |
 | `--reason <REASON>` (required) | `String` |  | Why it is terminated, kept in the server's result log |
 | `--verify-by-pane` | flag |  | With the channel's `.host_kind` marker absent, verify the pane alone: its root shell, provider and binding nonce must be the recorded ones |
-
-### `agentdesk herdr adopt`
-
-Bind an externally started pane to an unused thread: Claude on Herdr, hc or rex, Codex on Herdr
-
-Usage: `agentdesk herdr adopt [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--node <NODE>` | `String` |  | Node running the pane; defaults to this node |
-| `--endpoint <ENDPOINT>` | `String` |  | Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints |
-| `--pane-id <PANE_ID>` | `String` |  | Herdr pane id, hc terminal address or rex `session\|block` (conflicts with `session_id`) |
-| `--session-id <SESSION_ID>` | `String` |  | Provider session id that exactly one live pane runs |
-| `--thread <THREAD>` | `u64` |  | Unused Discord thread id (conflicts with `parent_channel`) |
-| `--parent-channel <PARENT_CHANNEL>` | `u64` |  | Channel in which a new thread is created |
-| `--name <NAME>` | `String` |  | Name of the new thread |
-
-### `agentdesk herdr unbind`
-
-Release an adopted pane; its process keeps running
-
-Usage: `agentdesk herdr unbind [OPTIONS] <THREAD>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<THREAD>` | `u64` |  |  |
-| `--force-offline` | flag |  | Settle the database only, for a node that cannot answer |
-
-### `agentdesk herdr list-adopted`
-
-List adopted panes and their threads
-
-Usage: `agentdesk herdr list-adopted`
 
 ### `agentdesk herdr probe-user-default`
 
