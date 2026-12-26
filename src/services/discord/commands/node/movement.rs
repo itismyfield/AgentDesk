@@ -9,33 +9,52 @@ use adk_discord::services::discord::native_owners::IdleResult;
 use adk_discord::services::discord::shared_state::IdleClear;
 use anyhow::{Context as _, Result, ensure};
 
-async fn family(db: impl sqlx::PgExecutor<'_>, provider: &str, parent: u64) -> Result<Vec<u64>> {
-    use crate::services::session_host::surface_policy::{Relation, relation};
+async fn family(
+    db: &mut sqlx::PgConnection,
+    runtime: IdleClear<'_>,
+    parent: u64,
+) -> Result<Vec<u64>> {
+    use crate::services::session_host::surface_policy::{Relation, known_thread_parent, relation};
     ensure!(relation(parent) == Relation::NotChild);
-    let mut children = std::collections::BTreeSet::new();
-    let routed = sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT channel_id FROM intake_outbox WHERE provider=$1 AND channel_id<>$2
-         AND routing_plan #>> '{home_proof,policy_channel}' = $2",
+    let threads =
+        cutover::with_boot_channels(|boot| boot.map(|b| b.thread_relations())).unwrap_or_default();
+    let mut children = std::collections::BTreeMap::new();
+    let routed = sqlx::query_as::<_, (String, bool)>(
+        "SELECT channel_id, bool_or(policy=$2) FROM (
+           SELECT channel_id, routing_plan #>> '{home_proof,policy_channel}' AS policy FROM intake_outbox WHERE provider=$1
+           UNION ALL SELECT channel_id, hosted_execution #>> '{ownership,external_owned,parent_channel_id}' FROM sessions WHERE provider=$1
+         ) routes WHERE channel_id<>policy AND policy ~ '^[1-9][0-9]*$'
+           AND (policy=$2 OR channel_id=ANY($3)) GROUP BY channel_id",
     )
-    .bind(provider)
+    .bind(runtime.1.provider.as_str())
     .bind(parent.to_string())
-    .fetch_all(db)
+    .bind(threads.iter().map(|(id, ..)| id.to_string()).collect::<Vec<_>>())
+    .fetch_all(&mut *db)
     .await?;
-    for id in routed {
-        children.insert(id.parse::<std::num::NonZeroU64>()?.get());
+    for (id, ours) in routed {
+        children.insert(id.parse::<std::num::NonZeroU64>()?.get(), ours);
     }
-    if let Some(boot) = cutover::boot_snapshot() {
-        for id in boot.output_channels() {
-            match relation(id) {
-                Relation::Child { parent: p } if p == parent => {
-                    children.insert(id);
+    for (id, state, recorded) in threads {
+        if state == Relation::Unresolved {
+            let routed = children.remove(&id);
+            let parent_id = recorded
+                .filter(|&p| p != 0 && p != id)
+                .or_else(|| known_thread_parent(id.into()));
+            match parent_id.map(|p| p == parent).or(routed) {
+                Some(true) => anyhow::bail!("unresolved thread {id} of {parent}"),
+                None => {
+                    check_idle(db, runtime, id, None, false).await?;
                 }
-                Relation::Unresolved => anyhow::bail!("unresolved thread"),
-                _ => {}
+                Some(false) => {}
             }
+        } else if let Relation::Child { parent: p } = state {
+            children.insert(id, p == parent);
         }
     }
-    Ok(std::iter::once(parent).chain(children).collect())
+    children.retain(|_, ours| *ours);
+    Ok(std::iter::once(parent)
+        .chain(children.into_keys())
+        .collect())
 }
 
 const ATTACHED: &str = "SELECT EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
@@ -58,15 +77,60 @@ impl IdleTargets {
     }
 }
 
+async fn check_idle(
+    db: &mut sqlx::PgConnection,
+    IdleClear(_, shared): IdleClear<'_>,
+    channel: u64,
+    old: Option<&str>,
+    moving: bool,
+) -> Result<bool> {
+    let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
+    let persistence = shared.queue_persistence_context(&shared.provider);
+    let (busy, attached, answering): (bool, bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "WITH activity AS (SELECT * FROM sessions WHERE provider=$1 AND (channel_id=$2 OR thread_channel_id=$2))
+         SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
+           AND (routing_state='held' OR NOT replay_only AND status IN ({open})))
+         OR EXISTS(SELECT 1 FROM activity WHERE active_dispatch_id IS NOT NULL OR status='awaiting_bg'
+           OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
+           OR $3::text IS NOT NULL AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected') OR hosted_execution->'ownership' IS NOT NULL)
+           OR $4 AND (hosted_execution->'owner'->>'owner_node' <> $3 OR status='idle' AND instance_id <> $3)), ({ATTACHED}),
+         EXISTS(SELECT 1 FROM activity WHERE status IN ('turn_active','working'))"
+        )))
+        .bind(shared.provider.as_str())
+        .bind(channel.to_string())
+        .bind(old)
+        .bind(moving)
+        .fetch_one(db)
+        .await?;
+    ensure!(!answering, Answering(channel));
+    ensure!(!busy, "pending input or session conflict in {channel}");
+    let channel = serenity::ChannelId::new(channel);
+    let mailbox = shared.mailbox(channel);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .map_err(|e| anyhow::anyhow!("queue for {channel}: {e}"))?;
+    let current = mailbox
+        .try_snapshot()
+        .await
+        .map_err(|_| anyhow::anyhow!("mailbox unavailable for {channel}"))?;
+    ensure!(current.cancel_token.is_none(), Answering(channel.get()));
+    ensure!(current.v2_queue == Some((0, false)), "queued in {channel}");
+    let transition = shared.session_transition_locks.lock(channel);
+    ensure!(
+        old.is_none() || transition.try_lock().is_ok(),
+        "transition in {channel}"
+    );
+    Ok(attached)
+}
+
 async fn idle_targets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    IdleClear(_, shared): IdleClear<'_>,
+    runtime: IdleClear<'_>,
     channels: &[u64],
     old: &str,
 ) -> Result<IdleTargets> {
-    let provider = shared.provider.as_str();
-    let open = crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    let persistence = shared.queue_persistence_context(&shared.provider);
+    let provider = runtime.1.provider.as_str();
     let (mut rows, mut clear) = (Vec::new(), Vec::new());
     for &channel in channels {
         let id = OwnerIdentity::new(provider, &channel.to_string());
@@ -74,49 +138,19 @@ async fn idle_targets(
         let moving = owner
             .as_ref()
             .is_none_or(|o| o.status == "active" && o.owner_instance_id == old);
-        let (busy, attached): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND channel_id=$2
-               AND (routing_state='held' OR NOT replay_only AND status IN ({open})))
-             OR EXISTS(SELECT 1 FROM sessions WHERE provider=$1 AND channel_id=$2
-             AND (status IS NULL OR status NOT IN ('idle','aborted','disconnected') OR active_dispatch_id IS NOT NULL
-               OR replay_session_held(current_replay_receipt_id, active_dispatch_id)
-               OR hosted_execution->'ownership' IS NOT NULL
-               OR $3 AND (hosted_execution->'owner'->>'owner_node' <> $4 OR status='idle' AND instance_id <> $4))), ({ATTACHED})"
-        )))
-        .bind(provider)
-        .bind(id.raw_channel_id())
-        .bind(moving)
-        .bind(old)
-        .fetch_one(&mut **tx)
-        .await?;
-        ensure!(!busy);
-        let channel = serenity::ChannelId::new(channel);
-        let mailbox = shared.mailbox(channel);
-        mailbox
-            .v2_ensure_channel(&persistence, channel)
-            .await
-            .map_err(anyhow::Error::msg)?;
-        let current = mailbox
-            .try_snapshot()
-            .await
-            .map_err(|_| anyhow::anyhow!("mailbox unavailable"))?;
-        let transition = shared.session_transition_locks.lock(channel);
-        ensure!(
-            current.cancel_token.is_none()
-                && current.v2_queue == Some((0, false))
-                && transition.try_lock().is_ok()
-        );
+        let attached = check_idle(tx, runtime, channel, Some(old), moving).await?;
         if moving {
             if rows.is_empty() || attached {
-                clear.push(channel.get());
+                clear.push(channel);
             }
-            rows.push((channel.get(), id, owner.map(|o| o.generation)));
+            rows.push((channel, id, owner.map(|o| o.generation)));
         }
     }
     ensure!(rows.first().is_some_and(|row| row.0 == channels[0]));
     Ok(IdleTargets { rows, clear })
 }
 
+#[tracing::instrument(skip(runtime, local), err(level = "warn"))]
 pub(crate) async fn verify_family(
     runtime: IdleClear<'_>,
     ids: &[u64],
@@ -128,9 +162,9 @@ pub(crate) async fn verify_family(
     let sent: std::collections::HashSet<_> = ids.iter().copied().collect();
     ensure!(sent.len() == ids.len() && !sent.contains(&0));
     let mut all = ids.to_vec();
-    let known = family(pool, shared.provider.as_str(), parent).await?;
-    all.extend(known.into_iter().filter(|id| !sent.contains(id)));
     let mut tx = pool.begin().await?;
+    let known = family(&mut tx, runtime, parent).await?;
+    all.extend(known.into_iter().filter(|id| !sent.contains(id)));
     let targets = idle_targets(&mut tx, runtime, &all, local).await?;
     ensure!(targets.rows.iter().map(|row| row.0).eq(ids.iter().copied()));
     Ok(targets)
@@ -174,7 +208,7 @@ pub(super) async fn apply(
     let provider = &pick.provider;
     ensure!(provider == shared.provider.as_str() && shared.provider != ProviderKind::Antigravity);
     let mut tx = pool.begin().await?;
-    let channels = family(&mut *tx, provider, parent).await?;
+    let channels = family(&mut tx, runtime, parent).await?;
     for channel in &channels {
         custody::lock(&mut tx, &OwnerIdentity::new(provider, &channel.to_string())).await?;
     }
@@ -203,7 +237,7 @@ pub(super) async fn apply(
         })?;
     *cleared = true;
     let rows = targets.rows;
-    ensure!(proofs.len() == rows.len() && family(&mut *tx, provider, parent).await? == channels);
+    ensure!(proofs.len() == rows.len() && family(&mut tx, runtime, parent).await? == channels);
     for ((_, id, generation), proof) in rows.iter().zip(proofs) {
         if let Some(mut host) = proof {
             let record = &mut host.execution;

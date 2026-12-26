@@ -116,6 +116,10 @@ pub(super) struct ChildEntries {
 }
 
 impl ChildEntries {
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, ChildEntry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn record(
         &self,
         boot: &BootChannels,
@@ -128,7 +132,7 @@ impl ChildEntries {
         let held = parent.is_none_or(|parent| {
             parent == 0 || parent == init.channel || !boot.configured_binding(parent)
         }) || kind.is_none();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.lock();
         match entries.entry(init.channel) {
             std::collections::btree_map::Entry::Occupied(mut existing) => {
                 let existing = existing.get_mut();
@@ -174,7 +178,7 @@ impl ChildEntries {
         let expected = (!boot.configured_binding(channel) && boot.configured_binding(parent))
             .then(|| boot.kinds.get(&parent).copied())
             .flatten();
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.lock();
         let entry = entries.entry(channel).or_default();
         if entry.conflict {
             return false;
@@ -212,7 +216,7 @@ impl ChildEntries {
     }
 
     fn reserve(&self, channel: u64) {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.lock();
         entries.entry(channel).or_insert_with(|| ChildEntry {
             candidate: Some(Candidate::reserved_late()),
             boot_discovered: true,
@@ -265,9 +269,7 @@ impl ChildEntries {
             return;
         };
         let channels: Vec<_> = self
-            .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(_, entry)| {
                 entry.boot_discovered && entry.surface.is_none() && entry.parent.is_some()
@@ -283,7 +285,7 @@ impl ChildEntries {
         for channel in channels {
             let fingerprint = store.init_fingerprint(channel);
             if fingerprint.as_ref().is_some_and(|observed| {
-                let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+                let entries = self.lock();
                 entries.get(&channel).is_some_and(|entry| {
                     !entry.held
                         && !entry.conflict
@@ -306,12 +308,7 @@ impl ChildEntries {
                     self.record(boot, &init, Adoption::Committed, stamp);
                 }
                 _ => {
-                    if let Some(entry) = self
-                        .entries
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get_mut(&channel)
-                    {
+                    if let Some(entry) = self.lock().get_mut(&channel) {
                         entry.held = true;
                         entry.record_unreadable = true;
                         entry.record_stamp = None;
@@ -379,11 +376,7 @@ impl BootChannels {
     }
 
     fn with_entry<R>(&self, channel: u64, change: impl FnOnce(&mut ChildEntry) -> R) -> Option<R> {
-        let mut entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.children.lock();
         Some(change(entries.get_mut(&channel)?))
     }
 
@@ -425,22 +418,14 @@ impl BootChannels {
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn child_fixture_held(&self, channel: u64) -> Option<bool> {
         self.children
-            .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .get(&channel)
             .and_then(|entry| entry.candidate.as_ref())
             .map(|candidate| candidate.peek() == Adoption::Held)
     }
 
     pub fn refresh_child_records(&self) {
-        if self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
-        {
+        if self.children.lock().is_empty() {
             return;
         }
         self.children
@@ -503,11 +488,7 @@ impl BootChannels {
     }
 
     pub(crate) fn record_non_thread(&self, channel: u64) {
-        let mut entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.children.lock();
         let entry = entries.entry(channel).or_default();
         if entry.parent.is_some() {
             entry.conflict = true;
@@ -523,11 +504,7 @@ impl BootChannels {
         if self.configured_binding(channel) {
             return;
         }
-        let mut entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut entries = self.children.lock();
         let entry = entries.entry(channel).or_default();
         if entry.parent.is_none() && !entry.checked_non_thread {
             entry.lookup_failed = true;
@@ -536,19 +513,24 @@ impl BootChannels {
 
     pub(crate) fn relation(&self, channel: u64) -> Relation {
         self.children
-            .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
             .get(&channel)
             .map_or(Relation::NotChild, ChildEntry::relation)
     }
 
-    pub fn output_channels(&self) -> std::collections::BTreeSet<u64> {
-        let entries = self
-            .children
-            .entries
+    pub fn thread_relations(&self) -> Vec<(u64, Relation, Option<u64>)> {
+        self.children
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .iter()
+            .filter(|(_, entry)| {
+                entry.candidate.is_some() || entry.relation() == Relation::Unresolved
+            })
+            .map(|(&id, entry)| (id, entry.relation(), entry.parent))
+            .collect()
+    }
+
+    pub fn output_channels(&self) -> std::collections::BTreeSet<u64> {
+        let entries = self.children.lock();
         let children = entries
             .iter()
             .filter(|(_, entry)| entry.read().is_some())
