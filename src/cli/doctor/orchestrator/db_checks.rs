@@ -2,15 +2,19 @@ use super::{Check, CheckGroup, CheckTemplate, dcserver_log_hint};
 use crate::cli::doctor::contract::SecurityExposure;
 use crate::config;
 use crate::domain::fix_safety::FixSafety;
+use crate::services::onboarding::dependencies::{install_hint, postgres_program};
 use serde_json::{Value, json};
 
 pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
     let tmpl = CheckTemplate::new("postgres_connection", CheckGroup::Core, "PostgreSQL");
     let summary = crate::db::postgres::database_summary(cfg);
+    let required = postgres_program(false);
+    let disabled = tmpl
+        .warn("disabled", required.manual)
+        .with_expected_actual("postgres bootstrap configured", "disabled")
+        .with_next_steps(vec![install_hint(required.install).into()]);
     if !crate::db::postgres::database_enabled(cfg) {
-        return tmpl
-            .ok("disabled")
-            .with_expected_actual("postgres bootstrap configured", "disabled");
+        return disabled;
     }
 
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -96,9 +100,7 @@ pub(super) fn check_postgres_connection(cfg: &config::Config) -> Check {
                     .with_expected_actual("read-only _sqlx_migrations checksum query succeeds", error),
             }
         }
-        Ok(None) => tmpl
-            .ok("disabled")
-            .with_expected_actual("postgres bootstrap configured", "disabled"),
+        Ok(None) => disabled,
         Err(error) => tmpl
             .fail(
                 format!("{summary} — failed"),
