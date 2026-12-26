@@ -311,7 +311,7 @@ body {
   outline-offset: -2px !important;
 }
 
-button[data-variant="primary"]:focus-visible {
+:is(button[data-variant="primary"], [class~="bg-[var(--accent)]"], [class~="bg-(--accent)"], .dash-accent-swatch, .skip-to-content):focus-visible {
   outline-offset: 2px !important;
 }
 
