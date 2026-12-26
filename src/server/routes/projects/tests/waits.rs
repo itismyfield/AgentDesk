@@ -1717,6 +1717,65 @@ async fn an_agent_decides_about_a_stuck_run_only_after_its_evaluation_pg() {
     world.close(server).await;
 }
 
+fn reviewer(body: &mut Value, by: Value) {
+    body["pipeline"]["roles"]["reviewer"] = json!([by]);
+    body["pipeline"]["stages"][1] = json!({
+        "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
+        "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
+}
+
+async fn commit_review(world: &World, by: Value) {
+    let judged = |body: &mut Value| {
+        world::commits(body);
+        reviewer(body, by);
+    };
+    world.shaped("code", thread(), judged).await;
+}
+
+async fn check_commit(world: &mut World) {
+    world.add("code", "fix", "초안").await;
+    let turn = world.turn().await;
+    world.report(&turn, world::built()).await;
+    assert_eq!(world.steps("code", "fix").await, PASSED);
+}
+
+#[tokio::test]
+async fn commit_review_starts_without_an_evaluation_pg() {
+    let mut world = World::open().await;
+    let server = world.serve(SOON);
+    commit_review(&world, headless()).await;
+    check_commit(&mut world).await;
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn commit_review_returns_to_server_after_a_failed_evaluation_pg() {
+    let mut world = World::with(|source| {
+        world::also_codex(source);
+        source["projects"]["judge_eval"] = json!({"min_samples": 5});
+    })
+    .await;
+    let server = world.serve(SOON);
+    commit_review(&world, world::codex()).await;
+    let sample = json!({
+        "item": {"title": "초안", "acceptance": [{"id": "done", "text": "된다"}]},
+        "reports": {"make": world::built()}, "expected": "fail"});
+    let asked = json!({"stage": "check", "candidate": world::codex(), "samples": vec![sample; 5]});
+    let evals = "/projects/code/evals";
+    world.site.done("POST", evals, asked).await;
+    let result = world.until(evals, "evals", |list| !list[0].is_null()).await;
+    assert_eq!(result[0]["payload"]["false_pass"], 5);
+    for owner in ["coord", "server"] {
+        let body = json!({"owner": owner, "reason": "주인 변경"});
+        world
+            .site
+            .done("PUT", "/projects/code/stages/check/owner", body)
+            .await;
+    }
+    check_commit(&mut world).await;
+    world.close(server).await;
+}
+
 #[tokio::test]
 async fn a_judge_works_only_after_its_evaluation_pg() {
     let rule = |source: &mut Value| {
@@ -1844,12 +1903,7 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
     let rule = |source: &mut Value| source["projects"]["judge_eval"] = json!({"min_samples": 5});
     let mut world = World::with(rule).await;
     let server = world.serve(SOON);
-    let judged = |body: &mut Value| {
-        body["pipeline"]["roles"]["reviewer"] = json!([thread()]);
-        body["pipeline"]["stages"][1] = json!({
-            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
-            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
-    };
+    let judged = |body: &mut Value| reviewer(body, thread());
     world.shaped("code", headless(), judged).await;
     let marks = |pass: bool| {
         let mark = json!({"id": "done", "pass": pass, "reason": "빠졌습니다"});
@@ -1883,12 +1937,7 @@ async fn a_judge_whose_model_changed_stops_until_it_is_evaluated_again_pg() {
 #[tokio::test]
 async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
     let world = World::open().await;
-    let judged = |body: &mut Value| {
-        body["pipeline"]["roles"]["reviewer"] = json!([headless()]);
-        body["pipeline"]["stages"][1] = json!({
-            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
-            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
-    };
+    let judged = |body: &mut Value| reviewer(body, headless());
     world.shaped("code", thread(), judged).await;
     let sample = json!({
         "item": {"title": "제목", "acceptance": [{"id": "done", "text": "된다"}]},
@@ -1916,12 +1965,7 @@ async fn a_cancelled_sample_is_answered_and_stays_off_the_board_pg() {
 #[tokio::test]
 async fn an_issue_is_a_good_sample_only_after_a_quiet_week_pg() {
     let world = World::open().await;
-    let judged = |body: &mut Value| {
-        body["pipeline"]["roles"]["reviewer"] = json!([headless()]);
-        body["pipeline"]["stages"][1] = json!({
-            "id": "check", "name": "검사", "judges": "make", "criteria": "acceptance",
-            "run": {"agent": "reviewer", "brief": "제목의 말이 들어 있는지 본다"}});
-    };
+    let judged = |body: &mut Value| reviewer(body, headless());
     world.shaped("code", thread(), judged).await;
     let (now, long_ago) = (Utc::now(), Utc::now() - TimeDelta::days(8));
     let (issue, none) = (json!(7), Value::Null);

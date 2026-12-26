@@ -6,7 +6,7 @@ use tokio::sync::watch;
 
 use super::world::{
     CommentFault, PASSED, SOON, World, actual_lane_finished, actual_lane_kill, actual_lane_maker,
-    headless, lane_contract, pending, reasons, registered_lanes, thread,
+    also_codex, codex, headless, lane_contract, pending, reasons, registered_lanes, thread,
 };
 use super::*;
 use crate::config_live_reload::install;
@@ -1111,14 +1111,6 @@ async fn a_registered_lane_whose_session_vanishes_is_asked_again_not_ended_pg() 
     assert_eq!(calls[1]["action"], "ask");
     assert_eq!(calls[1]["args"]["--session"], child["args"]["--session"]);
     world.close(server).await;
-}
-
-fn also_codex(source: &mut Value) {
-    source["workspaces"]["lab"]["tools"]["lane"]["lane"] = json!(["claude", "codex"]);
-}
-
-fn codex() -> Value {
-    json!({"lane": "lane", "provider": "codex", "model": "gpt-6.3-astra", "effort": "high"})
 }
 
 #[tokio::test]
