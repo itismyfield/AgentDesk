@@ -205,6 +205,21 @@ async fn rate_limit_ingest_requires_bearer_and_a_fresh_measured_account() {
                 {"key":"session","remaining_pct":2}
             ]),
         ),
+        (
+            "windows",
+            serde_json::json!([
+                {"key":"weekly_opus","remaining_pct":5},
+                {"key":"weekly_fable","remaining_pct":3},
+                {"key":"weekly_opus","remaining_pct":2}
+            ]),
+        ),
+        (
+            "windows",
+            serde_json::json!([
+                {"key":"weekly_fable","remaining_pct":3},
+                {"key":"weekly_opus","remaining_pct":101}
+            ]),
+        ),
     ] {
         let mut body = valid.clone();
         body[field] = value;
@@ -330,7 +345,7 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
     let providers = body["providers"].as_array().unwrap();
     assert_eq!(providers.len(), 4);
     for (provider, profile, remaining, side_name) in [
-        ("claude", "default", 0.25, "7d Opus"),
+        ("claude", "default", 0.25, "7d Fable"),
         ("claude", "work", 98.125, "7d Fable"),
         ("claude", "personal", 66.25, "7d"),
         ("codex", "default", 10.5, "7d"),
@@ -352,6 +367,71 @@ async fn rate_limit_ingest_serves_four_accounts_without_direct_login_pg() {
         assert_eq!(row["buckets"][0]["utilization"], 100.0 - remaining);
         assert_eq!(row["buckets"][1]["name"], side_name);
         assert!(row["buckets"][1].get("utilization").is_none());
+        if side_name == "7d Fable" {
+            assert_eq!(row["buckets"][1]["key"], "weekly_fable");
+        }
+    }
+    for (case, (opus, fable, chosen)) in [
+        (Some(90.0), Some(80.0), Some(80.0)),
+        (Some(0.0), None, Some(0.0)),
+        (None, Some(80.0), Some(80.0)),
+        (None, None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for reverse in [false, true] {
+            let captured = now + 100 + case as i64 * 2 + i64::from(reverse);
+            let mut windows = [
+                serde_json::json!({"key":"weekly_opus","remaining_pct":opus,
+                    "resets_at_millis":now+60000}),
+                serde_json::json!({"key":"weekly_fable","remaining_pct":fable,
+                    "resets_at_millis":now+120000}),
+                serde_json::json!({"key":"session","remaining_pct":90}),
+            ];
+            if reverse {
+                windows.swap(0, 1);
+            }
+            let response = app
+                .clone()
+                .oneshot(post(serde_json::json!({
+                    "provider":"claude","profile_id":"work","captured_at_millis":captured,
+                    "observed_at_millis":captured,"windows":windows
+                })))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::NO_CONTENT,
+                "case={case}, reverse={reverse}"
+            );
+            let response = app
+                .clone()
+                .oneshot(request("GET", "/rate-limits", true))
+                .await
+                .unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 16384)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let row = body["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["provider"] == "claude" && row["profile_id"] == "work")
+                .unwrap();
+            assert_eq!(row["captured_at_millis"], captured);
+            let buckets = row["buckets"].as_array().unwrap();
+            assert_eq!(buckets.len(), 2);
+            let model = &buckets[1];
+            assert_eq!(model["name"], "7d Fable");
+            assert_eq!(model["key"], "weekly_fable");
+            assert_eq!(model["remaining_pct"], serde_json::json!(chosen));
+            assert_eq!(
+                model["resets_at_millis"],
+                if case == 1 { now + 60000 } else { now + 120000 }
+            );
+        }
     }
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM rate_limit_cache")
