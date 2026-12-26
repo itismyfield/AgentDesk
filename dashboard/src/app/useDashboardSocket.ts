@@ -11,11 +11,7 @@ type RawDashboardSocketEvent = Partial<WSEvent> & {
   id?: unknown;
 };
 
-// Envelope id (`<incarnation>-<seq>` assigned by BroadcastBus on the server). Tracked so
-// we can ask the server to replay any events that were emitted while we were
-// disconnected — see #2050 P1 finding 2.
 export interface WSEventWithId extends WSEvent {
-  /** Server-assigned envelope id (`<incarnation>-<seq>`), if present. */
   id?: string;
 }
 
@@ -38,7 +34,6 @@ export function normalizeDashboardSocketEvent(raw: unknown): WSEventWithId | nul
 }
 
 const LAST_EVENT_ID_STORAGE_KEY = "adk:ws:last-event-id";
-// Back off from one second to thirty seconds while the server is unavailable.
 const RECONNECT_INITIAL_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const EVENT_META_FLUSH_INTERVAL_MS = 1_000;
@@ -48,11 +43,10 @@ export function isNumericEventId(id: string): boolean {
   return /^\d+$/.test(id);
 }
 
-// `<incarnation>-<seq>`: the sequence only orders ids minted by the same server process.
 const INCARNATION_EVENT_ID = /^(.+)-(\d+)$/;
 
 onCredentialChange(() => {
-  try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
+  try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { }
 });
 
 function readPersistedLastEventId(): string | null {
@@ -67,7 +61,6 @@ function writePersistedLastEventId(id: string): void {
   try {
     window.localStorage.setItem(LAST_EVENT_ID_STORAGE_KEY, id);
   } catch {
-    // ignore quota/permission errors — replay is a best-effort optimization.
   }
 }
 
@@ -77,8 +70,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
   const wsRetryRef = useRef(0);
   const wsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onEventRef = useRef(onEvent);
-  // Newest event id observed during this tab's lifetime (or persisted from a
-  // previous session). Used for replay_since on reconnect.
   const lastEventIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -94,8 +85,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
     let hasPendingEventId = false;
     let resetSocketState: (() => void) | null = null;
 
-    // Seed from localStorage so the very first connection after a full reload
-    // can still replay events the server still has in its history window.
     lastEventIdRef.current = readPersistedLastEventId();
 
     function clearFlushTimer() {
@@ -138,7 +127,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       hasPendingEventId = false;
       lastEventIdRef.current = null;
       resetSocketState?.();
-      try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
+      try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { }
     });
 
     function scheduleReconnect() {
@@ -173,7 +162,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       const url = `${proto}//${location.host}/ws?${params}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
-      // Per-socket dedupe & cursor state so server restarts or out-of-order sends never drop unique events.
       const seenEventIds = new Set<string>();
       let maxSocketNumericId: bigint | null = null;
       let maxSocketSequence: { incarnation: string; sequence: bigint } | null = null;
@@ -231,7 +219,6 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
           onEventRef.current?.(event);
           window.dispatchEvent(new CustomEvent("pcd-ws-event", { detail: event }));
         } catch {
-          // ignore malformed ws payload
         }
       };
 

@@ -5,7 +5,6 @@ import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { readFileSync } from "fs";
 
-// Single source of truth for port/host defaults (shared with Rust backend & scripts)
 const defaults = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../defaults.json"), "utf-8"));
 
 function manualChunks(rawId: string) {
