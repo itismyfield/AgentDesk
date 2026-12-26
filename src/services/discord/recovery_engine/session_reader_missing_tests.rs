@@ -46,7 +46,6 @@ fn check(missing: bool, provider: ProviderKind) {
         use crate::services::discord::recovery_engine::session_reader::reconnect_restarted_sessions_with_shared;
         assert_eq!(shared.provider, ProviderKind::Claude);
         assert!(shared.health_registry().is_none());
-        let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let _runtime = runtime.enter();
         reconnect_restarted_sessions_with_shared(&shared, &provider);
     } else {

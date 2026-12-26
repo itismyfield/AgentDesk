@@ -12,8 +12,6 @@ pub(crate) use inject_hook::start_without_gateway;
 
 pub(crate) struct HerdrReadyChannel {
     _hosts: crate::config::session_hosts::ForcedSessionHosts,
-    _switch: crate::services::turn_host::ForcedSwitch,
-    _codex: Option<crate::services::turn_host::ForcedCodexSwitch>,
     _admission: crate::services::herdr_admission::ForcedAdmission,
     _owned: crate::services::tui_o::cutover::test_override::ChannelsGuard,
     _writer: crate::services::herdr_launch::WriterAcceptsGuard,
@@ -64,9 +62,6 @@ impl HerdrReadyChannel {
         let stop = root.join("fixture-admission-off");
         Self {
             _hosts: crate::config::session_hosts::force_for_test(Some(NODE), &hosts),
-            _switch: crate::services::turn_host::force_switch_for_test(Some(true)),
-            _codex: (kind == RuntimeHandoffKind::CodexTui)
-                .then(|| crate::services::turn_host::force_codex_switch_for_test(Some(true))),
             _admission: force_for_test(Admission::new(true, Some(stop))),
             _owned: crate::services::tui_o::cutover::test_override::force_channels(&owned),
             _writer: crate::services::herdr_launch::force_writer_accepts(Some(true)),

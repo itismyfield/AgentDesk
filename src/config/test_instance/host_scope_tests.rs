@@ -47,7 +47,7 @@ fn host_scope_rejects_foreign_receipt_socket_and_node() {
     let config_path = root.join("config/agentdesk.yaml");
     let scope = load_instance_declaration(&manifest_path, &root, &config_path).unwrap();
     assert_eq!(scope.tmux.socket, root.join("runtime/tmux/socket"));
-    assert!(scope.herdr.home.starts_with(&root));
+    assert!(scope.core.home.starts_with(&root));
     let original = read_json(&manifest_path).unwrap();
     for relative in ["config/renamed.yaml", "agentdesk.yaml"] {
         let candidate = root.join(relative);

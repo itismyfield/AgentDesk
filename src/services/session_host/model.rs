@@ -11,15 +11,6 @@ pub struct HostSessionRef<'a> {
     pub name: &'a str,
 }
 
-impl<'a> HostSessionRef<'a> {
-    pub fn herdr_pane(pane_id: &'a str) -> Self {
-        Self {
-            kind: HostKind::Herdr,
-            name: pane_id,
-        }
-    }
-}
-
 impl From<SessionPresence> for HostPresence {
     fn from(value: SessionPresence) -> Self {
         match value {

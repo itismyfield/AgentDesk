@@ -191,7 +191,6 @@ fn i8069_restart_reader_clears_retired_codex_presence_and_releases_queued_input_
     let channel = rig.channel;
     let provider = ProviderKind::Codex;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
-    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     fixture.core.world().sessions[0].end(Some(0));
     let input = queued_input();
     runtime.block_on(async {
@@ -297,7 +296,6 @@ async fn migrated_codex_channel_on_hc_needs_previous_host_end_evidence_pg() {
     let fixture = RetiredCodex::seed(id, Rex, Some(HostedState::Retired)).await;
     let rig = &fixture.rig;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     let core = FakeCore::start(HerdrCore);
     let _hosts = fixture.cores(&[&core, &fixture.core]);
     let pool = rig.pool();
@@ -354,7 +352,6 @@ async fn bindingless_retired_codex_thread_dequeues_only_after_its_runtime_marker
     let rig = &mut fixture.rig;
     let _relation = force_relation_for_test(id, Relation::Child { parent });
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     remember_thread_parent_for_tests(rig.channel, ChannelId::new(parent));
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let binding =
@@ -476,7 +473,6 @@ async fn unplaced_retired_terminal_recovers_on_restart_pg() {
         let next = FakeCore::start(destination);
         let _hosts = fixture.cores(&[&fixture.core, &next]);
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-        let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
         let data = discord::Data {
             shared: rig.shared.clone(),
             provider: ProviderKind::Codex,
@@ -522,7 +518,6 @@ async fn retired_engine_history_leaves_the_channel_free_without_rewriting_eviden
     let fixture = RetiredCodex::seed(id, HerdrCore, Some(HostedState::Bound)).await;
     let rig = &fixture.rig;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
-    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     assert_eq!(
         activity_now(&rig.shared, &ProviderKind::Codex, rig.channel).await,
         observed(Activity::Idle, "no_session")

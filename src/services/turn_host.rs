@@ -19,7 +19,6 @@ pub use crate::services::session_host::thread_launch::HostedTurnPlan;
 use crate::services::session_host::thread_launch::{
     HerdrLaunchKind, ThreadLaunch, ThreadLaunchFacts,
 };
-pub use crate::services::session_host::turn_switch::*;
 
 #[derive(Debug)]
 pub enum TurnHost {
@@ -763,7 +762,7 @@ fn hold_released(_nonce: &str) -> bool {
 pub fn bootstrap_watched(provider: &ProviderKind, channel: u64) -> bool {
     *provider == ProviderKind::Codex
         && crate::services::herdr_launch::herdr_canary(channel)
-        && hosted_turn_switched_on_for(provider)
+        && cfg!(unix)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

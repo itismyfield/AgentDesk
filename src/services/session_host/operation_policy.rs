@@ -23,5 +23,5 @@ pub fn auth_login_refusal(tmux_name: &str) -> Option<String> {
 
 pub fn terminate_enabled() -> bool {
     crate::config_live_reload::current()
-        .is_some_and(|config| config.runtime.session_terminate_enabled == Some(true))
+        .is_some_and(|config| config.runtime.session_terminate_enabled != Some(false))
 }

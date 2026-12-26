@@ -557,7 +557,6 @@ async fn migration_row_query_preserves_all_channel_records_pg() {
         key: "core".into(),
         execution_node: "remote-node".into(),
         socket_path: Default::default(),
-        herdr_home: Default::default(),
         herdr_session: String::new(),
     };
     let placed = PgRows(Some(&pool)).rows(&[].into(), &[moved]).await;

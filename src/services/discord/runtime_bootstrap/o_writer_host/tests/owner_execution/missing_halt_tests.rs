@@ -448,7 +448,7 @@ async fn scenario(role: &str, wake: Wake) {
     let absent = dormant || wake == Wake::AbsentBoundRuntime;
     if absent {
         row.state = HostedState::Retired;
-        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+        let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         row.location = Some(HostedLocation {
             host: "herdr".into(),
             execution_node: endpoint.execution_node,
@@ -857,7 +857,7 @@ async fn scenario(role: &str, wake: Wake) {
             expect_missing_route(channel, false).await;
             gate.acquired();
             let policy = cutover::boot_snapshot().unwrap();
-            let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+            let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
             let (database, session_key) = (&pool, key.as_str());
             let update_placed = |nonce: &str, state: Option<HostedState>, placed: bool| {
                 let mut actual = record(&owner, nonce, state.unwrap_or(HostedState::Retired));
@@ -1465,7 +1465,7 @@ async fn scenario(role: &str, wake: Wake) {
     }
     if wake == Wake::InterruptedPresence {
         let mut retired = record(&owner, "orphan-execution", HostedState::Retired);
-        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+        let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         retired.location = Some(HostedLocation {
             host: "herdr".into(),
             execution_node: endpoint.execution_node,
@@ -1515,7 +1515,7 @@ async fn scenario(role: &str, wake: Wake) {
             "a new nonce permits exactly one failed retry"
         );
         successor.state = HostedState::Retired;
-        let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
+        let endpoint = crate::config::session_hosts::core_endpoint(channel).unwrap();
         successor.location = Some(HostedLocation {
             host: "herdr".into(),
             execution_node: endpoint.execution_node,

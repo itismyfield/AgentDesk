@@ -137,7 +137,6 @@ mod waiting_input_cancel {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let [(_, user, _), (_, bot, _), (_, synthetic, _)] = ITEMS;
         for (herdr, base) in [(false, 7_849_710), (true, 7_849_720)] {
-            let _host = crate::services::turn_host::force_switch_for_test(Some(herdr));
             let (api, slash) = (busy_rig(base, None).await, busy_rig(base + 1, None).await);
 
             let (provider, listed) = api

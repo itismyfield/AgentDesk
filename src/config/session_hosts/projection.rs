@@ -46,7 +46,6 @@ impl Projection {
         );
         Ok(BootSessionHosts {
             config: self.hosts,
-            channels: Default::default(),
             cores: assigned.cores,
             local_node: self.local_node.map(|node| node.trim().to_owned()),
         })

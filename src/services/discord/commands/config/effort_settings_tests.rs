@@ -126,10 +126,10 @@ fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
 
 fn on_herdr(channel: serenity::ChannelId) -> impl Sized {
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
-    (
-        crate::config::session_hosts::force_for_test(Some(&local), &[(channel.get(), &local)]),
-        crate::services::turn_host::force_codex_switch_for_test(Some(true)),
-    )
+    (crate::config::session_hosts::force_for_test(
+        Some(&local),
+        &[(channel.get(), &local)],
+    ),)
 }
 
 #[test]
@@ -637,7 +637,6 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
                 None,
             );
             let _thread = force_relation_for_test(thread, Relation::Child { parent });
-            let _codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
             let mut owner = test_support::owner(&thread.to_string());
             (owner.provider, owner.logical_key) = ("codex".into(), tmux.into());
             (owner.discord_token_hash, owner.owner_node) =

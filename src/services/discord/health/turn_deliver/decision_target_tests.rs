@@ -300,7 +300,6 @@ async fn cold_thread_starts_once(retired: bool) {
         test_override::force_boot(boot())
     });
     let _intake = test_probe::answer_with(move |id| id == child.get() || id == parent.get());
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
     let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
     use crate::services::herdr_admission::{Admission, force_for_test};
     let _admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));

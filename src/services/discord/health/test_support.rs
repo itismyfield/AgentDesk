@@ -42,11 +42,9 @@ pub(crate) fn admit_child_thread(
                     .is_some_and(|child| child.candidate.confirm_store_for_test())
             })
     });
-    let switch = crate::services::turn_host::force_switch_for_test(Some(true));
-    let codex = crate::services::turn_host::force_codex_switch_for_test(Some(true));
     let writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
     let admission = force_for_test(Admission::new(true, Some(root.join("herdr/admission-off"))));
-    (admission, writer, codex, switch, intake, boot)
+    (admission, writer, intake, boot)
 }
 
 pub(in crate::services::discord) use crate::services::discord::test_fixtures::fingerprint;

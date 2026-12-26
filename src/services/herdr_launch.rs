@@ -76,7 +76,7 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
 use runtime_marker::HOST_KIND_TEMP_EXT;
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL
-        && crate::config::session_hosts::has_herdr_endpoint(channel)
+        && crate::config::session_hosts::core_endpoint(channel).is_some()
 }
 
 pub fn o_writer_ready(channel: u64, kind: RuntimeHandoffKind) -> bool {

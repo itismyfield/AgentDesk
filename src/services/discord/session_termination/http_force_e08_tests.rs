@@ -283,7 +283,7 @@ fn e08_force_kill_failure_matrix_pg() {
         probe_before_selection(Box::new(move || {
             Box::pin(async move {
                 let mut config = (*crate::config_live_reload::current().unwrap()).clone();
-                config.runtime.session_terminate_enabled = None;
+                config.runtime.session_terminate_enabled = Some(false);
                 crate::config_live_reload::install(config);
                 probe_flag.store(true, Ordering::SeqCst);
             })

@@ -6,17 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::host_observation::HostKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EndpointMode {
-    UserDefault,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
     #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
-    pub herdr: HerdrSection,
+    pub herdr: (),
     #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
     pub default_endpoint: (),
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
@@ -25,17 +19,6 @@ pub struct SessionHostsConfig {
     pub rex: CoreSection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tmux_channels: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct HerdrSection {
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub endpoints: BTreeMap<String, EndpointConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_endpoint: Option<String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub channels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -81,24 +64,10 @@ impl SessionHostsConfig {
                 key: key.clone(),
                 execution_node: core.execution_node.trim().to_owned(),
                 socket_path: core.socket_path.clone(),
-                herdr_home: PathBuf::new(),
                 herdr_session: String::new(),
             })
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct EndpointConfig {
-    pub mode: EndpointMode,
-    pub execution_node: String,
-    #[serde(default)]
-    pub socket_path: PathBuf,
-    #[serde(default)]
-    pub herdr_home: PathBuf,
-    #[serde(default)]
-    pub herdr_session: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,14 +76,12 @@ pub struct ChannelEndpoint {
     pub key: String,
     pub execution_node: String,
     pub socket_path: PathBuf,
-    pub herdr_home: PathBuf,
     pub herdr_session: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BootSessionHosts {
     pub(super) config: SessionHostsConfig,
-    pub(super) channels: BTreeMap<u64, ChannelEndpoint>,
     pub(super) cores: BTreeMap<u64, ChannelEndpoint>,
     pub(super) local_node: Option<String>,
 }
@@ -122,10 +89,6 @@ pub struct BootSessionHosts {
 impl BootSessionHosts {
     pub fn core_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
         self.cores.get(&channel)
-    }
-
-    pub fn herdr_endpoint(&self, channel: u64) -> Option<&ChannelEndpoint> {
-        self.channels.get(&channel)
     }
 
     pub fn local_node(&self) -> Option<&str> {
@@ -138,10 +101,6 @@ impl BootSessionHosts {
         };
         let cores = self.config.core_endpoints();
         cores.filter(|core| core.execution_node == node).collect()
-    }
-
-    pub fn channels(&self) -> &BTreeMap<u64, ChannelEndpoint> {
-        &self.channels
     }
 
     pub fn channel_endpoints(&self) -> BTreeMap<u64, &str> {
@@ -171,14 +130,6 @@ pub fn with_boot<R>(read: impl FnOnce(Option<&BootSessionHosts>) -> R) -> R {
     read(BOOT.get())
 }
 
-pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
-    with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
-}
-
-pub fn has_herdr_endpoint(channel: u64) -> bool {
-    with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
-}
-
 pub fn core_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.core_endpoint(channel)).cloned())
 }
@@ -189,7 +140,7 @@ pub fn local_cores() -> Vec<ChannelEndpoint> {
 
 pub(crate) fn configured_channel_ids() -> Vec<String> {
     let ids = |boot: &BootSessionHosts| {
-        let ids = boot.channels.keys().chain(boot.cores.keys());
+        let ids = boot.cores.keys();
         ids.map(u64::to_string).collect()
     };
     with_boot(|boot| boot.map_or_else(Vec::new, ids))

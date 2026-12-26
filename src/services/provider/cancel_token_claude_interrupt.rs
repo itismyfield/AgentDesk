@@ -375,8 +375,7 @@ pub fn session_cancel_enabled() -> bool {
     }
     let enabled = cfg!(unix)
         && crate::config_live_reload::current()
-            .and_then(|config| config.runtime.session_cancel_enabled)
-            .unwrap_or(false);
+            .is_some_and(|config| config.runtime.session_cancel_enabled != Some(false));
     if enabled && !herdr_stop_settlement_available() {
         static LOGGED: AtomicBool = AtomicBool::new(false);
         if !LOGGED.swap(true, Ordering::Relaxed) {

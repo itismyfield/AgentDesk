@@ -72,9 +72,9 @@ fn test_instance_claude_hosted_default_profile_refuses_before_launch_subscriptio
                 channel_id: 41,
                 endpoint: HerdrLaunchEndpoint {
                     execution_node: instance.instance_id.clone(),
-                    config_key: instance.herdr.endpoint_key.clone(),
-                    socket_addr: instance.herdr.socket.display().to_string(),
-                    herdr_session: instance.herdr.session.clone(),
+                    config_key: instance.core.endpoint_key.clone(),
+                    socket_addr: instance.core.socket.display().to_string(),
+                    herdr_session: instance.core.session.clone(),
                 },
                 row: None,
                 prompt: "scope prompt",

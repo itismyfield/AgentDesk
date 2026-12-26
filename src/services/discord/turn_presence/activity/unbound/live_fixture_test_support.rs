@@ -108,7 +108,7 @@ impl Rig {
         use crate::db::dispatched_sessions::hosted_execution::{
             HostedLocation, test_support::record,
         };
-        let endpoint = crate::config::session_hosts::herdr_endpoint(self.channel.get()).unwrap();
+        let endpoint = crate::config::session_hosts::core_endpoint(self.channel.get()).unwrap();
         let owner = HostedOwner {
             provider: provider.as_str().into(),
             discord_token_hash: self.shared.token_hash.clone(),
@@ -159,7 +159,7 @@ impl Rig {
         };
         let boot =
             crate::config::session_hosts::BootSessionHosts::from_config(&self.config).unwrap();
-        let endpoint = boot.herdr_endpoint(self.channel.get()).unwrap();
+        let endpoint = boot.core_endpoint(self.channel.get()).unwrap();
         let mut execution = record(&owner, "retired", HostedState::Retired);
         execution.location = Some(HostedLocation {
             host: "herdr".into(),

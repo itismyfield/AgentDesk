@@ -56,7 +56,6 @@ pub mod terminal_switch;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
-pub mod turn_switch;
 pub use herdr::contract::ServerWitness;
 pub use herdr::observe::RestoreUnverified;
 pub use herdr::pane_probe::START_SLACK;

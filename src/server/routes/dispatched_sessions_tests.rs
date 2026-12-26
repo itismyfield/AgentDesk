@@ -510,7 +510,7 @@ fn check_idle_scan(name: &str, case: IdleScanCase, kind: Option<session_host::Ho
             state.health_registry = Some(registry.clone());
             let config = Arc::make_mut(&mut state.config);
             config.runtime.session_terminate_enabled = Some(true);
-            config.runtime.herdr_turn_enabled = Some(true);
+
             crate::config_live_reload::install(config.clone());
             let mut owner = owner(&channel_id.to_string());
             owner.provider = provider.into();

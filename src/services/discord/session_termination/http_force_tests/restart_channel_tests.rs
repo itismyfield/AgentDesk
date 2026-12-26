@@ -1421,7 +1421,6 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
             session.current_path = Some(workdir.path().display().to_string());
         }
         let root = crate::config::runtime_root().unwrap();
-        let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
         let _open = force_admission(Admission::new(true, Some(root.join("no-stop-file"))));
         let (store, era) = o_store_for_test(&root, &[CHANNEL]);
         let mut seeded = store.open_channel(&era, CHANNEL).unwrap().unwrap();

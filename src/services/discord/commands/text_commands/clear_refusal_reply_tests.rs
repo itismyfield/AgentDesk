@@ -187,7 +187,6 @@ async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
     let channel = rig.channel(1_479_671_304_007_000_000, Stored::Hosted).await;
     let id = channel.id.get();
     let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(id, NODE)]);
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
     let stop = std::env::temp_dir().join(format!("adk-text-clear-{}", uuid::Uuid::new_v4()));
     let open = crate::services::herdr_admission::Admission::new(true, Some(stop));
     let _admission = crate::services::herdr_admission::force_for_test(open);
@@ -214,7 +213,6 @@ async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
 #[tokio::test]
 async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
     let rig = Rig::start().await;
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
     let channel = rig.channel(1_479_671_304_091_000_000, Stored::Future).await;
 
     let cleared = rig.text_clear(&channel).await;
@@ -231,7 +229,6 @@ async fn a_text_clear_of_an_unconfigured_channel_runs_and_warns_pg() {
 #[tokio::test]
 async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
     let rig = Rig::start().await;
-    let _switch = crate::services::turn_host::force_switch_for_test(Some(false));
     let _hosting = ForcedHosting::non_terminal("claude");
     let channel = rig.channel(1_479_671_304_174_000_000, Stored::Legacy).await;
 

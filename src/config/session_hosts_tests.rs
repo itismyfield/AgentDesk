@@ -171,7 +171,6 @@ fn session_cores_take_their_channels_and_refuse_a_second_host() {
     ))
     .unwrap();
     let boot = BootSessionHosts::from_config(&config).unwrap();
-    assert!(boot.channels().is_empty());
     let placed = |channel| {
         boot.cores
             .get(&channel)

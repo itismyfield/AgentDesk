@@ -639,7 +639,7 @@ fn force_terminal_failure_matrix_pg() {
         node.finish().await;
 
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
-        node._switches.set_terminate(None);
+        node._switches.set_terminate(Some(false));
         let request = OperatorTerminate { session_key: node.key.clone(), execution_nonce: herdr::EXECUTION.into() };
         let calls = Arc::new(AtomicUsize::new(0));
         let postlude_calls = calls.clone();

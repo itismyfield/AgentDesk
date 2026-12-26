@@ -25,7 +25,7 @@ pub struct TestInstance {
     #[cfg(unix)]
     pub(crate) worktree: PathBuf,
     pub tmux: TestTmuxHost,
-    pub herdr: HerdrHost,
+    pub core: TestCoreHost,
     environment: environment::Environment,
 }
 
@@ -39,7 +39,7 @@ pub struct TestTmuxHost {
 
 #[derive(Debug, Clone, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct HerdrHost {
+pub struct TestCoreHost {
     pub socket: PathBuf,
     pub(crate) home: PathBuf,
     pub session: String,
@@ -246,19 +246,19 @@ fn load_instance_declaration(
     }
     let tmux: TestTmuxHost = serde_json::from_value(manifest["hosts"]["tmux"].clone())
         .map_err(|_| rejected("declaration.tmux"))?;
-    let herdr: HerdrHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
+    let core: TestCoreHost = serde_json::from_value(manifest["hosts"]["herdr"].clone())
         .map_err(|_| rejected("declaration.herdr"))?;
     if tmux.socket != root.join("runtime/tmux/socket")
         || tmux.tmpdir != root.join("runtime/tmux")
         || tmux.prefix != format!("AdkTest-{id}")
-        || herdr.socket != root.join("runtime/herdr/socket")
-        || herdr.home != root.join("herdr-home")
-        || herdr.session != format!("adk-test-{id}")
-        || herdr.endpoint_key != format!("test-{id}")
+        || core.socket != root.join("runtime/herdr/socket")
+        || core.home != root.join("herdr-home")
+        || core.session != format!("adk-test-{id}")
+        || core.endpoint_key != format!("test-{id}")
     {
         return Err(rejected("declaration.host_layout"));
     }
-    for target in [&tmux.socket, &tmux.tmpdir, &herdr.socket, &herdr.home] {
+    for target in [&tmux.socket, &tmux.tmpdir, &core.socket, &core.home] {
         checked_path(target)?;
     }
     let mut receipt = manifest.as_object().cloned().unwrap_or_default();
@@ -293,7 +293,7 @@ fn load_instance_declaration(
         #[cfg(unix)]
         worktree: worktree.into(),
         tmux,
-        herdr,
+        core,
         environment,
     })
 }

@@ -23,20 +23,17 @@ use boot::FORCED;
 pub(crate) use boot::configured_channel_ids;
 
 pub use boot::{
-    BootSessionHosts, ChannelEndpoint, CoreConfig, CoreSection, EndpointConfig, EndpointMode,
-    HerdrSection, SessionHostsConfig, core_endpoint, has_herdr_endpoint, herdr_endpoint,
+    BootSessionHosts, ChannelEndpoint, CoreConfig, CoreSection, SessionHostsConfig, core_endpoint,
     local_cores, local_node, with_boot,
 };
 
-pub(crate) fn ignore_retired<'de, D: serde::Deserializer<'de>, T: Default>(
-    input: D,
-) -> Result<T, D::Error> {
+pub(crate) fn ignore_retired<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
     <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
     static NOTICE: std::sync::Once = std::sync::Once::new();
     if tracing::enabled!(tracing::Level::WARN) {
-        NOTICE.call_once(|| tracing::warn!("Ignoring retired Herdr settings. Select hc or rex and check runtime.session_cancel_enabled and runtime.session_terminate_enabled."));
+        NOTICE.call_once(|| tracing::warn!("Ignoring retired Herdr settings. Select hc or rex."));
     }
-    Ok(T::default())
+    Ok(())
 }
 
 impl BootSessionHosts {
@@ -46,7 +43,6 @@ impl BootSessionHosts {
         let local_node = config.cluster.instance_id.as_deref().map(str::trim);
         Ok(Self {
             config: config.session_hosts.clone(),
-            channels: BTreeMap::new(),
             cores: assigned.cores,
             local_node: local_node.filter(|id| !id.is_empty()).map(str::to_owned),
         })
@@ -359,7 +355,6 @@ pub fn force_at_for_test(
         key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
         socket_path: socket.as_ref().into(),
-        herdr_home: "/adk/herdr".into(),
         herdr_session: "agentdesk".into(),
     };
     let channels: BTreeMap<u64, ChannelEndpoint> = channels
@@ -380,7 +375,6 @@ pub fn force_at_for_test(
     }
     let boot = BootSessionHosts {
         config,
-        channels: BTreeMap::new(),
         cores: channels,
         local_node: local_node.map(str::to_owned),
     };
@@ -433,8 +427,10 @@ pub(crate) mod test_instance_validation {
         let Some(instance) = crate::config::test_instance::current()? else {
             return Ok(());
         };
-        validate_cores(config, &instance.instance_id, &instance.root)?;
-        validate_hosts(config, &instance.instance_id, &instance.herdr)
+        if config.cluster.instance_id.as_deref() != Some(&instance.instance_id) {
+            return Err("test instance id differs from its receipt".into());
+        }
+        validate_cores(config, &instance.instance_id, &instance.root)
     }
 
     pub(crate) fn validate_cores(
@@ -450,34 +446,6 @@ pub(crate) mod test_instance_validation {
                 || leaves(&core.socket_path)
         }) {
             return Err("a test session core needs its own socket under the test root".into());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn validate_hosts(
-        config: &Config,
-        instance_id: &str,
-        expected: &crate::config::test_instance::HerdrHost,
-    ) -> Result<(), String> {
-        let hosts = &config.session_hosts.herdr;
-        if config.cluster.instance_id.as_deref() != Some(instance_id)
-            || hosts.endpoints.iter().any(|(key, endpoint)| {
-                key != &expected.endpoint_key
-                    || endpoint.execution_node != instance_id
-                    || endpoint.socket_path != expected.socket
-                    || endpoint.herdr_home != expected.home
-                    || endpoint.herdr_session != expected.session
-            })
-            || hosts
-                .channels
-                .values()
-                .any(|key| key != &expected.endpoint_key)
-            || hosts
-                .default_endpoint
-                .as_ref()
-                .is_some_and(|key| key != &expected.endpoint_key)
-        {
-            return Err("test Herdr configuration differs from its receipt".into());
         }
         Ok(())
     }
