@@ -1,5 +1,4 @@
 use crate::services::session_host;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::services::discord::{
@@ -13,7 +12,7 @@ use crate::services::discord::{
     host_teardown_gate::test_support::channel_key,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_backend::{SessionHandle, insert_process_session};
+use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
@@ -166,14 +165,32 @@ async fn session_id(shared: &crate::services::discord::SharedData, channel: Chan
     core.sessions[&channel].session_id.is_some()
 }
 
-pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
-    let alive = Arc::new(AtomicBool::new(true));
-    let handle = SessionHandle::TestProcess {
-        pid,
-        alive: alive.clone(),
-    };
-    insert_process_session(name.to_string(), handle);
-    alive
+pub(crate) struct LiveCore(FakeCore);
+
+impl LiveCore {
+    pub(crate) fn untouched(&self) -> bool {
+        let world = self.0.world();
+        let session = &world.sessions[0];
+        session.live && session.typed.is_empty() && session.keys.is_empty()
+    }
+}
+
+pub(crate) async fn live_core(pool: &sqlx::PgPool, channel: ChannelId) -> LiveCore {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedState, test_support};
+    let core = FakeCore::start(HostKind::HerdrCore);
+    let owner = test_support::owner(&channel.to_string());
+    let mut run = test_support::record(&owner, "n1", HostedState::Bound);
+    drop(core.take_over(&mut run, &[]));
+    sqlx::query(
+        "UPDATE sessions SET hosted_execution = hosted_execution || $2
+         WHERE channel_id = $1 AND hosted_execution ->> 'location' IS NOT NULL",
+    )
+    .bind(channel.to_string())
+    .bind(serde_json::json!({"location": run.location, "expected": run.expected}))
+    .execute(pool)
+    .await
+    .unwrap();
+    LiveCore(core)
 }
 
 #[tokio::test]
@@ -184,6 +201,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
     let (db, pool) = postgres().await;
     let mut shared = shared_on(&pool).await;
     Arc::get_mut(&mut shared).unwrap().token_hash = TOKEN.into();
+    let _node = crate::config::session_hosts::force_for_test(Some("test-node"), &[]);
     let (provider, http) = (ProviderKind::Claude, Arc::new(Http::new("")));
     for (n, case) in Case::ALL.into_iter().enumerate() {
         let channel = ChannelId::new(1_479_671_302_589_000_000 + n as u64);
@@ -197,7 +215,7 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         remember().await;
         case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
-        let alive = process(&name, n as u32 + 64_000);
+        let core = live_core(&pool, channel).await;
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
@@ -243,10 +261,9 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             assert!(session_id(&shared, channel).await, "{case:?}: session kept");
         }
         assert!(
-            alive.load(Ordering::SeqCst),
-            "{case:?}: an unverified process is left alone"
+            core.untouched(),
+            "{case:?}: an unverified execution is left alone"
         );
-        crate::services::session_backend::remove_process_session(&name);
     }
     db.drop().await;
 }
@@ -582,13 +599,13 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     session.session_id = Some("sid".into());
     drop(core);
     let key = channel_key(&shared, &name);
-    Case::Stored(Stored::Legacy)
+    Case::Stored(Stored::Hosted)
         .seed(&pool, &key, &name, thread.get())
         .await;
-    let alive = process(&name, 67_100);
+    let core = live_core(&pool, thread).await;
     let _hosts = crate::config::session_hosts::force_for_test(
-        Some("mac-mini"),
-        &[(thread.get(), "mac-mini")],
+        Some("test-node"),
+        &[(thread.get(), "test-node")],
     );
     let stopped = crate::services::herdr_admission::Admission::new(false, None);
     let _off = crate::services::herdr_admission::force_for_test(stopped);
@@ -602,7 +619,7 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     let kept = refused_start_keeps(&shared, &pool, thread).await;
 
     assert_eq!(kept.text, "DISPATCH:p9b1-dispatch-1 implement it");
-    assert!(alive.load(Ordering::SeqCst), "the process is kept");
+    assert!(core.untouched(), "the running execution is kept");
     let kills: Vec<_> = tmux
         .take_calls()
         .into_iter()
@@ -614,7 +631,6 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         "the provider session is kept"
     );
     assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-    crate::services::session_backend::remove_process_session(&name);
     db.drop().await;
 }
 

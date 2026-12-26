@@ -128,6 +128,7 @@ struct HostReads<'a> {
     channel: u64,
     registration: u64,
     policy_host: &'a PolicyHost,
+    ended_at: Option<&'a ChannelEndpoint>,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -219,15 +220,14 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
     if !registered_tui(reads.config, reads.registration, reads.provider) {
         return hold("host_unsupported");
     }
-    let quiet = evidence.durable_runtime_kind.is_none()
-        && evidence.runtime_kind_marker.is_none()
-        && !evidence.process_registry_hit;
+    let quiet = evidence.durable_runtime_kind.is_none() && evidence.runtime_kind_marker.is_none();
     let clean = quiet && evidence.host_marker == HostWitness::Absent;
     let endpoint = match registered_endpoint(reads.policy_host, reads.registration) {
         Ok(endpoint) => endpoint,
         Err(reason) => return hold(reason),
     };
     if let Some(endpoint) = endpoint {
+        let endpoint = reads.ended_at.unwrap_or(endpoint);
         let retired_marker = match &evidence.host_marker {
             HostWitness::Absent => true,
             HostWitness::Known { kind, target: None } => *kind == endpoint.host,
@@ -252,9 +252,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
                 Scope::HerdrFirstCreate
             }
             HostedLookup::Found(_)
-                if reads.ended_legacy
-                    && evidence.host_marker == HostWitness::Absent
-                    && !evidence.process_registry_hit =>
+                if reads.ended_legacy && evidence.host_marker == HostWitness::Absent =>
             {
                 Scope::HerdrHistorical
             }
@@ -416,7 +414,6 @@ fn raw_evidence(
     exact: &HostedLookup,
     marker: HostKindMarker,
     runtime: Option<RuntimeHandoffKind>,
-    process: bool,
 ) -> SessionTargetEvidence {
     SessionTargetEvidence {
         session_key: key,
@@ -424,7 +421,6 @@ fn raw_evidence(
         session_record: observed_row(exact),
         host_marker: observed_marker(marker),
         runtime_kind_marker: runtime,
-        process_registry_hit: process,
         ..SessionTargetEvidence::unread()
     }
 }

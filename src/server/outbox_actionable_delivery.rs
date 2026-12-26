@@ -13,7 +13,7 @@ pub(super) mod routine_incident;
 #[path = "outbox_actionable_delivery/routine_incident_pg_tests.rs"]
 mod routine_incident_pg_tests;
 #[path = "outbox_actionable_delivery/routing_notice.rs"]
-mod routing_notice;
+pub(super) mod routing_notice;
 #[path = "outbox_actionable_delivery/session_notice.rs"]
 mod session_notice;
 
@@ -149,26 +149,10 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        match adk_runtime::services::remote_agent_mailbox::destination(
-            pg_pool,
-            row.id,
-            &row.content,
-        )
-        .await
-        {
-            Ok(Some(owner)) => {
-                return routing_notice::deliver_owned(registry, pg_pool, row, owner)
-                    .await
-                    .into();
-            }
-            Ok(None) => (),
-            Err(error) => {
-                return DeliveryAttempt::BeforePost(
-                    "503 Service Unavailable".into(),
-                    error.to_string(),
-                );
-            }
-        }
+        return routing_notice::deliver_owned(registry, pg_pool, row)
+            .await
+            .unwrap_or_else(|(status, reason)| (status.into(), reason))
+            .into();
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());

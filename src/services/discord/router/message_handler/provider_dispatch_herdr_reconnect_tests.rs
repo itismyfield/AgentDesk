@@ -92,8 +92,12 @@ fn forget_launched_process(fx: &Fixture, nonce: &str) {
 }
 
 fn restarted_runtime(fx: &Fixture) -> Arc<crate::services::discord::SharedData> {
+    runtime_on(&fx.pool)
+}
+
+fn runtime_on(pool: &PgPool) -> Arc<crate::services::discord::SharedData> {
     let mut shared =
-        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let runtime = Arc::get_mut(&mut shared).unwrap();
     runtime.token_hash = TOKEN.into();
     runtime.restart.current_generation = 1;
@@ -1048,5 +1052,410 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
         };
         assert_eq!(fx.row(), Some(state), "{case}");
         assert!(fx.rig.sends().is_empty());
+    }
+}
+
+mod outside_claude {
+    use std::process::{Child, Command, Stdio};
+
+    use axum::http::Uri;
+
+    use super::*;
+    use crate::config::TestRuntimeRootGuard;
+    use crate::config::session_hosts::{ForcedSessionHosts, force_config_for_test};
+    use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::discord::external_adopt::{AdoptRequest, Refusal, adopt, unbind_offline};
+    use crate::services::discord::health::HealthRegistry;
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::runtime_bootstrap::owner_execution;
+    use crate::services::discord::shared_state::test_rest;
+    use crate::services::discord::{ChannelId, SharedData};
+    use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+    use crate::services::provider_cli::ProviderExecutionContext;
+    use crate::services::session_host::hosted_run::HostedRun;
+    use crate::services::session_host::registry::CoreExecution;
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    use crate::services::session_host::{HostKind, HostMutation, adopted};
+    use crate::services::tui_o::channel_policy::BootChannels;
+    use crate::services::tui_o::cutover::{self, test_override};
+    use crate::services::tui_o::writer::binding::record_source;
+    use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
+    use crate::services::turn_host::{ExecutionMode, for_observation_in_mode};
+
+    const PARENT: u64 = CHANNEL + 100;
+    const THREAD: u64 = PARENT + 1;
+    const SID: &str = "75830000-0000-4000-8000-000000000001";
+
+    struct Rig {
+        core: FakeCore,
+        idle: FakeCore,
+        claude: Child,
+        handle: String,
+        home: PathBuf,
+        threads: Arc<AtomicUsize>,
+        config: crate::config::Config,
+        boot: Option<test_override::ChannelsGuard>,
+        shared: Arc<SharedData>,
+        _scope: (test_rest::Guard, ForcedSessionHosts, ForcedAdmission),
+        pool: PgPool,
+        db: Option<TestPostgresDb>,
+        rt: tokio::runtime::Runtime,
+        _root: TestRuntimeRootGuard,
+    }
+
+    fn run_claude(dir: &Path, managed: bool) -> Child {
+        let (source, claude) = (dir.join("claude.sh"), dir.join("claude"));
+        if !claude.exists() {
+            std::fs::write(&source, "#!/bin/sh\nread held\n").unwrap();
+            let copied = Command::new("cp").args([&source, &claude]).status();
+            assert!(copied.unwrap().success());
+            let executable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(&claude, executable).unwrap();
+        }
+        let mut claude = Command::new(claude);
+        claude
+            .env_clear()
+            .env("CLAUDE_CONFIG_DIR", dir.join("home"));
+        if managed {
+            claude.env("AGENTDESK_BINDING_CONTEXT", dir.join("context.json"));
+        }
+        let held = claude.current_dir(dir).stdin(Stdio::piped()).spawn();
+        held.unwrap()
+    }
+
+    fn talks(home: &Path, claude: &Child, session: &str) {
+        let record = json!({"pid": claude.id(), "sessionId": session,
+            "startedAt": chrono::Utc::now().timestamp_millis()});
+        let sessions = home.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let file = sessions.join(format!("{}.json", claude.id()));
+        std::fs::write(file, record.to_string()).unwrap();
+    }
+
+    async fn discord(threads: Arc<AtomicUsize>) -> test_rest::Guard {
+        let app = axum::Router::new().fallback(move |uri: Uri| {
+            let named = uri.path().rsplit('/').next().unwrap_or_default().parse();
+            let id =
+                named.unwrap_or_else(|_| THREAD + threads.fetch_add(1, Ordering::SeqCst) as u64);
+            let kind = if id == PARENT { 0 } else { 11 };
+            let channel = json!({"id": id.to_string(), "guild_id": "1", "type": kind,
+                "name": "ops", "parent_id": (id != PARENT).then(|| PARENT.to_string()),
+                "position": 0, "permission_overwrites": [],
+                "thread_metadata": (id != PARENT).then(|| json!({"archived": false,
+                    "auto_archive_duration": 10080, "locked": false,
+                    "archive_timestamp": "2026-12-26T00:00:00+00:00"}))});
+            async move { axum::Json(channel) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = poise::serenity_prelude::HttpBuilder::new("test-token")
+            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .ratelimiter_disabled(true)
+            .build();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        test_rest::install(Arc::new(http))
+    }
+
+    impl Rig {
+        fn start(kind: HostKind) -> Self {
+            let root = TestRuntimeRootGuard::new();
+            let dir = root.path().canonicalize().unwrap();
+            let (home, parent) = (dir.join("home"), PARENT.to_string());
+            let core = FakeCore::start(kind);
+            let idle = FakeCore::start(match kind {
+                HostKind::Rex => HostKind::HerdrCore,
+                _ => HostKind::Rex,
+            });
+            let at = (NODE, parent.as_str(), &ProviderKind::Claude);
+            let mut config = boot_config(at, kind, &[&core, &idle]);
+            config.cluster.enabled = true;
+            config.cluster.gateway_preferred_instance_id = Some(NODE.into());
+            config.tui_o =
+                serde_json::from_value(json!({"writer": {"channels": [PARENT]}})).unwrap();
+            let (hosts, logs) = (core.thread_installer(at, &[&idle]), dir.clone());
+            binding_events::set_test_root(Some(&dir));
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .on_thread_start(move || {
+                    hosts();
+                    binding_events::set_test_root(Some(&logs));
+                })
+                .build()
+                .unwrap();
+            let threads = Arc::new(AtomicUsize::new(0));
+            let (db, pool, rest) = rt.block_on(async {
+                let db = TestPostgresDb::create().await;
+                let pool = db.connect_and_migrate().await;
+                (db, pool, discord(threads.clone()).await)
+            });
+            let claude = run_claude(&dir, false);
+            talks(&home, &claude, SID);
+            let transcript = claude_transcript_path(&dir, SID, Some(&home)).unwrap();
+            let opened = json!({"type": "system", "subtype": "init", "sessionId": SID});
+            append(&transcript, &[opened]);
+            let handle = core.open_outside("mine");
+            {
+                let mut world = core.world();
+                world.pid = Some(std::process::id());
+                world.foreground = Some(claude.id());
+                world.on_input = Some(Box::new(move |session| {
+                    let prompt = session.typed.last().cloned().unwrap_or_default();
+                    let user = json!({"type": "user", "sessionId": SID,
+                        "timestamp": chrono::Utc::now(),
+                        "message": {"role": "user", "content": prompt}});
+                    let answer = json!({"type": "result", "sessionId": SID, "result": "답"});
+                    append(&transcript, &[user, answer]);
+                    session.report("working");
+                    session.report("idle");
+                }));
+            }
+            let scope = (rest, force_config_for_test(&config), open_admission());
+            let mut rig = Self {
+                core,
+                idle,
+                claude,
+                handle,
+                home,
+                threads,
+                config,
+                boot: None,
+                shared: runtime_on(&pool),
+                _scope: scope,
+                pool,
+                db: Some(db),
+                rt,
+                _root: root,
+            };
+            rig.boot();
+            rig
+        }
+
+        fn boot(&mut self) {
+            self.boot = None;
+            let snapshot = BootChannels::validate(&self.config).unwrap();
+            self.boot = Some(test_override::force_boot(snapshot));
+            self.shared = runtime_on(&self.pool);
+        }
+
+        fn restart(&mut self) {
+            let record = self.record();
+            let (logical, nonce) = (&record.owner.logical_key, &record.execution_nonce);
+            adopted::forget(nonce);
+            dedupe::release_herdr_execution(logical, nonce);
+            dedupe::reset_state_for_tests();
+            binding_events::forget_channel_for_tests(THREAD);
+            self.boot();
+            let provider = ProviderKind::Claude;
+            let prepared = owner_execution::prepare(&provider, Some(&self.pool));
+            self.rt.block_on(prepared);
+        }
+
+        fn adopt(&self, wanted: AdoptRequest) -> Result<Value, Refusal> {
+            let request = AdoptRequest {
+                parent_channel_id: Some(PARENT.to_string()),
+                ..wanted
+            };
+            self.rt.block_on(async {
+                let health = HealthRegistry::new();
+                health.register("claude".into(), self.shared.clone()).await;
+                adopt(&health, &self.pool, request).await
+            })
+        }
+
+        fn refusal(&self, wanted: AdoptRequest) -> &'static str {
+            self.adopt(wanted).unwrap_err().code
+        }
+
+        fn record(&self) -> HostedExecution {
+            let read =
+                sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1");
+            let read = read.bind(THREAD.to_string()).fetch_one(&self.pool);
+            let raw: Option<Value> = self.rt.block_on(read).unwrap();
+            match HostedRecord::decode(raw.as_ref()) {
+                HostedRecord::Known(record) => *record,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn store(&self, record: &HostedExecution) {
+            let write =
+                sqlx::query("UPDATE sessions SET hosted_execution = $1 WHERE channel_id = $2")
+                    .bind(serde_json::to_value(record).unwrap())
+                    .bind(THREAD.to_string())
+                    .execute(&self.pool);
+            assert_eq!(self.rt.block_on(write).unwrap().rows_affected(), 1);
+        }
+
+        fn say(&self, prompt: &str) -> Result<(), String> {
+            let (provider, thread) = (ProviderKind::Claude, ChannelId::new(THREAD));
+            let waits = first_input_waits(&self.shared, &provider, thread);
+            assert!(!self.rt.block_on(waits), "{prompt} waits for its session");
+            self.send(prompt)
+        }
+
+        fn send(&self, prompt: &str) -> Result<(), String> {
+            let (provider, mode) = (ProviderKind::Claude, ExecutionMode::Interactive);
+            let _owned = test_override::force_channels(&[(THREAD, ClaudeTui)]);
+            let _writer = force_writer_accepts(Some(true));
+            let logical = self.record().owner.logical_key;
+            let key = build_namespaced_session_key(TOKEN, &provider, &logical);
+            let judged =
+                for_observation_in_mode(Some(&self.pool), &provider, THREAD, Some(&key), mode);
+            let host = self.rt.block_on(judged);
+            let turn = StreamingTurn::test_fixture(
+                Some(&self.pool),
+                &provider,
+                &host,
+                THREAD,
+                Some(&logical),
+                prompt,
+            );
+            let context = ProviderExecutionContext {
+                provider: "claude".into(),
+                session_key: Some(key.clone()),
+                ..Default::default()
+            };
+            let (sender, _received) = std::sync::mpsc::channel();
+            let _runtime = self.rt.enter();
+            crate::services::platform::with_provider_execution_context(context, || {
+                execute(turn, sender, None)
+            })
+        }
+
+        fn typed(&self) -> Vec<Vec<String>> {
+            let world = self.core.world();
+            let typed = world.sessions.iter().map(|session| session.typed.clone());
+            typed.collect()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.boot = None;
+            let (db, pool) = (self.db.take().unwrap(), self.pool.clone());
+            self.rt.block_on(async {
+                pool.close().await;
+                db.drop().await;
+            });
+            let _ = self.claude.kill();
+            let _ = self.claude.wait();
+        }
+    }
+
+    fn keeps_its_one_thread(kind: HostKind) {
+        let mut rig = Rig::start(kind);
+        let mine = || AdoptRequest {
+            session_id: Some(SID.into()),
+            ..Default::default()
+        };
+        let named = || AdoptRequest {
+            pane_id: Some(rig.handle.clone()),
+            ..Default::default()
+        };
+        let twin = rig.core.open_outside("twin");
+        assert_eq!(rig.refusal(mine()), "session_not_unique");
+        rig.core.world().unreported = Some(1);
+        let unread = rig.adopt(mine()).unwrap_err();
+        assert_eq!(unread.code, "session_not_unique");
+        assert!(unread.detail.contains(&twin), "{unread:?}");
+        rig.core.world().sessions[1].live = false;
+
+        let mut managed = run_claude(rig.home.parent().unwrap(), true);
+        rig.core.world().foreground = Some(managed.id());
+        assert_eq!(rig.refusal(named()), "agentdesk_session");
+        rig.core.world().foreground = Some(rig.claude.id());
+        managed.kill().unwrap();
+        managed.wait().unwrap();
+        assert_eq!(
+            rig.threads.load(Ordering::SeqCst),
+            0,
+            "a refusal opens none"
+        );
+
+        rig.idle.reachable(false);
+        assert_eq!(rig.refusal(mine()), "herdr_unavailable");
+        rig.adopt(named()).unwrap();
+        rig.idle.reachable(true);
+        let record = rig.record();
+        let at = record.location.clone().unwrap();
+        assert_eq!(
+            [&*at.host, &*at.execution_node, &*at.endpoint_config_key],
+            [kind.as_str(), NODE, "core"]
+        );
+        assert_eq!(at.pane_id, rig.handle);
+        record_source(&record).unwrap();
+        let (store, era) = o_store_for_test(rig._root.path(), &[THREAD]);
+        let mut seeded = store.open_channel(&era, THREAD).unwrap().unwrap();
+        seeded.set_binding_checkpoint(1).unwrap();
+        drop(seeded);
+        rig.say("첫 글").unwrap();
+        rig.say("둘째 글").unwrap();
+
+        let running = CoreExecution::of(&record).unwrap();
+        assert!(HostedRun::pin_cancel(&running, std::time::Duration::ZERO));
+        let stopped = HostedRun::interrupt(&running);
+        assert_eq!(stopped, Ok(HostMutation::Confirmed), "a pinned stop");
+        let keys = rig.core.world().sessions[0].keys.clone();
+        assert!(["esc", "escape"].contains(&keys.last().unwrap().as_str()));
+
+        rig.core.reachable(false);
+        assert!(rig.send("호스트가 끊긴 글").is_err());
+        rig.core.reachable(true);
+        talks(&rig.home, &rig.claude, &uuid());
+        assert!(rig.send("다른 대화로 옮긴 뒤의 글").is_err());
+        talks(&rig.home, &rig.claude, SID);
+
+        rig.restart();
+        let restored = cutover::boot_snapshot().unwrap().execution(THREAD).unwrap();
+        assert_eq!(restored.permit.err(), None);
+        rig.say("재시작 뒤의 글").unwrap();
+        assert_eq!(rig.refusal(mine()), "source_already_bound");
+
+        let mut reused = record.clone();
+        reused.expected.as_mut().unwrap().provider_process.start = "linux-ticks:1".into();
+        rig.store(&reused);
+        rig.restart();
+        assert!(rig.send("번호만 같은 프로세스의 글").is_err());
+        rig.store(&record);
+        rig.restart();
+        assert!(CoreExecution::of(&record).unwrap().end().is_err());
+        let released = unbind_offline(&rig.pool, ChannelId::new(THREAD));
+        rig.rt.block_on(released).unwrap();
+        assert_eq!(rig.record().state, HostedState::Retired);
+
+        let kept = ["첫 글", "둘째 글", "재시작 뒤의 글"].map(String::from);
+        assert_eq!(rig.typed(), [kept.to_vec(), Vec::new()]);
+        let calls = rig.core.world().calls.clone();
+        for effect in [
+            "terminal.run",
+            "terminal.kill",
+            "session.create",
+            "session.destroy",
+        ] {
+            assert!(!calls.iter().any(|call| call == effect), "{effect}");
+        }
+        assert_eq!(rig.claude.try_wait().unwrap(), None, "Claude still runs");
+    }
+
+    #[test]
+    fn a_herdr_core_claude_keeps_its_one_thread_across_a_restart_pg() {
+        if test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::a_herdr_core_claude_keeps_its_one_thread_across_a_restart_pg"
+        )) {
+            keeps_its_one_thread(HostKind::HerdrCore);
+        }
+    }
+
+    #[test]
+    fn a_rex_claude_keeps_its_one_thread_across_a_restart_pg() {
+        if test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::a_rex_claude_keeps_its_one_thread_across_a_restart_pg"
+        )) {
+            keeps_its_one_thread(HostKind::Rex);
+        }
     }
 }

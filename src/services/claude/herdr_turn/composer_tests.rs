@@ -711,25 +711,8 @@ fn uncertain_paste_or_enter_never_retries_or_claims_the_prompt_was_not_sent() {
 
 #[test]
 fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
-    use crate::services::claude_tui::host_input::{
-        InputRefusal, InputTarget, MutationGate, StopCause, run_plan,
-    };
+    use crate::services::claude_tui::host_input::{CurrentPane, InputRefusal, StopCause, run_plan};
     use crate::services::claude_tui::input::TuiInputAction;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    };
-
-    struct Owner<'a>(&'a HerdrTarget, Arc<AtomicBool>);
-    impl MutationGate for Owner<'_> {
-        fn admit(&self, session: &str) -> Result<(), InputRefusal> {
-            if self.1.load(Ordering::Acquire) {
-                Err(InputRefusal::IdentityMismatch)
-            } else {
-                self.0.admit(session)
-            }
-        }
-    }
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
@@ -741,35 +724,37 @@ fn owner_changed_after_an_acknowledged_paste_never_claims_unsent_or_enters() {
             Some(root.path().join("absent-admission-stop")),
         ),
     );
-    let (_, target) = bound_target(&rig, "changed-after-paste");
     std::fs::write(
         session_host::session_temp_path("changed-after-paste", "host_kind"),
         "herdr",
     )
     .unwrap();
-    let moved = Arc::new(AtomicBool::new(false));
-    let writer = moved.clone();
-    rig.on_send(move |_| writer.store(true, Ordering::Release));
-    let run = run_plan(
-        &InputTarget::Herdr(target.clone()),
-        &Owner(&target, moved),
-        &[
-            TuiInputAction::PasteBuffer("one draft".into()),
-            TuiInputAction::Enter,
-        ],
-        None,
-    );
-    assert_eq!(
-        run,
-        InputRun::Indeterminate {
-            confirmed: 1,
-            cause: StopCause::Refused(InputRefusal::IdentityMismatch),
-        }
-    );
-    assert!(!run.unsent());
-    let sends = rig.sends();
-    assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0]["text"], "\x1b[200~one draft\x1b[201~");
+    let plan = [
+        TuiInputAction::PasteBuffer("one draft".into()),
+        TuiInputAction::Enter,
+    ];
+    let paste = serde_json::json!({"pane_id": PANE, "text": "\u{1b}[200~one draft\u{1b}[201~"});
+    let enter = serde_json::json!({"pane_id": PANE, "keys": ["enter"]});
+    let held = InputRun::Indeterminate {
+        confirmed: 1,
+        cause: StopCause::Refused(InputRefusal::IdentityMismatch),
+    };
+    for (expected, wire) in [
+        (InputRun::Refused(InputRefusal::IdentityMismatch), vec![]),
+        (held, vec![paste.clone()]),
+        (InputRun::Applied, vec![paste, enter]),
+    ] {
+        let (_, target) = bound_target(&rig, "changed-after-paste");
+        let before = rig.sends().len();
+        let gate = CurrentPane {
+            pane: &target,
+            current: &|| rig.sends().len() - before < wire.len(),
+        };
+        let run = run_plan(&target, &gate, &plan, None);
+        assert_eq!(run, expected);
+        assert_eq!(run.unsent(), wire.is_empty());
+        assert_eq!(rig.sends()[before..], wire);
+    }
 }
 
 fn native_pane(

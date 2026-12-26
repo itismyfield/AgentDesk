@@ -16,22 +16,20 @@ use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExternalAdoption, HERDR_HOST, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation,
-    HostedObservation, HostedOwnership, HostedRecord, HostedState, SourceRef,
-    derive::build_namespaced_session_key,
+    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwnership,
+    HostedRecord, HostedState, SourceRef, derive::build_namespaced_session_key,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::adopted::AdoptedStanding;
 use crate::services::session_host::herdr::external_probe::{
-    ExternalSession, ExternalTarget, ProbeRefusal,
+    ExternalSession, ExternalTarget, ProbeRefusal, find_external,
 };
 use crate::services::session_host::herdr_gate::{HerdrGateRefusal, close_execution_fence};
 use crate::services::session_host::policy::permit::LaunchAdmissionGrant;
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, herdr_registry};
+use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, registry};
 use crate::services::tui_o::store::thread_children::ChildStore;
 use crate::services::tui_o::writer::host::{ChildStores, drained, process_readiness};
 use crate::services::tui_o::{cutover, store};
@@ -123,7 +121,7 @@ impl From<ProbeRefusal> for Refusal {
     fn from(refusal: ProbeRefusal) -> Self {
         let status = match refusal {
             ProbeRefusal::ProviderUnsupported => 422,
-            ProbeRefusal::ServerUnavailable(_) => 503,
+            ProbeRefusal::ServerUnavailable(_) | ProbeRefusal::PolicyUnread => 503,
             ProbeRefusal::EndpointUnknown | ProbeRefusal::PaneMissing => 404,
             _ => 409,
         };
@@ -333,7 +331,6 @@ impl Place {
 
 fn adoption_record(
     place: &Place,
-    endpoint: &HerdrLaunchEndpoint,
     session: &ExternalSession,
     nonce: &str,
 ) -> Result<(String, HostedExecution), Refusal> {
@@ -376,14 +373,7 @@ fn adoption_record(
         schema: HOSTED_EXECUTION_SCHEMA,
         state: HostedState::Bound,
         execution_nonce: nonce.to_owned(),
-        location: Some(HostedLocation {
-            host: HERDR_HOST.to_owned(),
-            execution_node: endpoint.execution_node.clone(),
-            endpoint_config_key: endpoint.config_key.clone(),
-            socket_addr: endpoint.socket_addr.clone(),
-            named_session: endpoint.herdr_session.clone(),
-            pane_id: session.pane_id.clone(),
-        }),
+        location: Some(session.location.clone()),
         expected: Some(session.expected.clone()),
         source_ref: SourceRef {
             runtime_root: owner.runtime_root.clone(),
@@ -407,21 +397,16 @@ pub async fn adopt(
     request.check()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let (asked, probing) = (request.clone(), nonce.clone());
-    let (endpoint, session) = tokio::task::spawn_blocking(move || {
-        herdr_endpoints()
-            .probe_external(named(&asked.endpoint), asked.target()?, &probing)
+    let session = tokio::task::spawn_blocking(move || {
+        let panes = herdr_endpoints();
+        find_external(panes, named(&asked.endpoint), asked.target()?, &probing)
             .map_err(Refusal::from)
     })
     .await
     .map_err(unavailable)??;
-    let grant = herdr_endpoints()
-        .launch_host()
-        .ok_or_else(|| unavailable("herdr policy reader is not running"))?
-        .admit_external(&endpoint, &nonce, &session.witness)
-        .await
-        .map_err(|error| Refusal::new(409, "server_policy_unverified", error))?;
+    let grant = session.admitted(herdr_endpoints(), &nonce).await?;
     let place = place(health, &session.provider, &request, &session).await?;
-    let committed = match commit(pool, &place, &endpoint, &session, &nonce, Some(grant)).await {
+    let committed = match commit(pool, &place, &session, &nonce, grant).await {
         Ok(record) => record,
         Err(refusal) => {
             if refusal.code != "commit_unknown" {
@@ -441,12 +426,11 @@ pub async fn adopt(
 pub(super) async fn commit(
     pool: &PgPool,
     place: &Place,
-    endpoint: &HerdrLaunchEndpoint,
     session: &ExternalSession,
     nonce: &str,
     grant: Option<LaunchAdmissionGrant>,
 ) -> Result<HostedExecution, Refusal> {
-    let (session_key, record) = adoption_record(place, endpoint, session, nonce)?;
+    let (session_key, record) = adoption_record(place, session, nonce)?;
     let row = AdoptRow {
         session_key: &session_key,
         agent_id: None,
@@ -491,7 +475,7 @@ async fn connect(
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         _ => RuntimeHandoffKind::CodexTui,
     };
-    adopted::register(record.clone(), herdr_registry::adopted_pane, pool);
+    adopted::register(record.clone(), registry::adopted_pane, pool);
     let selected = cutover::boot_snapshot()
         .is_some_and(|snapshot| snapshot.adopt_external_thread(record, kind));
     let Some(channel) = channel_of(record).filter(|_| selected) else {
@@ -514,6 +498,7 @@ fn summary(record: &HostedExecution) -> Value {
         "provider": record.owner.provider,
         "session_id": adoption.map(|adoption| &adoption.provider_session_id),
         "node": location.map(|location| &location.execution_node),
+        "host": location.map(|location| &location.host),
         "endpoint": location.map(|location| &location.endpoint_config_key),
         "pane_id": location.map(|location| &location.pane_id),
         "state": record.state,

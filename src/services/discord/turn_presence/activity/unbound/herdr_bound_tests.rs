@@ -567,9 +567,6 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
-    use crate::services::session_backend::{
-        SessionHandle, insert_process_session, remove_process_session,
-    };
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     for (id, named, host) in [
         (71_340_440, true, "herdr"),
@@ -588,26 +585,20 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
         rig.history(&old);
         let marker = marker_path(&old, "host_kind");
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(marker, host).unwrap();
+        std::fs::write(&marker, host).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         assert_eq!(
             settle_and_take(&rig, named).await,
             ("no_session", true),
             "named={named} host={host}"
         );
-        insert_process_session(
-            &old,
-            SessionHandle::TestProcess {
-                pid: 42,
-                alive: Arc::new(true.into()),
-            },
-        );
-        let running = tick(&rig).await;
-        assert!(remove_process_session(&old).is_some());
+        std::fs::write(&marker, "process").unwrap();
         assert_eq!(
-            running.reason, "session_identity_unresolved",
+            tick(&rig).await.reason,
+            "session_identity_unresolved",
             "named={named} host={host}"
         );
+        std::fs::write(&marker, host).unwrap();
         seed_row(&rig, &old, Case::Pending).await;
         assert_eq!(
             tick(&rig).await.reason,
@@ -856,9 +847,11 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         std::fs::write(&path, concat!(
             r#"{"type":"user","uuid":"a","message":{"content":"turn"}}"#,
             "\n",
-            r#"{"type":"system","subtype":"turn_duration"}"#,
-            "\n",
+            r#"{"type":"system","subtype":"turn_duration","timestamp":"2026-09-21T23:13:20+09:00"}"#,
+            "\n \n",
         )).unwrap();
+        let ended = std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(ended + Duration::from_secs(3600)).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         admit_herdr_execution(&name, "restarted");
         publish_restarted_source(id, &name, &path);
@@ -879,6 +872,8 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         let tick = LiveSupervisor::SUPERVISOR_TICK;
         worker.tick_at(at).await;
         assert_eq!(worker.state()["reason"], "closed");
+        let signal = || crate::services::discord::turn_presence::supervisor::snapshot()[id.to_string()].clone();
+        assert_eq!(signal(), serde_json::json!(["done", 1_790_000_000]));
         let labels = ["turn_presence.supervisor", "turn_presence.rehydrate"];
         let warm = labels.map(&counts);
         assert!(warm.iter().all(|n| *n > 0), "{warm:?}");
@@ -898,6 +893,11 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         assert!(counts("turn_presence.read") > reads);
         let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, r#"{{"type":"user","uuid":"b","message":{{"content":"next"}}}}"#).unwrap();
+        writeln!(file, r#"{{"type":"system","subtype":"turn_duration","timestamp":"2026-09-21T23:13:22+09:00"}}"#).unwrap();
+        assert_eq!(settled_reason(&shared,&provider,id).await,"closed");
+        worker.tick_at(at + tick * 6).await;
+        assert_eq!(signal(), serde_json::json!(["done", 1_790_000_002]));
+        writeln!(file, r#"{{"type":"user","uuid":"c","message":{{"content":"again"}}}}"#).unwrap();
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("ALTER TABLE sessions DISABLE TRIGGER adk_presence_sessions_wakeup").execute(&mut *tx).await.unwrap();
         let replaced = sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE channel_id = $1")
@@ -910,8 +910,9 @@ fn herdr_bound_supervisor_and_rehydrate_skip_idle_pg_and_wake_on_session_change_
         log_turn_source(&provider, id, &name, "replacement", &path);
         crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(id);
         assert_eq!(settled_reason(&shared,&provider,id).await,"open");
-        worker.tick_at(at + tick * 6).await;
+        worker.tick_at(at + tick * 6 + tick / 2).await;
         assert_eq!(worker.state()["reason"], "open");
+        assert_eq!(signal()[0], "working");
         for (i, state, expected) in [(7, "retired", false), (8, "bound", true), (9, "retired", true)] {
             let mut tx = pool.begin().await.unwrap();
             if i == 9 {

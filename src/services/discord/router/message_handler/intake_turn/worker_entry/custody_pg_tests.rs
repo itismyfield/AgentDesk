@@ -474,12 +474,12 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
     use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
     use crate::services::provider::ProviderKind::Claude;
     use crate::services::session_host::{
-        adopted, herdr_registry,
+        HostKind, adopted,
         herdr_socket_rig_tests::{HerdrRig, PANE},
+        registry::{adopted_pane, session_core_rig_tests::FakeCore},
     };
 
     const PARENT: &str = "826500";
-    const THREAD: u64 = 826_701;
     const NODE: &str = "mac-b";
     let runtime = RuntimeRoot::new();
     let f = Fixture::new(PARENT).await;
@@ -488,11 +488,6 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
         .bind(NODE).execute(pool).await.unwrap();
     let shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let raw = THREAD.to_string();
-    let sid = uuid::Uuid::new_v4().to_string();
-    let transcript = runtime.root.path().join(format!("{sid}.jsonl"));
-    std::fs::write(&transcript, "{}\n").unwrap();
-
     let rig = HerdrRig::start();
     rig.show_panes(&[PANE]);
     let _registry = rig.registry_as_on_this_thread(NODE, "herdr.default", "agentdesk");
@@ -502,62 +497,91 @@ async fn adopted_first_input_reaches_its_pane_on_a_node_without_login_pg() {
         Some(runtime.root.path().join("no-stop")),
     ));
     let _switch = crate::services::turn_host::force_switch_for_test(Some(true));
+    let threads = [826_701, 826_702, 826_703];
+    let (store, era) = o_store_for_test(&crate::config::runtime_root().unwrap(), &threads);
 
-    let mut owner = test_support::owner(&raw);
-    owner.owner_node = NODE.into();
-    owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-    owner.discord_token_hash = shared.token_hash.clone();
-    owner.logical_key = Claude.build_tmux_session_name(&format!("ops-t{raw}"));
-    let bound = test_support::record(&owner, &format!("{THREAD:032}"), HostedState::Bound);
-    let mut record = test_support::externally_owned(&bound, &transcript, &sid);
-    let location = record.location.as_mut().unwrap();
-    location.execution_node = NODE.into();
-    location.socket_addr = rig.socket().display().to_string();
-    location.pane_id = PANE.into();
-    let session_key = build_namespaced_session_key(&shared.token_hash, &Claude, &owner.logical_key);
-    let row = AdoptRow {
-        session_key: &session_key,
-        agent_id: None,
-        cwd: "/work",
-        record: &record,
-    };
-    adopt_external_pg(pool, row, async { Ok(()) })
+    for (thread, host) in [
+        (826_701, HostKind::Herdr),
+        (826_702, HostKind::HerdrCore),
+        (826_703, HostKind::Rex),
+    ] {
+        let raw = u64::to_string(&thread);
+        let sid = uuid::Uuid::new_v4().to_string();
+        let transcript = runtime.root.path().join(format!("{sid}.jsonl"));
+        std::fs::write(&transcript, "{}\n").unwrap();
+        let mut owner = test_support::owner(&raw);
+        owner.owner_node = NODE.into();
+        owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+        owner.discord_token_hash = shared.token_hash.clone();
+        owner.logical_key = Claude.build_tmux_session_name(&format!("ops-t{raw}"));
+        let bound = test_support::record(&owner, &format!("{thread:032}"), HostedState::Bound);
+        let mut record = test_support::externally_owned(&bound, &transcript, &sid);
+        let location = record.location.as_mut().unwrap();
+        location.execution_node = NODE.into();
+        location.socket_addr = rig.socket().display().to_string();
+        location.pane_id = PANE.into();
+        let core = (host != HostKind::Herdr).then(|| FakeCore::start(host));
+        let _core = core.as_ref().map(|core| core.take_over(&mut record, &[]));
+        let session_key =
+            build_namespaced_session_key(&shared.token_hash, &Claude, &owner.logical_key);
+        let row = AdoptRow {
+            session_key: &session_key,
+            agent_id: None,
+            cwd: "/work",
+            record: &record,
+        };
+        adopt_external_pg(pool, row, async { Ok(()) })
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
+        ctx.leader_instance_id = "mac-a";
+        ctx.node_override_instance_id = Some("mac-a");
+        ctx.policy_channel_id = PARENT;
+        let routed = try_route_intake(pool, &ctx).await;
+        assert!(
+            matches!(&routed, IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == NODE),
+            "{host:?}: {routed:?}"
+        );
+
+        assert!(adopted::register(record.clone(), adopted_pane, pool));
+        let mut seeded = store.open_channel(&era, thread).unwrap().unwrap();
+        seeded.set_binding_checkpoint(1).unwrap();
+        let _owned =
+            crate::services::tui_o::cutover::test_override::force_channels(&[(thread, ClaudeTui)]);
+        let _writer = force_writer_accepts(Some(true));
+        let channel = ChannelId::new(thread);
+        let admitted = super::super::host_refusal::admitted_owner_uploads(
+            &Arc::new(serenity::Http::new("fixture")),
+            &shared,
+            (&Claude, None),
+            (channel, channel),
+            None,
+            (Vec::new(), None),
+        )
+        .await;
+        adopted::forget(&record.execution_nonce);
+        assert!(matches!(admitted, Ok(Some(_))), "{host:?}: {admitted:?}");
+
+        let heartbeat = "UPDATE worker_nodes SET last_heartbeat_at=NOW()-make_interval(mins=>$2) WHERE instance_id=$1";
+        let silent = sqlx::query(heartbeat).bind(NODE).bind(10_i32);
+        silent.execute(pool).await.unwrap();
+        ctx.user_msg_id = "20002";
+        let outage = try_route_intake(pool, &ctx).await;
+        let back = sqlx::query(heartbeat).bind(NODE).bind(0_i32);
+        back.execute(pool).await.unwrap();
+        let targets: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT target_instance_id FROM intake_outbox WHERE channel_id=$1",
+        )
+        .bind(&raw)
+        .fetch_all(pool)
         .await
-        .unwrap()
         .unwrap();
-
-    let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, &raw);
-    ctx.leader_instance_id = "mac-a";
-    ctx.node_override_instance_id = Some("mac-a");
-    ctx.policy_channel_id = PARENT;
-    let routed = try_route_intake(pool, &ctx).await;
-    assert!(
-        matches!(&routed, IntakeRouterDecision::Forwarded { target_instance_id, .. } if target_instance_id == NODE),
-        "{routed:?}"
-    );
-
-    assert!(adopted::register(
-        record.clone(),
-        herdr_registry::adopted_pane,
-        pool
-    ));
-    let (store, era) = o_store_for_test(&crate::config::runtime_root().unwrap(), &[THREAD]);
-    let mut seeded = store.open_channel(&era, THREAD).unwrap().unwrap();
-    seeded.set_binding_checkpoint(1).unwrap();
-    let _owned =
-        crate::services::tui_o::cutover::test_override::force_channels(&[(THREAD, ClaudeTui)]);
-    let _writer = force_writer_accepts(Some(true));
-    let channel = ChannelId::new(THREAD);
-    let admitted = super::super::host_refusal::admitted_owner_uploads(
-        &Arc::new(serenity::Http::new("fixture")),
-        &shared,
-        (&Claude, None),
-        (channel, channel),
-        None,
-        (Vec::new(), None),
-    )
-    .await;
-    adopted::forget(&record.execution_nonce);
-    assert!(matches!(admitted, Ok(Some(_))), "{admitted:?}");
+        assert!(
+            targets == [NODE] && !matches!(outage, IntakeRouterDecision::RanLocal { .. }),
+            "{host:?}: {outage:?}, {targets:?}"
+        );
+    }
     f.finish().await;
 }

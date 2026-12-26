@@ -23,6 +23,14 @@ fn hidden_operational_alert_origin_marker() -> &'static str {
     MARKER.get_or_init(|| encode_origin_marker(OPERATIONAL_ALERT_ORIGIN_LITERAL))
 }
 
+pub fn mailbox_content(part: &str, nonce: &str) -> String {
+    format!(
+        "{}{part}{}",
+        hidden_operational_alert_origin_marker(),
+        encode_origin_marker(nonce)
+    )
+}
+
 pub fn prepend_operational_alert_origin(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {

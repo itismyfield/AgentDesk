@@ -60,64 +60,92 @@ pub(super) async fn deliver(
     }
 }
 
+fn retryable(error: impl ToString) -> (&'static str, String) {
+    ("503 Service Unavailable", error.to_string())
+}
+
+pub(in crate::server) async fn checkpoint(
+    pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+    index: usize,
+    receipt: Option<&str>,
+) -> Result<(), (&'static str, String)> {
+    sqlx::query(
+        "UPDATE remote_agent_delivery_batches SET
+           started_at=CASE WHEN $5 IS NULL THEN clock_timestamp() END,
+           confirmed=CASE WHEN $5 IS NULL THEN confirmed ELSE array_append(confirmed,$5) END,
+           confirmed_at=CASE WHEN $5 IS NULL THEN confirmed_at ELSE clock_timestamp() END
+         WHERE outbox_id=$1 AND cardinality(confirmed)=$4 AND (started_at IS NULL)=($5::text IS NULL)
+           AND EXISTS (SELECT 1 FROM message_outbox WHERE id=$1 AND status='processing'
+             AND claim_owner=$2 AND claimed_at=$3 FOR UPDATE)
+         RETURNING outbox_id",
+    )
+    .bind(row.id)
+    .bind(&row.claim_owner)
+    .bind(row.claimed_at)
+    .bind(index as i32)
+    .bind(receipt)
+    .fetch_one(pool)
+    .await
+    .map_err(retryable)?;
+    Ok(())
+}
+
 pub(super) async fn deliver_owned(
     registry: &HealthRegistry,
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
-    owner: adk_runtime::services::remote_agent_mailbox::Destination,
-) -> (String, String) {
+) -> Result<(String, String), (&'static str, String)> {
     use crate::services::discord::outbound::send_gate;
-    let withheld = || {
-        (
-            "422 Unprocessable Entity".into(),
-            "stored notice withheld or unconfirmed".into(),
-        )
+    use adk_runtime::services::remote_agent_mailbox::{Error, destination};
+    let refused = |reason: &str| ("422 Unprocessable Entity", reason.to_owned());
+    let mut owner = match destination(pool, row.id, &row.content).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return Err(refused("missing mailbox owner")),
+        Err(Error::Conflict) => return Err(refused("mailbox content mismatch")),
+        Err(error) => return Err(retryable(error)),
     };
     if row.target != format!("channel:{}", owner.channel)
         || row.bot != owner.bot.to_string()
         || !matches!(&row.attachment, Ok(None))
     {
-        return withheld();
+        return Err(refused("mailbox destination or attachment mismatch"));
     }
-    let http = match send_gate::resolve_original_bot_http(
-        registry,
-        (owner.channel, owner.guild, owner.bot),
-    )
-    .await
-    {
-        Ok(http) => http,
-        Err(status) => {
-            return (
-                status.into(),
-                "original notice destination unavailable".into(),
-            );
+    let target = (owner.channel, owner.guild, owner.bot);
+    if owner.publication {
+        use crate::config::remote_agents::{binding, publication};
+        if publication().map(|p| (p.channel_id, p.guild_id, p.reply_bot_user_id)) != Some(target) {
+            return Err(refused("publication destination mismatch"));
         }
-    };
-    match sqlx::query(
-        "UPDATE message_outbox SET status='held',error='notice post unconfirmed'
-        WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3",
-    )
-    .bind(row.id)
-    .bind(&row.claim_owner)
-    .bind(row.claimed_at)
-    .execute(pool)
-    .await
-    {
-        Ok(result) if result.rows_affected() == 1 => (),
-        Ok(_) => return withheld(),
-        Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
+        let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
+        if registry.reply_bot_identity(name).await.map_err(retryable)? != Some(owner.bot) {
+            return Err(refused("publication bot identity mismatch"));
+        }
     }
-    let content =
-        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&row.content);
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        send_gate::post_stored_notice(http, owner.channel, &content, &owner.nonce, true),
-    )
-    .await
-    {
-        Ok(Ok(message_id)) => sent(&message_id),
-        _ => withheld(),
+    let parts = crate::domain::message_split::mailbox_parts(&row.content);
+    for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
+        let http =
+            send_gate::resolve_original_bot_http(registry, target, owner.publication).await?;
+        let nonce = format!("{}{index}", owner.nonce);
+        let content = crate::domain::outbound::alert_origin::mailbox_content(part, &nonce);
+        let started = owner.started.take();
+        if started.is_none() {
+            checkpoint(pool, row, index, None).await?;
+        }
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
+        )
+        .await
+        .map_err(retryable)??;
+        checkpoint(pool, row, index, Some(&message)).await?;
+        owner.confirmed.push(message);
     }
+    owner
+        .confirmed
+        .last()
+        .map(|id| sent(id))
+        .ok_or_else(|| refused("empty batch"))
 }
 
 fn sent(message_id: &str) -> (String, String) {

@@ -756,7 +756,7 @@ impl ExpiryTurn {
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
         use crate::services::discord::herdr_terminate::{self, ExecutionEnd, root_replaced};
-        use crate::services::herdr_launch::retire;
+        use crate::services::session_host::registry;
         let Some(row) = row else {
             return self.require_expired().await;
         };
@@ -831,7 +831,7 @@ impl ExpiryTurn {
             result?;
             return self.require_expired().await;
         }
-        let proof = crate::services::session_host::registry::prove(row)
+        let proof = registry::prove(row)
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
@@ -845,7 +845,7 @@ impl ExpiryTurn {
             {
                 return Err("expired_herdr_evidence_changed");
             }
-            let retired = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
+            let retired = registry::retire_proven(pool, row, record, &proof)
                 .await
                 .map_err(|_| "expired_herdr_retirement_changed")?;
             if retired.hold != crate::services::claude::herdr_turn::HoldRelease::Released {
