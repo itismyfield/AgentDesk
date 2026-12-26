@@ -325,7 +325,7 @@ Herdr는 본문 paste+Enter를 이미 지원하며 owner용 busy leaf도 이미 
 
 ## #8113 겹침·순서
 
-[#8113](https://github.com/itismyfield/AgentDesk/issues/8113)은 BusyActiveTurn 큐 커밋 때 📬를 먼저 붙였다가 주입 후 ➕로 바꾸는 깜빡임 수리다. 현재 `src/services/discord/router/intake_gate.rs:801-807`은 BusyActiveTurn에 기본 options를 사용한다. #8113이 공통 표시 정책을 둔 뒤 #8114가 Herdr 대상 범위를 동일 정책으로 넓히면 된다. #8113 원문은 Herdr의 기존 표시를 유지한다고 명시하므로 #8113 단독으로 #8114 전달 또는 표시 범위가 해결되지 않는다.
+[#8113](https://github.com/itismyfield/AgentDesk/issues/8113)은 BusyActiveTurn 큐 커밋 때 📬를 먼저 붙였다가 주입 후 ➕로 바꾸는 깜빡임 수리다. 설계 당시 [`intake_gate.rs` L1007–L1013](https://github.com/itismyfield/AgentDesk/blob/6e9bf145ce5f649bda77a9ffd6c071d54cc9b254/src/services/discord/router/intake_gate.rs#L1007-L1013)은 BusyActiveTurn에 기본 options를 사용했다. 이 갈래는 V1 대기열과 함께 없어졌다(#9307). #8113이 공통 표시 정책을 둔 뒤 #8114가 Herdr 대상 범위를 동일 정책으로 넓히면 된다. #8113 원문은 Herdr의 기존 표시를 유지한다고 명시하므로 #8113 단독으로 #8114 전달 또는 표시 범위가 해결되지 않는다.
 
 권장 착지 순서: **#8077(이미 main) → #8080(준비 API 고정) → #8113(공통 결과 표시 정책) → #8114(Busy 경로 Herdr 연결)**. #8113과 #8114는 서로 전달/표시 책임이 달라 병렬 준비는 가능하지만 `intake_gate.rs`/`intake_turn.rs`의 최종 조건을 동일 predicate로 합쳐야 한다. giant 파일에 독립 host-policy 책임을 늘리지 말고 기존 또는 새 child helper를 호출하는 연결만 둔다.
 
