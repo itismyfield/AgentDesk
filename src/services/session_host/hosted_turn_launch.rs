@@ -419,7 +419,6 @@ impl<'a> Place<'a> {
         Ok(HerdrLaunchOutcome::Launched {
             execution_nonce: nonce,
             location,
-            evidence: Ok(()),
         })
     }
 

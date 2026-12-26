@@ -177,7 +177,6 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
     let selection = prepare_session_hosts_boot(candidate, pool).await;
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
-    crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
     install_boot_snapshots(config, selection)?;
     #[cfg(unix)]
     if let Some(pool) = pool

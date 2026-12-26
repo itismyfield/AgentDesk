@@ -386,22 +386,19 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
     use crate::db::session_transcripts::{
         PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
     };
-    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+    use crate::services::session_host::session_fixture_tests::SessionFixture;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let (provider, parent) = (ProviderKind::Claude, 1_479_671_304_900_000_030);
-    let herdr = HerdrRig::start();
+    let herdr = SessionFixture::start();
     let _hosts = crate::config::session_hosts::force_at_for_test(
         Some("test-node"),
         &[(parent, "test-node")],
         herdr.socket(),
         None,
     );
-    let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
-    let _registry =
-        herdr.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session);
     for n in [1, 2, 3] {
         let thread = ChannelId::new(parent + n);
         let _thread = force_relation_for_test(thread.get(), Relation::Child { parent });
@@ -464,10 +461,15 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
             assert!(reply.contains(END_UNCONFIRMED), "{n}: {reply}");
         }
         assert!(take_requested_intents_for_test().is_empty(), "{n}");
-        let sent = herdr.requests();
-        let closes =
-            |sent: &serde_json::Value| sent["method"].as_str().unwrap().ends_with(".close");
-        assert!(!sent.iter().any(closes), "{n}: no guessed end: {sent:?}");
+        assert!(
+            !herdr
+                .core
+                .world()
+                .calls
+                .iter()
+                .any(|call| call == "terminal.kill"),
+            "{n}: no guessed end"
+        );
         let fenced: bool = sqlx::query_scalar(
             "SELECT provider_resume_fence IS NOT NULL FROM sessions WHERE session_key = $1",
         )

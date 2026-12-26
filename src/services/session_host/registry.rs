@@ -192,7 +192,7 @@ fn probe_engine(
     let mut command = Command::new(binary);
     command
         .env_clear()
-        .envs(super::autostart::spawn::server_env(&home));
+        .envs(super::herdr::server_env::server_env(&home));
     let paths = "XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME HC_SOCKET REX_RUNTIME_DIR REX_SERVER";
     for key in paths.split_whitespace() {
         if let Some(value) = std::env::var_os(key)

@@ -348,7 +348,7 @@ mod retired_selector {
                 .get_mut(&seeded.channel)
                 .unwrap()
                 .session_id = Some("stale-memory-selector".into());
-            rig.restore_shell();
+            rig.end();
 
             let report = seeded.clear().await;
 
@@ -699,12 +699,8 @@ mod retired_selector {
                 &record.owner.logical_key,
                 &record.execution_nonce,
             );
-            let target = crate::services::session_host::herdr_endpoints()
-                .target(&record)
-                .unwrap();
-            target
-                .pin(crate::services::session_host::HerdrMutation::Input)
-                .unwrap();
+            let target =
+                crate::services::session_host::registry::CoreExecution::of(&record).unwrap();
             let clear = start_clear(&seeded);
             wait_for_clear_epoch(&record, &clear).await;
             assert!(
@@ -717,7 +713,7 @@ mod retired_selector {
             );
             assert_eq!(
                 target
-                    .send_keys_for_test(&[crate::services::session_host::HostKey::Enter])
+                    .press(&[crate::services::session_host::HostKey::Enter])
                     .unwrap(),
                 crate::services::session_host::HostMutation::Confirmed
             );
@@ -740,7 +736,7 @@ mod retired_selector {
             );
             let writes = rig.writes();
             assert_eq!(writes.len(), 2, "one permitted submit and one exact end");
-            assert_eq!(writes[0].0, "pane.send_keys");
+            assert_eq!(writes[0].0, "terminal.keys");
             assert_eq!(
                 writes[0].1, writes[1].1,
                 "both effects target the same pane"

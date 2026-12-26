@@ -28,7 +28,7 @@ use crate::services::turn_orchestrator::{
 };
 use adk_runtime::services::session_host::EXTERNAL_OWNED;
 use adk_runtime::services::session_host::TerminationFence;
-use adk_runtime::services::session_host::herdr_host::HostedIdleGuard;
+use adk_runtime::services::session_host::idle_cleanup::HostedIdleGuard;
 use adk_runtime::services::session_host::registry::{
     CoreExecution, NotEnded, end_reader, execution_host,
 };

@@ -42,16 +42,16 @@ async fn clear_waits_for_pane_projection_after_authorized_create_pg() {
             });
         },
     );
-    let host = Arc::new(FakeHost::created("projected-pane"));
-    let task_host = host.clone();
+    let host = core();
+    let task_endpoint = endpoint(&host);
     let task_pool = pool.clone();
     let launch = tokio::spawn(async move {
-        launch_herdr_session(&task_pool, launch(Some(endpoint())), command, task_host).await
+        start_session(&task_pool, launch(Some(task_endpoint)), command, None).await
     });
     arrived
         .recv_timeout(wait)
         .expect("create returned before the pane projection");
-    assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(host.world().sessions.len(), 1);
     let HostedRecord::Known(pending) = decoded(stored(&pool).await) else {
         panic!("missing Pending")
     };
@@ -100,5 +100,5 @@ async fn clear_waits_for_pane_projection_after_authorized_create_pg() {
         panic!("missing projection")
     };
     assert_eq!(projected.execution_nonce, pending.execution_nonce);
-    assert_eq!(projected.location.unwrap().pane_id, "projected-pane");
+    assert_eq!(projected.location.unwrap().pane_id, "t0");
 }

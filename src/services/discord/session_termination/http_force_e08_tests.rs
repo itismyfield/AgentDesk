@@ -19,8 +19,7 @@ struct Killed {
 
 impl Killed {
     fn closes(&self) -> usize {
-        let close =
-            |(method, pane): &(String, String)| method.ends_with(".close") && pane == "w1-1";
+        let close = |(method, pane): &(String, String)| method == "terminal.kill" && pane == "t0";
         assert!(self.writes.iter().all(close), "{:?}", self.writes);
         self.writes.len()
     }
@@ -234,10 +233,7 @@ fn e08_force_kill_failure_matrix_pg() {
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
 
-        rig.require_confirmation(true);
-        let detail = "herdr asks for a confirmation the service never gives";
-        refused_case(&node, conflict("confirmation_required", detail), 1).await;
-        rig.require_confirmation(false);
+
 
         let flag = ran();
         let probe_flag = flag.clone();

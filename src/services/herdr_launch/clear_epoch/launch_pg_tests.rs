@@ -15,10 +15,10 @@ async fn clear_before_actual_launch_sends_no_create_pg() {
         &owner.discord_token_hash,
         owner.channel_id.parse().unwrap(),
     );
-    let host = Arc::new(FakeHost::created("clear-pane"));
-    let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
+    let host = core();
+    let result = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
     assert_eq!(
-        host.creates.load(Ordering::SeqCst),
+        host.world().sessions.len(),
         0,
         "clear must precede physical create: {result:?}"
     );
@@ -46,10 +46,10 @@ async fn clear_after_launch_check_before_create_authorization_sends_nothing_pg()
             ));
         },
     );
-    let host = Arc::new(FakeHost::created("never-created"));
-    let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
+    let host = core();
+    let result = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
     assert!(result.is_err());
-    assert_eq!(host.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(host.world().sessions.len(), 0);
     let HostedRecord::Known(record) = decoded(stored(&pool).await) else {
         panic!("missing retired row")
     };
@@ -79,11 +79,11 @@ async fn authorized_create_after_clear_still_blocks_clear_until_projection_pg() 
                 .unwrap();
         },
     );
-    let host = Arc::new(FakeHost::created("authorized-pane"));
-    let task_host = host.clone();
+    let host = core();
+    let task_endpoint = endpoint(&host);
     let task_pool = pool.clone();
     let task = tokio::spawn(async move {
-        launch_herdr_session(&task_pool, launch(Some(endpoint())), command, task_host).await
+        start_session(&task_pool, launch(Some(task_endpoint)), command, None).await
     });
     observed
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -94,7 +94,7 @@ async fn authorized_create_after_clear_still_blocks_clear_until_projection_pg() 
         owner.channel_id.parse().unwrap(),
     );
     assert_eq!(
-        host.creates.load(Ordering::SeqCst),
+        host.world().sessions.len(),
         0,
         "authorization precedes actual create"
     );
@@ -112,12 +112,12 @@ async fn authorized_create_after_clear_still_blocks_clear_until_projection_pg() 
     assert!(task.await.unwrap().is_ok());
     waiting.await;
     assert_eq!(
-        host.creates.load(Ordering::SeqCst),
+        host.world().sessions.len(),
         1,
         "the already authorized create may finish"
     );
     let HostedRecord::Known(record) = decoded(stored(&pool).await) else {
         panic!("missing projection")
     };
-    assert_eq!(record.location.unwrap().pane_id, "authorized-pane");
+    assert_eq!(record.location.unwrap().pane_id, "t0");
 }

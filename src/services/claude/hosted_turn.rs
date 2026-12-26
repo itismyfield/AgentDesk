@@ -18,9 +18,8 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_published_source_pg,
-    load_hosted_execution_pg,
+    HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord,
+    HostedState, HostedTransitionError, bind_published_source_pg, load_hosted_execution_pg,
 };
 use crate::domain::host_observation::EffortResume;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
@@ -34,8 +33,7 @@ use crate::services::claude_tui::host_input::{HostedPane, InputRun};
 use crate::services::claude_tui::transcript_tail::claude_transcript_path;
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchHost,
-    HerdrLaunchOutcome, OwnerPort, UnsentChild, clear_epoch, unplaced,
+    HerdrLaunch, HerdrLaunchEndpoint, HerdrLaunchOutcome, OwnerPort, UnsentChild, clear_epoch,
 };
 use crate::services::provider::cancel_token_claude_interrupt::HostedTurnStart;
 use crate::services::provider::hosted_before_start::{
@@ -49,7 +47,7 @@ use crate::services::session_backend::{
     StreamLineState, process_claude_transcript_line,
     read_claude_tui_output_file_until_result_with_harvest as read_output_file_until_result_with_harvest,
 };
-use crate::services::session_host::{EvidenceGap, SocketHerdrLaunchHost, herdr_endpoints};
+
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::binding_context::{PreparedIncarnation, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -58,85 +56,6 @@ use crate::services::tui_prompt_dedupe::binding_events::{
 };
 
 const SESSION_START_WAIT: Duration = Duration::from_secs(30);
-
-struct Boot<'a>(&'a SocketHerdrLaunchHost);
-impl HerdrLaunchHost for Boot<'_> {
-    fn create_permit<'a>(
-        &'a self,
-        endpoint: &'a HerdrLaunchEndpoint,
-    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
-        self.0.create_permit(endpoint)
-    }
-    fn remember_grant(
-        &self,
-        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
-    ) {
-        self.0.remember_grant(grant);
-    }
-    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
-        self.0.grants()
-    }
-    fn current_witness(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-    ) -> Result<crate::services::session_host::ServerWitness, String> {
-        self.0.current_witness(endpoint)
-    }
-    fn create_user_default(
-        &self,
-        request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
-    ) -> HerdrCreateOutcome {
-        self.0.create_user_default(request)
-    }
-    fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
-        self.0.launch_evidence(probe)
-    }
-    fn unplaced_witness(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-        nonce: &str,
-    ) -> Result<crate::services::session_host::ServerWitness, String> {
-        self.0.unplaced_witness(endpoint, nonce)
-    }
-    fn parent_workspace(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-        parent_pane_id: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
-        witness: &crate::services::session_host::ServerWitness,
-    ) -> Result<Option<String>, String> {
-        self.0.parent_workspace(endpoint, parent_pane_id, witness)
-    }
-    fn child_panes(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-        marker: &str,
-        witness: &crate::services::session_host::ServerWitness,
-    ) -> Result<Vec<unplaced::ChannelPane>, String> {
-        self.0.child_panes(endpoint, marker, witness)
-    }
-    fn channel_panes(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-        logical_key: &str,
-        witness: &crate::services::session_host::ServerWitness,
-    ) -> Result<Vec<unplaced::ChannelPane>, String> {
-        self.0.channel_panes(endpoint, logical_key, witness)
-    }
-    fn dispose_residue(
-        &self,
-        endpoint: &HerdrLaunchEndpoint,
-        nonce: &str,
-        residue: &unplaced::Residue,
-        admission: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
-    ) -> Result<(), String> {
-        self.0.dispose_residue(endpoint, nonce, residue, admission)
-    }
-}
-
-pub fn boot_launch_host() -> Option<Arc<dyn HerdrLaunchHost>> {
-    let host = herdr_endpoints().launch_host()?;
-    Some(Arc::new(Boot(host)))
-}
 
 #[derive(Clone)]
 pub struct HostedTurn<'a> {
@@ -500,9 +419,7 @@ pub(crate) fn launched(
 ) -> Result<String, String> {
     match outcome {
         Ok(HerdrLaunchOutcome::Launched {
-            execution_nonce,
-            evidence: Ok(()),
-            ..
+            execution_nonce, ..
         }) => Ok(execution_nonce),
         other => Err(format!("hosted launch did not complete: {other:?}")),
     }

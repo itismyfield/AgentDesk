@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::claude_tui::owner_input;
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::session_host::session_fixture_tests::{PANE, SessionFixture};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -86,7 +86,7 @@ async fn key_and_bind(order: Order) {
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let f = Fixture::for_host(root, Some(pool.clone()), "herdr").await;
+    let f = Fixture::for_host(root, Some(pool.clone()), "herdr_core").await;
     f.pin().await;
     start_primary(&f).await;
     let channel = f.ticket.channel_id;
@@ -108,7 +108,7 @@ async fn key_and_bind(order: Order) {
 
     f.keyed().await;
     assert!(f.phase().await.may_have_sent());
-    let rig = HerdrRig::start();
+    let rig = SessionFixture::start();
     let socket = rig.socket().to_path_buf();
     let mut target = f.ticket.key.target();
     target["_attempt"] = f.ticket.key.to_value();
@@ -127,8 +127,8 @@ async fn key_and_bind(order: Order) {
                 writeln!(
                     pane,
                     "{}",
-                    json!({"id":"first-key","method":"pane.send_keys",
-                        "params":{"pane_id":PANE,"keys":["enter"]}})
+                    json!({"id":"first-key","method":"terminal.keys",
+                        "params":{"terminal":PANE,"keys":["enter"]}})
                 )
                 .unwrap();
                 let mut reply = String::new();
@@ -142,7 +142,7 @@ async fn key_and_bind(order: Order) {
         assert!(proof.is_none());
     });
     await_within(key, WAIT_CAP).await.unwrap();
-    assert_eq!(rig.sends().len(), 1);
+    assert_eq!(rig.keys(), ["enter"]);
 
     match order {
         Order::KeyFirst => {
@@ -161,7 +161,7 @@ async fn key_and_bind(order: Order) {
     assert!(matches!(f.phase().await, AttemptPhase::Keyed { .. }));
     finish_with_o(&f).await;
     assert_eq!(f.saved().await.source, committed.source);
-    assert_eq!(rig.sends().len(), 1);
+    assert_eq!(rig.keys(), ["enter"]);
     pool.close().await;
     db.drop().await;
 }

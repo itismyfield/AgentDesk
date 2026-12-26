@@ -22,7 +22,7 @@ use crate::services::discord::session_termination::{
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
-use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
+use crate::services::session_host::idle_cleanup::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 pub(super) async fn provider_runtimes_named(

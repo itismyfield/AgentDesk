@@ -136,7 +136,7 @@ fn child(phase: &str) {
             .unwrap_or_default();
         live.runtime.session_terminate_enabled = Some(true);
         crate::config_live_reload::install(live);
-        let _gone = rig.hide_panes();
+        rig.end();
         let result = terminate_registered_session(registry.as_ref(), pool.clone(), request(), "rerun".into());
         assert_eq!(result.await, TerminationResult::Retired);
         assert_eq!(rig.writes(), Vec::new(), "an ended pane is never closed again");
@@ -179,7 +179,7 @@ fn clear_root_replaced_retires_without_close_pg() {
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1")
             .bind(&key).bind(root).execute(&pool).await.unwrap();
-        rig.restore_shell();
+        rig.end();
 
         let http = std::sync::Arc::new(poise::serenity_prelude::Http::new(""));
 

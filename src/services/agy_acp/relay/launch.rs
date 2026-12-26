@@ -19,8 +19,7 @@ use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
 #[cfg(unix)]
-use crate::services::herdr_launch::unset_herdr_env;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
+use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
@@ -101,8 +100,7 @@ fn relay_command(context: &Path, spec_path: &Path, relay_entry: &Path) -> io::Re
     let environment = crate::config::test_instance::environment::relay_shell_environment()
         .map_err(io::Error::other)?;
     let child = format!(
-        "unset {CONTEXT_ENV} {RELAY_ENV} && {} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
-        unset_herdr_env(false)
+        "unset {CONTEXT_ENV} {RELAY_ENV} && {environment}export {CONTEXT_ENV}=\"$1\" {RELAY_ENV}=\"$2\" && shift 2 && exec \"$@\"",
     );
     Ok(format!(
         "/bin/sh -c {} relay {} {} {}",
@@ -198,12 +196,7 @@ impl RelayLaunch {
             args: provider.args.clone(),
             cwd: provider.cwd.clone(),
             env: resolved_env(provider),
-            unset_env: provider
-                .unset_env
-                .iter()
-                .cloned()
-                .chain(HERDR_PANE_ENV.map(str::to_owned))
-                .collect(),
+            unset_env: provider.unset_env.clone(),
         };
         let mut file = create_private(&spec_path, false)?;
         file.write_all(&serde_json::to_vec(&spec)?)?;
@@ -294,14 +287,7 @@ impl RelayLaunch {
                 "env",
                 !identity_env(&spec.env).eq(identity_env(&resolved_env(provider))),
             ),
-            (
-                "unset_env",
-                !spec.unset_env.iter().map(String::as_str).eq(provider
-                    .unset_env
-                    .iter()
-                    .map(String::as_str)
-                    .chain(HERDR_PANE_ENV)),
-            ),
+            ("unset_env", spec.unset_env != provider.unset_env),
             (
                 "destination",
                 header.destination.to_string() != plan.owner.channel_id,

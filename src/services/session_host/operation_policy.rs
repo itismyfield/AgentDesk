@@ -1,6 +1,6 @@
 use crate::config::session_hosts::local_node;
 use crate::services::session_host::{
-    HostKindMarker, herdr_host::HostedIdlePolicy, read_host_kind_marker, registry::execution_host,
+    HostKindMarker, idle_cleanup::HostedIdlePolicy, read_host_kind_marker, registry::execution_host,
 };
 
 pub const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy::live(|record| {

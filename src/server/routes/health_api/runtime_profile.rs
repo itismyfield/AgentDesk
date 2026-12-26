@@ -155,7 +155,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn health_counts_reconnects_and_held_inputs_only_with_a_local_endpoint() {
-        use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+        use crate::services::session_host::session_fixture_tests::SessionFixture;
         let _root = crate::config::TestRuntimeRootGuard::new();
         let live = crate::config::Config::default();
         let _hosts = force_for_test(Some("mac-mini"), &[]);
@@ -166,8 +166,8 @@ mod tests {
         std::fs::create_dir_all(&holds).unwrap();
         std::fs::write(holds.join("n1"), "2026-10-05T07:00:00+00:00").unwrap();
 
-        let rig = HerdrRig::start();
-        let _registry = rig.registry_on_this_thread();
+        let rig = SessionFixture::start();
+        let _registry = rig.register();
         let health = hosts(&live);
         let none = json!({"channels": 0, "published": 0, "withheld": 0, "unknown": 0,
             "pending": 0});

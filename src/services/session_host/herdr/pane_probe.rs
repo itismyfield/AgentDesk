@@ -1,61 +1,13 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use super::contract::{ForegroundProcesses, ServerWitness, Witnessed};
 use super::observe::RestoreUnverified;
 use super::provenance::{self, ProcessStart, StartIdentity};
-use crate::db::dispatched_sessions::hosted_execution::{ExpectedExecution, ProcessStamp};
+use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 use crate::services::codex_tui::rollout_index::read_rollout_session_meta;
-use crate::services::herdr_launch::HERDR_PROVIDER_ENV;
-use crate::services::tui_prompt_dedupe::binding_context::context_names_execution;
-
-pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
-pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const START_SLACK: Duration = Duration::from_secs(1);
-const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT=";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EvidenceGap {
-    UnknownEndpoint,
-    ReadFailed(String),
-    NoRoot,
-    Unreported,
-    ServerChanged,
-    NoneYet,
-    Ambiguous(Vec<u32>),
-    ProcessUnreadable(u32),
-    StartedBeforeLaunch,
-    EnvUnreadable,
-    NonceMissing,
-    OtherNonce(String),
-    HerdrEnvPresent(String),
-    Replaced,
-    NotRecorded(String),
-}
-
-impl EvidenceGap {
-    pub(crate) fn transient(&self) -> bool {
-        matches!(
-            self,
-            Self::ReadFailed(_)
-                | Self::Unreported
-                | Self::NoneYet
-                | Self::Ambiguous(_)
-                | Self::ProcessUnreadable(_)
-                | Self::EnvUnreadable
-        )
-    }
-}
-
-pub(crate) type PaneProcesses = (
-    Result<(Option<u32>, ForegroundProcesses), String>,
-    Witnessed,
-);
-
 pub trait ProcessOs: Send + Sync {
     #[cfg(unix)]
     fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
@@ -104,20 +56,6 @@ pub(crate) fn process_ended(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Result<
     }
 }
 
-pub(crate) fn original_gone(
-    os: &dyn ProcessOs,
-    stamp: &ProcessStamp,
-    rebooted: Option<StartIdentity>,
-) -> Result<(), RecordedProcess> {
-    let read = recorded_process(os, stamp);
-    let gone = match read {
-        RecordedProcess::ProvenAbsent => true,
-        RecordedProcess::Replaced => rebooted.is_some_and(|boot| started_before(stamp, boot)),
-        RecordedProcess::ExactAlive | RecordedProcess::Unreadable => false,
-    };
-    if gone { Ok(()) } else { Err(read) }
-}
-
 fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
     let StartIdentity::Darwin { seconds, micros } = boot else {
         return false;
@@ -147,7 +85,7 @@ fn process_parents() -> Result<std::collections::HashMap<u32, u32>, RestoreUnver
     process::configure_child_process_group(&mut command);
     let child = command.spawn().map_err(|_| unreadable)?;
     let output =
-        process::wait_with_output_timeout(child, Duration::from_secs(2), "Herdr shell children")
+        process::wait_with_output_timeout(child, Duration::from_secs(2), "session children")
             .map_err(|_| unreadable)?;
     if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
         return Err(unreadable);
@@ -350,269 +288,9 @@ fn lsof_names(pid: u32, extra: &[&str]) -> Option<Vec<PathBuf>> {
             .collect(),
     )
 }
-
-pub(crate) struct ProbeRequest<'a> {
-    pub provider: &'a str,
-    pub nonce: &'a str,
-    pub launched_at: SystemTime,
-    pub witness: &'a ServerWitness,
-    pub window: Duration,
-}
-
 pub fn start_text(start: StartIdentity) -> String {
     match start {
         StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
         StartIdentity::LinuxTicks(ticks) => format!("linux-ticks:{ticks}"),
     }
 }
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PaneOccupant {
-    LoneShell {
-        root: ProcessStamp,
-        root_started: SystemTime,
-    },
-    Provider {
-        root: ProcessStamp,
-        root_started: SystemTime,
-        context: std::path::PathBuf,
-    },
-    Unreadable(String),
-}
-
-pub(crate) fn occupant(
-    reading: PaneProcesses,
-    os: &dyn ProcessOs,
-    witness: &ServerWitness,
-) -> PaneOccupant {
-    let unreadable = |why: &dyn std::fmt::Debug| PaneOccupant::Unreadable(format!("{why:?}"));
-    let (root, listed) = match from_server(reading, witness) {
-        Ok(read) => read,
-        Err(gap) => return unreadable(&gap),
-    };
-    let started = match os.start(root) {
-        Ok(start) => start,
-        Err(why) => return unreadable(&why),
-    };
-    let stamp = ProcessStamp {
-        pid: root,
-        start: start_text(started.identity),
-    };
-    if !listed.is_empty() && listed.iter().all(|pid| *pid == root) {
-        return PaneOccupant::LoneShell {
-            root: stamp,
-            root_started: started.wall_clock,
-        };
-    }
-    let provider = match root_child(root, listed, os) {
-        Ok(provider) => provider,
-        Err(gap) => return unreadable(&gap),
-    };
-    let Some(environ) = os
-        .environ(provider)
-        .ok()
-        .filter(|entries| !entries.is_empty())
-    else {
-        return unreadable(&EvidenceGap::EnvUnreadable);
-    };
-    if let Some(entry) = forbidden_herdr_env(&environ) {
-        return unreadable(&EvidenceGap::HerdrEnvPresent(entry.clone()));
-    }
-    let contexts: Vec<&str> = environ
-        .iter()
-        .filter_map(|entry| entry.strip_prefix(CONTEXT_ENV))
-        .collect();
-    match contexts.as_slice() {
-        [context] => PaneOccupant::Provider {
-            root: stamp,
-            root_started: started.wall_clock,
-            context: context.into(),
-        },
-        [] => unreadable(&EvidenceGap::NonceMissing),
-        _ => unreadable(&"several binding contexts"),
-    }
-}
-
-pub(crate) fn verify_expected(
-    now: &ExpectedExecution,
-    root: (u32, &str),
-    process: (u32, &str),
-) -> Result<(), &'static str> {
-    if (now.root.pid, now.root.start.as_str()) != root {
-        return Err("root replaced");
-    }
-    if (
-        now.provider_process.pid,
-        now.provider_process.start.as_str(),
-    ) != process
-    {
-        return Err("provider replaced");
-    }
-    Ok(())
-}
-
-pub(crate) fn probe(
-    read: &dyn Fn() -> PaneProcesses,
-    os: &dyn ProcessOs,
-    request: &ProbeRequest,
-) -> Result<ExpectedExecution, EvidenceGap> {
-    let deadline = Instant::now() + request.window;
-    loop {
-        match attempt(read, os, request) {
-            Err(gap) if before_provider(&gap) && Instant::now() + PROVIDER_POLL < deadline => {
-                thread::sleep(PROVIDER_POLL);
-            }
-            result => return result,
-        }
-    }
-}
-
-fn before_provider(gap: &EvidenceGap) -> bool {
-    matches!(
-        gap,
-        EvidenceGap::Unreported
-            | EvidenceGap::NoneYet
-            | EvidenceGap::Ambiguous(_)
-            | EvidenceGap::ProcessUnreadable(_)
-            | EvidenceGap::Replaced
-            | EvidenceGap::EnvUnreadable
-            | EvidenceGap::NonceMissing
-    )
-}
-
-fn attempt(
-    read: &dyn Fn() -> PaneProcesses,
-    os: &dyn ProcessOs,
-    request: &ProbeRequest,
-) -> Result<ExpectedExecution, EvidenceGap> {
-    let (root, provider) = candidate(read(), os, request)?;
-    let (root_start, provider_start) = still_running(read, os, request.witness, root, provider)?;
-    if provider_start.wall_clock + START_SLACK < request.launched_at {
-        return Err(EvidenceGap::StartedBeforeLaunch);
-    }
-    check_environment(os, request, provider)?;
-    let again = still_running(read, os, request.witness, root, provider)?;
-    if (again.0.identity, again.1.identity) != (root_start.identity, provider_start.identity) {
-        return Err(EvidenceGap::Replaced);
-    }
-    let exec = os.exec_path(provider).unwrap_or_else(|| "?".into());
-    let stamp = |pid, start: ProcessStart| ProcessStamp {
-        pid,
-        start: start_text(start.identity),
-    };
-    Ok(ExpectedExecution {
-        binding_provider: request.provider.to_string(),
-        binding_nonce: request.nonce.to_string(),
-        root: stamp(root, root_start),
-        provider_process: stamp(provider, provider_start),
-        provenance: format!("herdr_launch:ppid+env;exec={exec}"),
-    })
-}
-
-fn candidate(
-    reading: PaneProcesses,
-    os: &dyn ProcessOs,
-    request: &ProbeRequest,
-) -> Result<(u32, u32), EvidenceGap> {
-    let (root, listed) = from_server(reading, request.witness)?;
-    root_child(root, listed, os).map(|provider| (root, provider))
-}
-
-fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, EvidenceGap> {
-    let (mut children, mut deeper) = (Vec::new(), Vec::new());
-    let mut unreadable = None;
-    for pid in listed.into_iter().filter(|pid| *pid != root) {
-        match os.parent(pid) {
-            Ok(parent) if parent == root => children.push(pid),
-            Ok(_) => deeper.push(pid),
-            Err(_) if os.exists(pid) == Ok(false) => {}
-            Err(_) => unreadable = unreadable.or(Some(pid)),
-        }
-    }
-    match (children.as_slice(), unreadable) {
-        ([_, _, ..], _) => Err(EvidenceGap::Ambiguous(children)),
-        ([provider], None) => Ok(*provider),
-        (_, Some(pid)) => Err(EvidenceGap::ProcessUnreadable(pid)),
-        ([], None) if deeper.is_empty() => Err(EvidenceGap::NoneYet),
-        ([], None) => Err(EvidenceGap::Ambiguous(deeper)),
-    }
-}
-
-fn from_server(
-    (result, answered): PaneProcesses,
-    witness: &ServerWitness,
-) -> Result<(u32, Vec<u32>), EvidenceGap> {
-    let (root, foreground) = result.map_err(EvidenceGap::ReadFailed)?;
-    if answered.as_ref() != Ok(witness) {
-        return Err(EvidenceGap::ServerChanged);
-    }
-    let root = root.ok_or(EvidenceGap::NoRoot)?;
-    match foreground {
-        ForegroundProcesses::Listed(pids) => Ok((root, pids)),
-        ForegroundProcesses::Unreported => Err(EvidenceGap::Unreported),
-    }
-}
-
-fn still_running(
-    read: &dyn Fn() -> PaneProcesses,
-    os: &dyn ProcessOs,
-    witness: &ServerWitness,
-    root: u32,
-    provider: u32,
-) -> Result<(ProcessStart, ProcessStart), EvidenceGap> {
-    let (shell, listed) = from_server(read(), witness)?;
-    if shell != root || !listed.contains(&provider) {
-        return Err(EvidenceGap::Replaced);
-    }
-    let start = |pid| {
-        os.start(pid)
-            .map_err(|_| EvidenceGap::ProcessUnreadable(pid))
-    };
-    Ok((start(root)?, start(provider)?))
-}
-
-fn forbidden_herdr_env(environ: &[String]) -> Option<&String> {
-    let (identity_keys, _) = HERDR_PROVIDER_ENV;
-    environ.iter().find(|entry| {
-        entry.starts_with("HERDR_")
-            && !entry
-                .split_once('=')
-                .is_some_and(|(key, _)| identity_keys.contains(&key))
-    })
-}
-
-fn check_environment(
-    os: &dyn ProcessOs,
-    request: &ProbeRequest,
-    provider: u32,
-) -> Result<(), EvidenceGap> {
-    let environ = os
-        .environ(provider)
-        .ok()
-        .filter(|entries| !entries.is_empty())
-        .ok_or(EvidenceGap::EnvUnreadable)?;
-    let paths: Vec<&str> = environ
-        .iter()
-        .filter_map(|entry| entry.strip_prefix(CONTEXT_ENV))
-        .collect();
-    let path = match paths.as_slice() {
-        [] => return Err(EvidenceGap::NonceMissing),
-        [path] => Path::new(path),
-        _ => return Err(EvidenceGap::OtherNonce("several binding contexts".into())),
-    };
-    context_names_execution(request.provider, request.nonce, path)
-        .map_err(EvidenceGap::OtherNonce)?;
-    if let Some(entry) = forbidden_herdr_env(&environ) {
-        let key = entry.split('=').next().unwrap_or(entry);
-        return Err(EvidenceGap::HerdrEnvPresent(key.to_string()));
-    }
-    Ok(())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "pane_probe_support.rs"]
-pub mod test_support;
-
-#[cfg(test)]
-#[path = "pane_probe_tests.rs"]
-pub(crate) mod tests;

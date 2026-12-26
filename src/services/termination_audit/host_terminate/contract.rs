@@ -1,8 +1,5 @@
 #[cfg(unix)]
-use super::{
-    ExpiredBound,
-    herdr_terminate::{HerdrCloseProof, PlacedRecoveryWarrant},
-};
+use super::ExpiredBound;
 #[cfg(unix)]
 use crate::services::codex::hosted_turn::ChangedOptions;
 
@@ -19,10 +16,4 @@ pub enum CloseAuthority {
     Replacement(ChangedOptions),
     #[cfg(unix)]
     Expired(ExpiredBound),
-}
-
-#[cfg(unix)]
-pub(crate) enum HerdrTermination<'a> {
-    Checked(HerdrCloseProof<'a>, CloseAuthority),
-    PlacedRecovery(PlacedRecoveryWarrant<'a>),
 }

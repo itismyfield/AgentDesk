@@ -35,7 +35,7 @@ impl HerdrReadyChannel {
 
     fn new(channels: &[u64], kind: RuntimeHandoffKind) -> Self {
         use crate::services::herdr_admission::{Admission, force_for_test};
-        use crate::services::session_host::herdr_socket_rig_tests::NODE;
+        use crate::services::session_host::session_fixture_tests::NODE;
         let root = crate::config::runtime_root().expect("isolated fixture root");
         let (store, era) = crate::services::herdr_launch::o_store_for_test(&root, channels);
         for &channel in channels {

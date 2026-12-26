@@ -131,24 +131,6 @@ async fn state(node: &Node) -> Option<herdr::HostedState> {
     node.row().await.map(|(state, _)| state)
 }
 
-#[test]
-fn a_late_herdr_start_is_waited_for_and_retired_only_once_it_is_dead() {
-    let name = "a_late_herdr_start_is_waited_for_and_retired_only_once_it_is_dead";
-    with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
-        assert!(!execution_closing(herdr::EXECUTION), "it still starts");
-        assert_eq!(kept(node, claim).await, (true, true));
-        rig.restore_shell();
-        for _ in 0..2 {
-            recover(&node.shared, channel(), claim).await;
-            assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));
-        }
-        assert!(execution_closing(herdr::EXECUTION), "its nonce stays shut");
-        assert_eq!(kept(node, claim).await, (true, false));
-    });
-}
-
 fn log_start(logical: &str) -> std::path::PathBuf {
     events::set_test_root(crate::config::runtime_root().as_deref());
     let path = events::log_path(CHANNEL).unwrap();
@@ -183,7 +165,7 @@ fn log_start(logical: &str) -> std::path::PathBuf {
 fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
     let name = "start_log_racing_after_fence_row_check_is_ordered_by_source_authority";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        rig.restore_shell();
+        rig.end();
         let logged = log_start(node.key.rsplit_once(':').unwrap().1);
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
@@ -250,7 +232,7 @@ fn a_late_rex_start_is_waited_for_and_retired_only_once_it_is_dead() {
 fn a_crash_before_a_dead_start_is_retired_leaves_it_to_the_next_look() {
     let name = "a_crash_before_a_dead_start_is_retired_leaves_it_to_the_next_look";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
-        rig.restore_shell();
+        rig.end();
         probe_after_close(Box::new(|| {
             Box::pin(async { panic!("stopped before the retire") })
         }));
@@ -285,7 +267,7 @@ fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
             Err("NotSent(\"fixture_stop\")".to_string())
         });
         let _launch = install_root_recovery_launch(channel(), stop);
-        rig.restore_shell();
+        rig.end();
         let front = grant(node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
         assert_eq!(started.unwrap_err().as_str(), "NotSent(\"fixture_stop\")");
@@ -303,70 +285,5 @@ fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
             Ok(owner.snapshot.retry_wait().is_none())
         });
         assert!(read.await.unwrap(), "the wait ended with the dead start");
-    });
-}
-
-#[test]
-fn codex_placed_pending_clear_requires_the_original_pane_pg() {
-    use crate::services::discord::commands::control::clear_channel_session_state;
-    let Some((rig, runtime)) =
-        rig_child("never_started_tests::codex_placed_pending_clear_requires_the_original_pane_pg")
-    else {
-        return;
-    };
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    runtime.block_on(async {
-        let node = Node::store_for(&rig, Stored::WithoutEvidence, "codex").await;
-        let logical = node.key.rsplit_once(':').unwrap().1;
-        let nonce = herdr::EXECUTION;
-        let owner = rig.record(&node.shared.token_hash, &node.key).owner;
-        let prepared = binding_context::PreparedIncarnation::create(
-            serde_json::from_value(json!({
-                "schema":1,"provider":"codex","created_at":chrono::Utc::now(),
-                "execution_nonce":nonce,"tmux_session":logical,"channel_id":CHANNEL,
-                "owner_runtime_root":owner.runtime_root,"launch_mode":"fresh"
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let stamped = crate::services::tmux_common::spawn_markers::stamp_spawn_markers(
-            logical,
-            Some(&prepared),
-        );
-        prepared.finish_spawn(stamped).unwrap();
-        let (proxy, gateway, _discord) =
-            discord_mock::start(discord_mock::DiscordMockState::new()).await;
-        let context = discord_mock::serenity_context(proxy, gateway).await;
-        let http = context.http.clone();
-        crate::services::discord::ready_gateway_for_test(&node.shared, context);
-        crate::services::discord::host_defer_gate::tests::map_channel(
-            &node.shared,
-            channel(),
-            "act",
-        )
-        .await;
-        for (token, state) in [
-            ("00000000000000000000000000000000", Pending),
-            (nonce, Retired),
-        ] {
-            rig.show_placed(logical, nonce, Some(token), false);
-            let report = clear_channel_session_state(
-                &http,
-                &node.shared,
-                &ProviderKind::Codex,
-                channel(),
-                "!clear",
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                node.row().await,
-                Some((state, nonce.into())),
-                "{:?}",
-                report.warning()
-            );
-            assert_eq!(rig.pane_gone(), state == Retired);
-        }
-        node.finish().await;
     });
 }

@@ -11,10 +11,14 @@ pub use codex_resume::operator_codex_start;
 pub use crate::services::tui_prompt_dedupe::binding_context::hosted_resume::operator_resume_records;
 mod owner_port;
 mod placement;
-pub mod policy;
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct HerdrLaunchEndpoint {
+    pub execution_node: String,
+    pub config_key: String,
+    pub socket_addr: String,
+    pub herdr_session: String,
+}
 
-pub use policy::HerdrLaunchEndpoint;
-pub use policy::HerdrPlacement;
 mod prepared;
 #[cfg(unix)]
 pub mod retire;
@@ -22,11 +26,8 @@ pub mod retired_hold;
 pub mod runtime_marker;
 pub mod unplaced;
 
-use policy::{LaunchGrantStore, PermitFuture, UserDefaultCreateRequest};
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use sqlx::PgPool;
 
@@ -36,15 +37,14 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HERDR_HOST, HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation,
-    HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord, HostedState,
-    SourceRef, install_pending_pg, load_hosted_execution_pg, record_launch_evidence_pg,
-    record_pane_location_pg, retire_pg,
+    HostedCasOutcome, HostedExecution, HostedLaunch, HostedLocation, HostedLookup, HostedLookupKey,
+    HostedObservation, HostedOwner, HostedRecord, HostedState, SourceRef, install_pending_pg,
+    load_hosted_execution_pg, retire_pg,
 };
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
-use crate::services::session_host::{self, EvidenceGap, ServerWitness};
+use crate::services::session_host;
 use crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel;
 use crate::services::tui_o::store::OStore;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -74,19 +74,6 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
     relay.as_ref().map(|never| match *never {})
 }
 use runtime_marker::HOST_KIND_TEMP_EXT;
-pub const HERDR_PANE_ENV: [&str; 8] = [
-    "HERDR_ENV",
-    "HERDR_PANE_ID",
-    "HERDR_BIN_PATH",
-    "HERDR_SOCKET_PATH",
-    "HERDR_SESSION",
-    "HERDR_TAB_ID",
-    "HERDR_WORKSPACE_ID",
-    "HERDR_CONFIG_PATH",
-];
-
-pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
-
 pub(crate) fn herdr_canary(channel: u64) -> bool {
     channel == crate::services::codex_tui::canary::CANARY_CHANNEL
         && crate::config::session_hosts::has_herdr_endpoint(channel)
@@ -126,82 +113,6 @@ fn writer_accepts(channel: u64) -> bool {
     crate::services::tui_o::writer::host::channel_accepts(channel)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrCreateOutcome {
-    Created { pane_id: String },
-    NotSent(String),
-    Indeterminate(String),
-    CreatedWithoutCommand { pane_id: String, detail: String },
-    CreatedUnconfirmed { pane_id: String, detail: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EvidenceProbe {
-    pub location: HostedLocation,
-    pub provider: String,
-    pub execution_nonce: String,
-    pub launched_at: SystemTime,
-    pub witness: ServerWitness,
-}
-
-pub trait HerdrLaunchHost: Send + Sync {
-    fn create_permit<'a>(&'a self, _: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
-        Box::pin(async { Err("user-default policy source unavailable".into()) })
-    }
-    fn remember_grant(&self, _: session_host::policy::permit::LaunchAdmissionGrant) {}
-    fn grants(&self) -> &dyn LaunchGrantStore {
-        &policy::UNINTRODUCED
-    }
-    fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
-        Err("peer unavailable".into())
-    }
-    fn parent_workspace(
-        &self,
-        _: &HerdrLaunchEndpoint,
-        _: &policy::ParentExecutionIdentity,
-        _: &ServerWitness,
-    ) -> Result<Option<String>, String> {
-        Err("parent workspace observation unsupported".into())
-    }
-    fn child_panes(
-        &self,
-        _: &HerdrLaunchEndpoint,
-        _: &str,
-        _: &ServerWitness,
-    ) -> Result<Vec<unplaced::ChannelPane>, String> {
-        Err("child tab observation unsupported".into())
-    }
-    fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
-        HerdrCreateOutcome::NotSent("user-default create adapter unavailable".into())
-    }
-
-    fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap>;
-    fn unplaced_witness(
-        &self,
-        _: &HerdrLaunchEndpoint,
-        _nonce: &str,
-    ) -> Result<ServerWitness, String> {
-        Err("unplaced resolution unsupported".into())
-    }
-    fn channel_panes(
-        &self,
-        _: &HerdrLaunchEndpoint,
-        _logical_key: &str,
-        _: &ServerWitness,
-    ) -> Result<Vec<unplaced::ChannelPane>, String> {
-        Err("channel pane listing unsupported".into())
-    }
-    fn dispose_residue(
-        &self,
-        _: &HerdrLaunchEndpoint,
-        _nonce: &str,
-        _: &unplaced::Residue,
-        _: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
-    ) -> Result<(), String> {
-        Err("residue disposal unsupported".into())
-    }
-}
-
 pub struct HerdrLaunch {
     pub child: Option<ChildLaunchPlan>,
     pub endpoint: Option<HerdrLaunchEndpoint>,
@@ -232,7 +143,6 @@ pub enum HerdrLaunchOutcome {
     Launched {
         execution_nonce: String,
         location: HostedLocation,
-        evidence: Result<(), EvidenceGap>,
     },
     Indeterminate {
         execution_nonce: String,
@@ -248,11 +158,9 @@ pub enum HerdrLaunchError {
     Occupied(Option<HostedState>),
     RetiredHold(String),
     Prepare(String),
-    GrantUnavailable(String),
     Pending(String),
     Marker(String),
     NotSent(String),
-    Evidence(EvidenceGap),
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -334,10 +242,6 @@ fn admit(endpoint: Option<&HerdrLaunchEndpoint>) -> Result<&HerdrLaunchEndpoint,
         .ok_or(HerdrLaunchError::Unsupported(ENDPOINT_MISSING))
 }
 
-pub fn workspace_marker(logical_key: &str, nonce: &str) -> String {
-    format!("{logical_key}#{nonce}")
-}
-
 pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), String> {
     if !cwd.is_absolute() || cwd.to_str().is_none() {
         return Err(format!("cwd {} is not an absolute path", cwd.display()));
@@ -349,41 +253,6 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
         return Err("command is not one line of text".to_string());
     }
     Ok(())
-}
-
-pub(crate) fn unset_herdr_env(keep_identity: bool) -> String {
-    let (identity, other) = HERDR_PROVIDER_ENV;
-    let (remove, preserve) = if keep_identity {
-        let keys = identity.join("|");
-        (
-            other,
-            format!(r#"case "$adk_herdr_key" in {keys}) continue ;; esac; "#),
-        )
-    } else {
-        (HERDR_PANE_ENV.as_slice(), String::new())
-    };
-    format!(
-        r#"unset {} && for adk_herdr_key in $(/usr/bin/env | LC_ALL=C /usr/bin/sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p'); do {preserve}unset "$adk_herdr_key"; done && unset adk_herdr_key"#,
-        remove.join(" ")
-    )
-}
-
-pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
-    let exec = script
-        .find("\nexec ")
-        .ok_or("launch script has no provider exec")?
-        + 1;
-    let (setup, command) = script.split_at(exec);
-    Ok(format!("{setup}{} &&\n{command}", unset_herdr_env(true)))
-}
-
-pub async fn launch_herdr_session(
-    pool: &PgPool,
-    launch: HerdrLaunch,
-    prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
-    host: Arc<dyn HerdrLaunchHost>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_with_preparation(pool, launch, prepare, host, None).await
 }
 
 #[cfg(unix)]
@@ -407,80 +276,6 @@ pub(crate) struct ResumePreparation {
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
     pub recheck: ResumeRecheck,
-}
-
-pub(crate) async fn launch_with_preparation(
-    pool: &PgPool,
-    launch: HerdrLaunch,
-    prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
-    host: Arc<dyn HerdrLaunchHost>,
-    preparation: Option<ResumePreparation>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    let authority = (CHANNEL_OWNER, None);
-    launch_as(
-        pool,
-        launch,
-        authority,
-        |incarnation, _| prepare(incarnation),
-        host,
-        preparation,
-    )
-    .await
-}
-
-#[cfg(all(unix, any(test, feature = "test-support")))]
-pub mod test_support {
-    use super::*;
-
-    pub async fn load_channel_row(
-        pool: &PgPool,
-        owner: &HostedOwner,
-    ) -> Result<HostedObservation, HerdrLaunchError> {
-        load_row(pool, owner, CHANNEL_OWNER).await
-    }
-
-    pub async fn launch_with_operator_preparation(
-        pool: &PgPool,
-        launch: HerdrLaunch,
-        prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
-        host: Arc<dyn HerdrLaunchHost>,
-        operator: Option<(HostedObservation, resume_plan::OperatorResume)>,
-    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-        let preparation = operator.map(|(observed, operator)| ResumePreparation {
-            observed,
-            plan: resume_plan::Preparation {
-                clear_generation: operator.target.clear_generation,
-                clear_token: operator.target.clear_token,
-                original: None,
-                target: None,
-                pin: None,
-                deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
-                profile: operator.target.profile.clone(),
-                spent: None,
-                operator: Some(operator),
-            },
-            recheck: Box::new(|_| true),
-        });
-        launch_with_preparation(pool, launch, prepare, host, preparation).await
-    }
-}
-
-pub async fn launch_herdr_session_as(
-    pool: &PgPool,
-    launch: HerdrLaunch,
-    authority: (SessionIdentityKind, RecordedRelay),
-    prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
-    host: Arc<dyn HerdrLaunchHost>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    Box::pin(launch_as(
-        pool,
-        launch,
-        authority,
-        |incarnation, _| prepare(incarnation),
-        host,
-        None,
-    ))
-    .await
 }
 
 struct Open {
@@ -572,16 +367,13 @@ fn child_policy(
 }
 
 struct Reservation<'a> {
-    core: Option<HostedLaunch>,
+    core: HostedLaunch,
     identity: SessionIdentityKind,
     relay: &'a RecordedRelay,
     policy: Option<String>,
-    beside: Option<Option<HostedExecution>>,
 }
 
 pub(crate) struct Reserved {
-    pub owner: HostedOwner,
-    pub endpoint: HerdrLaunchEndpoint,
     pub command: HerdrLaunchCommand,
     pub in_flight: Arc<unplaced::LaunchInFlight>,
     pub checked: clear_epoch::Checked,
@@ -601,11 +393,10 @@ pub(crate) async fn reserve_alone(
     vacant(&launch, &open.observed.record).await?;
     let child = child_policy(&launch, &open.endpoint, relay.is_some())?;
     let how = Reservation {
-        core: Some(core),
+        core,
         identity: CHANNEL_OWNER,
         relay,
         policy: child.map(|(_, policy)| policy),
-        beside: None,
     };
     reserve(pool, launch, open, how, prepare, preparation).await
 }
@@ -624,7 +415,7 @@ async fn reserve(
         fence,
         observed,
     } = open;
-    let (identity, beside) = (how.identity, how.beside);
+    let identity = how.identity;
     let planned = relay_plan(how.relay);
     let preset_nonce = planned.map(RecordedStdio::nonce);
     let expected_native = launch.expected_native_session_id.as_deref();
@@ -672,10 +463,8 @@ async fn reserve(
     let nonce = incarnation.context.execution_nonce.clone();
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
     let mut pending = prepared::pending(owner.clone(), &nonce, how.relay);
-    pending.launch = how.core;
-    let host = (pending.launch.as_ref())
-        .map_or(HERDR_HOST, |core| &core.host)
-        .to_owned();
+    let host = how.core.host.clone();
+    pending.launch = Some(how.core);
     let root = incarnation.context.provider_root.as_deref();
     let installed = match &preparation {
         Some(prep) if !(prep.recheck)(None) => Ok(HostedCasOutcome::Stale),
@@ -740,11 +529,7 @@ async fn reserve(
         let endpoint = endpoint.clone();
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
-                if let Some(child) = &child {
-                    let Ok(parent) = child.check(&owner, &endpoint) else { return false };
-                    if let Some(beside) = &beside
-                        && parent_execution(&pool, &owner, &endpoint, parent).await.as_ref() != Ok(beside) { return false; }
-                }
+                if child.as_ref().is_some_and(|child| child.check(&owner, &endpoint).is_err()) { return false; }
                 (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
                         if matches!(row.record, HostedRecord::Known(ref r)
@@ -757,160 +542,10 @@ async fn reserve(
         }));
     }
     Ok(Reserved {
-        owner,
-        endpoint,
         command,
         in_flight,
         checked,
         _launching: launching,
-    })
-}
-
-async fn launch_as(
-    pool: &PgPool,
-    launch: HerdrLaunch,
-    (identity, relay): (SessionIdentityKind, RecordedRelay),
-    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
-    host: Arc<dyn HerdrLaunchHost>,
-    preparation: Option<ResumePreparation>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    let open = open(pool, &launch, (identity, &relay), preparation.as_ref()).await?;
-    if let HostedRecord::Known(record) = &open.observed.record
-        && let Some(location) = awaiting_evidence(record, &open.endpoint)
-    {
-        if relay_plan(&relay).is_some_and(|plan| plan.nonce() != record.execution_nonce) {
-            return Err(HerdrLaunchError::Occupied(Some(record.state)));
-        }
-        let grant = host
-            .grants()
-            .load(&open.endpoint, &record.execution_nonce)
-            .await
-            .map_err(HerdrLaunchError::GrantUnavailable)?
-            .ok_or_else(|| HerdrLaunchError::Prepare("pending grant missing".into()))?;
-        let granted = grant
-            .witness_for(&open.endpoint, &record.execution_nonce)
-            .map_err(|why| HerdrLaunchError::Prepare(format!("{why:?}")))?
-            .clone();
-        let endpoint = open.endpoint.clone();
-        let current = on_blocking_thread(&host, move |host| host.current_witness(&endpoint)).await;
-        if current != Some(Ok(granted.clone())) {
-            return Err(HerdrLaunchError::Prepare(
-                "server_replaced: pending grant witness changed".into(),
-            ));
-        }
-        host.remember_grant(grant);
-        let witness = granted;
-        drop(open.fence);
-        let owner = (&launch.owner, identity);
-        return probe_again(pool, owner, record, location, witness, &host).await;
-    }
-    vacant(&launch, &open.observed.record).await?;
-    let create_permit = host
-        .create_permit(&open.endpoint)
-        .await
-        .map_err(HerdrLaunchError::Prepare)?;
-    let mut how = Reservation {
-        core: None,
-        identity,
-        relay: &relay,
-        policy: None,
-        beside: None,
-    };
-    let mut placement = HerdrPlacement::Workspace;
-    let recorded = relay_plan(&relay).is_some();
-    if let Some((parent, policy)) = child_policy(&launch, &open.endpoint, recorded)? {
-        let (owner, witness) = (&launch.owner, create_permit.witness());
-        let beside = checked(pool, owner, &open.endpoint, &host, parent, witness)
-            .await
-            .map_err(HerdrLaunchError::Prepare)?;
-        (placement, how.beside) = (beside.0, Some(beside.1));
-        how.policy = Some(policy);
-    }
-    let Reserved {
-        owner,
-        endpoint,
-        command,
-        in_flight,
-        checked,
-        _launching,
-    } = reserve(pool, launch, open, how, prepare, preparation).await?;
-    let nonce = in_flight.nonce().to_owned();
-
-    let prepared::Created {
-        witness,
-        created,
-        sent_at,
-    } = prepared::create(
-        pool,
-        (&owner, identity),
-        &endpoint,
-        (command, relay, placement),
-        &host,
-        create_permit,
-        (&in_flight, checked),
-    )
-    .await?;
-    let indeterminate = |detail: String| HerdrLaunchOutcome::Indeterminate {
-        execution_nonce: nonce.clone(),
-        detail,
-    };
-    let (pane_id, unconfirmed) = match created {
-        Some(HerdrCreateOutcome::Created { pane_id }) if !pane_id.trim().is_empty() => {
-            (pane_id, None)
-        }
-        Some(HerdrCreateOutcome::CreatedUnconfirmed { pane_id, detail })
-            if !pane_id.trim().is_empty() =>
-        {
-            (pane_id, Some(detail))
-        }
-        Some(
-            HerdrCreateOutcome::Created { .. } | HerdrCreateOutcome::CreatedUnconfirmed { .. },
-        ) => {
-            return Ok(indeterminate("create reply named no pane".into()));
-        }
-        Some(HerdrCreateOutcome::NotSent(detail)) => {
-            let error = HerdrLaunchError::NotSent(detail);
-            return Err(retire_unsent(pool, (&owner, identity), &nonce, error).await);
-        }
-        Some(HerdrCreateOutcome::CreatedWithoutCommand { pane_id, detail }) => {
-            return Ok(indeterminate(format!("pane {pane_id}: {detail}")));
-        }
-        Some(HerdrCreateOutcome::Indeterminate(detail)) => return Ok(indeterminate(detail)),
-        None => return Ok(indeterminate("create call did not return".into())),
-    };
-    let location = pane_location(&endpoint, pane_id);
-    #[cfg(any(test, feature = "test-support"))]
-    clear_epoch::test_support::before_projection(&owner);
-    let recorded = match load_row(pool, &owner, identity).await {
-        Ok(current) => {
-            record_pane_location_pg(pool, &current, &owner, &nonce, location.clone()).await
-        }
-        Err(error) => return Ok(indeterminate(format!("{error:?}"))),
-    };
-    if recorded != Ok(HostedCasOutcome::Written) {
-        return Ok(indeterminate(format!(
-            "pane {} not recorded: {recorded:?}",
-            location.pane_id
-        )));
-    }
-    if let Some(detail) = unconfirmed {
-        return Ok(indeterminate(format!(
-            "pane {}: {detail}",
-            location.pane_id
-        )));
-    }
-    let probe = EvidenceProbe {
-        location: location.clone(),
-        provider: owner.provider.clone(),
-        execution_nonce: nonce.clone(),
-        launched_at: sent_at,
-        witness,
-    };
-    let evidence = record_evidence(pool, (&owner, identity), probe, &host).await;
-    Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce: nonce,
-        location,
-        evidence,
     })
 }
 
@@ -920,7 +555,7 @@ pub(crate) async fn retire_unsent(
     nonce: &str,
     error: HerdrLaunchError,
 ) -> HerdrLaunchError {
-    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false, None).await;
+    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None).await;
     if retired != Ok(HostedCasOutcome::Written) {
         tracing::warn!(
             nonce,
@@ -940,7 +575,7 @@ pub async fn retire_own_pending(
     nonce: &str,
     placed: Option<&HostedLocation>,
 ) -> Result<HostedCasOutcome, String> {
-    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false, None).await
+    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed).await
 }
 
 #[cfg(unix)]
@@ -960,8 +595,6 @@ async fn retire_own_pending_as(
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     nonce: &str,
     placed: Option<&HostedLocation>,
-    require_relay_inactive: bool,
-    expected_pending: Option<&HostedExecution>,
 ) -> Result<HostedCasOutcome, String> {
     let current = load_row(pool, owner, kind)
         .await
@@ -971,101 +604,14 @@ async fn retire_own_pending_as(
             if record.state == HostedState::Pending
                 && record.execution_nonce == nonce
                 && record.location.as_ref() == placed
-                && record.expected.is_none()
-                && expected_pending.is_none_or(|expected| *expected == **record) =>
+                && record.expected.is_none() =>
         {
-            if require_relay_inactive && owner.provider == "antigravity" {
-                #[cfg(unix)]
-                {
-                    let record = record.clone();
-                    if !tokio::task::spawn_blocking(move || {
-                        relay_inactive(&record).unwrap_or(false)
-                    })
-                    .await
-                    .unwrap_or(false)
-                    {
-                        return Err("recorded relay is not proven inactive".into());
-                    }
-                }
-                #[cfg(not(unix))]
-                return Err("recorded relay inactivity is unsupported".into());
-            }
             retire_pg(pool, &current, owner, nonce)
                 .await
                 .map_err(|e| format!("{e:?}"))
         }
         _ => Err("the row is no longer this launch's Pending".into()),
     }
-}
-
-fn awaiting_evidence<'a>(
-    record: &'a HostedExecution,
-    endpoint: &HerdrLaunchEndpoint,
-) -> Option<&'a HostedLocation> {
-    let location = record.location.as_ref()?;
-    let here = (&location.execution_node, &location.endpoint_config_key)
-        == (&endpoint.execution_node, &endpoint.config_key)
-        && (&location.socket_addr, &location.named_session)
-            == (&endpoint.socket_addr, &endpoint.herdr_session);
-    (record.state == HostedState::Pending && record.expected.is_none() && here).then_some(location)
-}
-
-async fn probe_again(
-    pool: &PgPool,
-    (owner, kind): (&HostedOwner, SessionIdentityKind),
-    record: &HostedExecution,
-    location: &HostedLocation,
-    witness: ServerWitness,
-    host: &Arc<dyn HerdrLaunchHost>,
-) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    let nonce = record.execution_nonce.clone();
-    let context = execution_context(&owner.provider, &nonce)
-        .map_err(|detail| HerdrLaunchError::Evidence(EvidenceGap::OtherNonce(detail)))?;
-    let probe = EvidenceProbe {
-        location: location.clone(),
-        provider: owner.provider.clone(),
-        execution_nonce: nonce.clone(),
-        launched_at: context.created_at.into(),
-        witness,
-    };
-    record_evidence(pool, (owner, kind), probe, host)
-        .await
-        .map_err(HerdrLaunchError::Evidence)?;
-    Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce: nonce,
-        location: location.clone(),
-        evidence: Ok(()),
-    })
-}
-
-async fn record_evidence(
-    pool: &PgPool,
-    (owner, kind): (&HostedOwner, SessionIdentityKind),
-    probe: EvidenceProbe,
-    host: &Arc<dyn HerdrLaunchHost>,
-) -> Result<(), EvidenceGap> {
-    let (nonce, location) = (probe.execution_nonce.clone(), probe.location.clone());
-    let probed = on_blocking_thread(host, move |host| host.launch_evidence(&probe)).await;
-    let expected =
-        probed.unwrap_or_else(|| Err(EvidenceGap::ReadFailed("probe panicked".into())))?;
-    let not_recorded = |detail: String| EvidenceGap::NotRecorded(detail);
-    let current = load_row(pool, owner, kind)
-        .await
-        .map_err(|error| not_recorded(format!("{error:?}")))?;
-    match record_launch_evidence_pg(pool, &current, owner, &nonce, location, expected).await {
-        Ok(HostedCasOutcome::Written) => Ok(()),
-        other => Err(not_recorded(format!("{other:?}"))),
-    }
-}
-
-async fn on_blocking_thread<R: Send + 'static>(
-    host: &Arc<dyn HerdrLaunchHost>,
-    call: impl FnOnce(&dyn HerdrLaunchHost) -> R + Send + 'static,
-) -> Option<R> {
-    let host = Arc::clone(host);
-    tokio::task::spawn_blocking(move || call(host.as_ref()))
-        .await
-        .ok()
 }
 
 async fn lookup_row(pool: &PgPool, owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookup {
@@ -1135,111 +681,6 @@ fn record_host_marker(logical_key: &str, host: &str) -> Result<(), String> {
 #[cfg(unix)]
 #[path = "herdr_launch/retired_hold/tests.rs"]
 pub mod retired_durability_tests;
-pub async fn parent_execution(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    endpoint: &HerdrLaunchEndpoint,
-    parent: u64,
-) -> Result<Option<HostedExecution>, String> {
-    verify_parent(owner, endpoint, parent)?;
-    let mut expected = owner.clone();
-    expected.channel_id = parent.to_string();
-    let row = match lookup_row(pool, &expected, CHANNEL_OWNER).await {
-        HostedLookup::Missing => return Ok(None),
-        HostedLookup::Found(row) => row,
-        other => return Err(format!("parent observation failed: {other:?}")),
-    };
-    if matches!(row.record, HostedRecord::Legacy) {
-        return Ok(None);
-    }
-    let key = row
-        .session_key()
-        .and_then(crate::domain::session_identity::SessionIdentity::parse)
-        .ok_or("parent key missing")?;
-    expected.logical_key = key.tmux_name;
-    let HostedRecord::Known(record) = row.record else {
-        return Err("parent execution unknown".into());
-    };
-    if key.token_hash.as_ref() != Some(&owner.discord_token_hash)
-        || key.provider_from_key.as_ref() != Some(&owner.provider)
-        || expected.logical_key == owner.logical_key
-        || record.owner != expected
-        || record
-            .location
-            .as_ref()
-            .is_some_and(|at| *at != pane_location(endpoint, at.pane_id.clone()))
-    {
-        return Err("parent owner or endpoint mismatch".into());
-    }
-    match record.state {
-        HostedState::Retired => Ok(None),
-        HostedState::Pending | HostedState::Bound
-            if record
-                .location
-                .as_ref()
-                .is_none_or(|at| at.pane_id.trim().is_empty()) =>
-        {
-            Ok(None)
-        }
-        HostedState::Bound if record.expected.is_some() => Ok(Some(*record)),
-        _ => Err("parent execution not verified".into()),
-    }
-}
-
-async fn checked(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    endpoint: &HerdrLaunchEndpoint,
-    host: &Arc<dyn HerdrLaunchHost>,
-    parent: u64,
-    witness: &ServerWitness,
-) -> Result<(HerdrPlacement, Option<HostedExecution>), String> {
-    let Some(record) = parent_execution(pool, owner, endpoint, parent).await? else {
-        return Ok((HerdrPlacement::Workspace, None));
-    };
-    let parent_pane_id = record
-        .location
-        .as_ref()
-        .ok_or("parent pane missing")?
-        .pane_id
-        .clone();
-    let expected = record.expected.as_ref().ok_or("missing parent identity")?;
-    let parent = policy::ParentExecutionIdentity {
-        pane: parent_pane_id,
-        provider: expected.binding_provider.clone(),
-        nonce: expected.binding_nonce.clone(),
-        root: (expected.root.pid, expected.root.start.clone()),
-        process: (
-            expected.provider_process.pid,
-            expected.provider_process.start.clone(),
-        ),
-    };
-    let (at, peer, pane) = (endpoint.clone(), witness.clone(), parent.clone());
-    let workspace_id =
-        on_blocking_thread(host, move |host| host.parent_workspace(&at, &pane, &peer))
-            .await
-            .ok_or("parent workspace read panicked")??;
-    let placement = match workspace_id {
-        Some(workspace_id) => HerdrPlacement::ParentTab {
-            workspace_id,
-            parent,
-        },
-        None => HerdrPlacement::Workspace,
-    };
-    Ok((placement, Some(record)))
-}
-
-fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
-    HostedLocation {
-        host: HERDR_HOST.to_string(),
-        execution_node: endpoint.execution_node.clone(),
-        endpoint_config_key: endpoint.config_key.clone(),
-        socket_addr: endpoint.socket_addr.clone(),
-        named_session: endpoint.herdr_session.clone(),
-        pane_id,
-    }
-}
-
 fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
     SourceRef {
         runtime_root: owner.runtime_root.clone(),
@@ -1431,4 +872,16 @@ pub(crate) fn check_child(
         }
     }
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support {
+    use super::*;
+
+    pub async fn load_channel_row(
+        pool: &PgPool,
+        owner: &HostedOwner,
+    ) -> Result<HostedObservation, HerdrLaunchError> {
+        load_row(pool, owner, CHANNEL_OWNER).await
+    }
 }

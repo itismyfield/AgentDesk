@@ -18,7 +18,10 @@ fn rig(name: &str, alive: bool) -> Option<(herdr::P11TerminationRig, tokio::runt
     if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, alive);
+    let rig = herdr::P11TerminationRig::boot(CHANNEL);
+    if !alive {
+        rig.end();
+    }
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -80,7 +83,7 @@ fn ended(state: HostedState, name: &str) {
     runtime.block_on(async {
         let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, state).await;
-        rig.restore_shell();
+        rig.end();
         let exclusion = recover(&pool, &shared, &key)
             .await
             .unwrap()
@@ -162,7 +165,7 @@ fn unconfirmed_restart_recovery_keeps_row_and_sends_nothing_pg() {
     runtime.block_on(async {
         let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
-        rig.run_other_execution();
+        rig.core.world().down = true;
         assert!(recover(&pool, &shared, &key).await.is_err());
         assert_eq!(
             herdr::row(&pool, &key).await,
@@ -183,7 +186,7 @@ fn restart_recovery_rechecks_dispatch_under_fence_pg() {
     runtime.block_on(async {
         let _root = TestRuntimeRootGuard::new();
         let (db, pool, shared, key, _switches) = seeded(&rig, HostedState::Bound).await;
-        rig.restore_shell();
+        rig.end();
         let (changed_pool, changed_key) = (pool.clone(), key.clone());
         probe_after_fence(Box::new(move || Box::pin(async move {
             let changed = sqlx::query("UPDATE sessions SET active_dispatch_id = 'moved-dispatch' WHERE session_key = $1")

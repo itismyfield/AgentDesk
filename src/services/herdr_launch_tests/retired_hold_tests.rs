@@ -13,20 +13,21 @@ async fn retired_launch_requires_absent_n1_hold_durability_before_n2_create_pg()
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let fault = SyncFault::new(&path);
     fault.fail(true);
-    let host = Arc::new(FakeHost::created("fresh-pane"));
-    let prepared = AtomicUsize::new(0);
-    let result = launch_herdr_session(
+    let host = core();
+    let prepared = Arc::new(AtomicUsize::new(0));
+    let count = prepared.clone();
+    let result = start_session(
         &pool,
-        launch(Some(endpoint())),
-        |incarnation| {
-            prepared.fetch_add(1, Ordering::SeqCst);
+        launch(Some(endpoint(&host))),
+        move |incarnation| {
+            count.fetch_add(1, Ordering::SeqCst);
             command(incarnation)
         },
-        host.clone(),
+        None,
     )
     .await;
     assert_eq!(
-        host.creates.load(Ordering::SeqCst),
+        host.world().sessions.len(),
         0,
         "N2 create must wait for durable N1 hold absence: {result:?}"
     );
@@ -42,31 +43,29 @@ async fn retired_launch_requires_absent_n1_hold_durability_before_n2_create_pg()
         "the production launch must reach the fsync seam"
     );
     fault.fail(false);
-    let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone())
+    let result = start_session(&pool, launch(Some(endpoint(&host))), command, None)
         .await
         .unwrap();
     let HerdrLaunchOutcome::Launched {
-        execution_nonce,
-        evidence: Ok(()),
-        ..
+        execution_nonce, ..
     } = result
     else {
         panic!("{result:?}")
     };
     assert_ne!(execution_nonce, n1.execution_nonce);
     assert_eq!(fault.calls(), 2);
-    assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(host.world().sessions.len(), 1);
     let HostedRecord::Known(n2) = decoded(stored(&pool).await) else {
         panic!("N2 missing")
     };
     assert_eq!(n2.state, HostedState::Pending);
     assert_eq!(n2.execution_nonce, execution_nonce);
-    assert_eq!(n2.location.unwrap().pane_id, "fresh-pane");
+    assert_eq!(n2.location.unwrap().pane_id, "t0");
     assert!(matches!(
-        launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await,
+        start_session(&pool, launch(Some(endpoint(&host))), command, None).await,
         Err(HerdrLaunchError::Occupied(Some(HostedState::Pending)))
     ));
-    assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(host.world().sessions.len(), 1);
     assert_eq!(fault.calls(), 2);
     pool.close().await;
     db.drop().await;
@@ -89,26 +88,19 @@ async fn retired_launch_normal_fresh_once_and_live_rows_untouched_pg() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "hold unchanged for live rows").unwrap();
         let fault = SyncFault::new(&path);
-        let host = Arc::new(FakeHost::created("fresh-pane"));
-        let result =
-            launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
+        let host = core();
+        let result = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
         if state == HostedState::Retired {
             assert!(
-                matches!(
-                    result,
-                    Ok(HerdrLaunchOutcome::Launched {
-                        evidence: Ok(()),
-                        ..
-                    })
-                ),
+                matches!(result, Ok(HerdrLaunchOutcome::Launched { .. })),
                 "{result:?}"
             );
-            assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+            assert_eq!(host.world().sessions.len(), 1);
             assert_eq!(fault.calls(), 1);
             assert!(!path.exists());
         } else {
             assert_eq!(result, Err(HerdrLaunchError::Occupied(Some(state))));
-            assert_eq!(host.creates.load(Ordering::SeqCst), 0);
+            assert_eq!(host.world().sessions.len(), 0);
             assert_eq!(stored(&pool).await, raw);
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
@@ -135,15 +127,15 @@ async fn retired_launch_owner_mismatch_keeps_n1_hold_and_row_pg() {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "other owner hold").unwrap();
     let fault = SyncFault::new(&path);
-    let host = Arc::new(FakeHost::created("fresh-pane"));
-    let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone()).await;
+    let host = core();
+    let result = start_session(&pool, launch(Some(endpoint(&host))), command, None).await;
     assert_eq!(
         result,
         Err(HerdrLaunchError::RetiredHold(
             "retired owner differs: runtime_root".into()
         ))
     );
-    assert_eq!(host.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(host.world().sessions.len(), 0);
     assert_eq!(stored(&pool).await, raw);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "other owner hold");
     assert_eq!(fault.calls(), 0);

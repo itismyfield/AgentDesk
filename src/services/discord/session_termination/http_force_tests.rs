@@ -60,7 +60,7 @@ pub(super) fn test_rig(
     if !herdr::in_child(&format!("{module}::{name}"), channel) {
         return None;
     }
-    let rig = herdr::P11TerminationRig::boot_with(channel, provider_alive);
+    let rig = herdr::P11TerminationRig::boot(channel);
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -403,8 +403,7 @@ struct Effects {
 
 impl Effects {
     fn closes(&self) -> usize {
-        let close =
-            |(method, pane): &(String, String)| method.ends_with(".close") && pane == "w1-1";
+        let close = |(method, pane): &(String, String)| method == "terminal.kill" && pane == "t0";
         assert!(self.writes.iter().all(close), "{:?}", self.writes);
         self.writes.len()
     }
@@ -566,10 +565,7 @@ fn force_terminal_failure_matrix_pg() {
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
 
-        rig.require_confirmation(true);
-        let detail = "herdr asks for a confirmation the service never gives";
-        refused_case(&node, conflict("confirmation_required", detail), 1).await;
-        rig.require_confirmation(false);
+
 
         let flag = ran();
         let probe_flag = flag.clone();
@@ -798,7 +794,7 @@ fn e07_root_replaced_retired_is_not_http_success_pg() {
                 .await
                 .unwrap();
         }
-        rig.restore_shell();
+        rig.end();
         let http = Arc::new(poise::serenity_prelude::Http::new(""));
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel(), "/clear");

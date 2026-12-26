@@ -1,43 +1,9 @@
 use super::*;
-use crate::services::herdr_launch::policy::{
-    LaunchGrantStore, PermitFuture, UserDefaultCreateRequest,
-};
-use crate::services::herdr_launch::test_support::{
-    launch_with_operator_preparation, load_channel_row,
-};
+use crate::services::herdr_launch::test_support::load_channel_row;
 use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution_context};
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
-
-struct CodexHost(FakeHost);
-impl HerdrLaunchHost for CodexHost {
-    fn create_permit<'a>(&'a self, endpoint: &'a HerdrLaunchEndpoint) -> PermitFuture<'a> {
-        self.0.create_permit(endpoint)
-    }
-    fn grants(&self) -> &dyn LaunchGrantStore {
-        self.0.grants()
-    }
-    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
-        self.0.current_witness(endpoint)
-    }
-    fn remember_grant(
-        &self,
-        grant: crate::services::session_host::policy::permit::LaunchAdmissionGrant,
-    ) {
-        self.0.remember_grant(grant)
-    }
-    fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
-        self.0.create_user_default(request)
-    }
-    fn launch_evidence(&self, p: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
-        self.0.launch_evidence(p).map(|mut e| {
-            e.binding_provider = "codex".into();
-            e
-        })
-    }
-}
-
 #[tokio::test]
 async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     codex_resume_boundary_pg(false).await;
@@ -262,10 +228,10 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
     old.expected.as_mut().unwrap().binding_provider = "codex".into();
     sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
         .bind(key).bind(&owner.discord_token_hash).bind(CHANNEL).bind(serde_json::to_value(&old).unwrap()).execute(&pool).await.unwrap();
-    let host = Arc::new(CodexHost(FakeHost::created("resume-pane")));
+    let host = core();
     let request = |start| HerdrLaunch {
         child: None,
-        endpoint: Some(endpoint()),
+        endpoint: Some(endpoint(&host)),
         owner: owner.clone(),
         channel_id: Some(CHANNEL.parse().unwrap()),
         expected_native_session_id: Some(native.clone()),
@@ -273,16 +239,15 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         resume_start: start,
         provider_root: Some(root.clone()),
     };
-    let missing = launch_herdr_session(&pool, request(None), command, host.clone()).await;
+    let missing = start_session(&pool, request(None), command, None).await;
     assert!(matches!(missing, Err(HerdrLaunchError::Prepare(_))));
-    assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(host.world().sessions.len(), 0);
     let mut behind = cursor.clone();
     behind.captured_through -= 1;
     std::fs::write(&cursor_path, serde_json::to_vec(&behind).unwrap()).unwrap();
-    let drifted =
-        launch_herdr_session(&pool, request(Some(start.clone())), command, host.clone()).await;
+    let drifted = start_session(&pool, request(Some(start.clone())), command, None).await;
     assert!(matches!(drifted, Err(HerdrLaunchError::Prepare(_))));
-    assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
+    assert_eq!(host.world().sessions.len(), 0);
     std::fs::write(&cursor_path, serde_json::to_vec(&cursor).unwrap()).unwrap();
     let (start, operator) = if operator_mode {
         use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
@@ -328,16 +293,16 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             .await
             .unwrap()
             .unwrap();
-        let wrong_pane_cwd = launch_with_operator_preparation(
+        let wrong = runtime.clone();
+        let wrong_pane_cwd = start_session(
             &pool,
             request(Some(approved.clone())),
-            |prepared| {
+            move |prepared| {
                 command(prepared).map(|mut command| {
-                    command.cwd = runtime.clone();
+                    command.cwd = wrong;
                     command
                 })
             },
-            host.clone(),
             Some((observed.clone(), operator.clone())),
         )
         .await;
@@ -345,14 +310,14 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             wrong_pane_cwd,
             Err(HerdrLaunchError::Ineligible(_))
         ));
-        assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
+        assert_eq!(host.world().sessions.len(), 0);
         (approved, Some((observed, operator)))
     } else {
         (start, None)
     };
     let prepared_boundary = start.clone();
     let expected_native = native.clone();
-    let outcome = launch_with_operator_preparation(
+    let outcome = start_session(
         &pool,
         request(Some(start.clone())),
         move |prepared| {
@@ -375,15 +340,12 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
                 command
             })
         },
-        host.clone(),
         operator,
     )
     .await
     .unwrap();
     let HerdrLaunchOutcome::Launched {
-        execution_nonce,
-        evidence: Ok(()),
-        ..
+        execution_nonce, ..
     } = outcome
     else {
         panic!("{outcome:?}")
@@ -405,7 +367,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
             .resume_start,
         Some(start)
     );
-    assert_eq!(host.0.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(host.world().sessions.len(), 1);
     pool.close().await;
     db.drop().await;
 }

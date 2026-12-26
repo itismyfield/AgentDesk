@@ -8,20 +8,20 @@ use serde_json::{Value, json};
 use adk_engine::services::session_selector_validity::selected_provider_session;
 
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::test_support::{expected, owner};
-use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedLocation, HostedState, retire_pg,
-};
+use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, HostedState, retire_pg};
 use crate::db::dispatched_sessions::load_provider_session_ids_pg;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingress, events, uuid};
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session, unset_herdr_env_before_exec,
+    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchOutcome,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrMismatch;
 use crate::services::session_host::HerdrPaneEvidence;
-use crate::services::session_host::{EvidenceGap, ServerWitness};
+use crate::services::session_host::ServerWitness;
+use crate::services::session_host::{
+    HostKind, hosted_turn_launch::tests::start_session, registry::session_core_rig_tests::FakeCore,
+};
 use crate::services::tui_o::shadow::capture::file_identity;
 use crate::services::tui_o::writer::host::test_io::{BindingLogHost, Posts};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
@@ -32,45 +32,7 @@ use crate::services::tui_prompt_dedupe::{
 use HerdrExecutionMatch::{Match, Mismatch};
 
 const CHANNEL: &str = "900000000084795001";
-const PANE: &str = "pane-7";
-
-struct Launcher {
-    fixture_grants: crate::services::herdr_launch::policy::fixture::Grants,
-    pane_id: &'static str,
-    evidence: ExpectedExecution,
-}
-
-impl HerdrLaunchHost for Launcher {
-    fn create_permit<'a>(
-        &'a self,
-        endpoint: &'a HerdrLaunchEndpoint,
-    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
-        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
-    }
-    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
-        Ok(crate::services::herdr_launch::policy::fixture::witness(
-            endpoint, 1,
-        ))
-    }
-    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
-        &self.fixture_grants
-    }
-
-    fn create_user_default(
-        &self,
-        _request: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
-    ) -> HerdrCreateOutcome {
-        HerdrCreateOutcome::Created {
-            pane_id: self.pane_id.into(),
-        }
-    }
-
-    fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
-        let mut evidence = self.evidence.clone();
-        evidence.binding_nonce = probe.execution_nonce.clone();
-        Ok(evidence)
-    }
-}
+const PANE: &str = "t0";
 
 pub(crate) struct Pane {
     id: &'static str,
@@ -107,6 +69,7 @@ pub(crate) struct Herdr {
     pub(crate) owner: HostedOwner,
     pub(crate) channel: u64,
     location: Option<HostedLocation>,
+    _core: Option<FakeCore>,
     _root: crate::config::TestRuntimeRootGuard,
 }
 
@@ -157,6 +120,7 @@ impl Herdr {
             owner,
             channel: CHANNEL.parse().unwrap(),
             location: None,
+            _core: None,
             _root: root,
         }
     }
@@ -170,36 +134,21 @@ impl Herdr {
     }
 
     fn launch_with_root(&mut self, session: &str, root: Option<PathBuf>) -> String {
-        let mut evidence = expected("unused", 100);
-        evidence.binding_provider.clone_from(&self.owner.provider);
-        self.launch_on(
-            session,
-            HerdrLaunchEndpoint {
-                execution_node: "test-node".into(),
-                config_key: "herdr.default".into(),
-                socket_addr: "/adk/herdr.sock".into(),
-                herdr_session: "agentdesk".into(),
-            },
-            Launcher {
-                fixture_grants: Default::default(),
-                pane_id: PANE,
-                evidence,
-            },
-            root,
-        )
-    }
-
-    fn launch_on(
-        &mut self,
-        session: &str,
-        endpoint: HerdrLaunchEndpoint,
-        launcher: Launcher,
-        provider_root: Option<PathBuf>,
-    ) -> String {
+        let host = FakeCore::start(HostKind::HerdrCore);
+        host.world().pid = Some(std::process::id());
+        let endpoint = HerdrLaunchEndpoint {
+            execution_node: self.owner.owner_node.clone(),
+            config_key: "core".into(),
+            socket_addr: host.socket().display().to_string(),
+            herdr_session: "agentdesk".into(),
+        };
+        let provider_root = root;
+        let codex = self.owner.provider == ProviderKind::Codex.as_str();
+        let id = session.to_owned();
         let dir = self.ingress.path("cwd").with_extension("");
         std::fs::create_dir_all(&dir).unwrap();
-        let prepare = |prepared: &PreparedIncarnation| -> Result<HerdrLaunchCommand, String> {
-            if self.owner.provider == ProviderKind::Codex.as_str() {
+        let prepare = move |prepared: &PreparedIncarnation| -> Result<HerdrLaunchCommand, String> {
+            if codex {
                 return Ok(HerdrLaunchCommand {
                     cwd: dir.clone(),
                     command: "true".into(),
@@ -213,14 +162,12 @@ impl Herdr {
                 ),
                 agentdesk_exe: PathBuf::from("/usr/local/bin/agentdesk"),
                 hook_endpoint: "http://127.0.0.1:1".into(),
-                session_id: session.to_owned(),
+                session_id: id,
                 system_prompt: None,
                 model: None,
                 resume: false,
             };
             let files = crate::services::claude_tui::session::prepare_claude_tui_launch(&config)?;
-            let script = std::fs::read_to_string(&files.launch_script_path).unwrap();
-            assert!(unset_herdr_env_before_exec(&script).is_ok());
             Ok(HerdrLaunchCommand {
                 cwd: dir.clone(),
                 command: format!("bash {}", files.launch_script_path.display()),
@@ -236,24 +183,26 @@ impl Herdr {
             provider_root,
             resume_start: None,
         };
-        let host: Arc<dyn HerdrLaunchHost> = Arc::new(launcher);
         let outcome = self
             .rt
-            .block_on(launch_herdr_session(&self.pool, launch, prepare, host));
+            .block_on(start_session(&self.pool, launch, prepare, None));
         let Ok(HerdrLaunchOutcome::Launched {
             execution_nonce,
             location,
-            evidence: Ok(()),
         }) = outcome
         else {
             panic!("{outcome:?}");
         };
         self.location = Some(location);
+        self._core = Some(host);
         execution_nonce
     }
 
     pub(crate) fn pane(&self, nonce: &str, change: impl FnOnce(&mut HerdrPaneEvidence)) -> Pane {
-        let stamps = expected("unused", 100);
+        let HostedRecord::Known(record) = HostedRecord::decode(self.row().1.as_ref()) else {
+            panic!()
+        };
+        let stamps = record.expected.unwrap();
         let mut evidence = HerdrPaneEvidence {
             binding_nonce: Some(nonce.to_owned()),
             root: Some(stamps.root),

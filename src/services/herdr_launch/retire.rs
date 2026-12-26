@@ -52,15 +52,6 @@ pub async fn on_reading(
                 provider: PaneProvider::Execution(_),
                 ..
             } => RetireRefusal::ProviderRunning,
-            PaneReading::Present {
-                provider: PaneProvider::Exited,
-                ..
-            } if record.expected.is_none() => RetireRefusal::Unproven("no recorded root shell"),
-            PaneReading::Present {
-                provider: PaneProvider::Exited,
-                ..
-            } => RetireRefusal::Unproven("root shell replaced"),
-            PaneReading::Present { .. } => RetireRefusal::Unproven("provider unverified"),
             _ => RetireRefusal::Unproven("pane unreadable or snapshot incomplete"),
         });
     }

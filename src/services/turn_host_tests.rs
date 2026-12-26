@@ -324,7 +324,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
     #[cfg(unix)]
-    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let rig = session_host::session_fixture_tests::SessionFixture::start();
     #[cfg(unix)]
     let socket = rig.socket();
     #[cfg(not(unix))]
@@ -343,12 +343,6 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
         bound_on_forced_endpoint(child, "test-node", socket),
     )
     .await;
-    #[cfg(unix)]
-    let _registry = {
-        let at = crate::config::session_hosts::herdr_endpoint(parent).unwrap();
-        rig.show_panes(&["pane-1"]);
-        rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session)
-    };
     let _open = force_admission(Admission::new(true, None));
     let first = judge().await;
     assert!(
@@ -405,7 +399,7 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
 #[test]
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
     let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
-    let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
+    let endpoint = launch_endpoint(crate::config::session_hosts::core_endpoint(CHANNEL).unwrap());
     let planned = TurnHost::Hosted(Box::new(HostedTurnPlan {
         host: session_host::HostKind::Herdr,
         endpoint,
@@ -510,7 +504,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
-    let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let rig = session_host::session_fixture_tests::SessionFixture::start();
     let _hosts = session_hosts::force_at_for_test(
         Some("mac-mini"),
         &[(CHANNEL, "mac-mini"), (other, "mac-mini")],
@@ -524,7 +518,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let agy = ProviderKind::Antigravity;
     let relay = RecordedStdio {
         logical_channel: CHANNEL,
-        endpoint: launch_endpoint(session_hosts::herdr_endpoint(CHANNEL).unwrap()),
+        endpoint: launch_endpoint(session_hosts::core_endpoint(CHANNEL).unwrap()),
         owner: HostedOwner {
             provider: agy.as_str().into(),
             ..owner(&CHANNEL.to_string())
@@ -584,9 +578,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     ));
     let owner = expected_owner(&agy, child, Some(key)).unwrap();
     seed_owned(&pool, key, &owner, bound_for_owner(&owner, rig.socket())).await;
-    rig.show_panes(&["pane-1"]);
-    let at = session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let _registry = rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.herdr_session);
+    let at = session_hosts::core_endpoint(CHANNEL).unwrap();
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     for host in [
         judge().await,

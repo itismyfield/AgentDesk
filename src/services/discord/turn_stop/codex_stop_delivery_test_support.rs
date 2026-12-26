@@ -11,13 +11,15 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     HERDR_CANCEL_OVERRIDE, HerdrSubmission, HostedTurnStart,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::session_fixture_tests::{
+    KEY, NODE, PANE, SESSION, SessionFixture,
+};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub struct Switch;
 impl Switch {
@@ -43,7 +45,7 @@ pub struct Case {
     pub owner: HostedOwner,
     pub channel: ChannelId,
     pub path: PathBuf,
-    pub rig: HerdrRig,
+    pub rig: SessionFixture,
     pub record: HostedExecution,
 }
 impl Case {
@@ -53,26 +55,6 @@ impl Case {
         root: &Path,
         provider: ProviderKind,
         n: u64,
-    ) -> Self {
-        Self::with_transcript(make, pool, root, provider, n, true).await
-    }
-
-    pub async fn unwritten_claude(
-        make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
-        pool: &sqlx::PgPool,
-        root: &Path,
-        n: u64,
-    ) -> Self {
-        Self::with_transcript(make, pool, root, ProviderKind::Claude, n, false).await
-    }
-
-    async fn with_transcript(
-        make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
-        pool: &sqlx::PgPool,
-        root: &Path,
-        provider: ProviderKind,
-        n: u64,
-        seed: bool,
     ) -> Self {
         let mut shared = make(Some(pool.clone()));
         Arc::get_mut(&mut shared).expect("unshared case").provider = provider.clone();
@@ -85,15 +67,11 @@ impl Case {
             channel_id: channel.to_string(),
             logical_key: logical.clone(),
             owner_node: NODE.into(),
-            runtime_root: if seed {
-                root.display().to_string()
-            } else {
-                crate::services::session_host::current_tmux_owner_marker()
-            },
+            runtime_root: root.display().to_string(),
         };
-        let rig = HerdrRig::start();
+        let rig = SessionFixture::start();
         use dedupe::binding_context::{BindingContext, PreparedIncarnation};
-        let context = PreparedIncarnation::create(BindingContext {
+        PreparedIncarnation::create(BindingContext {
             schema: 1,
             provider: provider.as_str().into(),
             created_at: chrono::Utc::now(),
@@ -101,18 +79,15 @@ impl Case {
             tmux_session: logical.clone(),
             channel_id: Some(channel.get()),
             owner_runtime_root: owner.runtime_root.clone(),
-            host: Some("herdr".into()),
-            expected_native_session_id: (!seed).then(|| "parent".into()),
+            host: Some("herdr_core".into()),
+            expected_native_session_id: None,
             launch_mode: "fresh".into(),
             provider_root: (provider == ProviderKind::Claude).then(|| root.to_path_buf()),
             first_prompt_digest: None,
             source_policy: None,
             resume_start: None,
         })
-        .unwrap()
-        .path;
-        rig.run_provider(&context, false);
-        rig.show_panes(&[PANE]);
+        .unwrap();
         let mut expected = rig.expected(&nonce);
         expected.binding_provider = provider.as_str().into();
         let record = HostedExecution {
@@ -123,7 +98,7 @@ impl Case {
             execution_nonce: nonce.clone(),
             owner: owner.clone(),
             location: Some(HostedLocation {
-                host: "herdr".into(),
+                host: "herdr_core".into(),
                 execution_node: NODE.into(),
                 endpoint_config_key: KEY.into(),
                 socket_addr: rig.socket().display().to_string(),
@@ -165,13 +140,12 @@ impl Case {
                 json!({"timestamp":chrono::Utc::now(),"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
             )
         };
-        let file = seed.then(|| {
+        let (dev, ino) = {
             std::fs::write(&path, content).unwrap();
             crate::services::tui_o::shadow::capture::file_identity(
                 &std::fs::metadata(&path).unwrap(),
             )
-        });
-        let (dev, ino) = file.unwrap_or_default();
+        };
         let event = events::BindingEvent {
             seq: 1,
             channel_id: channel.get(),
@@ -195,9 +169,8 @@ impl Case {
         };
         let log = root.join(events::BINDING_EVENTS_DIR);
         std::fs::create_dir_all(&log).unwrap();
-        if seed
-            && let (ProviderKind::Claude, events::BindingTarget::Source(source)) =
-                (&provider, &event.new)
+        if let (ProviderKind::Claude, events::BindingTarget::Source(source)) =
+            (&provider, &event.new)
         {
             let proposal = events::Proposal {
                 channel_id: channel.get(),
@@ -219,7 +192,7 @@ impl Case {
                 json!({"type":"user","uuid":"turn-a","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"go"}}),
             )
             .unwrap();
-        } else if seed {
+        } else {
             std::fs::write(
                 log.join(format!("{}.log", channel.get())),
                 format!("{}\n", serde_json::to_string(&event).unwrap()),
@@ -279,22 +252,10 @@ impl Case {
         case
     }
     pub fn screen(&self, busy: bool) {
-        let text = match (&self.provider, busy) {
-            (ProviderKind::Claude, true) => "· Actioning… (4m 7s · esc to interrupt)",
-            (ProviderKind::Codex, true) => "• Working (1s • esc to interrupt)",
-            _ => "Ready for input (type message + Enter)",
-        };
-        self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":text,"revision":3,"truncated":false}}));
+        self.rig.core.world().sessions[0].report(if busy { "working" } else { "idle" });
     }
     pub fn show_approval_text(&self) {
-        self.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":"Approval required\n› 1. Allow command\n  2. Deny\nenter select · esc back","revision":3,"truncated":false}}));
-    }
-    pub fn screen_reads(&self) -> usize {
-        let requests = self.rig.requests();
-        requests
-            .iter()
-            .filter(|request| request["method"] == "pane.read")
-            .count()
+        self.rig.core.world().sessions[0].ask("approval", "Approve?");
     }
     pub fn next_codex_turn(&self) -> Box<dyn FnOnce() + Send> {
         let path = self.path.clone();
@@ -346,57 +307,13 @@ impl Case {
         }
     }
     pub fn escapes(&self) -> usize {
-        let writes = self.rig.sends();
-        for write in &writes {
-            assert_eq!(write, &json!({"pane_id":PANE,"keys":["esc"]}));
-        }
-        writes.len()
+        let keys = self.rig.keys();
+        assert!(keys.iter().all(|k| k == "esc"));
+        keys.len()
     }
 }
 impl Drop for Case {
     fn drop(&mut self) {
         dedupe::clear_tmux_runtime_binding(&self.owner.logical_key);
     }
-}
-
-pub fn capture_stop_events() -> (Arc<Mutex<Vec<String>>>, tracing::subscriber::DefaultGuard) {
-    use tracing_subscriber::layer::SubscriberExt;
-    struct Events(Arc<Mutex<Vec<String>>>);
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            struct Fields(Vec<String>);
-            impl tracing::field::Visit for Fields {
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.push(format!("{}={value:?}", field.name()));
-                }
-            }
-            if event.metadata().target().contains("judged_stop")
-                || event.metadata().target().contains("codex_stop_delivery")
-                || event.metadata().target().ends_with("commands::stop")
-            {
-                let mut fields = Fields(Vec::new());
-                event.record(&mut fields);
-                fields.0.sort();
-                self.0.lock().unwrap().push(format!(
-                    "{} {:?}",
-                    event.metadata().target(),
-                    fields.0
-                ));
-            }
-        }
-    }
-    let events = Arc::new(Mutex::new(Vec::new()));
-    crate::logging::test_capture::pin_callsite_interest();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::registry().with(Events(events.clone())),
-    );
-    (events, guard)
 }

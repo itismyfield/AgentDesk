@@ -355,7 +355,7 @@ pub fn force_at_for_test(
     key: Option<&str>,
 ) -> ForcedSessionHosts {
     let endpoint = |execution_node: &str| ChannelEndpoint {
-        host: HostKind::Herdr,
+        host: HostKind::HerdrCore,
         key: key.map_or_else(|| format!("{execution_node}-endpoint"), str::to_owned),
         execution_node: execution_node.to_owned(),
         socket_path: socket.as_ref().into(),
@@ -368,14 +368,11 @@ pub fn force_at_for_test(
         .collect();
     let mut config = SessionHostsConfig::default();
     for (channel, endpoint) in &channels {
-        let written = EndpointConfig {
-            mode: EndpointMode::UserDefault,
+        let written = CoreConfig {
             execution_node: endpoint.execution_node.clone(),
             socket_path: endpoint.socket_path.clone(),
-            herdr_home: endpoint.herdr_home.clone(),
-            herdr_session: endpoint.herdr_session.clone(),
         };
-        let herdr = &mut config.herdr;
+        let herdr = &mut config.herdr_core;
         herdr.endpoints.insert(endpoint.key.clone(), written);
         herdr
             .channels
@@ -383,8 +380,8 @@ pub fn force_at_for_test(
     }
     let boot = BootSessionHosts {
         config,
-        channels,
-        cores: BTreeMap::new(),
+        channels: BTreeMap::new(),
+        cores: channels,
         local_node: local_node.map(str::to_owned),
     };
     ForcedSessionHosts(

@@ -1,4 +1,4 @@
-use super::policy::HerdrLaunchEndpoint;
+use super::HerdrLaunchEndpoint;
 use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
 use std::path::Path;
 

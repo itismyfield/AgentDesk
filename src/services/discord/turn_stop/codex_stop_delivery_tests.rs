@@ -166,7 +166,7 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
                 "bash",
             );
         }
-        let _registry = case.rig.registry_on_this_thread();
+        let _registry = case.rig.register();
         check(&case, &fx, &runtime);
     }
     runtime.block_on(pool.close());
@@ -260,7 +260,6 @@ fn a_codex_stop_after_compact_ends_only_the_new_turn() {
                 );
                 assert_eq!(case.escapes(), 0);
             }
-            assert_eq!(case.screen_reads(), 0);
         });
     }
 }
@@ -272,8 +271,7 @@ fn tail_to_the_end(
     offset: u64,
 ) {
     use crate::services::codex_tui::rollout_tail::tail_rollout_file_from_offset;
-    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
-    let install = case.rig.thread_installer(NODE, KEY, SESSION);
+    let install = case.rig.thread_installer();
     let (path, root) = (case.path.clone(), case.path.parent().unwrap().to_owned());
     let tail = runtime.block_on(async {
         tokio::task::spawn_blocking(move || {
@@ -330,33 +328,6 @@ fn a_codex_stop_never_takes_a_later_native_turn_for_its_own() {
         assert_eq!(case.escapes(), 0);
         let intent = case.token.herdr_interrupt_state().unwrap();
         assert!(intent.user_stop.load(Ordering::SeqCst), "the intent stays");
-    });
-}
-
-#[test]
-fn codex_stop_uses_a_live_turn_without_working_text_or_readable_screen() {
-    with_cases(|case, _fx, runtime| {
-        if case.provider != ProviderKind::Codex {
-            return;
-        }
-        case.screen(false);
-        assert_eq!(
-            user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
-        );
-        assert_eq!(case.escapes(), 1);
-    });
-    with_cases(|case, _fx, runtime| {
-        if case.provider != ProviderKind::Codex {
-            return;
-        }
-        case.show_approval_text();
-        assert_eq!(
-            user_stop(case, runtime, "!stop"),
-            HerdrStop::Requested(HerdrDelivery::Sent)
-        );
-        assert_eq!(case.escapes(), 1);
-        assert_eq!(case.screen_reads(), 0);
     });
 }
 
@@ -457,47 +428,8 @@ fn codex_stop_hook_is_superseded_only_by_own_activity() {
 }
 
 #[test]
-fn codex_stop_retains_modal_guard() {
-    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    const ASKS: Option<&str> = Some("[ ! ] Action Required | work");
-    for mode in ["asks", "asks after pin", "unread", "replaced after pin"] {
-        with_cases(|case, _fx, runtime| {
-            if case.provider != ProviderKind::Codex {
-                return;
-            }
-            let refusal = match mode {
-                "asks" => {
-                    case.rig.show_titles(&[ASKS]);
-                    HerdrNotSent::Unobserved
-                }
-                "asks after pin" => {
-                    case.rig.show_titles(&[Some("work"), ASKS]);
-                    HerdrNotSent::Unobserved
-                }
-                "unread" => {
-                    case.rig.answer("pane.get", json!({"type":"unknown"}));
-                    HerdrNotSent::Unobserved
-                }
-                _ => {
-                    *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn());
-                    HerdrNotSent::Identity
-                }
-            };
-            assert_eq!(
-                user_stop(case, runtime, "!stop"),
-                HerdrStop::Requested(HerdrDelivery::NotSent(refusal)),
-                "{mode}"
-            );
-            assert_eq!(case.escapes(), 0, "{mode}");
-            assert_eq!(case.screen_reads(), 0, "{mode}");
-        });
-    }
-}
-
-#[test]
 fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
-    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
     for mode in 0..3 {
         with_cases(|case, _fx, runtime| {
             if case.provider != ProviderKind::Codex {
@@ -533,7 +465,7 @@ fn codex_unobserved_stop_retries_when_its_reader_observes_new_records() {
                 }
             }
             let progress = std::fs::metadata(&case.path).unwrap().len();
-            let install = case.rig.thread_installer(NODE, KEY, SESSION);
+            let install = case.rig.thread_installer();
             let root = case.path.parent().unwrap().to_owned();
             let token = case.token.clone();
             runtime.block_on(async move {
@@ -563,7 +495,7 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
     use crate::services::codex_tui::readiness::stop_hook_for_tests;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
     use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::AFTER_CODEX_PIN;
-    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::tui_o::turn_mode::TestConfirmation;
     for mode in 0..6 {
         with_cases(|case, _fx, runtime| {
@@ -571,10 +503,10 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 return;
             }
             match mode {
-                0 => case.show_approval_text(),
+                0 => case.screen(true),
                 1 => stop_hook_for_tests(&case.path, &case.record.execution_nonce, "turn-a", chrono::Utc::now()),
                 2 => std::fs::write(&case.path, format!("{}\n", json!({"timestamp":"2000-01-01T00:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}}))).unwrap(),
-                4 => case.rig.show_titles(&[Some("work"), Some("[ ! ] Action Required | work")]),
+                4 => case.show_approval_text(),
                 5 => *AFTER_CODEX_PIN.lock().unwrap() = Some(case.next_codex_turn()),
                 _ => {
                     let (path, nonce) = (case.path.clone(), case.record.execution_nonce.clone());
@@ -624,7 +556,6 @@ fn restarted_codex_stop_rechecks_hook_and_execution_floor() {
                 "mode {mode}"
             );
             assert_eq!(case.escapes(), usize::from(mode == 0));
-            assert_eq!(case.screen_reads(), 0, "mode {mode}");
         });
     }
 }
@@ -688,7 +619,7 @@ fn stop_restarted_turns(surfaces: &[&str]) {
     use crate::services::discord::health::HealthRegistry;
     use crate::services::discord::run_herdr_agent_stop;
     use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
-    use crate::services::session_host::herdr_socket_rig_tests::NODE;
+    use crate::services::session_host::session_fixture_tests::NODE;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::tui_o::turn_mode::TestConfirmation;
     use std::io::Write as _;

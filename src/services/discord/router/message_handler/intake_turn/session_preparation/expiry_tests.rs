@@ -342,8 +342,8 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     };
     use crate::services::discord::turn_presence::activity::tests::BindingRoot;
     use crate::services::provider::ProviderKind;
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+    use crate::services::session_host::session_fixture_tests::{
+        KEY, NODE, PANE, SESSION, SessionFixture,
     };
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_prompt_dedupe::{
@@ -357,10 +357,10 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
     let homes = crate::config::pin_runtime_host_for_test();
     let runtime = crate::config::runtime_root().unwrap();
     let _bindings = BindingRoot::enter(&runtime);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let worker_root = runtime.clone();
-    let install = rig.thread_installer(NODE, KEY, SESSION);
+    let install = rig.thread_installer();
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(move || {
@@ -492,9 +492,6 @@ fn live_expiry_needs_exact_old_source_and_idle_host_evidence() {
             row.expected = Some(expected);
             row
         };
-        rig.show_panes(&[PANE]);
-        rig.provider_seen(&prepared.path, true);
-        rig.foreground(&[PROVIDER, 30]);
         let idle = |evidence: &StoredExpiry, nonce: &str| {
             let evidence = evidence.clone();
             let (row, provider) = (bound(nonce), provider.clone());

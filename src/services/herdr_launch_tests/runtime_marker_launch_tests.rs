@@ -10,7 +10,8 @@ async fn i8069_fresh_codex_launch_removes_inherited_runtime_before_create_pg() {
     );
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut launch = launch(Some(endpoint()));
+    let host = core();
+    let mut launch = launch(Some(endpoint(&host)));
     launch.owner.provider = "codex".into();
     launch.owner.logical_key = "AgentDesk-codex-fresh-marker-fixture".into();
     let owner = &launch.owner;
@@ -28,21 +29,20 @@ async fn i8069_fresh_codex_launch_removes_inherited_runtime_before_create_pg() {
         crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
     ));
     std::fs::write(&runtime, "codex_tui").unwrap();
-    let mut host = FakeHost::created("fresh-codex-pane");
+
     let at_create = runtime.clone();
-    host.on_create = Box::new(move || {
+    host.world().on_create = Some(Box::new(move |_| {
         assert!(
             !at_create.exists(),
             "provider create inherited the old TUI runtime hint"
         );
-    });
-    let host = Arc::new(host);
-    let result = launch_herdr_session(&pool, launch, command, host.clone()).await;
+    }));
+    let result = start_session(&pool, launch, command, None).await;
     assert!(
         matches!(result, Ok(HerdrLaunchOutcome::Launched { .. })),
         "{result:?}"
     );
-    assert_eq!(host.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(host.world().sessions.len(), 1);
     assert!(!runtime.exists());
     pool.close().await;
     db.drop().await;

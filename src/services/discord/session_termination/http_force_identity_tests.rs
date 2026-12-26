@@ -1,13 +1,12 @@
 use crate::db::dispatched_sessions::hosted_execution::{
-    self as hosted, ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup,
-    HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    self as hosted, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
+    HostedObservation, HostedRecord,
 };
 use crate::services::discord::session_termination::http_force::Expected;
 use crate::services::herdr_launch::{
-    EvidenceProbe, HerdrCreateOutcome, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint,
-    HerdrLaunchHost, HerdrLaunchOutcome, launch_herdr_session,
+    HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchOutcome,
 };
-use crate::services::session_host::{EvidenceGap, ServerWitness};
+
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
 use super::super::Node;
@@ -373,25 +372,12 @@ async fn launch_successor(pool: &sqlx::PgPool, a: &HostedExecution) -> String {
         socket_addr: location.socket_addr.clone(),
         herdr_session: location.named_session.clone(),
     };
-    launch_fresh(
-        pool,
-        endpoint,
-        a.owner.clone(),
-        Arc::new(Successor(Default::default())),
-    )
-    .await
-}
-
-async fn launch_fresh(
-    pool: &sqlx::PgPool,
-    endpoint: HerdrLaunchEndpoint,
-    owner: HostedOwner,
-    host: Arc<dyn HerdrLaunchHost>,
-) -> String {
+    let owner = a.owner.clone();
     let cwd = crate::config::runtime_root().unwrap().join("successor-cwd");
     std::fs::create_dir_all(&cwd).unwrap();
     let session = uuid::Uuid::new_v4().to_string();
-    let prepare = |prepared: &PreparedIncarnation| {
+    let session_for_launch = session.clone();
+    let prepare = move |prepared: &PreparedIncarnation| {
         let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
             tmux_session_name: prepared.context.tmux_session.clone(),
             working_dir: cwd.clone(),
@@ -416,54 +402,20 @@ async fn launch_fresh(
         endpoint: Some(endpoint),
         owner,
         channel_id: Some(CHANNEL),
-        expected_native_session_id: Some(session.clone()),
+        expected_native_session_id: Some(session_for_launch),
         resume: false,
         provider_root: None,
         resume_start: None,
     };
-    let outcome = launch_herdr_session(pool, launch, prepare, host).await;
+    let outcome = crate::services::session_host::hosted_turn_launch::tests::start_session(
+        pool, launch, prepare, None,
+    )
+    .await;
     let Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce,
-        evidence: Ok(()),
-        ..
+        execution_nonce, ..
     }) = outcome
     else {
         panic!("{outcome:?}");
     };
     execution_nonce
 }
-
-struct Successor(crate::services::herdr_launch::policy::fixture::Grants);
-
-impl HerdrLaunchHost for Successor {
-    fn create_permit<'a>(
-        &'a self,
-        endpoint: &'a HerdrLaunchEndpoint,
-    ) -> crate::services::herdr_launch::policy::PermitFuture<'a> {
-        crate::services::herdr_launch::policy::fixture::permit(endpoint, 1)
-    }
-    fn current_witness(&self, endpoint: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
-        Ok(crate::services::herdr_launch::policy::fixture::witness(
-            endpoint, 1,
-        ))
-    }
-    fn grants(&self) -> &dyn crate::services::herdr_launch::policy::LaunchGrantStore {
-        &self.0
-    }
-
-    fn create_user_default(
-        &self,
-        _: &crate::services::herdr_launch::policy::UserDefaultCreateRequest,
-    ) -> HerdrCreateOutcome {
-        HerdrCreateOutcome::Created {
-            pane_id: herdr::LAUNCHED_PANE.into(),
-        }
-    }
-
-    fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
-        Ok(hosted::test_support::expected(&probe.execution_nonce, 300))
-    }
-}
-
-#[path = "http_force_forward_tests.rs"]
-mod forward;

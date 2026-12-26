@@ -53,7 +53,7 @@ pub fn mark(name: &str, mark: Mark) {
     let _ = std::fs::remove_dir(&path);
     match mark {
         Mark::Absent => {}
-        Mark::Herdr => std::fs::write(&path, "herdr").unwrap(),
+        Mark::Herdr => std::fs::write(&path, "herdr_core").unwrap(),
         Mark::Process => std::fs::write(&path, "process").unwrap(),
         Mark::Zellij => std::fs::write(&path, "zellij").unwrap(),
         Mark::Unreadable => std::fs::create_dir(&path).unwrap(),

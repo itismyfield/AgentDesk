@@ -1,52 +1,39 @@
 pub mod herdr {
-    #[cfg(unix)]
-    pub mod autostart;
     pub mod contract;
     #[cfg(unix)]
     pub mod external_probe;
-    #[cfg(unix)]
-    pub mod launch_host;
-    pub mod model;
     pub mod observe;
     pub mod pane_probe;
     pub mod policy;
     pub mod provenance;
     #[cfg(unix)]
+    pub mod server_env;
+    #[cfg(unix)]
     pub mod transport;
-    pub mod wire;
 }
 pub mod adopted;
 pub use adopted::EXTERNAL_OWNED;
 #[cfg(unix)]
 mod call_failure;
-mod create;
-#[cfg(any(test, feature = "test-support"))]
-pub use create::create_in_effect;
-pub use create::{HostCreate, create_herdr};
 #[cfg(unix)]
 pub mod event_stream;
 #[cfg(unix)]
 mod herdr_core;
 pub mod herdr_gate;
-pub mod herdr_host;
-pub mod herdr_registry;
 pub mod host_decision;
 pub mod hosted_run;
 #[cfg(unix)]
 pub mod hosted_turn_launch;
-mod idle_cleanup;
-pub mod surface_policy;
-pub(crate) mod terminal_choice;
-pub mod thread_host;
-pub mod thread_launch;
-pub use herdr_registry::HerdrRegistry;
-#[cfg(any(test, feature = "test-support"))]
-pub mod herdr_socket_rig_tests;
+pub mod idle_cleanup;
 pub mod model;
 pub mod operation_policy;
 mod pane_state;
 #[cfg(unix)]
 mod recover;
+pub mod surface_policy;
+pub(crate) mod terminal_choice;
+pub mod thread_host;
+pub mod thread_launch;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use recover::{
     HerdrCurrentExecution, HerdrMarkerEvidence, compare_herdr_execution, recover_in_effect,
@@ -54,71 +41,40 @@ pub use recover::{
 #[cfg(unix)]
 pub use recover::{
     HerdrEndpointId, HerdrExecutionMatch, HerdrExecutionReader, HerdrMismatch, HerdrPaneEvidence,
-    HerdrPaneReading, HerdrUnknown, HostRecovery, NoHerdrEndpoint, SocketHerdrReader, recover,
+    HerdrPaneReading, HerdrUnknown, HostRecovery, NoHerdrEndpoint, recover,
 };
 pub mod registry;
 mod resolve;
 #[cfg(unix)]
 mod rex;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod session_fixture_tests;
 mod session_record;
 mod source_fence;
 #[cfg(unix)]
 pub mod terminal_switch;
-pub(crate) mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod traits;
 pub mod turn_switch;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_for_test {
-    pub type WriteAdmission = super::herdr::contract::WriteAdmission;
-    pub use super::herdr::{
-        contract, launch_host, model, observe, pane_probe, policy, provenance, transport, wire,
-    };
-}
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_gate_for_test {
-    pub use super::herdr_gate::*;
-}
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub mod herdr_registry_for_test {
-    pub use super::herdr_registry::*;
-}
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use herdr_host::HerdrHost;
-pub use idle_cleanup::IdleWorkspaceSweep;
-#[cfg(unix)]
-pub use idle_cleanup::agy_process_ended;
-
-#[cfg(unix)]
-pub use herdr::autostart;
 pub use herdr::contract::ServerWitness;
-#[cfg(unix)]
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use herdr::launch_host::SocketHerdrLaunchHost;
-#[cfg(unix)]
-pub use herdr::launch_host::{GrantedServer, ReplacedServer};
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use herdr::model::HerdrEndpoint;
 pub use herdr::observe::RestoreUnverified;
-pub use herdr::pane_probe::{EvidenceGap, PaneOccupant, START_SLACK};
+pub use herdr::pane_probe::START_SLACK;
 pub use herdr::policy;
 #[cfg(unix)]
 pub use herdr::provenance::{StartIdentity, boot_time};
-pub use herdr_gate::retired_execution;
 #[cfg(any(test, feature = "test-support"))]
 pub use herdr_gate::shut_execution_for_test;
-#[cfg_attr(not(test), allow(unused_imports))]
 pub use herdr_gate::{
-    HerdrGateRefusal, HerdrPaneView, HerdrTarget, Mutation as HerdrMutation, PaneProvider,
-    PaneReading, TerminationFence,
+    HerdrGateRefusal, Mutation as HerdrMutation, PaneProvider, PaneReading, TerminationFence,
 };
 pub use herdr_gate::{
     close_execution_fence, execution_closing, execution_detached, restore_execution_fence,
     try_notice_fence,
 };
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use herdr_registry::registry as herdr_endpoints;
+pub use idle_cleanup::IdleWorkspaceSweep;
+#[cfg(unix)]
+pub use idle_cleanup::agy_process_ended;
 pub use model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostOscEvent, HostPresence, HostRefusal, HostResumeObservation,

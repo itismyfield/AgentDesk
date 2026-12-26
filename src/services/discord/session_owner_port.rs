@@ -1,28 +1,13 @@
 use futures::future::BoxFuture;
 
-use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::herdr_launch::OwnerPort;
 #[cfg(unix)]
 use crate::services::termination_audit::host_terminate::{CloseAuthority, RetireFailure};
 
 pub const SESSION_OWNER_PORT: OwnerPort = OwnerPort {
-    close_unrecorded,
     #[cfg(unix)]
     retire_bound,
 };
-
-#[cfg(unix)]
-fn close_unrecorded<'a>(
-    orphan: &'a HostedExecution,
-    holds: BoxFuture<'a, bool>,
-) -> BoxFuture<'a, Result<(), String>> {
-    Box::pin(async move {
-        let closed =
-            super::session_termination::close_execution(orphan, holds, CloseAuthority::Operator)
-                .await;
-        closed.map(drop).map_err(|result| format!("{result:?}"))
-    })
-}
 
 #[cfg(unix)]
 fn retire_bound<'a>(
@@ -64,12 +49,4 @@ fn retire_bound<'a>(
             .await
             .map_err(|e| Ended(format!("{e:?}")))
     })
-}
-
-#[cfg(not(unix))]
-fn close_unrecorded<'a>(
-    _: &'a HostedExecution,
-    _: BoxFuture<'a, bool>,
-) -> BoxFuture<'a, Result<(), String>> {
-    Box::pin(async { Err("unsupported on this platform".into()) })
 }

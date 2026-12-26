@@ -1,106 +1,9 @@
-use crate::services::session_host;
-use std::io::{BufRead, BufReader, Write};
-use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, UNIX_EPOCH};
-
-use serde_json::{Value, json};
-
-use crate::config::session_hosts::BootSessionHosts;
 pub use crate::db::dispatched_sessions::hosted_execution::HostedState;
-use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, ProcessStamp, SourceRef,
-};
-use crate::services::session_host::herdr_for_test::contract::HerdrTransport;
-use crate::services::session_host::herdr_for_test::model::HerdrEndpoint;
-use crate::services::session_host::herdr_for_test::observe::RestoreUnverified;
-use crate::services::session_host::herdr_for_test::pane_probe::{
-    ProcessOs,
-    test_support::{FakeOs, NONCE, context, env_naming},
-};
-use crate::services::session_host::herdr_for_test::provenance::{ProcessStart, StartIdentity};
-use crate::services::session_host::herdr_gate_for_test::{HerdrGateRefusal, Mutation};
-use crate::services::session_host::herdr_registry_for_test::{
-    self as herdr_registry, HerdrRegistry,
-};
-use crate::services::session_host::herdr_socket_rig_tests::CANONICAL_CONFIG;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-
-pub use super::herdr_termination_rig_socket::{LAUNCHED_PANE, SINGLE_PANE_TERMINATION};
-use super::herdr_termination_rig_socket::{
-    PANE, PROVIDER, PlacedWorkspace, SHELL, Server, join_for_cleanup, serve,
-};
-
 pub const NODE: &str = "mac-mini";
-pub const EXECUTION: &str = NONCE;
-const FRESH: u32 = 11;
-pub(super) const LOGICAL: &str = "AgentDesk-claude-herdr";
-pub(super) const TERMINATE_TEST_CHILD: &str = "ADK_HERDR_TERMINATE_TEST_CHILD";
-
-type CloseHook = Box<dyn FnOnce() + Send>;
-
-pub(super) fn start(seconds: u64) -> ProcessStart {
-    ProcessStart {
-        identity: StartIdentity::Darwin { seconds, micros: 0 },
-        wall_clock: UNIX_EPOCH + Duration::from_secs(seconds),
-    }
-}
-
-fn stamp(pid: u32, seconds: u64) -> ProcessStamp {
-    ProcessStamp {
-        pid,
-        start: format!("darwin:{seconds}.000000"),
-    }
-}
-
-pub(super) fn stored(server: &Server, state: HostedState) -> HostedExecution {
-    let owner = HostedOwner {
-        provider: "claude".into(),
-        discord_token_hash: "hash".into(),
-        channel_id: "1".into(),
-        logical_key: LOGICAL.into(),
-        owner_node: "mac-mini".into(),
-        runtime_root: "test".into(),
-    };
-    HostedExecution {
-        ownership: Default::default(),
-        launch: None,
-        schema: 1,
-        state,
-        execution_nonce: NONCE.into(),
-        location: Some(HostedLocation {
-            host: "herdr".into(),
-            execution_node: "mac-mini".into(),
-            endpoint_config_key: "mini".into(),
-            socket_addr: server.path.display().to_string(),
-            named_session: "agentdesk".into(),
-            pane_id: PANE.into(),
-        }),
-        expected: Some(ExpectedExecution {
-            binding_provider: "claude".into(),
-            binding_nonce: NONCE.into(),
-            root: stamp(SHELL, 1_001),
-            provider_process: stamp(PROVIDER, 1_002),
-            provenance: "herdr_launch:ppid+env;exec=?".into(),
-        }),
-        source_ref: SourceRef {
-            runtime_root: "test".into(),
-            channel: "1".into(),
-            provider: "claude".into(),
-            logical_key: owner.logical_key.clone(),
-            execution_nonce: NONCE.into(),
-            initial_source: None,
-            baseline_event_seq: None,
-        },
-        owner,
-    }
-}
-
+pub(super) const TERMINATE_TEST_CHILD: &str = "ADK_TERMINATE_TEST_CHILD";
 pub(super) fn input_hold_active(nonce: &str) -> bool {
     crate::services::claude::hosted_turn::input_holds()
         .unwrap()
@@ -134,68 +37,6 @@ impl Drop for LiveTerminateSwitch {
     }
 }
 
-pub(super) struct ScriptedOs {
-    inner: Mutex<Arc<dyn ProcessOs>>,
-    exists: Result<bool, RestoreUnverified>,
-    next_exists: Mutex<Option<Result<bool, RestoreUnverified>>>,
-    on_exists: Mutex<Option<CloseHook>>,
-}
-
-impl ScriptedOs {
-    pub(super) fn new(
-        inner: Arc<dyn ProcessOs>,
-        exists: Result<bool, RestoreUnverified>,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(inner),
-            exists,
-            next_exists: Mutex::new(None),
-            on_exists: Mutex::new(None),
-        })
-    }
-    pub(super) fn swap(&self, inner: Arc<dyn ProcessOs>) {
-        *self.inner.lock().unwrap() = inner;
-    }
-    fn on_exists(&self, hook: CloseHook) {
-        *self.on_exists.lock().unwrap() = Some(hook);
-    }
-    fn fail_next_read(&self) {
-        *self.next_exists.lock().unwrap() = Some(Err(RestoreUnverified::ProcessUnreadable));
-    }
-    fn os(&self) -> Arc<dyn ProcessOs> {
-        self.inner.lock().unwrap().clone()
-    }
-}
-
-impl ProcessOs for ScriptedOs {
-    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        self.os().has_children(pid)
-    }
-
-    fn exists(&self, _: u32) -> Result<bool, RestoreUnverified> {
-        if let Some(hook) = self.on_exists.lock().unwrap().take() {
-            hook();
-        }
-        self.next_exists
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or(self.exists)
-    }
-    fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
-        self.os().parent(pid)
-    }
-    fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified> {
-        self.os().start(pid)
-    }
-    fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
-        self.os().environ(pid)
-    }
-    fn exec_path(&self, pid: u32) -> Option<String> {
-        self.os().exec_path(pid)
-    }
-}
-
 pub fn in_child(path: &str, channel: u64) -> bool {
     let name = path.split_once("::").unwrap().1;
     if let Some(child) = std::env::var_os(TERMINATE_TEST_CHILD) {
@@ -217,69 +58,47 @@ pub fn in_child(path: &str, channel: u64) -> bool {
     false
 }
 
+use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, test_support};
+use crate::services::provider::ProviderKind;
+use crate::services::session_host::{
+    HostKind,
+    registry::session_core_rig_tests::{FakeCore, boot_config},
+};
+pub const EXECUTION: &str = "0123456789abcdef0123456789abcdef";
+pub const SINGLE_PANE_TERMINATION: &str = "terminal.kill";
+
 pub struct P11TerminationRig {
-    server: Server,
-    boot: BootSessionHosts,
-    os: Arc<ScriptedOs>,
+    pub core: FakeCore,
+    record: HostedExecution,
     channel: u64,
 }
-
 impl P11TerminationRig {
     pub fn boot(channel: u64) -> Self {
-        Self::boot_with(channel, false)
-    }
-
-    pub fn boot_with(channel: u64, provider_alive: bool) -> Self {
-        assert!(std::env::var_os(TERMINATE_TEST_CHILD).is_some());
-        let server = serve();
-        server.vanish_on_close.store(true, Ordering::SeqCst);
-        let home = PathBuf::from(std::env::var_os("HERDR_CONFIG_PATH").unwrap());
-        let config: crate::config::Config = serde_json::from_value(json!({
-            "server": {},
-            "cluster": {"instance_id": NODE},
-            "agents": [{"id": "p11-m2", "name": "P11", "channels": {
-                "claude": {"id": channel.to_string(), "runtime": "tui"}
-            }}],
-            "session_hosts": {"herdr": {
-                "endpoints": {"mini": {
-                    "mode": "user_default",
-                    "execution_node": NODE,
-                    "socket_path": server.path,
-                    "herdr_home": home.parent().unwrap(),
-                    "herdr_session": "agentdesk"
-                }},
-                "channels": {channel.to_string(): "mini"}
-            }}
-        }))
-        .unwrap();
-        let boot = BootSessionHosts::from_config(&config).unwrap();
+        let core = FakeCore::start(HostKind::HerdrCore);
+        let mut owner = test_support::owner(&channel.to_string());
+        owner.owner_node = NODE.into();
+        let mut record = test_support::record(&owner, EXECUTION, HostedState::Bound);
+        let _hosts = core.take_over(&mut record, &[]);
+        let config = boot_config(
+            (NODE, &owner.channel_id, &ProviderKind::Claude),
+            core.kind(),
+            &[&core],
+        );
         crate::config::session_hosts::install(&config).unwrap();
-        let pending: Arc<dyn ProcessOs> = Arc::new(FakeOs::launched(Vec::new()));
         Self {
-            server,
-            boot,
-            os: ScriptedOs::new(pending, Ok(provider_alive)),
+            core,
+            record,
             channel,
         }
     }
 
     pub fn thread_installer(&self) -> impl Fn() + Send + Sync + 'static {
-        let (boot, os) = (self.boot.clone(), self.os.clone());
-        let mut witness =
-            crate::services::session_host::ServerWitness::for_test(std::process::id());
-        witness.socket = self.server.path.clone();
-        witness.start =
-            crate::services::session_host::herdr_for_test::provenance::process_start_for_test(
-                std::process::id(),
-            )
-            .unwrap()
-            .identity;
+        let install = self.core.thread_installer(
+            (NODE, &self.channel.to_string(), &ProviderKind::Claude),
+            &[],
+        );
         move || {
-            let os: Arc<dyn ProcessOs> = os.clone();
-            let registry = HerdrRegistry::build(&boot)
-                .with_own_process_policy_for_test()
-                .with_reads((Ok(witness.clone()), os));
-            std::mem::forget(herdr_registry::force_for_test(registry));
+            install();
             std::mem::forget(crate::services::herdr_launch::force_writer_accepts(Some(
                 true,
             )));
@@ -338,7 +157,8 @@ impl P11TerminationRig {
     }
 
     fn record_at_runtime_root(&self, state: HostedState) -> HostedExecution {
-        let mut record = stored(&self.server, state);
+        let mut record = self.record.clone();
+        record.state = state;
         record.owner.runtime_root = crate::config::runtime_root()
             .expect("a runtime root for the termination fixture")
             .display()
@@ -360,9 +180,7 @@ impl P11TerminationRig {
     ) -> LiveSwitches {
         let logical = session_key.rsplit_once(':').unwrap().1;
         let marker = session_host::session_temp_path(logical, "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        self.os
-            .swap(Arc::new(FakeOs::launched(env_naming(&context(NONCE)))));
+        std::fs::write(marker, self.core.kind().as_str()).unwrap();
         let provider = session_key.split_once('/').unwrap().0;
         let mut record = self.record_as((token_hash, session_key), state, provider);
         if !evidence {
@@ -373,7 +191,7 @@ impl P11TerminationRig {
             .bind(serde_json::to_value(&record).unwrap()).bind(provider)
             .execute(pool).await.unwrap();
         if held {
-            crate::services::claude::hosted_turn::hold(NONCE).unwrap();
+            crate::services::claude::hosted_turn::hold(EXECUTION).unwrap();
         }
         let switches = LiveSwitches(LiveTerminateSwitch::new());
         switches.set_terminate(Some(true));
@@ -381,41 +199,20 @@ impl P11TerminationRig {
     }
 
     pub fn record(&self, token_hash: &str, session_key: &str) -> HostedExecution {
-        let logical = session_key.rsplit_once(':').unwrap().1;
-        let mut record = self.record_at_runtime_root(HostedState::Bound);
-        record.owner.discord_token_hash = token_hash.into();
-        record.owner.channel_id = self.channel.to_string();
-        record.owner.logical_key = logical.into();
-        record
+        self.record_as((token_hash, session_key), HostedState::Bound, "claude")
     }
 
     pub async fn bind_as(
         &self,
         pool: &sqlx::PgPool,
-        (token_hash, session_key): (&str, &str),
+        (hash, key): (&str, &str),
         state: HostedState,
         provider: &str,
         context: &std::path::Path,
     ) -> LiveSwitches {
-        let logical = session_key.rsplit_once(':').unwrap().1;
-        let marker = session_host::session_temp_path(logical, "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        self.os
-            .swap(Arc::new(FakeOs::launched(env_naming(context))));
-        let record = self.record_as((token_hash, session_key), state, provider);
-        sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, hosted_execution) VALUES ($1, $2, 'idle', 'discord_channel', $3, $4, $5)")
-            .bind(session_key).bind(provider).bind(token_hash).bind(self.channel.to_string())
-            .bind(serde_json::to_value(&record).unwrap())
-            .execute(pool).await.unwrap();
-        if state != HostedState::Retired {
-            crate::services::claude::hosted_turn::hold(NONCE).unwrap();
-        }
-        let switches = LiveSwitches(LiveTerminateSwitch::new());
-        let mut config = switches.0.0.clone();
-        config.runtime.session_terminate_enabled = Some(true);
-        config.runtime.herdr_turn_enabled = Some(true);
-        crate::config_live_reload::install(config);
-        switches
+        assert!(context.is_file());
+        assert_eq!(key.split_once('/').unwrap().0, provider);
+        self.bind(pool, hash, key, state).await
     }
 
     pub fn record_as(
@@ -437,105 +234,72 @@ impl P11TerminationRig {
         record
     }
 
-    pub fn writes_with_params(&self) -> Vec<(String, Value)> {
-        let method = |m: &Value| m["method"].as_str().unwrap_or("").to_owned();
-        let writes = self.server.mutations().into_iter();
-        writes.map(|m| (method(&m), m["params"].clone())).collect()
-    }
-
-    pub fn pause_end_check(&self) -> EndCheckPause {
-        let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        self.os.on_exists(Box::new(move || {
-            let _ = arrived_tx.send(());
-            let _ = wait.recv_timeout(Duration::from_secs(60));
-        }));
-        EndCheckPause { arrived, release }
-    }
-
-    pub fn fail_next_process_read(&self) {
-        self.os.fail_next_read();
-    }
-
-    pub fn run_other_execution(&self) {
-        let other = context("fedcba9876543210fedcba9876543210");
-        self.os.swap(Arc::new(FakeOs::launched(env_naming(&other))));
-    }
-
-    pub fn restore_shell(&self) {
-        let os = FakeOs::launched(Vec::new()).starting(FRESH, &[start(2_000)]);
-        self.os.swap(Arc::new(os));
-        let info = json!({"pane_id": PANE, "shell_pid": FRESH,
-            "foreground_process_group_id": FRESH, "foreground_processes": [{"pid": FRESH}]});
-        let reply = json!({"result": {"type": "pane_process_info", "process_info": info}});
-        *self.server.process_info.lock().unwrap() = Some(reply);
-    }
-
-    pub fn show_child_tab(&self, logical: &str, nonce: &str, with_parent: bool) {
-        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
-            label: crate::services::herdr_launch::workspace_marker(logical, nonce),
-            token: None,
-            child_with_parent: Some(with_parent),
-        });
-    }
-
-    pub fn pane_gone(&self) -> bool {
-        self.server.gone.load(Ordering::SeqCst)
-    }
-
-    pub fn show_placed(&self, logical: &str, nonce: &str, token: Option<&str>, live: bool) {
-        let label = match token {
-            Some(_) => logical.to_owned(),
-            None => crate::services::herdr_launch::workspace_marker(logical, nonce),
-        };
-        *self.server.placed_workspace.lock().unwrap() = Some(PlacedWorkspace {
-            label,
-            token: token.map(str::to_owned),
-            child_with_parent: None,
-        });
-        self.server.gone.store(false, Ordering::SeqCst);
-        let env = if live {
-            let context =
-                crate::services::tui_prompt_dedupe::binding_context::context_path("claude", nonce)
-                    .unwrap();
-            env_naming(&context)
-        } else {
-            Vec::new()
-        };
-        let seconds = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        let mut os = FakeOs::launched(env).starting(SHELL, &[start(seconds)]);
-        if !live {
-            os.parents.remove(&PROVIDER);
-            let info = json!({"pane_id": PANE, "shell_pid": SHELL,
-                "foreground_process_group_id": SHELL, "foreground_processes": [{"pid": SHELL}]});
-            *self.server.process_info.lock().unwrap() =
-                Some(json!({"result": {"type": "pane_process_info", "process_info": info}}));
-        } else {
-            *self.server.process_info.lock().unwrap() = None;
-        }
-        self.os.swap(Arc::new(os));
-    }
-
     pub fn writes(&self) -> Vec<(String, String)> {
-        self.server
-            .mutations()
-            .into_iter()
+        self.core
+            .world()
+            .calls
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m.as_str(),
+                    "terminal.kill" | "terminal.send" | "terminal.interrupt" | "terminal.keys"
+                )
+            })
             .map(|m| {
-                let method = m["method"].as_str().unwrap_or("").to_owned();
-                let pane = m["params"]["pane_id"].as_str().unwrap_or("").to_owned();
-                (method, pane)
+                (
+                    m.clone(),
+                    self.record.location.as_ref().unwrap().pane_id.clone(),
+                )
             })
             .collect()
     }
+    pub fn pane_gone(&self) -> bool {
+        !self.core.world().sessions[0].live
+    }
+    pub fn end(&self) {
+        self.core.world().sessions[0].end(Some(0));
+    }
+    pub fn fail_next_process_read(&self) {
+        self.core.world().miss_one = true;
+    }
+    pub fn pause_end_check(&self) -> EndCheckPause {
+        let (arrived, release, hook) = barrier();
+        self.core.world().before_kill = Some(hook);
+        EndCheckPause { arrived, release }
+    }
+    pub fn hold_next_write(&self) -> WriteHold {
+        let (reached, release, hook) = barrier();
+        self.core.world().before_kill = Some(hook);
+        WriteHold { reached, release }
+    }
 }
-
+type Barrier = (
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+    Box<dyn FnOnce() + Send>,
+);
+fn barrier() -> Barrier {
+    let (send, arrived) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    (
+        arrived,
+        release,
+        Box::new(move || {
+            let _ = send.send(());
+            let _ = wait.recv_timeout(crate::test_support::wait::WAIT_CAP);
+        }),
+    )
+}
+pub struct WriteHold {
+    pub reached: tokio::sync::oneshot::Receiver<()>,
+    pub release: std::sync::mpsc::Sender<()>,
+}
 pub struct LiveSwitches(LiveTerminateSwitch);
 
 impl LiveSwitches {
     pub fn set_terminate(&self, enabled: Option<bool>) {
         let mut config = self.0.0.clone();
         config.runtime.session_terminate_enabled = enabled;
-        config.runtime.herdr_turn_enabled = Some(true);
         crate::config_live_reload::install(config);
     }
 }
@@ -593,7 +357,7 @@ pub fn bind_claude_source(record: &HostedExecution, session: &str, transcript: &
 }
 
 pub fn held() -> bool {
-    input_hold_active(NONCE)
+    input_hold_active(EXECUTION)
 }
 
 pub async fn row(pool: &sqlx::PgPool, session_key: &str) -> Option<(HostedState, String)> {
@@ -610,136 +374,12 @@ pub async fn row(pool: &sqlx::PgPool, session_key: &str) -> Option<(HostedState,
     }
 }
 
-pub fn input_pin(record: &HostedExecution) -> Result<(), HerdrGateRefusal> {
-    let target = herdr_registry::registry()
-        .target(record)
-        .ok_or(HerdrGateRefusal::NoStoredExecution)?;
-    let pinned = target.pin(Mutation::Input);
-    target.discard_pin();
-    pinned
-}
-
-pub struct WriteHold {
-    pub reached: tokio::sync::oneshot::Receiver<()>,
-    pub release: std::sync::mpsc::Sender<()>,
-    stop: Arc<AtomicBool>,
-    real: PathBuf,
-    path: PathBuf,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for WriteHold {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        drop(std::mem::replace(
-            &mut self.release,
-            std::sync::mpsc::channel().0,
-        ));
-        if let Some(thread) = self.thread.take() {
-            join_for_cleanup(thread);
-        }
-        let _ = std::fs::rename(&self.real, &self.path);
-    }
-}
-
-type Held = Option<(
-    tokio::sync::oneshot::Sender<()>,
-    std::sync::mpsc::Receiver<()>,
-)>;
-
-fn relay(client: UnixStream, real: &std::path::Path, held: &mut Held, hide: bool) {
-    let _ = client.set_nonblocking(false);
-    let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
-    let mut request = String::new();
-    let _ = BufReader::new(&client).read_line(&mut request);
-    let Ok(mut server) = UnixStream::connect(real) else {
-        return;
-    };
-    let _ = server.write_all(request.as_bytes());
-    let mut reply = String::new();
-    let _ = BufReader::new(&server).read_line(&mut reply);
-    if let Ok(mut parsed) = serde_json::from_str::<Value>(&reply)
-        && hide
-        && parsed["result"]["type"] == "session_snapshot"
-    {
-        parsed["result"]["snapshot"]["panes"] = json!([]);
-        reply = format!("{parsed}\n");
-    }
-    let write = serde_json::from_str::<Value>(&request).is_ok_and(|request| {
-        request["method"].as_str().is_some_and(|method| {
-            !matches!(method, "ping" | "session.snapshot" | "pane.process_info")
-        })
-    });
-    if write && let Some((reached, release)) = held.take() {
-        let _ = reached.send(());
-        let _ = release.recv_timeout(Duration::from_secs(60));
-    }
-    let mut client = client;
-    let _ = client.write_all(reply.as_bytes());
-    let _ = client.shutdown(Shutdown::Write);
-}
-
-impl P11TerminationRig {
-    pub fn hold_next_write(&self) -> WriteHold {
-        self.relay(true, false)
-    }
-
-    pub fn hide_panes(&self) -> WriteHold {
-        self.relay(false, true)
-    }
-
-    fn relay(&self, hold: bool, hide: bool) -> WriteHold {
-        let real = self.server.path.with_extension("held");
-        std::fs::rename(&self.server.path, &real).unwrap();
-        let listener = UnixListener::bind(&self.server.path).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let (reached_tx, reached) = tokio::sync::oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, target) = (stop.clone(), real.clone());
-        let thread = thread::spawn(move || {
-            let mut held: Held = hold.then_some((reached_tx, wait));
-            while !stopped.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((client, _)) => relay(client, &target, &mut held, hide),
-                    Err(_) => thread::sleep(Duration::from_millis(2)),
-                }
-            }
-        });
-        WriteHold {
-            reached,
-            release,
-            stop,
-            real,
-            path: self.server.path.clone(),
-            thread: Some(thread),
-        }
-    }
-
-    pub fn require_confirmation(&self, required: bool) {
-        let reply = json!({"error": {
-            "code": "confirmation_required",
-            "message": "closing this pane would close a worktree group"
-        }});
-        *self.server.close_reply.lock().unwrap() = required.then_some(reply);
-        self.server
-            .vanish_on_close
-            .store(!required, Ordering::SeqCst);
-    }
-}
-
 pub fn child_command(path: &str, channel: u64, home: &std::path::Path) -> std::process::Command {
     let name = path.split_once("::").unwrap().1;
-    let config = home.join("config.toml");
-    std::fs::write(&config, CANONICAL_CONFIG).unwrap();
-    let old = std::time::SystemTime::now() - Duration::from_secs(3_600);
-    let file = std::fs::File::options().write(true).open(&config).unwrap();
-    file.set_modified(old).unwrap();
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(TERMINATE_TEST_CHILD, name)
-        .env("HERDR_CONFIG_PATH", &config)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove(crate::services::herdr_admission::ADMISSION_ENV)
         .env(
@@ -754,6 +394,5 @@ pub fn is_child() -> bool {
 }
 
 pub fn clear_endpoints_here() {
-    let none = BootSessionHosts::from_config(&crate::config::Config::default()).unwrap();
-    std::mem::forget(herdr_registry::force_for_test(HerdrRegistry::build(&none)));
+    std::mem::forget(crate::config::session_hosts::force_for_test(None, &[]));
 }

@@ -1,5 +1,5 @@
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
-use crate::services::session_host::herdr_host::HostedIdleGuard;
+use crate::services::session_host::idle_cleanup::HostedIdleGuard;
 use crate::services::session_host::operation_policy::HOSTED_IDLE_POLICY;
 use sqlx::PgPool;
 
@@ -31,7 +31,7 @@ pub(super) async fn before_close<F: Future<Output = bool>>(
         return Ok(());
     }
     let guard = idle.1.clone();
-    tokio::task::spawn_blocking(move || guard.prove_before_close(None))
+    tokio::task::spawn_blocking(move || guard.prove_before_close())
         .await
         .map_err(|_| "idle_proof_worker_failed")?
         .map_err(|why| why.as_str())?;

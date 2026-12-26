@@ -186,7 +186,7 @@ pub fn prepare_codex_herdr_launch(
     auth_overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     home: &std::path::Path,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
+    use crate::services::herdr_launch::HerdrLaunchCommand;
     crate::config::test_instance::environment::validate_provider_home("codex", home)?;
     validate_herdr_launch_args(prepared, launch_options, &[])?;
     let logical = prepared.context.tmux_session.as_str();
@@ -219,7 +219,6 @@ pub fn prepare_codex_herdr_launch(
     insert_codex_resume_option_before_other_options(&mut args, "--dangerously-bypass-hook-trust");
     validate_herdr_launch_args(prepared, launch_options, &args)?;
     let script = render_codex_tui_launch_script(&env_lines, codex_bin, &args);
-    let script = unset_herdr_env_before_exec(&script)?;
     let path = session_temp_path(logical, "sh");
     std::fs::write(&path, script)
         .map_err(|error| format!("Failed to write Codex Herdr launch script: {error}"))?;

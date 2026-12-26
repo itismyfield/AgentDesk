@@ -546,21 +546,6 @@ pub(crate) fn launch_on<T: Seat>(
     };
     let mut hooks = ports.hook_events();
     let outcome = start(launch, Box::new(prepare), Some(preparation));
-    if let Ok(HerdrLaunchOutcome::Launched {
-        execution_nonce,
-        evidence: Err(EvidenceGap::NoneYet),
-        ..
-    }) = &outcome
-    {
-        return Err(retry_probe::refused(
-            turn,
-            &session_id,
-            crate::domain::retry_wait::RetryCause::PendingUnproven {
-                nonce: execution_nonce.clone(),
-            },
-            "hosted launch recorded its pane but has no provider evidence yet",
-        ));
-    }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
     session_started::<T>(
         turn,

@@ -117,17 +117,33 @@ pub(crate) fn api_child(test: &str) -> bool {
     false
 }
 
+pub(crate) async fn serve_api(
+    registry: Arc<crate::services::discord::health::HealthRegistry>,
+    pool: sqlx::PgPool,
+) -> std::net::SocketAddr {
+    let tx = crate::eventbus::new_broadcast();
+    let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
+    let api = crate::server::routes::api_router_with_pg(
+        crate::config::Config::default(),
+        tx,
+        buffer,
+        Some(registry),
+        Some(pool),
+    );
+    let app = axum::Router::new().nest("/api", api);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let service = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+    addr
+}
 pub(crate) async fn start_writer_session(
     shared: &crate::services::discord::SharedData,
     turn: &crate::services::discord::turn_finalizer::execution_context::ExecutionContext,
 ) -> String {
     use crate::services::discord::{adk_session, health::HealthRegistry, internal_api};
     let pool = shared.pg_pool.as_ref().unwrap();
-    let api = crate::krx_session_host_tests::herdr_terminate_real_tests::serve_api(
-        Arc::new(HealthRegistry::new()),
-        pool.clone(),
-    )
-    .await;
+    let api = serve_api(Arc::new(HealthRegistry::new()), pool.clone()).await;
     internal_api::init(api.port(), Some(pool.clone()));
     let key = turn.session_key.clone().unwrap();
     adk_session::record_turn_start_origin(

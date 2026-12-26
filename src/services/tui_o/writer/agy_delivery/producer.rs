@@ -614,7 +614,6 @@ pub(super) async fn launch_bound(
         let HerdrLaunchOutcome::Launched {
             execution_nonce,
             location,
-            evidence: Ok(()),
         } = create.await?
         else {
             return Err("agy launch is not bound to its approved execution".to_owned());

@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::session_host::{
-    HostKind,
-    herdr_socket_rig_tests::{HerdrRig, PROVIDER},
-    registry::session_core_rig_tests::FakeCore,
+    HostKind, registry::session_core_rig_tests::FakeCore, session_fixture_tests::SessionFixture,
 };
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::{
@@ -294,18 +292,18 @@ pub(super) async fn bound_herdr_session(
 pub(super) async fn ended_fixture(
     pool: &sqlx::PgPool,
     shared: &SharedData,
-    rig: &HerdrRig,
+    rig: &SessionFixture,
     channel: u64,
     nonce: &str,
 ) {
     let _ = running_fixture(pool, shared, rig, channel, nonce, None).await;
-    rig.exists(PROVIDER, false);
+    rig.end();
 }
 
 async fn running_fixture(
     pool: &sqlx::PgPool,
     shared: &SharedData,
-    rig: &HerdrRig,
+    rig: &SessionFixture,
     channel: u64,
     nonce: &str,
     core: Option<&FakeCore>,
@@ -316,7 +314,7 @@ async fn running_fixture(
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
-    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, PANE, SESSION};
+    use crate::services::session_host::session_fixture_tests::{KEY, NODE, PANE, SESSION};
 
     let channel = channel.to_string();
     let mut owner = test_support::owner(&channel);
@@ -326,7 +324,7 @@ async fn running_fixture(
     owner.provider = shared.provider.as_str().into();
     let mut hosted = test_support::record(&owner, nonce, HostedState::Bound);
     hosted.location = Some(HostedLocation {
-        host: "herdr".into(),
+        host: "herdr_core".into(),
         execution_node: NODE.into(),
         endpoint_config_key: KEY.into(),
         socket_addr: rig.socket().display().to_string(),
@@ -338,8 +336,7 @@ async fn running_fixture(
     hosted.expected = Some(expected);
     let hosts = core.map(|core| core.take_over(&mut hosted, &[]));
     test_support::insert_session(pool, &hosted).await;
-    rig.show_panes(&[]);
-    rig.exists(PROVIDER, true);
+    rig.core.world().sessions[0].live = true;
     let at = hosted.location.unwrap();
     let target = serde_json::json!({
         "host": at.host, "owner": owner.logical_key,
@@ -467,7 +464,7 @@ fn replace_tail(path: &Path, through: u64) {
 
 async fn check_file_change(
     case: &str,
-    rig: &HerdrRig,
+    rig: &SessionFixture,
     f: &Fixture,
     id: &settlement::AttemptId,
     owner: &EffectOwner,
@@ -514,15 +511,12 @@ async fn check_file_change(
         }
         "stamp" => {
             let file = File::open(path).unwrap();
-            rig.on_reply(move |call| {
-                use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
-                if matches!(call.request, HerdrRequest::SessionSnapshot { .. }) {
-                    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(13))
-                        .unwrap();
-                }
-            });
+            rig.core.world().before_read = Some(Box::new(move || {
+                file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(13))
+                    .unwrap();
+            }));
             let result = capture.prove(stale).await;
-            rig.on_reply(|_| {});
+            rig.core.world().before_read = None;
             result.unwrap_err()
         }
         _ => unreachable!("{case}"),
@@ -607,8 +601,8 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     for (index, case) in CASES.into_iter().enumerate() {
         let channel = 81480620 + index as u64;
         let target = effect_target(rig.socket());
@@ -776,8 +770,8 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut shared = r3_boot(&root, &authority, &pool, 1);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 94830001;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let (target, _hosts) = running_fixture(&pool, &shared, &rig, channel, &nonce, core).await;
@@ -864,7 +858,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
         .unwrap();
     }
     if row == RowAtNotice::PaneClosed {
-        rig.exists(PROVIDER, false);
+        rig.end();
     } else {
         exit_provider("claude", &nonce, &dir, &rig, core);
     }
@@ -979,7 +973,13 @@ async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     }
 }
 
-fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig, core: Option<&FakeCore>) {
+fn exit_provider(
+    provider: &str,
+    nonce: &str,
+    cwd: &Path,
+    rig: &SessionFixture,
+    core: Option<&FakeCore>,
+) {
     let context =
         crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).unwrap();
     fs::create_dir_all(context.parent().unwrap()).unwrap();
@@ -997,7 +997,7 @@ fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig, core: 
     assert_eq!(status.code(), Some(37));
     match core {
         Some(core) => core.world().sessions[0].end(status.code()),
-        None => rig.exists(PROVIDER, false),
+        None => rig.end(),
     }
 }
 
@@ -1160,8 +1160,8 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
     shared.settings.write().await.provider = ProviderKind::Codex;
     activate(&shared, &root);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 94830002;
     let (nonce, native, rollout) = started_codex(&root, channel);
     let (target, _hosts) = running_fixture(&pool, &shared, &rig, channel, &nonce, core).await;
@@ -1222,7 +1222,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     if status_written {
         exit_provider("codex", &nonce, &root, &rig, core);
     } else {
-        rig.exists(PROVIDER, false);
+        rig.end();
     }
     released_by_its_writer(&shared, turn.channel_id).await;
     finish_writer().await;
@@ -1418,8 +1418,8 @@ async fn check_writer_rejection(fault: PollFault) {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
-    let rig = HerdrRig::start();
-    let _registry = rig.registry_on_this_thread();
+    let rig = SessionFixture::start();
+    let _registry = rig.register();
     let channel = 81480640;
     let (f, id, owner) = effect_fixture(
         &shared,
@@ -1787,7 +1787,7 @@ async fn assert_retired(
 }
 
 fn effect_target(root: &Path) -> serde_json::Value {
-    serde_json::json!({"host":"herdr","owner":"fixture-pane","root":root,"execution_nonce":NONCE})
+    serde_json::json!({"host":"herdr_core","owner":"fixture-pane","root":root,"execution_nonce":NONCE})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

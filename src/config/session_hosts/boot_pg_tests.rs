@@ -99,7 +99,7 @@ fn boot_entries_select_approved_hosts_pg() {
             let pool = template.connect_and_migrate().await;
             let mut runs = std::collections::BTreeSet::from([migration_run(&pool).await]);
             pool.close().await;
-            for entry in ["dcserver", "runserver", "cli"] {
+            for entry in ["dcserver", "runserver"] {
                 for scenario in [
                     "first",
                     "unchanged",
@@ -297,11 +297,7 @@ fn boot_entries_select_approved_hosts_pg() {
             assert!(!account_footer().contains("5h"));
         }
         let passed_pool = (scenario != "no-pool").then_some(&pool);
-        if entry == "cli" {
-            crate::cli::herdr::install_observation_hosts(&candidate, &pool)
-                .await
-                .unwrap();
-        } else if entry == "dcserver" && scenario != "no-pool" {
+        if entry == "dcserver" && scenario != "no-pool" {
             let _config_hot_reload_guard =
                 crate::bootstrap::prepare_dcserver_boot(&candidate, &pool).await;
         } else if entry == "runserver" {

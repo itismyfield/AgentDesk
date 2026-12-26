@@ -13,8 +13,6 @@ impl LoadedImage {
     }
 }
 
-pub(crate) const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos"));
-
 #[cfg(target_os = "linux")]
 pub(super) fn for_process(
     pid: u32,
@@ -308,21 +306,6 @@ fn text_path(token: &PeerToken) -> Result<Vec<u8>, Unverified> {
 #[cfg(target_os = "macos")]
 fn c_bytes(bytes: impl IntoIterator<Item = u8>) -> Vec<u8> {
     bytes.into_iter().take_while(|byte| *byte != 0).collect()
-}
-
-#[cfg(test)]
-thread_local! {
-    static AFTER_IMAGE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(super) fn after_image_for_test() {
-    AFTER_IMAGE.with(|hook| {
-        if let Some(step) = hook.borrow_mut().as_mut() {
-            step();
-        }
-    });
 }
 
 #[cfg(test)]

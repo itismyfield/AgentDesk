@@ -2,8 +2,6 @@ mod contract;
 
 pub use contract::CloseAuthority;
 #[cfg(unix)]
-pub(crate) use contract::HerdrTermination;
-#[cfg(unix)]
 pub use contract::RetireFailure;
 
 #[cfg(unix)]
@@ -13,10 +11,6 @@ impl CloseAuthority {
     #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn expiry_switch_permits_for_test(operator_switch: Option<bool>) -> bool {
         expiry_switch_permits(operator_switch)
-    }
-
-    pub(crate) fn permits(&self, _: &crate::services::session_host::HerdrTarget) -> bool {
-        matches!(self, Self::Operator) && self.enabled()
     }
 
     #[cfg(unix)]
@@ -80,52 +74,6 @@ impl CloseAuthority {
 #[cfg(unix)]
 fn expiry_switch_permits(operator_switch: Option<bool>) -> bool {
     operator_switch != Some(false)
-}
-
-#[cfg(unix)]
-pub mod herdr_terminate {
-    use super::{CloseAuthority, HerdrTermination};
-    use crate::services::session_host::herdr_gate::placed_pending::{
-        PlacedPendingClose, PlacedPendingRecovery,
-    };
-    use crate::services::session_host::termination::terminate_herdr;
-    use crate::services::session_host::{HerdrTarget, TerminationFence};
-
-    mod contract;
-
-    pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
-    pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
-
-    impl<'a> OperatorTerminateWarrant<'a> {
-        #[cfg(any(test, feature = "test-support"))]
-        pub fn issue(target: HerdrTarget) -> Self {
-            Self {
-                proof: HerdrCloseProof::Recorded(target, None),
-            }
-        }
-        pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
-            Self {
-                proof: HerdrCloseProof::Placed(Box::new(placed), fence),
-            }
-        }
-    }
-
-    pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
-        terminate_herdr(HerdrTermination::Checked(
-            warrant.into_proof(),
-            CloseAuthority::Operator,
-        ))
-    }
-
-    pub(crate) fn terminate_placed_recovery_once(
-        recovery: PlacedPendingRecovery,
-        fence: &TerminationFence,
-    ) -> HerdrTerminateResult {
-        terminate_herdr(HerdrTermination::PlacedRecovery(PlacedRecoveryWarrant {
-            proof: Box::new(recovery),
-            fence,
-        }))
-    }
 }
 
 #[cfg(all(test, unix))]

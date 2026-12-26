@@ -25,7 +25,7 @@ async fn a_legacy_key_in_hand_decides_without_a_token_pg() {
     .await
     .unwrap();
     let endpoint =
-        HostDecision::hosted(crate::config::session_hosts::herdr_endpoint(parent).unwrap());
+        HostDecision::hosted(crate::config::session_hosts::core_endpoint(parent).unwrap());
     assert_eq!(
         host_decision_for_key(Some(&pool), legacy, None, child).await,
         endpoint
@@ -54,7 +54,7 @@ async fn thread_launch_decision_table_pg() {
     let pool = db.connect_and_migrate().await;
     let (herdr_parent, nonherdr_parent) = (8_118_470, 8_118_480);
     #[cfg(unix)]
-    let socket_rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+    let socket_rig = crate::services::session_host::session_fixture_tests::SessionFixture::start();
     #[cfg(unix)]
     let _hosts = crate::config::session_hosts::force_at_for_test(
         Some("test-node"),
@@ -64,7 +64,7 @@ async fn thread_launch_decision_table_pg() {
     );
     #[cfg(not(unix))]
     let _hosts = force_hosts(Some("test-node"), &[(herdr_parent, "test-node")]);
-    let endpoint = crate::config::session_hosts::herdr_endpoint(herdr_parent).unwrap();
+    let endpoint = crate::config::session_hosts::core_endpoint(herdr_parent).unwrap();
     let classify = |decision| match decision {
         ThreadLaunch::Unconfigured => Unconfigured,
         ThreadLaunch::Hold(_) => Hold,
@@ -160,19 +160,11 @@ async fn thread_launch_decision_table_pg() {
         #[cfg(unix)]
         let rig = (want == Bound).then_some(&socket_rig);
         #[cfg(unix)]
-        let _registry = rig.map(|rig| {
-            rig.show_panes(&[]);
-            rig.registry_as_on_this_thread(
-                &endpoint.execution_node,
-                &endpoint.key,
-                &endpoint.herdr_session,
-            )
-        });
-        #[cfg(unix)]
         if let Some(rig) = rig {
+            rig.core.world().down = true;
             assert_eq!(classify(facts.judge(&provider)), Hold);
             assert_same_host().await;
-            rig.show_panes(&["pane-1"]);
+            rig.core.world().down = false;
         }
         assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
         assert_same_host().await;

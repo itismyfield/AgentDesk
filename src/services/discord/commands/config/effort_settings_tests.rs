@@ -629,7 +629,7 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             let node =
                 crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
             let hosts = [(parent, node.as_str())];
-            let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
+            let rig = crate::services::session_host::session_fixture_tests::SessionFixture::start();
             let _hosts = crate::config::session_hosts::force_at_for_test(
                 Some(&node),
                 &hosts,
@@ -649,9 +649,6 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             (at.execution_node, at.endpoint_config_key) =
                 (node.clone(), format!("{node}-endpoint"));
             at.socket_addr = rig.socket().display().to_string();
-            rig.show_panes(&[&at.pane_id]);
-            let _registry =
-                rig.registry_as_on_this_thread(&node, &at.endpoint_config_key, &at.named_session);
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)

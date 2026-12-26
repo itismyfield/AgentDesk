@@ -247,7 +247,7 @@ pub struct IdleCleanupOptions {
     pub minimum_idle_minutes: Option<u64>,
 }
 
-pub async fn cleanup_idle_session<R: session_host::herdr_host::HostedIdlePort>(
+pub async fn cleanup_idle_session<R: session_host::idle_cleanup::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,

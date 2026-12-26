@@ -87,7 +87,7 @@ pub(crate) fn prepare_claude_herdr_launch(
     use crate::services::claude_tui::session::{
         self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
     };
-    use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
+    use crate::services::herdr_launch::HerdrLaunchCommand;
     let context = &prepared.context;
     match context.launch_mode.as_str() {
         "fresh" => {}
@@ -138,7 +138,6 @@ pub(crate) fn prepare_claude_herdr_launch(
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
         .map_err(|error| format!("read Claude TUI launch script: {error}"))
-        .and_then(|script| unset_herdr_env_before_exec(&script))
         .and_then(|script| {
             let exports = format!("#!/bin/bash\n{}{auth_env_lines}", prepared.env_lines());
             std::fs::write(path, script.replacen("#!/bin/bash\n", &exports, 1))

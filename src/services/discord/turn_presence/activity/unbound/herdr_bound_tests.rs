@@ -797,11 +797,6 @@ fn presence_runtime(id: u64) -> tokio::runtime::Runtime {
                 Some("test-node"),
                 &[(id, "test-node")],
             ));
-            use crate::services::session_host::herdr_registry_for_test as registry;
-            let endpoints = crate::config::session_hosts::with_boot(|boot| {
-                registry::HerdrRegistry::build(boot.unwrap())
-            });
-            std::mem::forget(registry::force_for_test(endpoints));
             let root = crate::config::runtime_root();
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(root.as_deref());
         })

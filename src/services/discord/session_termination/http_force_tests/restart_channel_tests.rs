@@ -893,7 +893,7 @@ fn restart_common_failed_close_answers_first_then_withdraws_its_greeting_pg() {
         seed_selector(&node).await;
         install_owner(&node).await;
         waiting(&node).await;
-        rig.require_confirmation(true);
+        rig.core.world().refuse_destroy = true;
         let initial_closes = node.effects(&rig).await.closes();
         let wakes = Wakes::observe(&node.shared);
         let said = Arc::new(Mutex::new(Vec::new()));
@@ -1068,12 +1068,9 @@ async fn no_successor(node: &Node, rig: &herdr::P11TerminationRig) {
         "the overtaken restart installs no Pending or Bound successor"
     );
     assert_eq!(
-        rig.writes_with_params()
-            .iter()
-            .filter(|(method, _)| method == "workspace.create")
-            .count(),
-        0,
-        "the overtaken restart sends no Herdr create"
+        rig.core.world().sessions.len(),
+        1,
+        "the overtaken restart creates no successor"
     );
     assert_eq!(
         selectors(node).await,
@@ -1099,7 +1096,7 @@ async fn clear_before_seed(
         )
         .await;
     }
-    rig.restore_shell();
+    rig.end();
     crate::services::discord::host_defer_gate::tests::map_channel(&node.shared, channel(), "e07")
         .await;
     install_owner(&node).await;
@@ -1315,7 +1312,7 @@ fn restart_seed_left_after_the_retirement_detaches_its_captured_dispatch_at_boot
     runtime.block_on(async {
         let node = Node::bind(&rig, herdr::HostedState::Retired, Some(DISPATCH)).await;
         seed_selector(&node).await;
-        rig.restore_shell();
+        rig.end();
         install_owner(&node).await;
         crashed_after_commit_owning(&node, 900_812_821, Some(DISPATCH)).await;
         let before = dispatch_state(&node).await;
@@ -1404,7 +1401,7 @@ fn restart_seed_reaches_the_herdr_launch_through_the_headless_start_pg() {
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
         seed_selector(&node).await;
         node.sql("UPDATE sessions SET status='idle', active_dispatch_id=NULL, last_heartbeat=NULL WHERE session_key=$1 AND $2::TEXT IS NULL", None).await;
-        rig.restore_shell();
+        rig.end();
         install_owner(&node).await;
         crashed_after_commit(&node, 900_812_822).await;
         let workdir = tempfile::tempdir().unwrap();

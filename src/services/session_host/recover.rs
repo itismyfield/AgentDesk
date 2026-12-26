@@ -1,5 +1,4 @@
 use super::herdr::contract::ServerWitness;
-use super::herdr_gate::{HerdrPaneView, PaneProvider, PaneReading};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, ProcessStamp,
 };
@@ -65,62 +64,6 @@ impl HerdrExecutionReader for NoHerdrEndpoint {
 
     fn read_pane(&self, _pane_id: &str) -> HerdrPaneReading {
         HerdrPaneReading::Unreadable("no herdr endpoint".to_string())
-    }
-}
-
-pub struct SocketHerdrReader {
-    endpoint: HerdrEndpointId,
-    view: HerdrPaneView,
-    nonce: String,
-}
-
-impl SocketHerdrReader {
-    pub fn of(stored: &HostedExecution) -> Option<Self> {
-        let location = stored.location.as_ref()?;
-        Some(Self {
-            endpoint: HerdrEndpointId::of(location),
-            view: super::herdr_registry::registry().view(stored)?,
-            nonce: stored.execution_nonce.clone(),
-        })
-    }
-}
-
-impl HerdrExecutionReader for SocketHerdrReader {
-    fn endpoint(&self) -> Option<&HerdrEndpointId> {
-        Some(&self.endpoint)
-    }
-
-    fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
-        self.read_pane_with_peer(pane_id).0
-    }
-
-    fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
-        if pane_id != self.view.pane_id() {
-            return (
-                HerdrPaneReading::Unreadable("not the target's pane".into()),
-                None,
-            );
-        }
-        let (reading, peer) = self.view.read_execution_with_peer();
-        let (root, provider) = match reading {
-            PaneReading::Missing => return (HerdrPaneReading::Missing, peer),
-            PaneReading::Unreadable(why) => return (HerdrPaneReading::Unreadable(why), None),
-            PaneReading::Present { root, provider } => (root, provider),
-        };
-        let provider_process = match provider {
-            PaneProvider::Execution(stamp) => Some(stamp),
-            PaneProvider::Exited => return (HerdrPaneReading::ProviderExited(root), peer),
-            PaneProvider::Unverified(_) => None,
-        };
-        (
-            HerdrPaneReading::Present(HerdrPaneEvidence {
-                binding_nonce: provider_process.as_ref().map(|_| self.nonce.clone()),
-                root: Some(root),
-                provider_process,
-                agent_session_id: None,
-            }),
-            peer,
-        )
     }
 }
 

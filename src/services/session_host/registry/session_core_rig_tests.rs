@@ -101,6 +101,9 @@ pub struct World {
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
     pub on_key: Option<KeyProgram>,
+    pub before_kill: Option<Box<dyn FnOnce() + Send>>,
+    pub before_read: Option<Box<dyn FnOnce() + Send>>,
+    pub miss_one: bool,
 }
 
 impl CoreSession {
@@ -283,6 +286,7 @@ impl World {
                 self.press(index, ["esc".to_owned()].into_iter());
                 Ok(json!({"outcome": "stopped", "key": "esc"}))
             }
+            "terminal.kill" if self.refuse_destroy => Err("refused"),
             "terminal.kill" => {
                 let index = live?;
                 self.sessions[index].end(None);
@@ -771,9 +775,29 @@ fn answer_hc(mut stream: &UnixStream, world: &Mutex<World>, stop: &AtomicBool) -
     BufReader::new(stream).read_line(&mut line).ok()?;
     let request: Value = serde_json::from_str(&line).ok()?;
     let method = request["method"].as_str()?;
+    let locked_for_request = || locked(world);
     let (reply, mut subscription) = {
         let mut world = locked(world);
         world.calls.push(method.to_owned());
+        if method == "terminal.kill" {
+            let stop = world.before_kill.take();
+            drop(world);
+            if let Some(stop) = stop {
+                stop();
+            }
+            world = locked_for_request();
+        }
+        if method == "terminal.get" {
+            if std::mem::take(&mut world.miss_one) {
+                return None;
+            }
+            let pause = world.before_read.take();
+            drop(world);
+            if let Some(pause) = pause {
+                pause();
+            }
+            world = locked_for_request();
+        }
         if world.down {
             return None;
         }

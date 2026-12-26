@@ -612,7 +612,6 @@ fn append(path: &Path, lines: &[Value]) {
 }
 
 const OWNER_PORT: OwnerPort = OwnerPort {
-    close_unrecorded: |_, _| panic!("the core closes its own unrecorded sessions"),
     retire_bound: |pool, row, authority| {
         Box::pin(async move {
             assert!(authority.enabled());
@@ -1870,4 +1869,56 @@ mod bind_resume {
             assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
         }
     }
+}
+
+pub async fn start_session(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    prepare: impl FnOnce(
+        &crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation,
+    ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String>
+    + Send
+    + 'static,
+    operator: Option<(
+        crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+        crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorResume,
+    )>,
+) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    use crate::db::dispatched_sessions::hosted_execution::resume_plan;
+    use crate::services::herdr_launch::ResumePreparation;
+
+    let preparation = operator.map(|(observed, operator)| ResumePreparation {
+        observed,
+        plan: resume_plan::Preparation {
+            clear_generation: operator.target.clear_generation,
+            clear_token: operator.target.clear_token,
+            original: None,
+            target: None,
+            pin: None,
+            deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
+            profile: operator.target.profile.clone(),
+            spent: None,
+            operator: Some(operator),
+        },
+        recheck: Box::new(|_| true),
+    });
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || {
+        let owner = launch.owner.clone();
+        let endpoint = launch.endpoint.clone().unwrap();
+        let place = Place::new(
+            &pool,
+            (launch.channel_id.unwrap(), &owner),
+            (HostKind::HerdrCore, &endpoint),
+        )
+        .unwrap();
+        let start = place.starter(None, None).unwrap();
+        start(
+            launch,
+            Box::new(move |incarnation, _| prepare(incarnation)),
+            preparation,
+        )
+    })
+    .await
+    .unwrap()
 }
