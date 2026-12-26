@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub const PROMPT: &str = "builtin/prompt";
 pub const DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT: i32 = 3;
 const RUN_SPEC_VERSION: i64 = 1;
 
@@ -51,11 +52,21 @@ impl RoutineExecutionMode {
     }
 }
 
-pub fn run_attention_in_routine_thread(mode: Option<&str>) -> bool {
-    !matches!(
-        mode.and_then(RoutineExecutionMode::parse),
-        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script)
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AttentionTarget {
+    None,
+    Thread,
+    Channel,
+}
+
+pub(super) fn attention_target(mode: Option<&str>) -> AttentionTarget {
+    match mode.and_then(RoutineExecutionMode::parse) {
+        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script) => {
+            AttentionTarget::None
+        }
+        Some(RoutineExecutionMode::Channel) => AttentionTarget::Channel,
+        None | Some(RoutineExecutionMode::Thread) => AttentionTarget::Thread,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -140,6 +151,9 @@ fn definition(
         return Err(format!(
             "execution_mode '{mode}' is retired; expected thread, channel or script"
         ));
+    }
+    if parsed == RoutineExecutionMode::Script && script_ref == Some(PROMPT) {
+        return Err("execution_mode 'script' cannot deliver a prompt".into());
     }
     Ok(ExecutionDefinition {
         mode: parsed,
