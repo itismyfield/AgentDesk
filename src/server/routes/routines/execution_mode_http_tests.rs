@@ -2293,7 +2293,8 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         assert_eq!(body["code"], "policy");
         assert_eq!(body["context"]["reason"], "automation_requester_unverified");
         let error = body["error"].as_str().unwrap();
-        assert!(error.contains("사람이 연 턴") && error.contains("agentdesk guide automation"));
+        assert!(error.contains("Discord 글로 연 턴"));
+        assert!(error.contains("agentdesk guide automation"));
         assert!(body.get("items").is_none());
     }
     for other in [
