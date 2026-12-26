@@ -175,18 +175,32 @@ async fn self_rule_review_coalesces_same_criterion_and_restarts_pg() {
 #[tokio::test]
 async fn self_rule_review_finished_project_dedupes_done_seq_pg() {
     let mut world = setup(true, false).await;
-    for id in ["a", "b"] {
-        world.add("code", id, id).await;
-        attempt(&world, id, id, json!({"measures":{"score":4}})).await;
-        tick(&world).await;
-        tick(&world).await;
-        let turn = world.rules.try_recv().unwrap();
-        reply(&world, &turn, json!([])).await;
-        assert!(world.rules.try_recv().is_err());
-    }
+    world.add("code", "a", "a").await;
+    attempt(&world, "a", "a", json!({"measures":{"score":4}})).await;
+    tick(&world).await;
+    tick(&world).await;
+    let completions = || events::list(&world.site.pool, "code", Some("project_done"), 0);
+    let done = completions().await.unwrap();
+    assert_eq!(done.len(), 1);
+    assert!(reviews(&world).await.is_empty());
+    assert!(world.rules.is_empty());
+
+    world.add("code", "b", "b").await;
+    let failed = attempt(&world, "b", "b", json!({"measures":{"score":0}})).await;
+    tick(&world).await;
+    let turn = world.rules.try_recv().unwrap();
     let all = reviews(&world).await;
-    assert_eq!(all.len(), 2);
-    assert_ne!(all[0].payload["done"], all[1].payload["done"]);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].payload["done"], done[0].seq);
+    assert_eq!(all[0].payload["groups"][0]["runs"][0]["id"], failed);
+    reply(&world, &turn, json!([])).await;
+
+    attempt(&world, "b", "revised", json!({"measures":{"score":4}})).await;
+    tick(&world).await;
+    tick(&world).await;
+    assert_eq!(completions().await.unwrap().len(), 2);
+    assert_eq!(reviews(&world).await.len(), 1);
+    assert!(world.rules.is_empty());
     world.site.close().await;
 }
 
