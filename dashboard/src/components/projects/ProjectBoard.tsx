@@ -32,7 +32,7 @@ export function ItemProgress({ item, tr, isKo }: { item: ProjectItem; tr: Tr; is
   const date = seoulDate(at);
   const time = (date === seoulDate(now) ? "" : date.slice(5).replace("-", "/") + " ") + seoulTime(at);
   let timeLabel: string;
-  if (isFinished(item)) {
+  if (["done", "cancelled", "failed"].includes(item.status)) {
     timeLabel = tr(`${time}에 ${state.text}`, `${state.text} at ${time}`);
   } else {
     const seconds = Math.max(0, Math.floor((now - Date.parse(at)) / 1000));
