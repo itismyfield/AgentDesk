@@ -177,6 +177,7 @@ pub struct TurnDisplay {
     pub terminal: Option<output::RecordedTerminal>,
     pub failed: bool,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub state_since: Option<chrono::DateTime<chrono::Utc>>,
     permission: Weak<()>,
 }
 
@@ -221,6 +222,7 @@ fn begin_display((dir, header, key): Source<'_>, (gate, epoch): Authority<'_>, f
         terminal: None,
         failed: false,
         since: None,
+        state_since: fresh.then(chrono::Utc::now),
         permission: Weak::new(),
     };
     entries.insert(header.destination, display);
@@ -246,6 +248,9 @@ impl output::RecordedPrompt {
                 current.since = Some(chrono::Utc::now());
                 current.terminal = self.terminal.as_ref().map(|(_, end)| end.clone());
                 current.failed = self.failure.is_some();
+            }
+            if self.terminal.is_some() || !current.permission.ptr_eq(&permission) {
+                current.state_since = Some(self.terminal_at.unwrap_or_else(chrono::Utc::now));
             }
             current.permission = permission;
         }

@@ -475,7 +475,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
         Instant::now() - Duration::from_secs(age_secs),
     );
     presence.notice = Some(owner);
-    presence.activity_since = Utc::now() - chrono::Duration::seconds(age_secs as i64);
+    presence.known.1 = Some(Utc::now() - chrono::Duration::seconds(age_secs as i64));
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 

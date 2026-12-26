@@ -47,6 +47,7 @@ pub(in crate::services::discord) async fn cmd_status(
         ctx.defer_ephemeral().await?;
         let text = status_all::report(ctx)
             .await
+            .inspect_err(|error| tracing::warn!(%error, "status all could not read channels"))
             .unwrap_or_else(|_| "채널 상태를 읽지 못했습니다.".into());
         let reply = poise::CreateReply::default().content(text).ephemeral(true);
         crate::services::discord::text_reply::send(ctx, reply).await?;

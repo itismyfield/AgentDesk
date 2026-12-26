@@ -172,10 +172,9 @@ pub async fn observe_source_busy(
 pub fn snapshot() -> serde_json::Value {
     let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
     channels.extend(lock(&PRESENCE).keys().copied());
-    channels
-        .into_iter()
-        .filter_map(|id| query(id, Presence::signal).map(|s| (id.to_string(), s)))
-        .collect()
+    let signal = |p: &Presence| serde_json::json!([p.state(), p.known.1.map(|at| at.timestamp())]);
+    let read = |id: u64| Some((id.to_string(), query(id, signal)?));
+    channels.into_iter().filter_map(read).collect()
 }
 
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
@@ -212,8 +211,7 @@ fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
         Some(_) => Error,
     };
     let mut presence = Presence::new();
-    presence.activity_since = turn.since?;
-    presence.observed_at = turn.since;
+    (presence.observed_at, presence.known.1) = (turn.since, turn.state_since);
     (presence.activity, presence.reason) = match state {
         Working => (Activity::Busy, "working"),
         Blocked => (Activity::Busy, "permission_pending"),
@@ -235,7 +233,7 @@ pub struct Presence {
     observed_at: Option<DateTime<Utc>>,
     session: Option<String>,
     source: Option<String>,
-    activity_since: DateTime<Utc>,
+    known: (&'static str, Option<DateTime<Utc>>),
     generation: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
@@ -261,7 +259,7 @@ impl Presence {
             observed_at: None,
             session: None,
             source: None,
-            activity_since: Utc::now(),
+            known: ("unknown", None),
             generation: 0,
             next_typing_at: None,
             sending: None,
@@ -280,16 +278,15 @@ impl Presence {
         }
     }
 
-    fn signal(&self) -> serde_json::Value {
-        let state = match self.reason {
+    fn state(&self) -> &'static str {
+        match self.reason {
             "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
             | "permission_pending" => "blocked",
             "osc_done" | "done" | "closed" => "done",
             _ if self.activity == Activity::Busy => "working",
             _ if self.activity == Activity::Idle => "idle",
             _ => "unknown",
-        };
-        serde_json::json!([state, self.activity_since.timestamp()])
+        }
     }
 
     pub fn json(&self) -> serde_json::Value {
@@ -300,7 +297,7 @@ impl Presence {
             "observed_at": self.observed_at,
             "session": self.session,
             "source_id": self.source,
-            "activity_since": self.activity_since,
+            "activity_since": self.known.1,
             "generation": self.generation,
             "typing": {
                 "sent_ok_total": self.sent_ok_total,
@@ -714,15 +711,19 @@ pub fn apply(
         }
         presence.next_typing_at = None;
         presence.activity = observed.activity;
-        presence.activity_since = Utc::now();
-        presence.woken_head = None;
+        (presence.woken_head, presence.queue_held) = (None, None);
         presence.busy_woken = None;
-        presence.queue_held = None;
         presence.held_noticed = false;
-        match observed.activity {
-            Activity::Busy => actions.push(Action::Typing(presence.generation)),
-            Activity::Idle | Activity::Unknown => {}
+        if observed.activity == Activity::Busy {
+            actions.push(Action::Typing(presence.generation));
         }
+    }
+    let state = presence.state();
+    if state != "unknown" && presence.known.0 != state {
+        let closed = reading.closed_boundary().ok().filter(|_| state == "done");
+        let ended = closed.and_then(|end| end.source.metadata().ok()?.modified().ok());
+        let witnessed = (presence.known.0 != "unknown").then(Utc::now);
+        presence.known = (state, ended.map(Into::into).or(witnessed));
     }
     if let Some(notice) = &presence.notice {
         let unknown =

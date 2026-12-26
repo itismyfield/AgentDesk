@@ -59,36 +59,31 @@ type Sessions<'a> = HashMap<&'a str, (Option<&'a str>, Option<&'a str>)>;
 
 fn render(sessions: Sessions<'_>, nodes: &[Value], local: &Value, here: Option<&str>) -> String {
     let mut lines = Vec::new();
-    let mut idle = 0;
-    let mut missing = nodes
-        .iter()
-        .any(|n| n["status"] == "offline" && n["instance_id"].as_str() != here);
-    for (id, (beat, owner)) in sessions {
-        let remote = owner.is_some() && owner != here;
-        let signal = if remote {
+    let (mut idle, mut unknown, mut missing) = (0, 0, false);
+    for (id, (_, owner)) in sessions {
+        let presence = if owner.is_some() && owner != here {
             let online = nodes
                 .iter()
                 .find(|n| n["instance_id"].as_str() == owner && n["status"] == "online");
-            &online.unwrap_or(&Value::Null)["capabilities"]["channel_presence"][id]
+            &online.unwrap_or(&Value::Null)["capabilities"]["channel_presence"]
         } else {
-            &local[id]
+            local
         };
-        let (order, label) = match signal[0].as_str() {
-            Some("blocked") => (0, "답 기다림"),
-            Some("working") => (1, "작업 중"),
-            Some("done") => (2, "끝남"),
-            Some("idle") => {
-                idle += 1;
-                continue;
-            }
-            _ => {
-                missing |= remote && (signal.is_null() || beat.is_none());
-                continue;
-            }
+        let signal = &presence[id];
+        let state = signal[0].as_str().unwrap_or("unknown");
+        missing |= presence.is_null();
+        idle += i32::from(state == "idle");
+        unknown += i32::from(state == "unknown");
+        let (order, label) = match state {
+            "blocked" => (0, "답 기다림"),
+            "working" => (1, "작업 중"),
+            "done" => (2, "끝남"),
+            _ => continue,
         };
-        if let Some(since) = signal[1].as_i64() {
-            lines.push((order, format!("<#{id}> {label} <t:{since}:R>\n")));
-        }
+        let since = signal[1]
+            .as_i64()
+            .map_or(String::new(), |at| format!(" <t:{at}:R>"));
+        lines.push((order, format!("<#{id}> {label}{since}\n")));
     }
     lines.sort_unstable();
     let mut text = String::new();
@@ -102,7 +97,7 @@ fn render(sessions: Sessions<'_>, nodes: &[Value], local: &Value, here: Option<&
         }
         text.push_str(line);
     }
-    format!("{text}쉬는 채널 {idle}개")
+    format!("{text}쉬는 채널 {idle}개, 확인 안 된 채널 {unknown}개")
 }
 
 #[cfg(test)]
