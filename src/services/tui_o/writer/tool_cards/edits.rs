@@ -34,14 +34,13 @@ impl Edit {
 
 impl Edits {
     pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], statuses: &[char]) {
-        if rows.iter().all(|row| !matches!(row.status, '?' | '·'))
-            || rows
-                .iter()
-                .all(|row| row.meta.minimal && row.meta.repl_parent.is_some())
-        {
+        if rows.iter().all(|row| !matches!(row.status, '?' | '·')) {
             return;
         }
         let original = payload(rows, false);
+        if original.is_empty() {
+            return;
+        }
         let mut rows = rows.to_vec();
         for (row, status) in rows.iter_mut().zip(statuses) {
             row.status = *status;

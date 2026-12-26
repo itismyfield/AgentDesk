@@ -233,6 +233,7 @@ impl CommandContext for DiscordContext<'_> {
     }
 }
 
+#[doc = "/tool-call detail|minimal|off|status — 도구 카드 수준 설정·조회. minimal은 REPL 내부 줄을 숨기고 같은 묶음 안의 개수만 표시합니다"]
 #[poise::command(slash_command, rename = "tool-call")]
 pub(in crate::services::discord) async fn cmd_tool_call(
     ctx: Context<'_>,
