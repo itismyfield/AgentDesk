@@ -48,6 +48,7 @@ fn scope(
         channel: owner.channel_id.parse().unwrap(),
         registration: owner.channel_id.parse().unwrap(),
         policy_host: &thread_host::parent_policy(owner.channel_id.parse().unwrap()),
+        ended_at: None,
         provider: &ProviderKind::Claude,
         token_hash: TOKEN,
         name: &owner.logical_key,

@@ -128,6 +128,7 @@ struct HostReads<'a> {
     channel: u64,
     registration: u64,
     policy_host: &'a PolicyHost,
+    ended_at: Option<&'a ChannelEndpoint>,
     provider: &'a ProviderKind,
     token_hash: &'a str,
     name: &'a str,
@@ -226,6 +227,7 @@ fn host_scope_result(reads: HostReads<'_>) -> Scope {
         Err(reason) => return hold(reason),
     };
     if let Some(endpoint) = endpoint {
+        let endpoint = reads.ended_at.unwrap_or(endpoint);
         let retired_marker = match &evidence.host_marker {
             HostWitness::Absent => true,
             HostWitness::Known { kind, target: None } => *kind == endpoint.host,

@@ -222,6 +222,7 @@ impl Snapshot {
             channel: self.channel.get(),
             registration,
             policy_host: &self.policy_host,
+            ended_at: self.ended_at.as_ref(),
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,
