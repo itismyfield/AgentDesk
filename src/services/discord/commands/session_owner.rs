@@ -3,13 +3,13 @@ use std::io;
 use poise::serenity_prelude as serenity;
 use sqlx::PgPool;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::intake_router_hook::{SessionOwnerResolution, resolve_session_owner};
 use crate::services::cluster::node_registry::{
     list_worker_nodes, resolve_self_instance_id_without_config,
 };
 use crate::services::discord::host_defer_gate::host_decision_of;
 use crate::services::discord::shared_data::SharedData;
-use crate::services::provider::ProviderKind;
 
 const CLEAR_INSTRUCTION: &str = "세션을 초기화하세요";
 const CLEAR_SESSIONS_READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);

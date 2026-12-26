@@ -68,11 +68,6 @@ pub(in crate::services::discord::router::message_handler) async fn restore_cache
     let restored = adk_session::fetch_provider_session_id(key, provider, shared.api_port).await;
     if let Some(restored_session_id) = restored {
         *state.reason = "selector_loaded";
-        tracing::info!(
-            session_key = key,
-            reason = *state.reason,
-            "loaded provider session selector"
-        );
         let mut data = shared.core.lock().await;
         if let Some(session) = data.sessions.get_mut(&channel_id) {
             if state

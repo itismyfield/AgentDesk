@@ -290,7 +290,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
         .await?;
     }
 
-    crate::services::termination_audit::init_audit_db(pg_pool.clone());
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 

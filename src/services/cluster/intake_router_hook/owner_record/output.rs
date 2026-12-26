@@ -201,7 +201,7 @@ pub async fn source_origin(
 }
 
 pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGuard, AcquireError> {
-    use crate::services::provider::ProviderKind;
+    use crate::domain::provider::ProviderKind;
     let mut tx = begin(pool).await?;
     let mut identities = [
         ProviderKind::Claude,

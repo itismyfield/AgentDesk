@@ -1,5 +1,7 @@
 use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-use crate::services::message_outbox::{OutboxEnqueueError, OutboxMessage, enqueue_outbox_pg_on_tx};
+use crate::services::message_outbox::{
+    OutboxEnqueueError, OutboxMessage, enqueue_outbox_pg_on_tx_with_ttl,
+};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -116,8 +118,9 @@ async fn plain_enqueue_reads_default_after_rows_and_census_after_insert_pg() {
     let producer_pool = pool.clone();
     let producer = tokio::spawn(async move {
         let mut tx = producer_pool.begin().await.unwrap();
-        let id = enqueue_outbox_pg_on_tx(&mut tx, notice("channel:72280731"))
+        let id = enqueue_outbox_pg_on_tx_with_ttl(&mut tx, notice("channel:72280731"), 0)
             .await
+            .unwrap()
             .unwrap();
         tx.commit().await.unwrap();
         id
@@ -159,10 +162,11 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
     .execute(&mut *tx)
     .await
     .unwrap();
-    let designated = enqueue_outbox_pg_on_tx(&mut tx, notice("channel:72280732"))
+    let designated = enqueue_outbox_pg_on_tx_with_ttl(&mut tx, notice("channel:72280732"), 0)
         .await
+        .unwrap()
         .unwrap();
-    enqueue_outbox_pg_on_tx(
+    enqueue_outbox_pg_on_tx_with_ttl(
         &mut tx,
         OutboxMessage {
             target: "channel:72280733",
@@ -172,8 +176,10 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
             reason_code: Some("headless.delivery"),
             session_key: None,
         },
+        0,
     )
     .await
+    .unwrap()
     .unwrap();
     let read = |id: i64| {
         sqlx::query_scalar::<_, Option<Value>>(
@@ -202,7 +208,7 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
         .execute(&mut *tx)
         .await
         .unwrap();
-    let error = enqueue_outbox_pg_on_tx(&mut tx, notice("channel:72280732"))
+    let error = enqueue_outbox_pg_on_tx_with_ttl(&mut tx, notice("channel:72280732"), 0)
         .await
         .expect_err("a failed provider query fails the enqueue");
     let OutboxEnqueueError::Database(error) = error else {

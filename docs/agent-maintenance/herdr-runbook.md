@@ -418,7 +418,6 @@ dcserver 재접속은 provider 응답을 자동으로 재실행하는 경로가 
 | 실행·hold 현재 관측 | `<ADK> herdr status` | `executions`, `other_input_holds`; launch evidence와 pane 상태. Retired는 hold가 남을 때만 표시됨 | `src/cli/herdr.rs:299`, `:317` |
 | 현재 턴 | `GET /api/health/detail` | 해당 provider·채널의 `mailboxes`에서 `has_cancel_token`, `agent_turn_status`, `queue_depth`, `queue_holds_input`, `front_wait`(아직 보내지 않은 큐 맨 앞 입력) 확인 | `src/services/discord/health/mailbox.rs`의 `MailboxHealthSnapshot` |
 | 대기 intervention·relay | `GET /api/channels/<channel>/watcher-state` | `has_pending_queue`와 이용 가능한 mailbox·relay 필드. `unread_bytes=null`은 0이 아님. O drain 전체 증명 불가 | `src/server/routes/domains/runtime.rs:109`; `src/server/routes/queue_api.rs:267`; `src/services/discord/health/snapshot.rs:78`, `:117` |
-| dispatch 참고 조회 | `GET /api/channels/<channel>/queue` | `dispatches` 목록. mailbox 입력 목록이나 확실한 배출 판정으로 사용하지 않음 | `src/server/routes/queue_api.rs:20` |
 | 종료 session key 후보 | `GET /api/sessions` | `sessions[].session_key`, provider·instance·agent. 조회 상태 필터가 있고 channel/nonce 결합은 없음. [O-U-6] 필요 | `src/server/routes/agents_crud.rs` |
 
 Socket API는 코드의 line-delimited JSON 방식으로 요청마다 별도 연결을 사용한다. framing 소스에는 미검증 가정이라는 주석이 남아 있다. [O-U-8] 채택 바이너리에서 실제 framing·필수 응답 필드·오류 응답을 격리 환경으로 확인한다.

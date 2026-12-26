@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::slots;
 use super::{checked_path, current, json_path, json_text, rejected, requested, require_exact_keys};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::provider_auth_profile::{ProviderAuthOverlay, provider_credential_env_keys};
 
 const PROVIDERS: [&str; 2] = ["claude", "codex"];

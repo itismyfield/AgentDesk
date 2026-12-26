@@ -8,7 +8,7 @@ use crate::db::agents::AgentChannelBindings;
 pub use crate::db::session_transcripts::AnswerAbsenceReason;
 use crate::db::session_transcripts::headless_final_message;
 use crate::db::turns::{OriginReceipt, TerminalOutcome, find_agent_input_receipt};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub fn validate_public_origin(origin_id: Option<&str>) -> Result<(), &'static str> {
     if origin_id.is_some_and(|origin| origin.trim().starts_with(ORIGIN_PREFIX)) {

@@ -1,9 +1,9 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelKind {

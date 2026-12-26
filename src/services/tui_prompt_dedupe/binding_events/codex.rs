@@ -4,19 +4,6 @@ use crate::services::codex_tui::session::codex_tui_rollout_paths_same;
 use crate::services::codex_tui::session::source_observation::VerifiedCodexHookSource;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 
-#[cfg(any(test, feature = "test-support"))]
-fn events_dir() -> io::Result<Option<PathBuf>> {
-    Ok(super::events_dir()?.or_else(|| {
-        std::env::var_os("AGENTDESK_TEST_CODEX_BINDING_ROOT")
-            .map(|root| PathBuf::from(root).join(BINDING_EVENTS_DIR))
-    }))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn log_path(channel: u64) -> io::Result<Option<PathBuf>> {
-    Ok(events_dir()?.map(|root| root.join(format!("{channel}.log"))))
-}
-
 #[cfg(unix)]
 pub mod settled;
 
@@ -159,9 +146,6 @@ pub(crate) fn record(
         .channel_id
         .filter(|id| *id != 0)
         .ok_or_else(|| io::Error::other("Codex binding has no channel log"))?;
-    if log_path(channel)?.is_none() {
-        return Err(io::Error::other("Codex binding log unavailable"));
-    }
     let source = verified
         .map(|v| {
             let (dev, ino) = match v.identity {

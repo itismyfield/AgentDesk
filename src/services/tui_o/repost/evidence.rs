@@ -27,27 +27,14 @@ pub struct RunScope {
 /// Everything absence evidence is about; any change means the passes looked for something else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EvidenceScope {
-    #[cfg(any(test, feature = "test-support"))]
     pub key: PieceKey,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) key: PieceKey,
     pub(crate) payload_sha256: String,
     pub(crate) echo_sha256: String,
-    #[cfg(any(test, feature = "test-support"))]
     pub sender_id: u64,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) sender_id: u64,
     pub(crate) identity_version: i32,
     pub(crate) split_version: i32,
     pub(crate) matcher_version: i32,
-    #[cfg(any(test, feature = "test-support"))]
-    pub row_revision: i64,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) row_revision: i64,
-    #[cfg(any(test, feature = "test-support"))]
-    /// Every consumed slot, all settled: the sends the passes looked for.
-    pub checked_slots: Vec<u8>,
-    #[cfg(not(any(test, feature = "test-support")))]
     /// Every consumed slot, all settled: the sends the passes looked for.
     pub(crate) checked_slots: Vec<u8>,
     /// The piece's own stored anchor, never the ledger's latest one.
@@ -126,10 +113,7 @@ mod completed_pass {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use completed_pass::CompletedPass;
-#[cfg(any(test, feature = "test-support"))]
-pub use completed_pass::CompletedPass;
 
 impl CompletedPass {
     pub(super) fn new(

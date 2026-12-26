@@ -4,8 +4,8 @@ use std::time::Duration;
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use tokio::time::Instant;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::shared_state::gateway_lease_diagnostics::Diagnostics;
-use crate::services::provider::ProviderKind;
 
 const PREFERRED_WAIT_WARN_INTERVAL: Duration = Duration::from_secs(600);
 

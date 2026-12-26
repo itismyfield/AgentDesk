@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::SharedData;
+use crate::db::dispatched_sessions::termination;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
 #[cfg(unix)]
@@ -49,14 +50,7 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     .ok()
     .flatten();
 
-    let _ = sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected'
-         WHERE session_key = $1 AND hosted_execution IS NULL",
-    )
-    .bind(session_key)
-    .execute(pool)
-    .await;
+    let _ = termination::disconnect_unhosted_pg(pool, session_key).await;
 
     prior_status.is_some_and(|status| status != "disconnected")
 }
@@ -128,18 +122,7 @@ pub(crate) async fn clear_recap_pointer(
     session_key: &str,
     expected_message_id: u64,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions
-         SET idle_recap_message_id = NULL,
-             idle_recap_channel_id = NULL
-         WHERE session_key = $1
-           AND idle_recap_message_id = $2",
-    )
-    .bind(session_key)
-    .bind(expected_message_id as i64)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected() > 0)
+    termination::clear_idle_recap_pg(pool, session_key, expected_message_id as i64).await
 }
 
 pub(crate) async fn lookup_active_recap_for_channel(

@@ -118,9 +118,15 @@ async fn image_outbox_paths_preserve_retry_restart_and_dedupe_pg() {
     );
 
     let mut tx = pool.begin().await.unwrap();
-    enqueue_outbox_pg_on_tx_with_attachment(&mut tx, message("plain"), Some(image()))
-        .await
-        .unwrap();
+    enqueue_outbox_pg_on_tx_with_ttl_and_attachment_for_test(
+        &mut tx,
+        message("plain"),
+        0,
+        Some(image()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     tx.commit().await.unwrap();
     let mut claimed = Vec::new();
     for _ in 0..5 {
@@ -208,7 +214,7 @@ async fn legacy_enqueue_wrappers_keep_null_attachment_bytes_pg() {
     enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("tx-ttl"), 0)
         .await
         .unwrap();
-    enqueue_outbox_pg_on_tx(&mut tx, message("tx-plain"))
+    enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx(&mut tx, message("tx-plain"))
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -438,11 +444,13 @@ async fn image_claim_batch_budget_and_old_consumer_barrier_pg() {
     enqueue_outbox_pg_with_attachment_on_tx(&mut tx, message("budget-second"), Some(image()))
         .await
         .unwrap();
-    enqueue_outbox_pg_on_tx(&mut tx, message("budget-text-one"))
+    enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("budget-text-one"), 0)
         .await
+        .unwrap()
         .unwrap();
-    enqueue_outbox_pg_on_tx(&mut tx, message("budget-text-two"))
+    enqueue_outbox_pg_on_tx_with_ttl(&mut tx, message("budget-text-two"), 0)
         .await
+        .unwrap()
         .unwrap();
     tx.commit().await.unwrap();
     let error = sqlx::query("UPDATE message_outbox SET status='processing', claim_owner='old', claimed_at=NOW() WHERE id=$1").bind(first).execute(&pool).await.unwrap_err();

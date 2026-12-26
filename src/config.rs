@@ -8,7 +8,13 @@ pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
-pub use runtime_settings::{ProviderConfig, RuntimeSettingsConfig, default_provider_tui_hosting};
+pub use runtime_settings::{
+    ProviderConfig, RuntimeMode, RuntimeSettingsConfig, channel_effective_tui_request,
+    default_provider_tui_hosting,
+};
+pub(crate) use runtime_settings::{
+    channel_runtime_mode_explicit, effective_tui_request, tui_binding_ids,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 

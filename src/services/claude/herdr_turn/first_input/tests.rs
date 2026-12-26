@@ -427,7 +427,7 @@ fn cold_herdr_thread_first_reservation_pg() {
         }
         let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = captured.clone();
-        let log = p5::log_path(channel).unwrap().unwrap();
+        let log = p5::log_path(channel).unwrap();
         rig.on_send(move |_| {
             let event = std::fs::read_to_string(&log)
                 .ok()

@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {

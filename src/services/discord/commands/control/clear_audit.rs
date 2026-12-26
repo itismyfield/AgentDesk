@@ -6,8 +6,8 @@ use sqlx::PgPool;
 use super::super::session_owner::check_clear_owner;
 use super::clear_report::ClearReport;
 use crate::db::discord_audit::{self, Event};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) const SESSION_CLEAR_FAILED_RESPONSE: &str =
     "세션을 초기화하지 못했어요. 잠시 후 /clear를 다시 실행해 주세요.";

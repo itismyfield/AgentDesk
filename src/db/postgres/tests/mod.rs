@@ -1248,6 +1248,7 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     struct Counts {
         candidates: usize,
         literal: usize,
+        composed: usize,
         nonliteral: usize,
         unsupported_kind: usize,
         error: usize,
@@ -1265,7 +1266,8 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum Candidate {
         Literal { sql: String },
-        Nonliteral,
+        Composed { sqls: Vec<String> },
+        Nonliteral { reason: String },
         UnsupportedKind,
         Error { reason: String },
     }
@@ -1296,48 +1298,66 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
         ..Default::default()
     };
     let mut covered = [0; PREPARE_ROOTS.len()];
-    let mut literals = Vec::new();
+    let mut statements = Vec::new();
+    let mut unclassified = Vec::new();
     for Site {
         path,
         line,
         candidate,
     } in inventory.rows
     {
-        match candidate {
+        let sqls = match candidate {
             Candidate::Literal { sql } => {
                 counts.literal += 1;
-                if let Some(root) = PREPARE_ROOTS
-                    .iter()
-                    .position(|root| path.starts_with(*root))
-                {
-                    covered[root] += 1;
-                }
-                literals.push((path, line, sql));
+                vec![sql]
             }
-            Candidate::Nonliteral => counts.nonliteral += 1,
-            Candidate::UnsupportedKind => counts.unsupported_kind += 1,
+            Candidate::Composed { sqls } => {
+                counts.composed += 1;
+                sqls
+            }
+            Candidate::Nonliteral { reason } => {
+                counts.nonliteral += 1;
+                unclassified.push(format!("{path}:{line}: {reason}"));
+                continue;
+            }
+            Candidate::UnsupportedKind => {
+                counts.unsupported_kind += 1;
+                continue;
+            }
             Candidate::Error { reason } => panic!("SQL inventory {path}:{line}: {reason}"),
+        };
+        if let Some(root) = PREPARE_ROOTS
+            .iter()
+            .position(|root| path.starts_with(*root))
+        {
+            covered[root] += 1;
         }
+        statements.extend(sqls.into_iter().map(|sql| (path.clone(), line, sql)));
     }
     assert!(output.status.success(), "production SQL inventory failed");
     assert_eq!(inventory.counts.error, 0);
     assert_eq!(counts, inventory.counts);
+    assert!(
+        unclassified.is_empty(),
+        "production SQL without a known shape:\n{}",
+        unclassified.join("\n"),
+    );
     for (root, count) in PREPARE_ROOTS.into_iter().zip(covered) {
-        assert!(count > 0, "no production literal SQL inventoried in {root}");
+        assert!(count > 0, "no production SQL inventoried in {root}");
     }
 
     let fixture = TestDatabase::create().await;
     let pool = connect_test_pool_with_max_connections_and_migrate(
         &fixture.database_url,
-        "production literal SQL PREPARE",
+        "production SQL PREPARE",
         1,
     )
     .await
     .expect("migrate SQL PREPARE fixture");
     let mut conn = pool.acquire().await.expect("get SQL PREPARE connection");
-    let checked = literals.len();
+    let checked = statements.len();
     let mut failures = Vec::new();
-    for (path, line, sql) in literals {
+    for (path, line, sql) in statements {
         if let Err(error) = (&mut *conn)
             .prepare(AssertSqlSafe(sql).into_sql_str())
             .await
@@ -1346,13 +1366,13 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
         }
     }
     drop(conn);
-    close_test_pool(pool, "production literal SQL PREPARE")
+    close_test_pool(pool, "production SQL PREPARE")
         .await
         .expect("close SQL PREPARE fixture pool");
     fixture.drop().await;
     assert!(
         failures.is_empty(),
-        "{} of {checked} production literals failed PostgreSQL PREPARE:\n{}",
+        "{} of {checked} production statements failed PostgreSQL PREPARE:\n{}",
         failures.len(),
         failures.join("\n"),
     );
