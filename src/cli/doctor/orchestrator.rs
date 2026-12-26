@@ -510,13 +510,11 @@ mod herdr_policy;
 use herdr_policy::build_core_checks;
 
 fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
-    use crate::services::session_host::registry::{
-        CoreEngineUsability, EngineInstall, onboarding_engines,
-    };
+    use crate::services::session_host::registry::{CoreEngineUsability, EngineInstall};
     let cores = config::session_hosts::BootSessionHosts::from_config(cfg)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
-    onboarding_engines(&cores)
+    crate::services::session_host::registry::onboarding_engines(&cores)
         .into_iter()
         .map(|found| {
             let engine = found.engine;
@@ -846,6 +844,25 @@ mod profile_filter_tests {
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
+
+    #[test]
+    fn doctor_uses_shared_program_readiness() {
+        use crate::services::onboarding::dependencies::{ProgramState, program};
+        for (state, label) in [
+            (ProgramState::Ready, "ready"),
+            (ProgramState::Missing, "missing"),
+            (ProgramState::LoginRequired, "login_required"),
+        ] {
+            let mut row = program("gh").unwrap();
+            row.state = state;
+            let check = super::optional_connector_checks::program_check(row);
+            assert_eq!(check.evidence.unwrap()["state"], label);
+            assert_eq!(
+                check.status == super::CheckStatus::Pass,
+                state == ProgramState::Ready
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]

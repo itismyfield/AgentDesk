@@ -20,9 +20,8 @@ const CALENDAR: Topics = &[Topic::Calendar];
 const MY_TASK: Topics = &[Topic::MyTask];
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
-    let driver = dirs::home_dir()
-        .unwrap_or_default()
-        .join(".local/bin/cua-driver");
+    let driver =
+        crate::services::platform::binary_resolver::desktop_driver_path().unwrap_or_default();
     let handoff = super::super::desktop_handoff::router(state.clone(), driver);
     let dashboard = DashboardState::new(state.pg_pool.clone(), state.config.discord.owner_id);
     protected_api_domain(
