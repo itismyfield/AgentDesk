@@ -59,7 +59,7 @@ sysinfo = { version = "0.37", default-features = false, features = ["system", "d
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-toml_edit = { version = "=0.25.17", default-features = false, features = ["parse"] }
+toml_edit = { version = "=0.25.17", default-features = false, features = ["display", "parse"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-width = "0.2"

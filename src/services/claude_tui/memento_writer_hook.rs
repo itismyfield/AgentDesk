@@ -40,7 +40,9 @@ pub(super) fn observe(
         tracing::warn!("Memento writer receipt directory unavailable; allowing managed MCP write");
         return None;
     };
-    let (endpoint, identity) = crate::services::mcp_config::managed_memento_hook_identity()?;
+    let name = tool_name(payload);
+    let (server, _) = memory_tool(&name)?;
+    let (endpoint, identity) = crate::services::mcp_config::managed_memento_hook_identity(server)?;
     let dir = root.join("state/memento-writer");
     observe_at(
         ReceiptStore {
@@ -93,35 +95,31 @@ fn tool_name(payload: &Value) -> String {
         .to_ascii_lowercase()
 }
 
+fn memory_tool(name: &str) -> Option<(&str, &str)> {
+    let (server, tool) = match name.strip_prefix("mcp__") {
+        Some(mcp) => mcp.split_once("__")?,
+        None => name.split_once(['.', '/'])?,
+    };
+    crate::config::MEMORY_SERVERS
+        .contains(&server)
+        .then_some((server, tool))
+}
+
 fn is_mutation(payload: &Value) -> bool {
     matches!(
-        tool_name(payload).as_str(),
-        "mcp__memento__amend"
-            | "memento.amend"
-            | "memento/amend"
-            | "mcp__memento__forget"
-            | "memento.forget"
-            | "memento/forget"
-            | "mcp__memento__memory_consolidate"
-            | "memento.memory_consolidate"
-            | "memento/memory_consolidate"
-            | "mcp__memento__session_rotate"
-            | "memento.session_rotate"
-            | "memento/session_rotate"
+        memory_tool(&tool_name(payload)),
+        Some((
+            _,
+            "amend" | "forget" | "memory_consolidate" | "session_rotate"
+        ))
     )
 }
 
 fn is_write(payload: &Value) -> bool {
-    let name = tool_name(payload);
     is_mutation(payload)
         || matches!(
-            name.as_str(),
-            "mcp__memento__remember"
-                | "memento.remember"
-                | "memento/remember"
-                | "mcp__memento__reflect"
-                | "memento.reflect"
-                | "memento/reflect"
+            memory_tool(&tool_name(payload)),
+            Some((_, "remember" | "reflect"))
         )
 }
 

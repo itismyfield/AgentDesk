@@ -266,6 +266,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         "version": 1, "updated_at_ms": 7, "step": 2,
         "provider_bots": [{"provider": "codex", "token": "fixture"}],
         "provider_statuses": {"codex": {"installed": true}},
+        "engine": "hc",
         "agents": [{"id": "coder"}],
         "channel_assignments": [{"agent_id": "coder"}],
     }))
@@ -283,7 +284,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         "command_token": "", "notify_token": "",
         "command_bot_info": null, "notify_bot_info": null,
         "provider_statuses": {"codex": {"installed": true, "logged_in": false, "version": null}},
-        "selected_template": null,
+        "engine": "hc", "selected_template": null,
         "agents": [{"id": "coder", "name": "", "name_en": null, "description": "",
                     "description_en": null, "prompt": "", "custom": false}],
         "custom_name": "", "custom_desc": "", "custom_name_en": "", "custom_desc_en": "",

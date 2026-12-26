@@ -1211,6 +1211,92 @@
   },
   {
     "category": "admin",
+    "description": "Report which terminal engines answer and which one is preselected",
+    "example": {
+      "request": {},
+      "response": {
+        "engines": [
+          {
+            "engine": "hc",
+            "note": "Public terminal engine",
+            "usability": {
+              "state": "usable"
+            },
+            "install": {
+              "kind": "run",
+              "value": "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+            }
+          }
+        ],
+        "selected": "hc",
+        "step": "chosen"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/onboarding/engines",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Run the official install command of one terminal engine",
+    "example": {
+      "request": {
+        "body": {
+          "engine": "hc"
+        }
+      },
+      "response": {
+        "error": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "path": "/api/onboarding/install-engine",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Check the configured AnchorMind connection",
+    "example": {
+      "request": {},
+      "response": {
+        "connected": false,
+        "error": null,
+        "first_message": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/onboarding/memory",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Connect AnchorMind, hand its install to an agent, or keep file memory",
+    "example": {
+      "request": {
+        "body": {
+          "choice": "skip"
+        }
+      },
+      "response": {
+        "connected": false,
+        "error": null,
+        "first_message": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "path": "/api/onboarding/memory",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
     "description": "Generate onboarding prompt",
     "example": {
       "request": {

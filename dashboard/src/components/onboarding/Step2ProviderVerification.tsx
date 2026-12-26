@@ -1,6 +1,6 @@
 import { useMemo, type RefObject } from "react";
 
-import { Cap, StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
+import { Cap, type DotTone } from "../common/KitPrimitives";
 import type { ProviderBotEntry, ProviderStatus } from "../onboardingDraft";
 import {
   providerCliName,
@@ -8,7 +8,8 @@ import {
   providerLoginCommand,
   providerLoginHint,
 } from "./providerConfig";
-import { StepIntro } from "./OnboardingWizardSections";
+import { EngineSection, type EngineSetup } from "./EngineSetup";
+import { STATUS_LIST, StatusRow, StepIntro } from "./OnboardingWizardSections";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -17,6 +18,7 @@ interface Step2ProviderVerificationProps {
   btnPrimary: string;
   btnSecondary: string;
   checkingProviders: boolean;
+  engineSetup?: EngineSetup;
   providerBots: ProviderBotEntry[];
   goToStep: (step: number) => void;
   isKo: boolean;
@@ -65,6 +67,7 @@ export function Step2ProviderVerification({
   btnPrimary,
   btnSecondary,
   checkingProviders,
+  engineSetup,
   providerBots,
   goToStep,
   isKo,
@@ -89,30 +92,22 @@ export function Step2ProviderVerification({
         )}
       </StepIntro>
 
-      <ul data-testid="step2-provider-status" aria-label={tr("CLI 준비 상태", "CLI provider readiness")} aria-live="polite" className="m-0 list-none border-t border-[var(--line-soft)] p-0">
+      <ul data-testid="step2-provider-status" aria-label={tr("CLI 준비 상태", "CLI provider readiness")} aria-live="polite" className={STATUS_LIST}>
         {rows.map((row) => (
-          <li key={row.id} data-state={row.state} className="flex min-w-0 items-start gap-3 border-b border-[var(--line-soft)] py-3.5">
-            <StatusDot tone={checkingProviders ? "neutral" : row.tone} className="mt-[7px]" />
-            <span className="block min-w-0 flex-1 leading-5">
-              <span className="text-[13.5px] leading-5 font-medium text-[var(--fg)]">{row.name}</span>
-              {row.version ? <Cap className="ml-2">{row.version}</Cap> : null}
-              {checkingProviders ? null : row.steps.map((line) => (
-                <Cap key={line} className="mt-0.5 block leading-[18px] [overflow-wrap:anywhere]">{line}</Cap>
-              ))}
-            </span>
-            <span className="shrink-0 text-[13px] leading-5 text-[var(--fg-dim)]" style={{ color: checkingProviders ? undefined : toneText(row.tone) }}>
-              {checkingProviders ? tr("확인 중…", "Checking...") : row.label}
-            </span>
-          </li>
+          <StatusRow key={row.id} state={row.state} name={row.name} note={row.version}
+            tone={checkingProviders ? "neutral" : row.tone}
+            lines={checkingProviders ? [] : row.steps}
+            label={checkingProviders ? tr("확인 중…", "Checking...") : row.label} />
         ))}
       </ul>
+      {engineSetup ? <EngineSection setup={engineSetup} button={btnSecondary} tr={tr} /> : null}
 
       <div className="flex min-w-0 flex-col gap-3">
         <div className={actionRow}>
           <button type="button" onClick={() => goToStep(1)} className={`${btnSecondary} mr-auto`}>
             {tr("이전", "Back")}
           </button>
-          <button type="button" onClick={() => void onCheckProviders()} disabled={checkingProviders} className={btnSecondary}>
+          <button type="button" onClick={() => { void onCheckProviders(); void engineSetup?.load(); }} disabled={checkingProviders || engineSetup?.busy} className={btnSecondary}>
             {tr("다시 확인", "Re-check")}
           </button>
           <button type="button" onClick={() => goToStep(3)} className={providersReady ? btnPrimary : btnSecondary}>

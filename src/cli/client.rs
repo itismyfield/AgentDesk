@@ -458,6 +458,10 @@ pub fn cmd_config_sync_mcp() -> Result<(), String> {
             crate::services::mcp_config::sync_codex_mcp_servers(&config),
         ),
         (
+            "claude",
+            crate::services::mcp_config::sync_claude_mcp_servers(&config),
+        ),
+        (
             "antigravity",
             crate::services::mcp_config::sync_antigravity_mcp_servers(&config),
         ),

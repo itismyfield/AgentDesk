@@ -1,0 +1,172 @@
+// @vitest-environment happy-dom
+
+import { act, type ReactNode, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import type { OnboardingEngine, OnboardingEnginesResponse } from "../../api/generated/dashboardResponses";
+import OnboardingWizard from "../OnboardingWizard";
+import { EngineSection, useEngineSetup } from "./EngineSetup";
+import { ONBOARDING_WIZARD_STYLES, OnboardingWizardLayout } from "./OnboardingWizardLayout";
+import { SetupFollowUp } from "./SetupFollowUp";
+
+let root: Root;
+let container: HTMLDivElement;
+const calls: [string, unknown][] = [];
+let replies: Record<string, unknown> = {};
+const ko = (text: string) => text;
+
+const COMMAND = "curl -fsSL https://example.test/install.sh | sh";
+const engine = (name: string, usability: OnboardingEngine["usability"], install: OnboardingEngine["install"] = { kind: "run", value: COMMAND }): OnboardingEngine =>
+  ({ engine: name, note: `${name} 설명`, usability, install });
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  calls.length = 0;
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push([`${method} ${url}`, init?.body ? JSON.parse(String(init.body)) : undefined]);
+    return { ok: true, status: 200, json: async () => replies[`${method} ${url}`] };
+  });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+const settle = () => new Promise((done) => setTimeout(done));
+const show = (node: ReactNode) => act(async () => { root.render(node); await settle(); });
+const button = (label: string) => [...container.querySelectorAll("button")].find((item) => item.textContent === label);
+const click = (label: string) => act(async () => { button(label)!.click(); await settle(); });
+const type = (label: string, value: string) => act(async () => {
+  const input = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+function Engines() {
+  const setup = useEngineSetup(true, ...useState<string | null>(null))!;
+  return <><output>{setup.engine}</output><EngineSection setup={setup} button="" tr={ko} /></>;
+}
+const showEngines = (found: OnboardingEnginesResponse) => {
+  replies = { "GET /api/onboarding/engines": found };
+  return show(<Engines />);
+};
+
+it("runs an install only after the person agrees and retries just that step", async () => {
+  await showEngines({ engines: [engine("hc", { state: "absent" }), engine("rex", { state: "absent" }, { kind: "open", value: "https://example.test/rex" })], selected: null, step: "install" });
+  expect(container.textContent).toContain(COMMAND);
+  expect(container.querySelector("a")!.getAttribute("href")).toBe("https://example.test/rex");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual([]);
+
+  replies["POST /api/onboarding/install-engine"] = { error: "no network" };
+  await click("이 명령으로 설치");
+  expect(container.textContent).toContain("no network");
+  expect(container.textContent).toContain(COMMAND);
+
+  replies["POST /api/onboarding/install-engine"] = { error: null };
+  replies["GET /api/onboarding/engines"] = { engines: [engine("hc", { state: "usable" })], selected: "hc", step: "chosen" };
+  await click("이 명령으로 설치");
+  expect(calls.filter(([url]) => url.startsWith("POST"))).toEqual(Array(2).fill(["POST /api/onboarding/install-engine", { engine: "hc" }]));
+  expect(container.querySelector("output")!.textContent).toBe("hc");
+  expect(container.textContent).toContain("hc 하나만 쓸 수 있어 기본 엔진으로 정했어요.");
+});
+
+it("shows a silent engine's own error without offering a reinstall", async () => {
+  await showEngines({ engines: [engine("hc", { state: "unanswered", error: "socket refused" }), engine("rex", { state: "absent" })], selected: null, step: "recheck" });
+  expect(container.textContent).toContain("socket refused");
+  expect(container.textContent).toContain("다시 확인");
+  expect(container.querySelectorAll("button, a")).toHaveLength(0);
+});
+
+it("lets the person switch away from the preselected engine", async () => {
+  await showEngines({ engines: [engine("hc", { state: "usable" }), engine("rex", { state: "usable" })], selected: "hc", step: "ask" });
+  expect(container.querySelector<HTMLInputElement>("input:checked")!.value).toBe("hc");
+  await act(async () => container.querySelector<HTMLInputElement>('input[value="rex"]')!.click());
+  expect(container.querySelector("output")!.textContent).toBe("rex");
+});
+
+const check = (id: string, status: string, detail: string, extra = {}) => ({ id, name: id, status, detail, guidance: null, next_steps: [], evidence: null, ...extra });
+const showFollowUp = (memory: unknown) => {
+  replies = {
+    "GET /api/onboarding/memory": memory,
+    "GET /api/doctor/startup/latest": { artifact: { checks: [
+      check("server", "pass", "running"),
+      check("codex", "pass", "not configured [x]"),
+      check("vault", "pass", "no path", { evidence: { state: "missing_config" } }),
+      check("disk", "warn", "low", { next_steps: ["df -h"] }),
+      check("bot", "fail", "no token", { guidance: "agentdesk reconfigure" }),
+    ] } },
+  };
+  return show(<SetupFollowUp channel="help-cc" inputStyle="" button="" tr={ko} />);
+};
+const states = () => Object.fromEntries([...container.querySelectorAll("li[data-state]")].map((row) => [row.querySelector("span.font-medium")!.textContent, row.lastElementChild!.textContent]));
+
+it("maps the doctor result to four states and does not call an unanswered store connected", async () => {
+  await showFollowUp({ connected: false, error: null, first_message: null });
+  expect(states()).toEqual({ server: "정상", codex: "꺼짐", vault: "꺼짐", disk: "일부", bot: "고장", AnchorMind: "꺼짐" });
+  expect(container.textContent).toContain("df -h");
+  expect(container.textContent).toContain("agentdesk reconfigure");
+  expect(container.querySelector('section[aria-label="직접 확인할 목록"]')).not.toBeNull();
+  expect(container.textContent).not.toContain("연결돼 있어요");
+});
+
+it("connects without keeping the key on screen and asks nothing once connected", async () => {
+  await showFollowUp({ connected: false, error: null, first_message: null });
+  const secret = ["fixture", "access"].join("-");
+  await type("서버 주소", "http://memory.test");
+  await type("접속 키", secret);
+  replies["POST /api/onboarding/memory"] = { connected: false, error: "401", first_message: null };
+  await click("이 서버에 연결");
+  expect(calls.at(-1)).toEqual(["POST /api/onboarding/memory", { choice: "connect", url: "http://memory.test", key: secret }]);
+  expect(container.textContent).toContain("401");
+  expect(states().AnchorMind).toBe("고장");
+  replies["POST /api/onboarding/memory"] = { connected: true, error: null, first_message: null };
+  await click("이 서버에 연결");
+  expect(states().AnchorMind).toBe("정상");
+  expect(container.querySelector("input")).toBeNull();
+  expect(container.innerHTML).not.toContain(secret);
+});
+
+it("gives the first message in restart-then-paste order with its channel", async () => {
+  await showFollowUp({ connected: false, error: null, first_message: null });
+  replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: "설치해 줘" };
+  await click("에이전트에게 보낼 설치 요청 준비");
+  const steps = [...container.querySelectorAll("ol li")].map((item) => item.textContent);
+  expect(steps[0]).toContain("agentdesk restart-dcserver");
+  expect(steps[1]).toContain("#help-cc");
+  expect(container.textContent).toContain("설치해 줘");
+  expect(button("복사")).toBeDefined();
+});
+
+it("offers the skipped memory store as soon as an existing setup is reopened", async () => {
+  replies = {
+    "GET /api/onboarding/status": { completed: true, agent_count: 1, agents: [], guild_id: null, owner_id: null, bot_providers: { provider: null, provider2: null }, bot_tokens: { provider: null, command: null, notify: null, provider2: null }, draft_available: false, setup_mode: "rerun", resume_state: "none", completion_state: null, partial_apply: false, retry_recommended: false, rerun_policy: { applied: "reuse_existing", explicit: false, supported: ["reuse_existing", "replace_existing"] } },
+    "GET /api/onboarding/draft": { draft: null },
+    "GET /api/onboarding/memory": { connected: false, error: null, first_message: null },
+    "GET /api/doctor/startup/latest": { artifact: null },
+  };
+  await show(<OnboardingWizard isKo onComplete={() => {}} />);
+  await act(settle);
+  expect(container.textContent).toContain("기억 저장소 (AnchorMind)");
+  replies["POST /api/onboarding/memory"] = { connected: false, error: null, first_message: "설치해 줘" };
+  await click("에이전트에게 보낼 설치 요청 준비");
+  expect(container.textContent).toContain("설치해 줘");
+  expect(container.textContent).not.toContain("#undefined");
+});
+
+it("says that setup finished without a terminal engine", async () => {
+  replies = { "GET /api/onboarding/memory": { connected: true, error: null, first_message: null }, "GET /api/doctor/startup/latest": { artifact: null } };
+  const finish = (engine: string | null) => show(
+    <OnboardingWizardLayout step={5} totalSteps={5} styles={ONBOARDING_WIZARD_STYLES} tr={ko} isKo stepStatusItems={[]} applySummary={[]} channelAssignments={[]} providerBots={[]} guilds={[]} step5Checklist={[]} ownerId="" completionChecklist={[]} engineSetup={{ engine }} />,
+  );
+  await finish(null);
+  expect(container.textContent).toContain("터미널 엔진이 정해지지 않아");
+  await finish("hc");
+  expect(container.textContent).not.toContain("터미널 엔진이 정해지지 않아");
+});
