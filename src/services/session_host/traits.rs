@@ -13,6 +13,23 @@ pub trait HostOscEventStream: Send {
 
 pub(super) type Captured = (&'static str, Result<String, HostError>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SessionProcesses {
+    pub root: u32,
+    pub foreground: Option<u32>,
+}
+
+impl SessionProcesses {
+    #[cfg(unix)]
+    pub(super) fn of(root: &serde_json::Value, foreground: &serde_json::Value) -> Option<Self> {
+        let pid = |process: &serde_json::Value| process["pid"].as_u64()?.try_into().ok();
+        Some(Self {
+            root: pid(root)?,
+            foreground: pid(foreground),
+        })
+    }
+}
+
 pub trait RecordedExecution: Send {
     #[cfg(unix)]
     fn retired_ended(&self) -> bool;
@@ -44,11 +61,7 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(CreateError::Unsupported)
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        _host_name: &str,
-        _key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
+    fn find_by_idempotency_key(&self, _key: &str) -> Result<Option<CreatedSession>, HostError> {
         Err(HostError::Unsupported(
             self.kind(),
             "find_by_idempotency_key",
@@ -86,6 +99,21 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "terminate"))
     }
 
+    fn terminate_idle(
+        &self,
+        session: HostSessionRef<'_>,
+        key: &str,
+    ) -> Result<TerminateOutcome, HostError> {
+        match self.find_by_idempotency_key(key)? {
+            Some(found) if found.handle == session.name => self.terminate(session),
+            _ => Ok(TerminateOutcome::Refused(HostRefusal::TargetMissing)),
+        }
+    }
+
+    fn left_idle(&self, _session: HostSessionRef<'_>, _key: &str) -> Result<bool, HostError> {
+        Ok(false)
+    }
+
     fn observe_status(&self, _session: HostSessionRef<'_>) -> HostStatusObservation {
         HostStatusObservation::Unsupported
     }
@@ -116,7 +144,18 @@ pub trait InteractiveSessionHost: Send + Sync {
         Err(HostError::Unsupported(self.kind(), "current_working_dir"))
     }
 
-    fn execution_pid(&self, _session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        Err(HostError::Unsupported(self.kind(), "execution_pid"))
+    fn sessions(&self) -> Result<Vec<String>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "sessions"))
+    }
+
+    fn processes(
+        &self,
+        _session: HostSessionRef<'_>,
+    ) -> Result<Option<SessionProcesses>, HostError> {
+        Err(HostError::Unsupported(self.kind(), "processes"))
+    }
+
+    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
+        Ok(self.processes(session)?.map(|now| now.root))
     }
 }

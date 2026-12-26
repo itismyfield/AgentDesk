@@ -88,6 +88,7 @@ discord:
   message_read_channel_ids: []
   decisions:
     forums_by_category: {}
+    quiet_categories: []
   secretary_channels: []
   bots:
     provider:
@@ -157,7 +158,6 @@ agents:
         reasoning_effort: null
         peer_agents: null
         thread_inherit: true
-        a2ui_enabled: false
         dispatch_profile: null
         isolate_override: null
         name: "td-cc"
@@ -203,6 +203,11 @@ agents:
         prompt_file: "~/.adk/release/config/agents/adk-codex-tui-e2e.prompt.md"
         runtime: tui
 
+# Both settings reload without a restart when config_hot_reload is enabled.
+session_idle:
+  close_minutes: 90      # Minutes idle before closing on the next sweep (default 90). Keeps the conversation.
+  new_session_hours: 48 # After more than this many idle hours, start fresh with recent context (default 48).
+
 # For new managed TUI channels on Unix, configure a Herdr endpoint on the execution node.
 # An explicit Herdr channel mapping overrides default_endpoint. Host selection takes effect on restart.
 # Enable runtime.herdr_turn_enabled for Claude or runtime.herdr_codex_turn_enabled for Codex.
@@ -236,7 +241,6 @@ session_hosts:
     endpoints: {}
     default_endpoint: null
     channels: {}
-    idle_workspace_minutes: null
   herdr_core:
     endpoints: {}
     default_endpoint: null
@@ -382,6 +386,7 @@ config_hot_reload: true
 remote_agents:
   bindings: []
   mailbox: null
+  publication: null
   callers: {}
 
 projects:

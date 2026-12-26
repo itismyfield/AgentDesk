@@ -4,9 +4,9 @@ use poise::serenity_prelude::ChannelId;
 
 use super::intent::{Intent, Step, cancel_pending, record, stored};
 use super::{notice, witness};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::{PROMPT, Request};
 
 pub(in crate::services::discord) async fn resume_owed(
@@ -184,7 +184,10 @@ async fn admit(
                 tokio::time::sleep(std::time::Duration::from_millis(wait_ms)).await;
             }
             Some(Intake::Pending(_)) => return Admission::Pending,
-            Some(Intake::Rejected(reason)) => return Admission::Rejected(reason),
+            Some(Intake::Rejected(reason) | Intake::Unpublished(reason)) => {
+                return Admission::Rejected(reason);
+            }
+            Some(Intake::Refused(reason)) => return Admission::Rejected(reason.as_str().into()),
             None => return Admission::Rejected("owner does not take this start".into()),
         }
     }

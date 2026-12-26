@@ -30,6 +30,7 @@ impl AlarmRouter {
             WriterAlarm::Unresolved {
                 serial: post.serial,
                 reason: post.reason.into(),
+                stalls_output: !post.is_card,
             }
         };
         if self.health.latch(&incident) {
@@ -133,7 +134,6 @@ impl AlarmSink for AlarmRouter {
             for (key, _) in retained {
                 readers.entry(key.clone()).or_insert(now);
             }
-            // An unfinished scan gets the normal grace period before it can raise an alarm.
             let resolved = retained
                 .iter()
                 .filter(|(_, reason)| *reason != RetainedReaderReason::AgeScanPending)

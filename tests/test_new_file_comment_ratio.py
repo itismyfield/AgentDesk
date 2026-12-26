@@ -279,10 +279,111 @@ class GitGateTests(unittest.TestCase):
             self.assertEqual(scans.call_args_list.count(mock.call(source, path, mock.ANY)), 1)
         self.assertEqual(result, 1, stdout.getvalue())
         self.assertEqual(stdout.getvalue().splitlines(), [
-            "src/extra.rs:1: new Rust comment",
-            "src/fresh.rs:2: new Rust comment",
-            "FAIL: 2 added Rust lines contain unprotected comments",
+            "src/extra.rs:1: new comment",
+            "src/fresh.rs:2: new comment",
+            "FAIL: 2 added lines contain unprotected comments",
         ])
+
+    def test_added_typescript_comments_fail_but_addresses_and_tool_markers_pass(self) -> None:
+        name = "dashboard/src/View.tsx"
+        self.write(name, "export const old = 1; // old prose\n")
+        self.write("dashboard/src/api.ts", "export {};\n")
+        base = self.commit("seed")
+        clean = (
+            "// @vitest-environment happy-dom\n"
+            "// SPDX-License-Identifier: MIT\n"
+            '/// <reference types="vite/client" />\n'
+            "const load = () => import(/* @vite-ignore */ `https://${host + `//${port}`}//x`);\n"
+            "const pattern = /https?:\\/\\/[/\"']/;\n"
+            "// @ts-expect-error untyped\n"
+            "const pick = <T,>(items: T[]) => items.length / 2;\n"
+            "// eslint-disable-next-line no-console\n"
+            'const view = <Link<string> href="https://a.invalid//b">it\'s https://a.invalid {"//"}</Link>;\n'
+            "export const old = 1; // old prose\n"
+        )
+        self.write(name, clean)
+        result = self.run_gate(base, head=None)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.write(name, clean + "const next = (\n  <p>\n    {/* prose */}\n  </p>\n); // trailing\n")
+        self.write("dashboard/src/api.ts", "/** doc */\nexport {};\n")
+        self.commit("add TypeScript prose")
+        result = self.run_gate(base)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines()[:-1], [
+            f"{name}:13: new comment", f"{name}:15: new comment", "dashboard/src/api.ts:1: new comment",
+        ])
+
+    def run_added(self, name: str, source: str) -> subprocess.CompletedProcess[str]:
+        base = self.commit("seed")
+        self.write(name, source)
+        return self.run_gate(base, head=None)
+
+    def test_tsx_type_argument_comment(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            "export const view = <Box< /* prose */ string> />;\n"
+            'export const nested = <Box<Map<"a>b", () => void>> key="//">{1}</Box /* closing */>;\n'
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Box.tsx:2: new comment", r.stdout)
+        self.assertIn("Box.tsx:3: new comment", r.stdout)
+
+    def test_regex_after_block(self) -> None:
+        r = self.run_added("dashboard/src/url.ts", (
+            "export function log(): void {}\n"
+            "/^\\//.test('input');\n"
+            "switch (1) { case 1: {} /^\\//.test('input'); }\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_division_after_identifier(self) -> None:
+        r = self.run_added("dashboard/src/half.ts", (
+            "const of = 4;\n"
+            "export const half = of / 2; // prose\n"
+            "for (const item of /a\\//.exec('a/') ?? []) item;\n"
+            "export const ratio = { valueOf: () => 4 } / 2; // object prose\n"
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.splitlines()[:-1], [
+            "dashboard/src/half.ts:2: new comment", "dashboard/src/half.ts:4: new comment",
+        ])
+
+    def test_division_after_keyof_literal(self) -> None:
+        r = self.run_added("dashboard/src/key.ts", "export const half = 4 as keyof { 4: string } / 2; // prose\n")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("dashboard/src/key.ts:1: new comment", r.stdout)
+
+    def test_for_await_regex(self) -> None:
+        r = self.run_added("dashboard/src/async.ts", (
+            "export async function scan() {\n"
+            "  for await (const item of /a\\//.exec('a/') ?? []) { void item; }\n"
+            "}\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_for_binding_regex(self) -> None:
+        r = self.run_added("dashboard/src/binding.ts",
+                           "for (const { length } of /a\\//.exec('a/') ?? []) { void length; }\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_escaped_tsx_type_string(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            r'export const view = <Box<"a\"//b"> />;' "\n"
+        ))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_comment_after_escaped_tsx_type_string(self) -> None:
+        r = self.run_added("dashboard/src/Box.tsx", (
+            "function Box<T>() { return null }\n"
+            r'export const view = <Box<"a\"" /* prose */ | "b"> />;' "\n"
+        ))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("dashboard/src/Box.tsx:2: new comment", r.stdout)
+
+    def test_license_tag(self) -> None:
+        r = self.run_added("dashboard/src/lib.ts", "/** @license MIT */\nexport {};\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_unresolvable_base_exits_two(self) -> None:
         self.commit("seed")

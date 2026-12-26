@@ -1,4 +1,4 @@
-use clap::Args;
+use clap::{Args, Subcommand};
 
 use super::{AgentHandoffChannelKindArg, DoctorProfileArg, ReportProvider};
 
@@ -101,33 +101,9 @@ pub(crate) struct SendToAgentArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct DocsArgs {
-    /// Optional docs category
-    pub(crate) category: Option<String>,
-    /// Emit flat endpoint list
-    #[arg(long)]
-    pub(crate) flat: bool,
-}
-
-#[derive(Args)]
 pub(crate) struct GuideArgs {
     #[arg(help = "Guide topic (omit to list topics)")]
     pub(crate) topic: Option<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct ForceKillArgs {
-    /// Session key
-    #[arg(long = "session-key")]
-    pub(crate) session_key: String,
-}
-
-#[derive(Args)]
-pub(crate) struct GlobalStopArgs {
-    #[arg(long, help = "Clear the stop and let waiting inputs start")]
-    pub(crate) resume: bool,
-    #[arg(long, conflicts_with = "resume", help = "Why everything is stopped")]
-    pub(crate) reason: Option<String>,
 }
 
 #[derive(Args)]
@@ -160,12 +136,6 @@ pub(crate) struct CodexHookRelayArgs {
     /// TUI session id assigned by AgentDesk
     #[arg(long = "session-id")]
     pub(crate) session_id: String,
-}
-
-#[derive(Args)]
-pub(crate) struct DiagArgs {
-    /// Agent ID or Discord channel ID
-    pub(crate) identifier: String,
 }
 
 #[derive(Args)]
@@ -217,4 +187,29 @@ pub(crate) struct DiscordSendcardArgs {
     pub(crate) channel: u64,
     #[command(flatten)]
     pub(crate) source: CardSource,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum RoutineAction {
+    #[command(
+        about = "한국어 이름과 한 줄 설명으로 루틴 등록",
+        after_help = "예) agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'
+내장 감시는 처음 등록한 이름을 지시문으로 사용합니다."
+    )]
+    Add {
+        #[arg(long)]
+        script_ref: String,
+        #[arg(long, help = "생략하면 정기 예약 없이 등록합니다")]
+        schedule: Option<String>,
+        #[arg(long)]
+        agent_id: Option<String>,
+        #[arg(long, value_parser = ["script", "thread", "channel"], default_value = "script")]
+        execution_mode: String,
+        #[arg(long, help = "한국어 이름")]
+        name: Option<String>,
+        #[arg(long, help = "언제 무엇을 해 주는지 한국어 한 줄로 입력하세요")]
+        description: Option<String>,
+        #[arg(long, help = "시험용 루틴으로 등록합니다")]
+        test: bool,
+    },
 }

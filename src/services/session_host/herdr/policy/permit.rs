@@ -1,5 +1,3 @@
-//! Execution authority is historical; a current file edit cannot revoke its exact witness.
-
 use super::super::contract::ServerWitness;
 use super::{NextRestartProof, PeerSource, StartupProof, Unverified};
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
@@ -200,14 +198,8 @@ impl LaunchAdmissionGrant {
 
 #[derive(Debug, Clone, Default)]
 pub struct ExistingMutationEvidence {
-    #[cfg(any(test, feature = "test-support"))]
     pub startup: Option<StartupProof>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) startup: Option<StartupProof>,
-    #[cfg(any(test, feature = "test-support"))]
     pub grant: Option<LaunchAdmissionGrant>,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) grant: Option<LaunchAdmissionGrant>,
 }
 
 pub(crate) struct ExistingMutationPermit(ServerWitness);
@@ -276,7 +268,6 @@ pub fn create_for_test(endpoint: HerdrLaunchEndpoint, witness: ServerWitness) ->
     CreatePermit::new(endpoint, proof_for_test(witness)).unwrap()
 }
 
-/// Startup proof of `witness`'s server, as `observe_policy` leaves it when its config predates it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn startup_for_test(witness: ServerWitness) -> super::StartupProof {
     super::StartupProof {

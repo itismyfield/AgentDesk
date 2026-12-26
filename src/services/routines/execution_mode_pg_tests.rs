@@ -11,6 +11,7 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+use crate::services::routines::RoutineScriptLoader;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,
@@ -20,7 +21,7 @@ use crate::services::routines::execution_mode::{
     is_definition_constraint_violation,
 };
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
-use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::services::routines::test_support::run_due_tick;
 
 fn store(pool: &PgPool) -> RoutineStore {
     RoutineStore::new_with_timezone_and_checkpoint_limit(
@@ -32,6 +33,8 @@ fn store(pool: &PgPool) -> RoutineStore {
 
 fn routine(script_ref: &str, strategy: &str, thread: Option<&str>) -> NewRoutine {
     NewRoutine {
+        description: None,
+        is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
@@ -526,10 +529,9 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
         .await
         .unwrap();
     assert_eq!(status, "interrupted");
-    logger.log_recovery(&store, &recovered[0]).await;
-    let routine = store.get_routine(&stale).await.unwrap().unwrap();
+    let stored = store.get_routine(&stale).await.unwrap().unwrap();
     logger
-        .log_stale_paused(&store, &routine, 86_400, 3_600)
+        .log_stale_paused(&store, &stored, 86_400, 3_600)
         .await;
     logger
         .log_routine_event_by_id(
@@ -557,6 +559,49 @@ async fn script_run_boot_recovery_interrupts_without_dispatch_or_notice_pg() {
         .await
         .unwrap();
     assert_eq!(runs, 1);
+
+    insert_boot_agent(&pool).await;
+    let mut record = routine("stale-thread.js", "fresh", Some("1450000000000000002"));
+    record.next_due_at = None;
+    let stale_thread = store
+        .attach_routine_with_execution(record, Some(&thread_definition("stale-thread.js")), 3)
+        .await
+        .unwrap();
+    let claimed = store
+        .claim_run_now(&stale_thread.id)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+    )
+    .bind(&claimed.run_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let recovered = store.recover_stale_running_runs().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run_id, claimed.run_id);
+    let status: String = sqlx::query_scalar("SELECT status FROM routine_runs WHERE id = $1")
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "interrupted");
+    let outcome = crate::services::routines::runtime::RoutineRunOutcome {
+        run_id: claimed.run_id,
+        routine_id: claimed.routine_id,
+        script_ref: claimed.script_ref,
+        action: "recovery".into(),
+        status,
+        result_json: None,
+        error: None,
+    };
+    assert_eq!(
+        logger.log_run_outcome(&store, &outcome).await.status,
+        "skipped"
+    );
+    assert_no_outbox(&pool).await;
 
     pool.close().await;
     db.drop().await;
@@ -1917,6 +1962,147 @@ async fn watch_once_restart_after_accept_opens_one_turn_pg() {
     let row = store.get_routine(&id).await.unwrap().unwrap();
     assert_eq!(row.pause_reason.as_deref(), Some("completed"));
     assert!(row.in_flight_run_id.is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_display_edits_preserve_due_input_and_screen_wait_pg() {
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("quick.js");
+    std::fs::write(
+        &path,
+        r#"agentdesk.routines.register({
+        name: "quick", tick(ctx) {
+            if (ctx.routine.name !== "quick") throw new Error("changed input");
+            if (ctx.checkpoint && ctx.checkpoint.once) {
+                return {action:"agent", prompt:ctx.routine.name};
+            }
+            if (ctx.routine.agent_id === "boot-agent") {
+                return {action:"pause", human_gate:{type:"screen"}};
+            }
+            return {action:"complete"};
+        }
+    });"#,
+    )
+    .unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &path).unwrap();
+    let rename = || RoutinePatch {
+        name: Some("다음 작업".into()),
+        description: Some(Some("예약 시각에 작업을 확인해요.".into())),
+        ..Default::default()
+    };
+    let mock = input_discord(None).await;
+    let bot = InputBotHttp::new(mock.http.clone());
+    for schedule in [Some("20 * * * *"), Some("@every 1h"), None] {
+        let mut new = routine("quick.js", "fresh", None);
+        new.schedule = schedule.map(str::to_owned);
+        new.next_due_at = Some(Utc::now() + Duration::hours(1));
+        let row = if schedule.is_none() {
+            new.checkpoint = Some(json!({"once": true}));
+            new.post_prompt = Some(false);
+            let channel = ExecutionDefinition {
+                mode: RoutineExecutionMode::Channel,
+                runner: RunnerSpec::quickjs("quick.js"),
+            };
+            store
+                .attach_routine_with_choice(
+                    new,
+                    Some(&channel),
+                    3,
+                    &ProviderChoice::default(),
+                    None,
+                    crate::services::routines::store::RoutineLifecycle {
+                        one_shot: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+        } else {
+            new.agent_id = None;
+            store.attach_routine(new).await.unwrap()
+        };
+        let edited = store
+            .patch_routine(&row.id, rename())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(edited.next_due_at, row.next_due_at);
+        assert_eq!(edited.updated_at, row.updated_at);
+        assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+        sqlx::query("UPDATE routines SET next_due_at = NOW() - interval '1 second' WHERE id = $1")
+            .bind(&row.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (count, outcomes) = run_due_tick(&store, &loader, Some(&bot), None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(outcomes[0].status, "succeeded", "{outcomes:?}");
+        assert_eq!(outcomes[0].routine_id, row.id);
+        let after = store.get_routine(&row.id).await.unwrap().unwrap();
+        if schedule.is_none() {
+            assert_eq!(after.pause_reason.as_deref(), Some("completed"));
+            assert_eq!(after.next_due_at, None);
+            let starts = bot.starts.lock().unwrap();
+            assert_eq!(starts.len(), 1);
+            assert_eq!(starts[0].0.prompt, "quick");
+            assert_eq!(starts[0].0.channel_id, PARENT);
+        } else {
+            assert!(after.next_due_at.is_some_and(|due| due > Utc::now()));
+        }
+        assert!(
+            store.claim_due_runs(1).await.unwrap().is_empty(),
+            "{schedule:?}"
+        );
+    }
+    let row = store
+        .attach_routine_with_execution(
+            routine("quick.js", "fresh", None),
+            Some(&thread_definition("quick.js")),
+            3,
+        )
+        .await
+        .unwrap();
+    let claim = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let spec = run_spec(&pool, &claim.run_id).await;
+    store
+        .patch_routine(&row.id, rename())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(spec, run_spec(&pool, &claim.run_id).await);
+    let paused = crate::services::routines::execute_claimed_script_run(
+        &store, &loader, None, claim, false, None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(paused.status, "paused", "{paused:?}");
+    assert_eq!(
+        store
+            .get_routine(&row.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .pause_reason
+            .as_deref(),
+        Some("screen")
+    );
+    assert!(
+        store
+            .patch_routine(&row.id, rename())
+            .await
+            .unwrap()
+            .is_none()
+    );
     pool.close().await;
     db.drop().await;
 }

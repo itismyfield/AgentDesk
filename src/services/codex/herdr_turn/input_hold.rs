@@ -6,7 +6,7 @@ use crate::services::claude::herdr_turn::hold_resolve::{
 };
 use crate::services::claude::herdr_turn::input_held;
 use crate::services::claude_tui::owner_input;
-use crate::services::codex_tui::busy_inject::user_input;
+use crate::services::codex_tui::busy_inject::{NativeEnd, latest_snapshot, user_input};
 use crate::services::tui_prompt_dedupe::{
     binding_context::{execution_context, herdr_resume},
     binding_events::codex::settled,
@@ -65,6 +65,21 @@ impl Drop for Unrecorded {
 fn submitted_text(text: &str) -> String {
     let lines = text.replace("\r\n", "\n").replace('\r', "\n");
     lines.trim().to_owned()
+}
+
+pub fn capture_codex_start(nonce: &str, source: &Path) -> Option<HerdrTurnStart> {
+    use std::os::unix::fs::MetadataExt;
+    let (meta, read) = latest_snapshot(source)?;
+    Some(HerdrTurnStart {
+        execution_nonce: nonce.into(),
+        source: source.into(),
+        file: Some((meta.dev(), meta.ino())),
+        offset: meta.len(),
+        prior_turn: read
+            .filter(|read| read.end == NativeEnd::Open)
+            .and_then(|read| read.turn),
+        submitted_at: None,
+    })
 }
 
 pub(super) fn record(

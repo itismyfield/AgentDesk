@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -39,13 +39,14 @@ use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_tes
 use crate::services::herdr_launch::{
     HerdrLaunchHost, OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
 };
+use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
 };
 use crate::services::session_host::surface_policy::{
     ForcedRelation, Relation, force_relation_for_test,
 };
-use crate::services::session_host::thread_host::{begin_switch, note_live};
+use crate::services::session_host::thread_host::{begin_switch, note_live, registration};
 use crate::services::session_host::{session_temp_path, with_tmux_source_authority};
 use crate::services::tui_o::cutover::test_override::force_channels;
 use crate::services::tui_o::shadow::capture::file_identity;
@@ -103,6 +104,28 @@ impl Rig {
         channel: u64,
         parent: Option<u64>,
     ) -> Self {
+        let rig = Self::vacant(host, provider, channel, parent).await;
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind,
+                                   discord_token_hash, channel_id)
+             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4)",
+        )
+        .bind(rig.session_key())
+        .bind(rig.provider.as_str())
+        .bind(TOKEN)
+        .bind(channel.to_string())
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        rig
+    }
+
+    async fn vacant(
+        host: HostKind,
+        provider: ProviderKind,
+        channel: u64,
+        parent: Option<u64>,
+    ) -> Self {
         let configured = parent.unwrap_or(channel).to_string();
         let root = TestRuntimeRootGuard::new();
         events::set_test_root(Some(root.path()));
@@ -153,7 +176,7 @@ impl Rig {
                 force_relation_for_test(channel, Relation::Child { parent }),
             )
         };
-        let rig = Self {
+        Self {
             channel,
             parent: parent.map(relation),
             provider,
@@ -172,20 +195,7 @@ impl Rig {
             _forced: forced,
             _db: db,
             root,
-        };
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind,
-                                   discord_token_hash, channel_id)
-             VALUES ($1, $2, 'idle', 'discord_channel', $3, $4)",
-        )
-        .bind(rig.session_key())
-        .bind(rig.provider.as_str())
-        .bind(TOKEN)
-        .bind(channel.to_string())
-        .execute(&rig.pool)
-        .await
-        .unwrap();
-        rig
+        }
     }
 
     pub fn session_key(&self) -> String {
@@ -288,7 +298,7 @@ impl Rig {
             starts.start(session);
             stop.cancelled.store(true, Ordering::Relaxed);
         }));
-        let stopped = self.turn_with(cancel);
+        let stopped = self.turn_with(cancel, None);
         self.answers();
         let left = self.record();
         let placed = left.location.is_some();
@@ -297,19 +307,19 @@ impl Rig {
             (HostedState::Pending, true),
             "{stopped:?}"
         );
-        assert_eq!(taken(&self.core(kind).world()), [(true, 0)]);
+        assert_eq!(taken(&self.core(kind).world()).last(), Some(&(true, 0)));
         left
     }
 
     pub fn turn(&self) -> Result<(), String> {
-        self.turn_with(Arc::new(CancelToken::new()))
+        self.turn_with(Arc::new(CancelToken::new()), None)
     }
 
     pub fn greeting(&self) -> Result<(), String> {
         restart_intent::scope(Some("restart-operation".into()), || self.turn())
     }
 
-    fn turn_with(&self, cancel: Arc<CancelToken>) -> Result<(), String> {
+    fn turn_with(&self, cancel: Arc<CancelToken>, session_id: Option<&str>) -> Result<(), String> {
         let key = self.session_key();
         let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
         let judge =
@@ -329,11 +339,17 @@ impl Rig {
         let runs = matches!(row, Some(HostedRecord::Known(record))
             if record.state != HostedState::Retired);
         let child = self.parent.as_ref().filter(|_| !runs).map(|(parent, _)| {
-            let (row, ready) = (Ok(observed.clone()), |_, _| true);
+            let row = Ok(observed.clone());
+            let ready: fn(u64, RuntimeHandoffKind) -> bool = if registration(self.channel).is_some()
+            {
+                o_writer_ready
+            } else {
+                |_, _| true
+            };
             ChildLaunchPlan::issue(&self.owner, &endpoint, *parent, &row, None, |_| None, ready)
                 .unwrap()
         });
-        let (sender, _received) = mpsc::channel();
+        let (sender, received) = mpsc::channel();
         let (pool, owner, channel_id) = (&self.pool, self.owner.clone(), self.channel);
         let working_dir = self.home.to_str().unwrap();
         let claude_turn = HerdrTurn {
@@ -354,6 +370,7 @@ impl Rig {
             cancel: Some(Arc::clone(&cancel)),
         };
         let codex_turn = CodexHerdrTurn {
+            session_id,
             pool,
             owner,
             channel_id,
@@ -373,7 +390,20 @@ impl Rig {
         block_in_place(|| match self.provider {
             ProviderKind::Codex => codex(codex_turn, kind, child, self, sender),
             _ => claude(claude_turn, kind, child, self, sender),
-        })
+        })?;
+        if let Some(id) = session_id {
+            let replies = received.try_iter().filter_map(|message| match message {
+                StreamMessage::CodexTuiTerminalDone {
+                    result, session_id, ..
+                } => Some((result, session_id)),
+                _ => None,
+            });
+            assert_eq!(
+                replies.collect::<Vec<_>>(),
+                [("답".to_string(), Some(id.to_string()))]
+            );
+        }
+        Ok(())
     }
 }
 
@@ -486,6 +516,9 @@ impl Program {
     }
 
     fn read_by_o(&self, session_id: String, path: PathBuf) {
+        if crate::services::tui_o::writer::host::channel_accepts(self.channel) {
+            return;
+        }
         let file = std::fs::metadata(&path).unwrap();
         let prefix_hash = format!("{:x}", Sha256::digest(std::fs::read(&path).unwrap()));
         let (dev, ino) = file_identity(&file);
@@ -686,6 +719,7 @@ impl CodexHerdrPorts for Rig {
     ) -> Result<String, String> {
         let operation = "settings".to_owned();
         *self.resumes.lock().unwrap() = Some(EffortResume {
+            original: None,
             operation: operation.clone(),
             native_session,
             retired_nonce: record.execution_nonce.clone(),
@@ -722,12 +756,30 @@ fn taken(world: &World) -> Vec<(bool, usize)> {
     world.sessions.iter().map(session).collect()
 }
 
+fn remember_destination(channel: u64, parent: Option<u64>) -> &'static str {
+    use crate::services::channel_roles::config_projection::remember_channel_identity;
+    let (kind, title) = if parent.is_some() {
+        (11, "design-thread")
+    } else {
+        (0, "design")
+    };
+    remember_channel_identity(&serde_json::from_value(json!({
+        "id":channel.to_string(), "name":title, "type":kind, "parent_id":parent.map(|id| id.to_string())
+    })).unwrap());
+    title
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
     for (kind, provider, channel) in everywhere(7_583_101) {
         for parent in [None, Some(7_583_100)] {
             let case = format!("{kind:?} {provider:?} under {parent:?}");
             let rig = Rig::open(kind, provider.clone(), channel, parent).await;
+            let title = remember_destination(channel, parent);
+            let _node = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                NODE.as_ref(),
+            );
             rig.answers();
             assert_eq!(rig.turn(), Ok(()), "{case}");
             let record = rig.record();
@@ -744,7 +796,15 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                 let [session] = &world.sessions[..] else {
                     panic!("{case}: one session")
                 };
-                assert_eq!((creates(&world), &session.name), (1, &name), "{case}");
+                assert_eq!(
+                    (creates(&world), session.name.as_str()),
+                    (1, title),
+                    "{case}"
+                );
+                if kind == HostKind::Rex {
+                    assert_eq!(session.labels, provider.display_name());
+                    assert_eq!(session.block_label, record.execution_nonce);
+                }
                 assert_eq!(session.key, record.execution_nonce);
                 assert_eq!(session.typed, [rig.typed()], "{case}");
                 assert_eq!(session.argv[0], "/bin/sh");
@@ -759,7 +819,7 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
                     assert_eq!(still, kind == HostKind::HerdrCore, "{case}");
                 }
                 if kind == HostKind::HerdrCore {
-                    let mut labels = json!({"adk_op": record.execution_nonce,
+                    let mut labels = json!({"adk_op": record.execution_nonce, "adk_name":title,
                         "adk_provider": provider.as_str(), "adk_channel": channel.to_string(),
                         "adk_logical": rig.owner.logical_key});
                     if let Some(parent) = parent {
@@ -770,12 +830,34 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
             }
             assert_eq!(rig.turn(), Ok(()), "{case}: a later prompt");
             assert_eq!(rig.record().execution_nonce, record.execution_nonce);
-            let world = rig.core(kind).world();
-            assert_eq!(
-                (taken(&world), creates(&world)),
-                (vec![(true, 2)], 1),
-                "{case}"
-            );
+            {
+                let world = rig.core(kind).world();
+                assert_eq!(
+                    (taken(&world), creates(&world)),
+                    (vec![(true, 2)], 1),
+                    "{case}"
+                );
+            }
+            if provider == ProviderKind::Codex {
+                let native = rig.conversation();
+                rig.end(kind);
+                let ids = rig
+                    .row()
+                    .provider_session_ids(&rig.pool)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let selected = ids.raw_provider_session_id.as_deref();
+                assert_eq!(selected, Some(native.as_str()), "{case}");
+                rig.turn_with(Arc::new(CancelToken::new()), selected)
+                    .unwrap();
+                assert_eq!(rig.conversation(), native, "{case}");
+                assert_eq!(
+                    taken(&rig.core(kind).world()),
+                    [(false, 2), (true, 1)],
+                    "{case}"
+                );
+            }
         }
     }
 }
@@ -923,6 +1005,7 @@ async fn a_session_its_launch_never_recorded_is_closed_before_the_next_one_start
         assert!(rig.turn().is_err(), "{case}: nobody can say what it left");
         assert_eq!(rig.record().execution_nonce, left.execution_nonce, "{case}");
         rig.lose_temp_files();
+        rig.core(kind).world().sessions[0].name = "renamed".into();
         rig.core(kind).world().down = false;
         assert_eq!(rig.turn(), Ok(()), "{case}");
         assert_eq!(
@@ -942,7 +1025,7 @@ async fn a_recovery_leaves_the_session_another_launch_opened_under_the_same_labe
     assert!(rig.turn().is_err(), "its core is down");
     rex.world().down = false;
     rex.world().sessions[0].key = "foreign".into();
-    rex.world().sessions[0].labels = json!("foreign");
+    rex.world().sessions[0].block_label = json!("foreign");
     assert_eq!(rig.turn(), Ok(()));
     assert!(rex.world().sessions[0].live, "another launch's session");
     let world = rex.world();
@@ -968,7 +1051,7 @@ async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_i
     for (kind, channel) in CORES.into_iter().zip(7_583_141..) {
         let rig = Rig::start(kind, ProviderKind::Claude, channel).await;
         let left = rig.stop_before_the_prompt(kind);
-        let log = events::log_path(channel).unwrap().unwrap();
+        let log = events::log_path(channel).unwrap();
         let logged = std::fs::read(&log).unwrap();
         std::fs::remove_file(&log).unwrap();
         events::forget_channel_for_tests(channel);
@@ -987,6 +1070,28 @@ async fn a_claude_session_that_took_no_prompt_is_attached_again_once_its_start_i
             (HostedState::Bound, left.execution_nonce)
         );
         assert_eq!(taken(&rig.core(kind).world()), [(true, 1)], "{kind:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_thread_whose_start_came_late_takes_its_first_prompt_once() {
+    for (kind, channel) in CORES.into_iter().zip(7_583_171..) {
+        let rig = Rig::open(kind, ProviderKind::Claude, channel, Some(7_583_100)).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}");
+        let conversation = rig.conversation();
+        rig.end(kind);
+        let late = rig.stop_before_the_prompt(kind);
+        assert_eq!(rig.turn(), Ok(()), "{kind:?}: its start is logged now");
+        let now = rig.record();
+        assert_eq!(
+            (now.state, now.execution_nonce),
+            (HostedState::Bound, late.execution_nonce),
+            "{kind:?}"
+        );
+        assert_eq!(rig.conversation(), conversation, "{kind:?}");
+        let world = rig.core(kind).world();
+        assert_eq!(taken(&world), [(false, 1), (true, 1)], "{kind:?}");
     }
 }
 
@@ -1039,6 +1144,7 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
         let case = format!("{kind:?} {provider:?}");
         let resumes = provider == ProviderKind::Claude;
         let rig = Rig::start(kind, provider, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
@@ -1046,12 +1152,72 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
         assert!(rig.turn().is_err(), "{case}: nothing runs to type into");
         assert_eq!(rig.record().state, HostedState::Retired, "{case}");
         assert_eq!(rig.turn(), Ok(()), "{case}");
+        assert!(
+            rig.core(kind)
+                .world()
+                .sessions
+                .iter()
+                .all(|s| s.name == title),
+            "{case}"
+        );
         assert_eq!(rig.conversation() == conversation, resumes, "{case}");
         assert_eq!(
             taken(&rig.core(kind).world()),
             [(false, 1), (true, 1)],
             "{case}"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
+    use std::process::{Command, Stdio};
+
+    let cases = ["busy", "beside", "idle", "closed", "refused", "exited"];
+    for (case, channel) in cases.into_iter().zip(7_583_181..) {
+        let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let busy = case == "busy";
+        let script = if busy { "cat >/dev/null" } else { "read held" };
+        let mut shell = Command::new("bash")
+            .args(["-c", &format!("echo ready; {script}; :")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        while busy && HostOs.has_children(shell.id()) == Ok(false) {
+            std::thread::yield_now();
+        }
+        let world = || rig.core(HostKind::Rex).world();
+        world().pid = Some(shell.id());
+        world().beside = case == "beside";
+        world().refuse_destroy = case == "refused";
+        world().sessions[0].block_label = json!("shell");
+        if case == "closed" {
+            let core = CoreExecution::of(&rig.record()).unwrap();
+            block_in_place(|| core.end()).unwrap();
+            assert!(!world().sessions[0].live, "{case}");
+        }
+        if case == "exited" {
+            world().sessions[0].end(Some(0));
+        }
+        let mut retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        if case == "refused" {
+            assert!(retired.is_err() && rig.record().state == HostedState::Bound);
+            world().refuse_destroy = false;
+            retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        }
+        let kept = !world().sessions[0].destroyed;
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
+        assert!(retired.is_ok(), "{case}: {retired:?}");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
+        assert_eq!(kept, ["busy", "beside"].contains(&case), "{case}");
     }
 }
 
@@ -1248,6 +1414,7 @@ async fn a_codex_first_prompt_whose_hook_was_refused_is_not_a_started_turn() {
 async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_until_a_clear() {
     for (kind, channel) in CORES.into_iter().zip(7_583_221..) {
         let rig = Rig::start(kind, ProviderKind::Codex, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         let conversation = rig.conversation();
@@ -1275,6 +1442,7 @@ async fn a_codex_conversation_outlives_restart_launches_that_took_no_prompt_unti
         cleared.await.unwrap();
         assert_eq!(rig.turn(), Ok(()), "{kind:?}");
         assert_ne!(rig.conversation(), conversation, "{kind:?}: a clear");
+        assert_eq!(rig.core(kind).world().sessions.last().unwrap().name, title);
         assert_eq!(
             taken(&rig.core(kind).world()),
             [(false, 1), (false, 1), (false, 1), (true, 1)],
@@ -1306,6 +1474,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         let case = format!("{kind:?} {provider:?}");
         let other = CORES[usize::from(kind == CORES[0])];
         let rig = Rig::start(kind, provider, channel).await;
+        let title = remember_destination(channel, None);
         rig.answers();
         assert_eq!(rig.turn(), Ok(()), "{case}");
         let conversation = rig.conversation();
@@ -1320,6 +1489,7 @@ async fn a_switch_is_saved_once_the_same_conversation_is_bound_on_the_other_core
         );
         assert_eq!(rig.conversation(), conversation, "{case}");
         assert_eq!(switching(channel), None, "{case}");
+        assert_eq!(rig.core(other).world().sessions[0].name, title);
         let saved = [(channel, other.as_str().to_owned())];
         assert_eq!(terminals(&rig.pool).await.unwrap(), saved.into(), "{case}");
         assert_eq!(rig.turn(), Ok(()), "{case}");
@@ -1379,5 +1549,313 @@ async fn the_queue_owner_submits_the_first_prompt_of_the_session_its_turn_create
             [rig.typed()],
             "{case}"
         );
+    }
+}
+
+mod bind_resume {
+    use super::*;
+    use crate::services::discord::runtime_store::channel_prefs::{
+        TerminalMove, begin_terminal_move,
+    };
+    use crate::services::session_host::herdr::external_probe;
+    use crate::services::session_host::terminal_switch::{Switch, restore_choices};
+    use crate::services::tui_o::cutover::test_override::{
+        ChannelsGuard, force_candidates, shared_channels,
+    };
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::shadow::ShadowProvider;
+    use crate::services::tui_o::writer::activation::ActivationFacts;
+    use crate::services::tui_o::writer::binding::ChannelBindingLog;
+    use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
+    use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts};
+    use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
+
+    const ID: &str = "019e660d-4859-7522-9cee-114140000001";
+
+    struct WindowHost(Arc<TestHost>);
+
+    impl HostIo for WindowHost {
+        type Port = Posts;
+        type Lease = AnyLease;
+        type Alarms = Alarms;
+        type Bindings = ChannelBindingLog;
+
+        fn port(&self) -> impl Future<Output = Arc<Posts>> + Send {
+            self.0.port()
+        }
+
+        fn lease(&self) -> AnyLease {
+            self.0.lease()
+        }
+
+        fn alarms(&self) -> Alarms {
+            self.0.alarms()
+        }
+
+        fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<ChannelBindingLog> {
+            Arc::new(ChannelBindingLog::new(channel, provider))
+        }
+
+        async fn producer_observation(
+            &self,
+            channel: u64,
+            provider: ShadowProvider,
+        ) -> Option<ProducerObservation> {
+            let provider = match provider {
+                ShadowProvider::Claude => "claude",
+                ShadowProvider::Codex => "codex",
+            };
+            let ended = external_probe::available(channel, provider).await;
+            ended.then_some(ProducerObservation {
+                presence: ProducerPresence::Absent,
+                incarnation: None,
+            })
+        }
+
+        fn activation_facts(
+            &self,
+            channel: u64,
+            provider: ShadowProvider,
+        ) -> impl Future<Output = Result<ActivationFacts, String>> + Send {
+            self.0.activation_facts(channel, provider)
+        }
+
+        fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
+            self.0.local_custody(channel, provider)
+        }
+
+        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+            self.0.intake_busy(channel)
+        }
+    }
+
+    struct Writer {
+        stop: Option<tokio::sync::oneshot::Sender<()>>,
+        thread: Option<std::thread::JoinHandle<()>>,
+        _channels: ChannelsGuard,
+    }
+
+    impl Writer {
+        async fn start(rig: &Rig) -> Self {
+            let (kind, provider) = match rig.provider {
+                ProviderKind::Codex => (RuntimeHandoffKind::CodexTui, ShadowProvider::Codex),
+                _ => (RuntimeHandoffKind::ClaudeTui, ShadowProvider::Claude),
+            };
+            let _channels = force_candidates(&[(rig.channel, kind)]);
+            let (share, root) = (shared_channels(), rig.root.path().to_owned());
+            let io = TestHost::new([]);
+            let alarms = io.alarms.clone();
+            let (stop, stopped) = tokio::sync::oneshot::channel();
+            let thread = std::thread::spawn(move || {
+                let _channels = share();
+                events::set_test_root(Some(&root));
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                runtime.enable_all().build().unwrap().block_on(async {
+                    let gate = Arc::new(OwnershipGate::default());
+                    gate.acquired();
+                    let _hosted = host::start(provider, true, || HostParts {
+                        io: Arc::new(WindowHost(io)),
+                        runtime_root: Some(root),
+                        gate,
+                        readiness: host::process_readiness(),
+                    });
+                    let _ = stopped.await;
+                });
+            });
+            let writer = Self {
+                stop: Some(stop),
+                thread: Some(thread),
+                _channels,
+            };
+            let ready = async {
+                while !o_writer_ready(rig.channel, kind) {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            let ready = tokio::time::timeout(WAIT_CAP, ready).await;
+            assert!(ready.is_ok(), "{:?}", alarms.0.lock().unwrap());
+            writer
+        }
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            drop(self.stop.take());
+            crate::test_support::wait::join_within(self.thread.take().unwrap(), WAIT_CAP);
+        }
+    }
+
+    async fn outside(
+        provider: ProviderKind,
+        kind: HostKind,
+        channel: u64,
+    ) -> (Rig, PathBuf, Writer) {
+        let rig = Rig::vacant(kind, provider.clone(), channel, Some(1141400)).await;
+        let path = match provider {
+            ProviderKind::Claude => {
+                let path = claude_transcript_path(&rig.home, ID, Some(&rig.home)).unwrap();
+                append(
+                    &path,
+                    &[json!({"type":"user","sessionId":ID,"message":{"content":"earlier"}})],
+                );
+                let cli = rig.root.path().join("claude");
+                std::fs::write(cli, "#!/bin/sh\nif [ \"$1\" = agents ]; then echo '[]'; else echo '2.1.0 (Claude Code)'; fi\n").unwrap();
+                path
+            }
+            _ => {
+                let day = rig.home.canonicalize().unwrap().join("sessions/2026/12/24");
+                let path = day.join(format!("rollout-2026-12-24T07-00-00-{ID}.jsonl"));
+                let now = Utc::now();
+                append(
+                    &path,
+                    &[json!({"timestamp":now,"type":"session_meta","payload":{
+                    "id":ID,"timestamp":now,"source":"cli","cwd":rig.home,"originator":"codex_cli_rs"}})],
+                );
+                path
+            }
+        };
+        let mut original = std::process::Command::new("/bin/true").spawn().unwrap();
+        let pid = original.id();
+        original.wait().unwrap();
+        let moved: TerminalMove = serde_json::from_value(json!({
+            "host":kind.as_str(),"resume":{"operation":"bind-test","required":true,
+            "native_session":ID,"retired_nonce":"","original":{"process":{"pid":pid,"start":"exited"},
+            "path":path,"cwd":rig.home,"home":rig.home,"node":NODE}}
+        }))
+        .unwrap();
+        let mut tx = rig.pool.begin().await.unwrap();
+        crate::db::dispatched_sessions::hosted_execution::external::register(
+            &mut tx,
+            &rig.owner,
+            &rig.session_key(),
+            rig.home.to_str().unwrap(),
+            ID,
+            async { Ok(()) },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        begin_terminal_move(&mut *tx, channel, &moved)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        restore_choices(&rig.pool).await.unwrap();
+        let writer = Writer::start(&rig).await;
+        rig.answers();
+        (rig, path, writer)
+    }
+
+    async fn first(provider: ProviderKind, start: u64) {
+        for (kind, channel) in CORES.into_iter().zip(start..) {
+            let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ordinary_claude_resumes_after_exit() {
+        first(ProviderKind::Claude, 1141410).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn first_codex_prompt_once_before_session_start() {
+        first(ProviderKind::Codex, 1141415).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn reopened_conversation_waits() {
+        for (kind, channel) in CORES.into_iter().zip(1141420..) {
+            let (rig, path, _writer) = outside(ProviderKind::Codex, kind, channel).await;
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            let mut other = std::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .stdout(file)
+                .spawn()
+                .unwrap();
+            let refused = rig.turn();
+            drop(other.stdin.take());
+            other.wait().unwrap();
+            assert!(refused.is_err());
+            assert!(rig.core(kind).world().sessions.is_empty());
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn input_waits_while_the_original_window_runs() {
+        use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+        for (kind, channel) in CORES.into_iter().zip(1141440..) {
+            let (rig, _, _writer) = outside(ProviderKind::Codex, kind, channel).await;
+            let mut window = std::process::Command::new("/bin/cat")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut intent = registration(channel).unwrap();
+            let process = &mut intent.original.as_mut().unwrap().process;
+            process.pid = window.id();
+            process.start = start_text(HostOs.start(window.id()).unwrap().identity);
+            begin_switch(channel, kind, Some(intent));
+            let refused = rig.turn();
+            drop(window.stdin.take());
+            window.wait().unwrap();
+            assert!(refused.is_err());
+            assert!(rig.core(kind).world().sessions.is_empty());
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn failed_create_keeps_id() {
+        for (kind, provider, channel) in everywhere(1141430) {
+            let (rig, _, _writer) = outside(provider, kind, channel).await;
+            rig.core(kind).world().crash = true;
+            assert!(rig.turn().is_err());
+            rig.core(kind).world().down = false;
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(false, 0), (true, 1)]);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn terminal_moved_before_the_first_launch_keeps_the_conversation() {
+        for (kind, provider, channel) in everywhere(1141450) {
+            let (rig, _, _writer) = outside(provider.clone(), kind, channel).await;
+            let other = CORES[usize::from(kind == CORES[0])];
+            let at = (Some(&rig.pool), &provider, channel);
+            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            switch.begin(None).await.unwrap().settle(true).await;
+            end_switch(channel, false);
+            restore_choices(&rig.pool).await.unwrap();
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(other).world()), [(true, 1)]);
+            assert!(rig.core(kind).world().sessions.is_empty());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refused_terminal_move_keeps_the_registration() {
+        for (kind, channel) in CORES.into_iter().zip(1141460..) {
+            let (rig, _, _writer) = outside(ProviderKind::Claude, kind, channel).await;
+            let other = CORES[usize::from(kind == CORES[0])];
+            let at = (Some(&rig.pool), &rig.provider, channel);
+            let switch = Switch::admit(at, other.label(), None).await.unwrap();
+            switch.begin(None).await.unwrap().settle(false).await;
+            end_switch(channel, false);
+            restore_choices(&rig.pool).await.unwrap();
+            assert_eq!(rig.turn(), Ok(()));
+            assert_eq!(rig.conversation(), ID);
+            assert_eq!(taken(&rig.core(kind).world()), [(true, 1)]);
+        }
     }
 }

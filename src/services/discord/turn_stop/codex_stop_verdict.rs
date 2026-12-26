@@ -166,15 +166,13 @@ impl CodexStopTurnIdentity {
         seen: Option<&str>,
     ) -> Result<(), HerdrNotSent> {
         use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
-        if self.path != start.source
-            || start.file.is_some_and(|file| file != self.file)
-            || self.started_at < start.offset
-        {
+        if self.path != start.source || start.file.is_some_and(|file| file != self.file) {
             return Err(HerdrNotSent::Identity);
         }
         let own = start.codex_own_turn().map_err(|read| match read {
             OwnTurnRead::Foreign => HerdrNotSent::Identity,
-            OwnTurnRead::Unreadable | OwnTurnRead::NotYet => HerdrNotSent::Unobserved,
+            OwnTurnRead::NotYet => HerdrNotSent::Pending,
+            OwnTurnRead::Unreadable => HerdrNotSent::Unobserved,
         })?;
         let rewritten = seen.is_some_and(|seen| seen != own.turn_id);
         if own.started_at != self.started_at || own.turn_id != self.turn_id || rewritten {

@@ -73,8 +73,10 @@ impl HealthRegistry {
         let logical_channel = thread.map_or(channel, ThreadTurnRuntime::parent_id);
         let verified_recorded = if let Some(writer) = writer {
             let actual = agy_input::ready(&request.provider, channel, logical_channel);
-            if !matches!(request.source.as_str(), "imessage" | "a2ui_card")
-                || actual.as_ref() != Some(writer)
+            if !matches!(
+                request.source.as_str(),
+                "imessage" | "a2ui_card" | "handoff"
+            ) || actual.as_ref() != Some(writer)
                 || thread.is_some_and(|thread| {
                     !thread.parent_consistent() || thread.parent_id() != writer.logical_channel
                 })
@@ -157,7 +159,7 @@ impl HealthRegistry {
     ) -> Option<HumanInputDelivery> {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
         use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-        use crate::services::discord::router::input_payload::steering_frame;
+        use crate::services::discord::router::{input_payload::steering_frame, offer_seat};
         use std::sync::atomic::Ordering;
 
         if request.provider != super::ProviderKind::Antigravity
@@ -194,7 +196,7 @@ impl HealthRegistry {
         let turn_id = Some(crate::db::turns::discord_turn_id(channel, message));
         let name = format!("{}:{}", request.source, request.author_id);
         let input = steering_frame(&request.source, request.author_id, &name, &request.text);
-        match seat.offer(pool, &shared.token_hash, message, input).await {
+        match offer_seat(shared, &seat, pool, message, input).await {
             SteeringOffer::Joined => Some(HumanInputDelivery::Injected { turn_id }),
             SteeringOffer::Held => Some(HumanInputDelivery::Unconfirmed {
                 turn_id,

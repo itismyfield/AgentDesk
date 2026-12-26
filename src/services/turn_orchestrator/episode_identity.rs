@@ -15,7 +15,6 @@ impl TurnNonceGuard {
         Self::Exact(turn_nonce.filter(|nonce| !nonce.is_empty()))
     }
 
-    /// The one episode a matching finish provably took; `Ignore` names none.
     pub(super) fn named_nonce(&self) -> Option<&str> {
         match self {
             Self::Exact(Some(nonce)) => Some(nonce),
@@ -110,11 +109,6 @@ impl ChannelMailboxHandle {
         .await
     }
 
-    /// #3016 — identity-guarded finish. Finalizes the active turn ONLY when
-    /// the mailbox's current `active_user_message_id` matches
-    /// `expected_user_message_id`; otherwise it is a no-op that returns
-    /// `removed_token = None` (so the caller's counter decrement is skipped)
-    /// and leaves the possibly-newer live turn untouched.
     pub async fn finish_turn_if_matches(
         &self,
         expected_user_message_id: MessageId,
@@ -173,8 +167,6 @@ pub(super) fn finish_turn_if_matches(
         turn_nonce_guard,
         persistence,
     } = request;
-    // A mismatch means the caller's turn already finalized and a newer one may own the mailbox:
-    // take nothing, and report the live backlog as an idempotent second finish would.
     let matches = finish_turn_identity_matches(
         state,
         expected_user_message_id,
@@ -186,11 +178,6 @@ pub(super) fn finish_turn_if_matches(
         let _ = reply.send(state.finish_status());
         return;
     }
-    // Commit only after the actor owns the exact match. No other message can run before token removal.
-    #[cfg(unix)]
-    let preserve_v1 = matches!(&commit, Some(ReleaseCommit::Native(_)));
-    #[cfg(not(unix))]
-    let preserve_v1 = false;
     let allowed = match commit {
         #[cfg(unix)]
         Some(ReleaseCommit::Native(release)) => {
@@ -222,8 +209,7 @@ pub(super) fn finish_turn_if_matches(
         return;
     }
     state.last_persistence = Some(persistence.clone());
-    let finished_user_message_id = state.active_user_message_id;
-    let finished = finalize_turn_state(state, channel_id, Some(&persistence), preserve_v1);
+    let finished = finalize_turn_state(state, channel_id, Some(&persistence));
     if finished.removed_token.is_some()
         && let Some(nonce) = turn_nonce_guard.named_nonce()
     {
@@ -232,14 +218,6 @@ pub(super) fn finish_turn_if_matches(
             .note_exact_release(expected_user_message_id, nonce);
     }
     let _ = reply.send(finished);
-    if let Some(user_message_id) = finished_user_message_id {
-        consume_pending_dispatch_marker_if_matches(
-            state,
-            channel_id,
-            user_message_id,
-            "finish_turn_if_matches",
-        );
-    }
     mark_turn_finished_signal_done(channel_id);
 }
 
@@ -267,24 +245,6 @@ pub(super) fn finish_turn_identity_matches(
         && turn_nonce_guard_matches(turn_nonce_guard, state.active_turn_nonce.as_deref())
 }
 
-pub(super) fn persist_queue_or_restore(
-    state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
-    persistence: &QueuePersistenceContext,
-    previous_queue: Vec<Intervention>,
-    operation: &str,
-) -> Result<(), String> {
-    match persist_queue(state, channel_id, persistence) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            state.intervention_queue = previous_queue;
-            log_queue_persistence_rollback(operation, channel_id, persistence, &error);
-            Err(error)
-        }
-    }
-}
-
-/// Match an execution token; restoring the same nonce still creates a different Arc.
 pub(super) fn matching_cancel_token(
     state: &ChannelMailboxState,
     expected: &Arc<CancelToken>,
@@ -295,17 +255,11 @@ pub(super) fn matching_cancel_token(
         .filter(|token| Arc::ptr_eq(token, expected))
 }
 
-/// A finish keyed to a judged turn: its token, or `None` for a judged empty slot.
 pub enum TokenFinish {
-    /// The judged turn was the channel's and is finished.
     Finished(FinishTurnResult),
-    /// No turn held the channel; the channel finish ran as it does with none.
     NoActiveTurn(FinishTurnResult),
-    /// Another turn holds the channel; nothing was written.
     TokenMismatch { has_pending: bool },
-    /// The actor did not answer.
     Unavailable,
-    /// The runtime registers no actor for the channel.
     NoMailbox,
 }
 
@@ -326,8 +280,6 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// Finishes as `FinishTurn` does only while `expected` still keys the slot; a mismatch returns
-/// before any write, so the successor's queue, latches and marker stay as they are.
 pub(super) fn finish_turn_if_token(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -341,8 +293,7 @@ pub(super) fn finish_turn_if_token(
         (Some(expected), Some(_)) => matching_cancel_token(state, expected).is_some(),
     };
     if !same {
-        let queue = &state.intervention_queue;
-        let has_pending = queue.iter().any(|item| item.mode == InterventionMode::Soft);
+        let has_pending = state.finish_status().has_pending;
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
@@ -352,16 +303,11 @@ pub(super) fn finish_turn_if_token(
         return;
     }
     state.last_persistence = Some(persistence.clone());
-    let finished_user_message_id = state.active_user_message_id;
-    let finished = finalize_turn_state(state, channel_id, Some(&persistence), false);
+    let finished = finalize_turn_state(state, channel_id, Some(&persistence));
     let _ = reply.send(match finished.removed_token {
         Some(_) => TokenFinish::Finished(finished),
         None => TokenFinish::NoActiveTurn(finished),
     });
-    if let Some(user_message_id) = finished_user_message_id {
-        let reason = "finish_turn_if_token";
-        consume_pending_dispatch_marker_if_matches(state, channel_id, user_message_id, reason);
-    }
     mark_turn_finished_signal_done(channel_id);
 }
 
@@ -373,20 +319,11 @@ impl ChannelMailboxState {
             active_user_message_id: self.active_user_message_id,
             active_turn_nonce: self.active_turn_nonce.clone(),
             active_turn_kind: self.active_turn_kind,
-            intervention_queue: self.intervention_queue.clone(),
             v2_queue: self.v2_queue(),
             #[cfg(unix)]
             v2_front: self.v2_front(),
-            pending_user_dispatch: self.pending_user_dispatch,
-            pending_user_dispatch_source_ids: self.pending_user_dispatch_source_ids.clone(),
             active_absorbed_source_ids: self.active_absorbed_source_ids.clone(),
             claim_observation: self.claim_log.observation(),
-            pending_user_dispatch_orphaned_at: self.pending_user_dispatch_orphaned_at,
-            pending_user_dispatch_lease_held_by_caller: self
-                .pending_user_dispatch_lease
-                .as_ref()
-                .is_some_and(|lease| lease.strong_count() > 0),
-            recently_valve_cleared_dispatch: self.recently_valve_cleared_dispatch,
             recovery_started_at: self.recovery_started_at,
             turn_started_at: self.turn_started_at,
         }
@@ -504,7 +441,7 @@ mod tests {
 
     fn pending_intervention(message_id: u64) -> Intervention {
         Intervention {
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
+            queued_generation: 1,
             source_message_queued_generations: Vec::new(),
             merge_consecutive: false,
             ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
@@ -539,12 +476,23 @@ mod tests {
                 .try_start_turn(successor_token.clone(), UserId::new(8), user_msg_id)
                 .await
         );
-        handle
-            .replace_queue(
-                vec![pending_intervention(9_596)],
-                persistence("successor-queue"),
-            )
-            .await;
+        let context = persistence("successor-queue");
+        let channel = ChannelId::new(4_595_001);
+        handle.v2_ensure_channel(&context, channel).await.unwrap();
+        let item = pending_intervention(9_596);
+        let original = pending_queue_persistence::pending_queue_item_from_intervention(
+            &item,
+            channel,
+            None,
+            std::time::SystemTime::now(),
+            Instant::now(),
+        );
+        assert!(
+            handle
+                .v2_admit_ticket(original, "successor".into())
+                .await
+                .is_ok()
+        );
         let sweep_started_before = Instant::now();
         let stale_cleanup = handle
             .finish_turn_if_matches_episode_and_actor_started_before(
@@ -570,10 +518,13 @@ mod tests {
                 .as_ref()
                 .is_some_and(|token| Arc::ptr_eq(token, &successor_token))
         );
-        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(snapshot.queue_depth(), 1);
         assert_eq!(
-            snapshot.intervention_queue[0].message_id,
-            MessageId::new(9_596)
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items[0].message_id))
+                .await
+                .unwrap(),
+            9_596
         );
 
         let matching_cleanup = handle
@@ -607,19 +558,10 @@ pub(super) fn finish_turn(
         });
         return;
     }
-    let marker = persistence.as_ref().and(state.active_user_message_id);
     if let Some(context) = persistence {
         state.last_persistence = Some(context);
     }
     let persistence = state.last_persistence.clone();
-    let _ = reply.send(finalize_turn_state(
-        state,
-        channel_id,
-        persistence.as_ref(),
-        false,
-    ));
-    if let Some(message) = marker {
-        consume_pending_dispatch_marker_if_matches(state, channel_id, message, "finish_turn");
-    }
+    let _ = reply.send(finalize_turn_state(state, channel_id, persistence.as_ref()));
     mark_turn_finished_signal_done(channel_id);
 }

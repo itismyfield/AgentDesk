@@ -1,7 +1,7 @@
 use poise::serenity_prelude as serenity;
 
 use super::{IntakeOrigin, IntakeSubmission, SourceDisposition, dispatch_text_intake};
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub(crate) async fn dispatch_skill_intake(
     deps: &super::super::message_handler::IntakeDeps<'_>,
@@ -19,7 +19,6 @@ pub(crate) async fn dispatch_skill_intake(
             channel_id,
             user_msg_id,
             source_message_ids: Vec::new(),
-            busy_followup_retry_user_msg_id: user_msg_id,
             request_owner,
             request_owner_name,
             user_text: prompt,

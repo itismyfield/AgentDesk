@@ -4,18 +4,20 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::events::{Connector, status_record};
+use super::events::Connector;
 use super::transport::{CoreSocket, READ_WAIT};
 use crate::services::session_host::call_failure::{CallFailure, found};
 use crate::services::session_host::event_stream::ReconnectingOscStream;
 use crate::services::session_host::model::{
     CreateError, CreateSpec, CreatedSession, HostCapabilities, HostError, HostKey, HostKind,
     HostLiveness, HostMutation, HostSessionRef, HostStatusObservation, InterruptOutcome,
-    Osc7501State, SubmitAck, TerminateOutcome,
+    Osc7501Record, Osc7501State, SubmitAck, TerminateOutcome,
 };
-use crate::services::session_host::traits::{HostOscEventStream, InteractiveSessionHost};
+use crate::services::session_host::traits::{
+    HostOscEventStream, InteractiveSessionHost, SessionProcesses,
+};
 
-const MUTATION_WAIT: Duration = Duration::from_secs(15);
+use crate::services::session_host::herdr_gate::CORE_MUTATION_WAIT as MUTATION_WAIT;
 const OPERATION_LABEL: &str = "adk_op";
 
 pub struct HerdrCoreHost {
@@ -32,6 +34,23 @@ impl HerdrCoreHost {
         Self {
             socket: CoreSocket { at, hc },
         }
+    }
+
+    fn available_name<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let valid = regex::Regex::new("^[a-z0-9][a-z0-9._-]{0,31}$").ok()?;
+        let id = regex::Regex::new("^t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$").ok()?;
+        if !valid.is_match(name) || id.is_match(name) {
+            return None;
+        }
+        let list = self
+            .socket
+            .call("terminal.list", json!({}), READ_WAIT)
+            .ok()?;
+        let used = list["terminals"]
+            .as_array()?
+            .iter()
+            .any(|t| t["name"] == name);
+        (!used).then_some(name)
     }
 
     fn record(&self, session: HostSessionRef<'_>) -> Result<Option<Value>, HostError> {
@@ -64,9 +83,10 @@ impl InteractiveSessionHost for HerdrCoreHost {
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
         labels.insert(OPERATION_LABEL, spec.idempotency_key);
+        labels.insert("adk_name", spec.host_name);
         let env: BTreeMap<_, _> = spec.env.iter().map(|(k, v)| (k, v)).collect();
         let params = json!({
-            "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": spec.host_name,
+            "argv": spec.argv, "cwd": spec.cwd, "env": env, "name": self.available_name(spec.host_name),
             "labels": labels, "keep": false, "no_parent": true, "no_notify": true,
         });
         let record = self.socket.call("terminal.run", params, MUTATION_WAIT)?;
@@ -74,11 +94,7 @@ impl InteractiveSessionHost for HerdrCoreHost {
             .ok_or_else(|| CreateError::Indeterminate("terminal.run named no terminal".into()))
     }
 
-    fn find_by_idempotency_key(
-        &self,
-        _host_name: &str,
-        key: &str,
-    ) -> Result<Option<CreatedSession>, HostError> {
+    fn find_by_idempotency_key(&self, key: &str) -> Result<Option<CreatedSession>, HostError> {
         let params = json!({"labels": {OPERATION_LABEL: key}});
         let reply = self.socket.call("terminal.list", params, READ_WAIT)?;
         match reply["terminals"].as_array().map(Vec::as_slice) {
@@ -179,7 +195,7 @@ impl InteractiveSessionHost for HerdrCoreHost {
         match self.record(session) {
             Err(error) => HostStatusObservation::Unavailable(error),
             Ok(Some(record)) if record["state"] == "live" => {
-                status_record(&record["status"], record["turn"].as_u64()).map_or(
+                Osc7501Record::root(&record["status"], record["turn"].as_u64()).map_or(
                     HostStatusObservation::Silent,
                     HostStatusObservation::Reported,
                 )
@@ -209,8 +225,20 @@ impl InteractiveSessionHost for HerdrCoreHost {
         }))
     }
 
-    fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
+    fn sessions(&self) -> Result<Vec<String>, HostError> {
+        let reply = self.socket.call("terminal.list", json!({}), READ_WAIT)?;
+        let listed = reply["terminals"].as_array().and_then(|all| {
+            let live = all.iter().filter(|record| record["state"] == "live");
+            live.map(|record| Some(created(record)?.handle)).collect()
+        });
+        listed.ok_or_else(|| HostError::Protocol("terminal.list named no terminals".into()))
+    }
+
+    fn processes(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<SessionProcesses>, HostError> {
         let record = self.record(session)?;
-        Ok(record.and_then(|record| record["pid"].as_u64()?.try_into().ok()))
+        Ok(record.and_then(|record| SessionProcesses::of(&record, &record["foreground"])))
     }
 }

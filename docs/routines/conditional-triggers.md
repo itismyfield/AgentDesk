@@ -1,5 +1,11 @@
 # Conditional routine triggers
 
+## Names and descriptions
+
+`agentdesk routine add --script-ref terms.js --schedule '0 9 * * *' --execution-mode script --name '용어 정리' --description '매일 아침 9시에 새 용어 세 개와 뜻을 기록해요.'` registers a routine. An interactive terminal prompts for missing Korean text. Supply both options in scripts. Use `--test` to group a routine with tests. Test routines still run on schedule.
+
+The initial name supplies `ctx.routine.name` and the instruction for a built-in watch. A later `PATCH /api/routines/{id}` with `name`, `description` or `is_test` changes only the display. For example, send `{"description":"평일 오후 3시에 오늘 올라온 알림장을 확인해요."}` to edit just the description. Send `{"description":null}` to use the loaded script's Korean `metadata.description`. Omitted fields retain their values.
+
 ## Scheduled checks
 
 Declare `metadata: {check: {entrypoint: "checks/example.sh"}}` in the QuickJS routine. The executable must resolve to a regular executable file inside the configured root that supplied the script. The server uses that root as the working directory, supplies `HOME` and `PATH=/usr/bin:/bin:/opt/homebrew/bin`, and passes no arguments. With optional `check_input`, stdin contains compact JSON (at most 2 KiB) followed by EOF. Otherwise stdin is closed.
@@ -20,6 +26,7 @@ An explicit checkpoint PATCH, including `checkpoint: null`, replaces the script 
 agentdesk.routines.register({
   name: "New alert",
   metadata: {
+    description: "평일 오전 9시부터 오후 6시 전까지 새 알림을 확인해요.",
     check: {
       entrypoint: "checks/new-alert.sh",
       window: { days: ["Mon", "Tue", "Wed", "Thu", "Fri"], start: "09:00", end: "18:00" },
@@ -57,6 +64,28 @@ Attach the routine with `agent_id`, its locally installed `script_ref`, a schedu
 Exit 0 sends the registered prompt and bounded stdout as one input. Exit nonzero means no detection; launch failures, timeout and a signal exit are execution errors. Keep credentials out of stdout: detection output is included in the channel input, not in routine diagnostics. No hash-based repeat suppression or extra decision step is applied.
 
 Set `one_shot: true` to finish on the first committed input and `expires_at` to an RFC 3339 time with an offset to stop without sending at or after that time. The routine shows `pause_reason: "completed"` or `"expired"` and cannot be resumed. An input accepted before the cutoff can still reach its channel afterward. Register a new routine to watch again.
+
+## Schedule an agent prompt without a script
+
+Use `POST /api/routines` with `prompt` (nonblank, up to 8 KiB UTF-8), `agent_id`, and either `next_due_at` or `schedule`. Without `schedule` the prompt always runs once, even with `one_shot: false`. To turn a repeating prompt into a single run, PATCH `schedule: null` together with `next_due_at`; clearing `schedule` alone also clears the due time, so nothing runs automatically. A run already in progress keeps the definition it started with. The default mode is `channel`, and the default name is a short first line of the prompt. The prompt is passed to the existing agent input route, not executed as a shell command. Omit `script_ref`, `runner`, `check_input`, `wake_on_check`, `hook`, and script mode.
+
+```json
+{"agent_id":"example-agent","prompt":"Review my notes","next_due_at":"2027-01-15T09:00:00+09:00","one_shot":true}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Remind me to stretch","schedule":"@every 2h","one_shot":true}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Summarize my notes","schedule":"30 9 * * 1-5"}
+```
+
+```json
+{"agent_id":"example-agent","prompt":"Review my checklist","schedule":"@every 10m","provider":"antigravity","execution_mode":"thread"}
+```
+
+These are separate requests: a specified time once, two hours from registration once, weekdays at 09:30 in the routine timezone, and every ten minutes. Set `provider` to choose another registered provider channel of the agent; a missing requested channel is rejected with 422. With `thread` the parent is that provider's channel. Omit `provider` for the primary channel. An existing conversation receives the prompt and an absent session is started by the normal channel input path. `run-now` uses the same claimed path; one-shot routines finish when an input is accepted.
 
 ## Built-in watches
 
@@ -106,7 +135,7 @@ Send this body to `POST /api/automations/control` to stop all of it, or use `"sc
 {"action":"stop","scope":"all","reason":"maintenance"}
 ```
 
-Send this to the same route, press **Stop everything** on the dashboard's Routines page, or run `agentdesk global-stop --reason maintenance`. `{"action":"resume","scope":"all"}`, **Resume everything** and `agentdesk global-stop --resume` undo it. Only a local process, the dashboard opened on this host or a holder of the server token may do this. A `caller_channel_id` is refused.
+On the host, use the configured local Full-server API: `agentdesk api POST /api/automations/control '{"action":"stop","scope":"all","reason":"maintenance"}'`. To resume, send `agentdesk api POST /api/automations/control '{"action":"resume","scope":"all"}'`. The dashboard’s Routines page offers the same **Stop everything** and **Resume everything** actions. Only a local process, the dashboard opened on this host or a holder of the server token may do this. A `caller_channel_id` is refused.
 
 The stop is one row in the database that every node reads. A node that was off reads it when it starts. While it is there:
 

@@ -1,15 +1,16 @@
 use crate::services::discord::health::test_support::queued_for_process;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
 use super::{ClearReport, clear_channel_session_state};
+use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
 use crate::services::discord::{DiscordSession, SharedData, make_shared_data_for_tests};
 use crate::services::provider::cancel_token_cleanup::authority::TmuxBinding;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::test_support::{fail_queue_saves, queue_save_faults};
+use crate::services::turn_orchestrator::test_support::admit_v2_fixture;
 use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext};
 
 pub(super) const SESSION_ID: &str = "provider-session-6233";
@@ -51,11 +52,38 @@ pub(super) async fn seed_backlog(
     channel_id: ChannelId,
 ) {
     let persistence = QueuePersistenceContext::new(provider, &shared.token_hash, None);
-    let enqueued = shared
-        .mailbox(channel_id)
-        .enqueue(queued(channel_id.get() + 1), persistence)
-        .await;
-    assert!(enqueued.enqueued, "the backlog is queued and persisted");
+    admit_v2_fixture(
+        &shared.mailbox(channel_id),
+        channel_id,
+        queued(channel_id.get() + 1),
+        &persistence,
+    )
+    .await
+    .unwrap();
+}
+
+pub(super) fn fail_queue_writes(provider: &ProviderKind, token: &str, channel: ChannelId) -> Watch {
+    let path =
+        crate::services::turn_orchestrator::pending_queue_file_path(provider, token, channel)
+            .unwrap();
+    Watch::new(
+        &path,
+        Plan {
+            fail: vec![Step::Write],
+            ..Default::default()
+        },
+    )
+}
+
+struct WakeHook(ChannelId, Option<Arc<dyn Fn() + Send + Sync>>);
+
+impl Drop for WakeHook {
+    fn drop(&mut self) {
+        crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            self.0,
+            self.1.take(),
+        );
+    }
 }
 
 fn paused_runtime() -> tokio::runtime::Runtime {
@@ -89,8 +117,8 @@ pub(super) async fn queue_len(shared: &SharedData, channel_id: ChannelId) -> usi
         .mailbox(channel_id)
         .snapshot()
         .await
-        .intervention_queue
-        .len()
+        .v2_queue
+        .map_or(0, |(depth, _)| depth)
 }
 
 fn global_active(shared: &SharedData) -> usize {
@@ -100,13 +128,15 @@ fn global_active(shared: &SharedData) -> usize {
 const RETRY_FAILED: &str = "⚠️ 일부 저장을 한 번 재시도했지만 완료하지 못했어요. 재시작 후 버린 메시지나 이전 세션이 복원될 수 있어요.";
 
 #[test]
-fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlog() {
+fn a_clear_whose_write_fails_stops_the_released_turn_once_and_keeps_the_waiting_input() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let provider = ProviderKind::Antigravity;
     let channel_id = ChannelId::new(6_233_103);
     paused_runtime().block_on(async {
-        let shared = make_shared_data_for_tests();
+        let mut shared = make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        shared.mailbox(channel_id).v2_ensure_channel(&shared.queue_persistence_context(&provider), channel_id).await.unwrap();
         seed_session(&shared, channel_id).await;
         let token = Arc::new(CancelToken::new());
         *token.tmux_binding.lock().unwrap() = Some(TmuxBinding::NameOnly {
@@ -126,29 +156,12 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
         crate::services::discord::increment_global_active(&shared, "other channel turn");
         crate::services::discord::increment_global_active(&shared, "cleared turn");
         seed_backlog(&shared, &provider, channel_id).await;
-        fail_queue_saves(channel_id, 2);
+        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
 
-        let starts = Arc::new(AtomicUsize::new(0));
-        let hook_starts = starts.clone();
-        let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
-            Arc::new(move |shared, provider, channel, _reason| {
-                let hook_starts = hook_starts.clone();
-                Box::pin(async move {
-                    if channel != channel_id {
-                        return None;
-                    }
-                    let taken = crate::services::discord::idle_queue_take_next_soft_if_ready(
-                        &shared, &provider, channel,
-                    )
-                    .await;
-                    let started = taken.intervention.is_some();
-                    if started {
-                        hook_starts.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Some(crate::services::discord::IdleQueueKickoffChannelOutcome { started })
-                })
-            }),
+        let previous = crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
+            channel_id, Some(Arc::new(|| {})),
         );
+        let _hook = WakeHook(channel_id, previous);
 
         let report = clear(&shared, &provider, channel_id)
             .await
@@ -157,7 +170,11 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             token.cancelled.load(Ordering::SeqCst),
             "the released turn is stopped"
         );
-        assert!(report.failed.contains(&"queue_publish"), "{report:?}");
+        assert!(
+            report
+                .reply()
+                .contains("대기 메시지 수를 확인하지 못했어요.")
+        );
         assert_eq!(
             global_active(&shared),
             1,
@@ -170,16 +187,11 @@ fn a_clear_whose_write_fails_stops_the_released_turn_once_and_runs_no_old_backlo
             finish.removed_token.is_none(),
             "the clear already released the anchor"
         );
-        crate::services::discord::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            provider.clone(),
-            channel_id,
-            "released_turn_finalizer",
+        assert_eq!(
+            queue_len(&shared, channel_id).await,
+            1,
+            "a clear that could not write discards nothing"
         );
-        tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-
-        assert_eq!(starts.load(Ordering::SeqCst), 0, "no discarded input runs");
-        assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
         assert_eq!(
             global_active(&shared),
@@ -201,15 +213,11 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
             seed_session(&shared, channel_id).await;
             seed_backlog(&shared, &provider, channel_id).await;
 
-            if failed_writes > 0 {
-                fail_queue_saves(channel_id, failed_writes);
-            }
+            let _watch = (failed_writes > 0).then(|| fail_queue_writes(&provider, &shared.token_hash, channel_id));
             let report = clear(&shared, &provider, channel_id)
                 .await
                 .expect("a clear always commits");
             if failed_writes > 0 {
-                assert_eq!(queue_save_faults(channel_id, true), 0, "both attempts ran");
-                assert_eq!(report.failed, ["queue_publish", "pg_boundary"]);
                 assert_eq!(
                     report.reply(),
                     format!("대기 메시지 수를 확인하지 못했어요.\n세션 정리를 아직 확인하지 못했어요.\n{RETRY_FAILED}")
@@ -217,30 +225,21 @@ fn persisted_clear_still_resets_the_session_and_arms_no_kick() {
             }
             assert_eq!(
                 queue_len(&shared, channel_id).await,
-                0,
-                "the backlog is discarded"
+                usize::from(failed_writes > 0),
+                "the backlog is discarded only by a committed V2 write"
             );
             assert_eq!(
                 session_state(&shared, channel_id).await,
                 (None, true),
                 "the provider session is reset"
             );
-            assert!(
-                !shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "an empty cleared queue arms no kickoff"
-            );
             if failed_writes == 0 {
-                assert!(
-                    shared
-                        .session_transition_locks
-                        .lock(channel_id)
-                        .try_lock_owned()
-                        .is_ok(),
-                    "a persisted clear releases the transition"
-                );
+                assert_eq!(report.discarded_count(), Some(1));
+                let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+                admit_v2_fixture(&shared.mailbox(channel_id), channel_id, queued(channel + 2), &persistence).await.unwrap();
+                let repeated = clear(&shared, &provider, channel_id).await.unwrap();
+                assert_eq!(repeated.discarded_count(), Some(1));
+                assert!(!repeated.reply().contains("기다리지 않고"));
             }
         });
     }
@@ -278,7 +277,7 @@ fn a_clear_commits_its_transcript_boundary_whatever_its_queue_write_did_pg() {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         seed_session(&shared, channel_id).await;
         seed_backlog(&shared, &provider, channel_id).await;
-        fail_queue_saves(channel_id, 2);
+        let _watch = fail_queue_writes(&provider, &shared.token_hash, channel_id);
         let http = Arc::new(serenity::Http::new(""));
 
         let report = clear_channel_session_state(&http, &shared, &provider, channel_id, "/clear")

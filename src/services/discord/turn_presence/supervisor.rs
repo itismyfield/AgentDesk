@@ -80,6 +80,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 pub fn register(provider: &ProviderKind, channels: &[u64]) {
+    let _ = crate::services::cluster::node_registry::CHANNEL_PRESENCE.set(snapshot);
     if channels.is_empty() {
         return;
     }
@@ -119,8 +120,9 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
 #[cfg(unix)]
 pub fn binding_read_root() -> Option<std::path::PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
-    return crate::services::tui_prompt_dedupe::binding_events::test_root();
-    #[cfg(not(any(test, feature = "test-support")))]
+    if let Some(root) = crate::services::tui_prompt_dedupe::binding_events::test_root() {
+        return Some(root);
+    }
     None
 }
 
@@ -168,26 +170,53 @@ pub async fn observe_source_busy(
     Some(busy)
 }
 
+pub fn snapshot() -> serde_json::Value {
+    let mut channels = adk_runtime::services::agy_acp::relay::launch::recorded_channels();
+    channels.extend(lock(&PRESENCE).keys().copied());
+    let signal = |p: &Presence| serde_json::json!([p.state(), p.known.1.map(|at| at.timestamp())]);
+    let read = |id: u64| Some((id.to_string(), query(id, signal)?));
+    channels.into_iter().filter_map(read).collect()
+}
+
 pub fn turn_busy(channel: Option<&str>) -> Option<bool> {
     let channel = channel?.trim().parse().ok()?;
-    let presence = supervised_presence(channel)?;
-    match lock(&presence).activity {
+    match query(channel, |p| p.activity)? {
         Activity::Busy => Some(true),
         Activity::Idle => Some(false),
         Activity::Unknown => None,
     }
 }
 
-fn supervised_presence(channel: u64) -> Option<Arc<Mutex<Presence>>> {
-    if !crate::services::tui_o::turn_mode::transcript_turns(channel) {
+fn query<T>(channel: u64, read: impl FnOnce(&Presence) -> T) -> Option<T> {
+    if crate::services::tui_o::turn_mode::transcript_turns(channel) {
+        let presence = lock(&PRESENCE).get(&channel)?.clone();
+        return Some(read(&lock(&presence)));
+    }
+    use adk_runtime::services::agy_acp::relay::{
+        launch::recorded_state,
+        output::{RecordedTerminal::Stop, StopReason},
+    };
+    let turn = recorded_state(channel)?;
+    if adk_runtime::services::session_host::execution_closing(&turn.execution.simple().to_string())
+    {
         return None;
     }
-    lock(&PRESENCE).get(&channel).cloned()
+    let mut presence = Presence::default();
+    (presence.observed_at, presence.known.1) = (turn.since, turn.state_since);
+    (presence.activity, presence.reason) = match turn.terminal {
+        None if turn.permission_pending => (Activity::Busy, "permission_pending"),
+        None => (Activity::Busy, "working"),
+        Some(Stop(StopReason::Cancelled)) => (Activity::Idle, "idle"),
+        Some(Stop(StopReason::Other(_))) => return None,
+        Some(Stop(StopReason::Refusal)) => (Activity::Idle, "error"),
+        Some(Stop(_)) if !turn.failed => (Activity::Idle, "done"),
+        Some(_) => (Activity::Idle, "error"),
+    };
+    Some(read(&presence))
 }
 
 pub fn status(channel: u64) -> Option<serde_json::Value> {
-    let presence = supervised_presence(channel)?;
-    Some(lock(&presence).json())
+    query(channel, Presence::json)
 }
 
 #[derive(Debug)]
@@ -197,7 +226,7 @@ pub struct Presence {
     observed_at: Option<DateTime<Utc>>,
     session: Option<String>,
     source: Option<String>,
-    activity_since: DateTime<Utc>,
+    known: (&'static str, Option<DateTime<Utc>>),
     generation: u64,
     pub next_typing_at: Option<Instant>,
     sending: Option<AbortHandle>,
@@ -215,15 +244,15 @@ pub struct Presence {
     mismatch: Option<(String, String)>,
 }
 
-impl Presence {
-    pub fn new() -> Self {
+impl Default for Presence {
+    fn default() -> Self {
         Self {
             activity: Activity::Unknown,
             reason: "not_observed",
             observed_at: None,
             session: None,
             source: None,
-            activity_since: Utc::now(),
+            known: ("unknown", None),
             generation: 0,
             next_typing_at: None,
             sending: None,
@@ -241,6 +270,19 @@ impl Presence {
             mismatch: None,
         }
     }
+}
+
+impl Presence {
+    fn state(&self) -> &'static str {
+        match self.reason {
+            "osc_blocked" | "osc_permission" | "osc_question" | "osc_auth"
+            | "permission_pending" => "blocked",
+            "osc_done" | "done" | "closed" => "done",
+            _ if self.activity == Activity::Busy => "working",
+            _ if self.activity == Activity::Idle => "idle",
+            _ => "unknown",
+        }
+    }
 
     pub fn json(&self) -> serde_json::Value {
         let held = self.queue_held.as_ref();
@@ -250,7 +292,7 @@ impl Presence {
             "observed_at": self.observed_at,
             "session": self.session,
             "source_id": self.source,
-            "activity_since": self.activity_since,
+            "activity_since": self.known.1,
             "generation": self.generation,
             "typing": {
                 "sent_ok_total": self.sent_ok_total,
@@ -319,6 +361,16 @@ pub struct Supervisor<E: Effects> {
     quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
+#[cfg(unix)]
+impl<E: Effects> Drop for Supervisor<E> {
+    fn drop(&mut self) {
+        for &channel in self.channels.keys() {
+            let scope = self.effects.notice_scope(channel);
+            super::activity::choice_window::forget(channel, &scope.token_hash, &scope.provider);
+        }
+    }
+}
+
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
@@ -382,10 +434,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn observe(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             let now = Instant::now();
             #[cfg(unix)]
             let wake = self.quiet_unbound.begin_tick();
@@ -398,10 +447,7 @@ impl<E: Effects> Supervisor<E> {
     }
 
     async fn refresh_typing(&self) {
-        loop {
-            if !self.still_supervised() {
-                return;
-            }
+        while self.still_supervised() {
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());
@@ -419,9 +465,10 @@ impl<E: Effects> Supervisor<E> {
 
     pub fn presence(&mut self, channel: u64) -> Arc<Mutex<Presence>> {
         let presence = self.channels.entry(channel).or_insert_with(|| {
-            let mut state = Presence::new();
-            state.notice = Some(notices::Owner::get(self.effects.notice_scope(channel)));
-            let presence = Arc::new(Mutex::new(state));
+            let presence = Arc::new(Mutex::new(Presence {
+                notice: Some(notices::Owner::get(self.effects.notice_scope(channel))),
+                ..Presence::default()
+            }));
             lock(&PRESENCE).insert(channel, presence.clone());
             presence
         });
@@ -641,8 +688,7 @@ pub fn apply(
     agent: Option<String>,
 ) -> Vec<Action> {
     let (token, head, owned) = mailbox;
-    let observed = reading.observed;
-    let mut actions = Vec::new();
+    let (observed, mut actions) = (reading.observed, Vec::new());
     let first = presence.observed_at.is_none();
     let moved = presence.activity != observed.activity;
     presence.observed_at = Some(Utc::now());
@@ -664,15 +710,19 @@ pub fn apply(
         }
         presence.next_typing_at = None;
         presence.activity = observed.activity;
-        presence.activity_since = Utc::now();
-        presence.woken_head = None;
+        (presence.woken_head, presence.queue_held) = (None, None);
         presence.busy_woken = None;
-        presence.queue_held = None;
         presence.held_noticed = false;
-        match observed.activity {
-            Activity::Busy => actions.push(Action::Typing(presence.generation)),
-            Activity::Idle | Activity::Unknown => {}
+        if observed.activity == Activity::Busy {
+            actions.push(Action::Typing(presence.generation));
         }
+    }
+    let state = presence.state();
+    if observed.reason == "closed" {
+        let end = reading.closed_boundary().ok().and_then(|end| end.ended_at);
+        presence.known = (state, end);
+    } else if state != "unknown" && presence.known.0 != state {
+        presence.known = (state, (presence.known.0 != "unknown").then(Utc::now));
     }
     if let Some(notice) = &presence.notice {
         let unknown =
@@ -809,16 +859,15 @@ async fn waiting_input(
         }
     }
     let snapshot = super::super::mailbox_snapshot(shared, channel).await;
-    let head = snapshot.intervention_queue.first().map(|i| i.message_id);
-    let waiting = head.or(snapshot.pending_user_dispatch).or_else(|| {
-        let load = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker;
-        load(provider, &shared.token_hash, channel).map(|(marker, _)| marker.message_id)
-    });
-    (
-        snapshot.cancel_token.is_some(),
-        waiting.map(|id| id.get()),
-        false,
+    let waiting = crate::services::turn_orchestrator::read_channel_queue(
+        provider,
+        &shared.token_hash,
+        channel,
     )
+    .ok()
+    .flatten()
+    .and_then(|snapshot| snapshot.items.first().map(|item| item.message_id));
+    (snapshot.cancel_token.is_some(), waiting, false)
 }
 
 pub struct LiveEffects {
@@ -914,7 +963,7 @@ impl Effects for LiveEffects {
         self.shared.turn_view_reconciler.clear_busy_injected(
             self.shared.clone(),
             ChannelId::new(channel),
-            aborted,
+            (!aborted).then_some(('✅', true, "busy_inject_idle")),
         );
     }
 

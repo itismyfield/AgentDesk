@@ -12,6 +12,8 @@ struct ClosingRun {
     from_hook: bool,
     pause_reason: Option<String>,
     one_shot: bool,
+    current_one_shot: bool,
+    scheduled_start: bool,
     expired: bool,
 }
 
@@ -57,7 +59,9 @@ impl RoutineStore {
         let target: Option<ClosingRun> = sqlx::query_as(
             r#"
             WITH locked AS (SELECT r.id AS routine_id, r.schedule, r.next_due_at, rr.started_at,
-                   r.checkpoint, r.one_shot, r.expires_at, r.pause_reason,
+                   r.checkpoint, r.expires_at, r.pause_reason, r.one_shot AS current_one_shot,
+                   COALESCE(rr.run_spec->>'scheduled_start' = 'true', FALSE) AS scheduled_start,
+                   COALESCE(rr.run_spec->>'one_shot' = 'true', FALSE) AS one_shot,
                    COALESCE(rr.run_spec->>'source' = 'hook', FALSE) AS from_hook
             FROM routine_runs rr
             JOIN routines r ON r.id = rr.routine_id
@@ -125,10 +129,17 @@ impl RoutineStore {
             && decision_wait::decision_answer(&mut *tx, run_id)
                 .await?
                 .is_some();
+        let consumed_due = run.scheduled_start
+            && run_status == "succeeded"
+            && run.schedule.is_none()
+            && !run.current_one_shot
+            && run.next_due_at.is_some_and(|due| due <= run.started_at)
+            && close.next_due_at.is_none();
         let keep_manual = run.pause_reason.as_deref() == Some(PAUSE_REASON_MANUAL)
             && close.pause_reason == Some(PAUSE_REASON_FAILURE);
         let should_update_next_due_at = terminal.is_some()
             || answered_once
+            || consumed_due
             || (!keep_manual
                 && !run.from_hook
                 && (close.next_due_at.is_some() || scheduled_next_due_at.is_some()));
@@ -258,6 +269,8 @@ mod tests {
             4096,
         );
         let routine = |name: &str| NewRoutine {
+            description: None,
+            is_test: false,
             agent_id: None,
             fallback_agent_id: None,
             max_retries: None,

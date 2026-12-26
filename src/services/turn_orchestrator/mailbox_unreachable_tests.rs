@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
+use super::QueuePersistenceContext;
 use super::mailbox_fixture::reply_dropping_handle;
-use super::test_support::{closed_handle, make_intervention};
-use super::{
-    ChannelMailboxHandle, MailboxUnreachable, QueuePersistenceContext, RecoveryDoneSignal,
-    spawn_channel_mailbox,
-};
+use super::test_support::closed_handle;
+use super::test_support::{admit_v2_fixture, make_intervention};
+use super::{ChannelMailboxHandle, MailboxUnreachable, RecoveryDoneSignal, spawn_channel_mailbox};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 
@@ -44,43 +43,59 @@ fn live_mailbox(channel_id: u64) -> ChannelMailboxHandle {
     )
 }
 
-/// A purge whose empty save failed rolls its queue back, and its reply must say so.
 #[tokio::test]
 async fn purge_reports_the_queue_it_rolled_back_after_a_failed_empty_save() {
-    let temp = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let (channel_id, provider) = (6_038_203, ProviderKind::Claude);
-    let flat = QueuePersistenceContext::new(&provider, "", None);
+    let channel = ChannelId::new(channel_id);
+    let ctx = QueuePersistenceContext::new(&provider, "tokB", None);
     let live = live_mailbox(channel_id);
     let item = make_intervention(6_038_204, "survives the purge", std::time::Instant::now());
-    live.replace_queue(
-        vec![item],
-        QueuePersistenceContext::new(&provider, "tokB", None),
-    )
-    .await;
-    super::pending_queue_persistence::save_fault::fail_next(ChannelId::new(channel_id));
-
-    let purged = live.try_purge_queue(flat.clone(), true).await.unwrap();
-    assert_eq!(
-        (purged.drained, purged.disk_files_removed),
-        (0, 1),
-        "{purged:?}"
-    );
-    assert_eq!(
-        purged.own_files_removed,
-        Some(0),
-        "a failed save unlinked nothing"
-    );
-    assert_eq!(
-        purged.queue_len_after, 1,
-        "the rolled-back item is still queued"
-    );
-    assert_eq!(live.snapshot().await.intervention_queue.len(), 1);
-
-    let emptied = live.try_purge_queue(flat, true).await.unwrap();
-    assert_eq!(
-        (emptied.drained, emptied.queue_len_after),
-        (1, 0),
-        "{emptied:?}"
-    );
+    admit_v2_fixture(&live, channel, item, &ctx).await.unwrap();
+    let path = super::pending_queue_file_path(&provider, "tokB", channel).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    #[cfg(not(unix))]
+    {
+        let purged = live.try_purge_queue(ctx, false).await.unwrap();
+        assert!(purged.queued_head_refused);
+        assert_eq!(purged.queue_len_after, 1);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    #[cfg(unix)]
+    {
+        let captured = live.try_capture_v2().await.unwrap().unwrap();
+        live.v2_request(|slot| {
+            slot.as_mut().unwrap().fault = super::queued_head::v2::Fault::Before;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let purged = live
+            .try_purge_queue_if_unchanged(ctx.clone(), captured)
+            .await
+            .unwrap();
+        assert_eq!(purged.queue_preserved(), Some(true));
+        assert_eq!(purged.queue_len_after, Some(1));
+        assert!(purged.receipt.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(
+            live.snapshot().await.v2_queue.map(|(depth, _)| depth),
+            Some(1)
+        );
+        live.v2_request(|slot| {
+            slot.as_mut().unwrap().fault = super::queued_head::v2::Fault::None;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let captured = live.try_capture_v2().await.unwrap().unwrap();
+        let emptied = live
+            .try_purge_queue_if_unchanged(ctx, captured)
+            .await
+            .unwrap();
+        assert_eq!(
+            (emptied.receipt.len(), emptied.queue_len_after),
+            (1, Some(0))
+        );
+    }
 }

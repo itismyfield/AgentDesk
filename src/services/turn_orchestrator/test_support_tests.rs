@@ -4,9 +4,6 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 
 use tokio::sync::{mpsc, oneshot};
 
-pub use super::pending_queue_persistence::{
-    load_channel_pending_dispatch_marker_checked, load_channel_pending_queue_checked,
-};
 use super::{
     ActiveTurnKind, CancelToken, ChannelId, ChannelMailboxHandle, ChannelMailboxMsg,
     ChannelMailboxState, Intervention, InterventionMode, MessageId, RecoveryDoneSignal,
@@ -15,8 +12,6 @@ use super::{
 
 pub const AGENTDESK_ROOT_DIR_ENV: &str = "AGENTDESK_ROOT_DIR";
 
-/// Uses the crate-wide environment lock so root-mutating tests share one guard.
-/// Retains `.lock()` for existing callers.
 pub(crate) struct SharedEnvLock;
 
 impl SharedEnvLock {
@@ -35,16 +30,33 @@ pub fn lock_test_env() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Fails the channel's next `count` queue saves.
-pub fn fail_queue_saves(channel: super::ChannelId, count: usize) {
-    for _ in 0..count {
-        super::pending_queue_persistence::save_fault::fail_next(channel);
-    }
-}
-
-/// Queue-save faults not yet consumed; disarms them when `clear`.
-pub fn queue_save_faults(channel: super::ChannelId, clear: bool) -> usize {
-    super::pending_queue_persistence::save_fault::armed(channel, clear)
+pub async fn admit_v2_fixture(
+    handle: &ChannelMailboxHandle,
+    channel: ChannelId,
+    item: Intervention,
+    persistence: &super::QueuePersistenceContext,
+) -> Result<(), String> {
+    let (path, namespace) = super::queued_head::v2_queue(persistence, channel)?;
+    handle.v2_ensure(path, namespace).await?;
+    let original = super::pending_queue_persistence::pending_queue_item_from_intervention(
+        &item,
+        channel,
+        None,
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    handle
+        .v2_admit_ticket(original, format!("fixture-{}", item.message_id))
+        .await
+        .map_err(|error| format!("{error:?}"))
+        .and_then(|outcome| {
+            matches!(
+                outcome,
+                super::queued_head::v2::source_admission::Admitted::Queued
+            )
+            .then_some(())
+            .ok_or_else(|| format!("fixture was not queued: {outcome:?}"))
+        })
 }
 
 pub(super) fn closed_handle() -> ChannelMailboxHandle {
@@ -65,7 +77,7 @@ pub(super) fn make_intervention(
         author_id: UserId::new(1),
         author_is_bot: false,
         message_id: MessageId::new(message_id),
-        queued_generation: crate::services::discord::runtime_store::process_generation(),
+        queued_generation: 1,
         source_message_ids: vec![MessageId::new(message_id)],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),

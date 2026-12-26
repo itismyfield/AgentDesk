@@ -1,7 +1,7 @@
 ---- MODULE HerdrExternalAdoption ----
 \* One operator-owned pane, two Discord threads, one node that may restart.
 EXTENDS Naturals
-CONSTANTS ClaimLocks, ClosingFence, OwnershipCheck, RetiredCheck, MaxUnits
+CONSTANTS ClaimLocks, ClosingFence, OwnershipCheck, RetiredCheck, ServerOwnsPane, MaxUnits
 VARIABLES row, claim, registry, host, fence, input, pane, server, killed, relaunched,
           late, units, cursor, posts
 vars == <<row, claim, registry, host, fence, input, pane, server, killed, relaunched,
@@ -10,6 +10,7 @@ vars == <<row, claim, registry, host, fence, input, pane, server, killed, relaun
 Threads == {1, 2}
 Bound(t) == row[t] = "Bound"
 AnyBound == \E t \in Threads : Bound(t)
+Proven == pane = "Live" /\ (ServerOwnsPane => server = "Same")
 
 Init ==
     /\ row = [t \in Threads |-> "None"] /\ claim = [t \in Threads |-> "idle"]
@@ -19,7 +20,7 @@ Init ==
     /\ units = 0 /\ cursor = [t \in Threads |-> 0] /\ posts = [u \in 1..MaxUnits |-> 0]
 
 Check(t) ==
-    /\ row[t] = "None" /\ claim[t] = "idle" /\ pane = "Live" /\ server = "Same" /\ ~AnyBound
+    /\ row[t] = "None" /\ claim[t] = "idle" /\ Proven /\ ~AnyBound
     /\ (ClaimLocks => \A o \in Threads : claim[o] # "checked")
     /\ claim' = [claim EXCEPT ![t] = "checked"]
     /\ UNCHANGED <<row, registry, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
@@ -46,7 +47,7 @@ Queue(t) ==
 
 Admit(t) ==
     /\ input[t] = "queued" /\ Bound(t) /\ registry[t] /\ fence[t] = "Open"
-    /\ host = "Connected" /\ server = "Same" /\ pane = "Live"
+    /\ host = "Connected" /\ Proven
     /\ input' = [input EXCEPT ![t] = "pinned"]
     /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, late, units, cursor, posts>>
 
@@ -73,7 +74,8 @@ Reconnect ==
     /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
 
 ReplaceServer ==
-    /\ server = "Same" /\ AnyBound /\ server' = "Replaced" /\ pane' = "Ended"
+    /\ server = "Same" /\ AnyBound /\ server' = "Replaced"
+    /\ pane' = IF ServerOwnsPane THEN "Ended" ELSE pane
     /\ UNCHANGED <<row, claim, registry, host, fence, input, killed, relaunched, late, units, cursor, posts>>
 Exit ==
     /\ pane = "Live" /\ AnyBound /\ pane' = "Ended"
@@ -128,4 +130,70 @@ NoRelaunch == ~relaunched
 RetiredDrained == \A t \in Threads : row[t] = "Retired" => ~registry[t] /\ input[t] # "pinned"
 
 RetiredInputSettles == \A t \in Threads : (row[t] = "Retired" /\ input[t] = "queued") ~> input[t] = "none"
+
+BindInit ==
+    /\ row = "Absent" /\ pane = "Live" /\ server = "Online"
+    /\ claim = "original" /\ fence = "Open" /\ input = 0 /\ cursor = 0
+    /\ host = "Idle" /\ registry = FALSE /\ units = 0 /\ posts = 0
+    /\ killed = FALSE /\ relaunched = FALSE /\ late = FALSE
+
+Register ==
+    /\ row = "Absent" /\ server = "Online" /\ row' = "Registered"
+    /\ UNCHANGED <<claim, registry, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+ClearConversation ==
+    /\ row = "Registered" /\ server = "Online" /\ pane = "Live"
+    /\ pane' = "Changed" /\ fence' = "Requested"
+    /\ UNCHANGED <<row, claim, registry, host, input, server, killed, relaunched, late, units, cursor, posts>>
+
+Observe ==
+    /\ row = "Registered" /\ fence = "Open" /\ pane' \in {"Live", "Gone", "OtherWriter", "Unknown", "Missing"}
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, server, killed, relaunched, late, units, cursor, posts>>
+
+Enqueue ==
+    /\ row # "Absent" /\ server = "Online" /\ input < MaxUnits /\ fence = "Open"
+    /\ (RetiredCheck => row # "Released")
+    /\ input' = input + 1 /\ late' = (late \/ row = "Released")
+    /\ UNCHANGED <<row, claim, registry, host, fence, pane, server, killed, relaunched, units, cursor, posts>>
+
+TryResume ==
+    /\ row = "Registered" /\ server = "Online" /\ fence = "Open" /\ cursor < input
+    /\ pane = "Gone" /\ row' \in {"Registered", "Managed"}
+    /\ registry' = (row' = "Managed")
+    /\ UNCHANGED <<claim, host, fence, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Submit ==
+    /\ row = "Managed" /\ server = "Online" /\ host = "Idle" /\ fence = "Open"
+    /\ cursor < input /\ cursor' = cursor + 1 /\ host' = "Answering"
+    /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, units, posts>>
+
+SettleAnswer ==
+    /\ host = "Answering" /\ server = "Online"
+    /\ host' = "Idle" /\ units' = units + 1 /\ posts' \in {posts, posts+1}
+    /\ UNCHANGED <<row, claim, registry, fence, input, pane, server, killed, relaunched, late, cursor>>
+
+RequestRelease ==
+    /\ row \in {"Registered", "Managed"} /\ fence = "Open" /\ server = "Online"
+    /\ fence' = "Requested"
+    /\ UNCHANGED <<row, claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+Reboot ==
+    /\ server' = IF server = "Online" THEN "Offline" ELSE "Online"
+    /\ UNCHANGED <<row, claim, registry, host, fence, input, pane, killed, relaunched, late, units, cursor, posts>>
+
+Release ==
+    /\ fence = "Requested" /\ server = "Online"
+    /\ (ClosingFence => host = "Idle")
+    /\ row' = "Released" /\ fence' = "Open"
+    /\ UNCHANGED <<claim, registry, host, input, pane, server, killed, relaunched, late, units, cursor, posts>>
+
+BindNext == Register \/ ClearConversation \/ Observe \/ Enqueue \/ TryResume \/ Submit \/ SettleAnswer
+            \/ RequestRelease \/ Reboot \/ Release
+
+BindSpec == BindInit /\ [][BindNext]_vars /\ SF_vars(SettleAnswer) /\ SF_vars(Release) /\ WF_vars(Reboot)
+ReleasedQuiet == row = "Released" => units = cursor /\ host = "Idle"
+NoOldThread == ~late
+SameConversation == claim = "original" /\ (registry => pane = "Gone") /\ (cursor > 0 => registry)
+FifoOnce == posts <= units /\ units <= cursor /\ cursor <= input /\ cursor - units <= 1
+ReleaseSurvivesRestart == fence = "Requested" ~> row = "Released"
 ====

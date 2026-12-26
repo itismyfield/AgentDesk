@@ -140,7 +140,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | D7 | src/services/turn_orchestrator/queued_head/v2/start_failure.rs ← provider_dispatch/start_failure.rs:258-261, OI:1063-1075 | start_failed | `owner_start_failed` | 아니오 | 아니오 | 특정 안내 |
 | D8 | src/services/turn_orchestrator/queued_head/v2/claude_handoff.rs (T3 이전 196–239행) | handoff_held / retain_held | handoff 예산 소진 | 아니오 | 아니오 | 특정 안내 |
 | D9 | foreign_row.rs:75-99 → OI:1121 → src/services/discord/queue_io/input_owner/drive.rs:113-118 | admit | another turn's durable inflight row(i8372) | **안내 없음**, stalled | 아니오 | 보류로 바꾸고 상한이 다룬다(§6.5) |
-| D10 | src/services/turn_orchestrator/queued_head/v2/clear.rs:154-190, v2/control.rs:367-395 | clear_all / clear_waiting | 사용자 `/clear`가 대기 front를 취소 | 개별 안내 없음 | 아니오 | 사용자 명시 동작이라 범위 밖(현행 유지) |
+| D10 | src/services/turn_orchestrator/queued_head/v2/clear.rs, v2/control.rs | clear_all / clear_waiting | 사용자 `/clear`가 대기 front를 취소 | 개별 안내 없음 | 아니오 | 사용자 명시 동작이라 범위 밖(현행 유지) |
 | D11 | src/services/discord/queue_io/input_owner/recovery.rs:15-44 | recover → tick | 프로세스가 내려가 있던 사이 기한 만료 → D1 | 아니오 | D5만 재큐 | D1과 같다 |
 | D12 | src/services/turn_orchestrator/queued_head/v2/control.rs:257-265 | take_cancelled | 명시 취소 | 호출자 응답 | 아니오 | 범위 밖 |
 | D13 | src/services/discord/queue_io/input_owner/notice.rs:16 → decision_drain::settle_channel | Decision 원본 제거 | 닫힌 Decision | – | – | 범위 밖 |

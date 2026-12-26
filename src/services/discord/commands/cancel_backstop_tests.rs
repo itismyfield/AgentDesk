@@ -327,17 +327,19 @@ fn actual_stop_action_keeps_hold_and_queued_input_pg() {
                 .try_start_turn(token.clone(), author, active_id)
                 .await
         );
-        let queued =
-            crate::services::discord::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-                crate::services::discord::mailbox_enqueue_intervention(
-                    &shared,
-                    &ProviderKind::Claude,
-                    channel,
-                    pending(author, queued_id),
-                ),
-            )
-            .await;
-        assert!(queued.enqueued);
+        let persistence = crate::services::discord::queue_persistence_context(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+        );
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &shared.mailbox(channel),
+            channel,
+            pending(author, queued_id),
+            &persistence,
+        )
+        .await
+        .unwrap();
         let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
         let data = Data {
             shared: shared.clone(),
@@ -367,12 +369,14 @@ fn actual_stop_action_keeps_hold_and_queued_input_pg() {
                 .is_some_and(|active| Arc::ptr_eq(active, &token))
         );
         assert_eq!(mailbox.active_user_message_id, Some(active_id));
-        assert_eq!(mailbox.intervention_queue.len(), 1);
-        assert_eq!(mailbox.intervention_queue[0].message_id, queued_id);
-        assert_eq!(
-            mailbox.intervention_queue[0].text,
-            "queued after real slash stop"
-        );
+        let queue = shared
+            .mailbox(channel)
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+            .await
+            .unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].message_id, queued_id.get());
+        assert_eq!(queue[0].text, "queued after real slash stop");
         drop(data);
         drop(shared);
         drop(transport);

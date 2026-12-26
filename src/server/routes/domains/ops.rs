@@ -31,10 +31,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/routines/runs/{run}/receipt", get(routines::watch_receipt))
             .route("/routines/metrics", get(routines::routine_metrics))
             .route("/routines/runs/archive", get(routines::routine_run_archive))
-            .route(
-                "/routines/runs/search",
-                get(routines::search_routine_run_results),
-            )
             .route("/routines/{id}", patch(routines::patch_routine))
             .route("/routines/{id}/runs", get(routines::list_routine_runs))
             .route("/routines/{id}/pause", post(routines::pause_routine))

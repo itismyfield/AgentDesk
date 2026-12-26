@@ -11,8 +11,7 @@ use super::super::AppState;
 use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
     normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
-    routine_store, validate_agent_id_request, validate_run_status_filter,
-    validate_schedule_request,
+    routine_store, validate_agent_id_request, validate_schedule_request,
 };
 use super::hook::issue_hook_token;
 use super::responses::{
@@ -20,7 +19,7 @@ use super::responses::{
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
+    RoutineMetricsQuery, RoutineRunArchiveQuery,
 };
 use crate::error::{AppError, AppResult};
 use crate::services::automation::list::Automations;
@@ -29,7 +28,9 @@ use crate::services::routines::execution_mode::{
     DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, RoutineExecutionMode,
     definition_for_create,
 };
-use crate::services::routines::provider_choice::ProviderChoice;
+use crate::services::routines::provider_choice::{
+    AgentProviderChannels, ProviderChoice, ProviderRouteError,
+};
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{
@@ -102,12 +103,13 @@ pub async fn list_routines(
         .load_execution_definitions(&ids)
         .await
         .map_err(store_error)?;
+    let loader = RoutineScriptLoader::new_shared(&state.config.routines.script_dirs()).ok();
     let routines: Vec<RoutineListItem> = routines
         .into_iter()
         .map(|routine| RoutineListItem {
             last_run: last_runs.remove(&routine.id),
             execution: executions.remove(&routine.id).map(|row| row.projection()),
-            routine: public_record(routine),
+            routine: public_record(&state.config.routines, loader.as_ref(), routine),
         })
         .collect();
     Ok(Json(RoutineListResponse { routines }))
@@ -203,41 +205,6 @@ pub async fn routine_run_archive(
     }))
 }
 
-pub async fn search_routine_run_results(
-    State(state): State<AppState>,
-    Query(query): Query<SearchRoutineRunResultsQuery>,
-) -> AppResult<Json<Value>> {
-    let q = query.q.trim();
-    if q.is_empty() {
-        return Err(AppError::bad_request("q is required"));
-    }
-    if let Some(status) = query.status.as_deref() {
-        validate_run_status_filter(status)?;
-    }
-    let store = routine_store(&state)?;
-    let limit = normalize_routine_run_limit(query.limit);
-    let runs = store
-        .search_run_results(
-            q,
-            query.agent_id.as_deref(),
-            query.status.as_deref(),
-            query.since,
-            limit,
-        )
-        .await
-        .map_err(store_error)?;
-    Ok(Json(json!({
-        "runs": runs,
-        "filters": {
-            "q": q,
-            "agent_id": query.agent_id,
-            "status": query.status,
-            "since": query.since,
-            "limit": limit,
-        },
-    })))
-}
-
 pub async fn list_routine_runs(
     State(state): State<AppState>,
     Path(routine_id): Path<String>,
@@ -267,19 +234,89 @@ pub async fn watch_receipt(
 
 pub async fn attach_routine(
     State(state): State<AppState>,
-    Json(body): Json<AttachRoutineBody>,
+    Json(mut body): Json<AttachRoutineBody>,
 ) -> AppResult<(StatusCode, HeaderMap, Json<Value>)> {
+    use crate::services::routines::execution_mode::PROMPT;
     let store = routine_store(&state)?;
     if body.post_prompt == Some(None) {
         return Err(unprocessable("post_prompt cannot be cleared".into()));
+    }
+    let prompt = body.prompt.take();
+    let mut choice = ProviderChoice {
+        provider: body.provider.take(),
+        model: None,
+    };
+    if let Some(prompt) = &prompt {
+        if body.script_ref.is_some()
+            || body.runner.is_some()
+            || body.check_input.is_some()
+            || body.wake_on_check.is_some()
+            || body.hook.is_some()
+        {
+            return Err(unprocessable("prompt cannot be combined with script_ref, runner, check_input, wake_on_check or hook".into()));
+        }
+        if body
+            .agent_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+            || (body.schedule.is_none() && body.next_due_at.is_none())
+        {
+            return Err(unprocessable(
+                "prompt requires agent_id and schedule or next_due_at".into(),
+            ));
+        }
+        if body.schedule.is_none() {
+            body.one_shot = Some(true);
+        }
+        body.script_ref = Some(PROMPT.into());
+        body.execution_mode.get_or_insert_with(|| "channel".into());
+        body.name.get_or_insert_with(|| {
+            prompt
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect()
+        });
+        body.check_input = Some(json!({"prompt": prompt}));
     }
     let script_ref = body
         .script_ref
         .as_deref()
         .map(normalize_script_ref)
         .transpose()?;
+    if prompt.is_none() && script_ref.as_deref() == Some(PROMPT) {
+        return Err(unprocessable(
+            "use prompt instead of script_ref: builtin/prompt".into(),
+        ));
+    }
     validate_schedule_request(body.schedule.as_deref())?;
     let agent_id = validate_agent_id_request(&state, "agent_id", body.agent_id.as_deref()).await?;
+    if choice.provider.is_some() || prompt.is_some() {
+        let agent = agent_id
+            .as_deref()
+            .ok_or_else(|| unprocessable("provider requires agent_id".into()))?;
+        let channels = AgentProviderChannels::load(store.pool(), agent)
+            .await
+            .map_err(|error| match error {
+                ProviderRouteError::Database(_) => store_error(error.into()),
+                _ => unprocessable(error.to_string()),
+            })?;
+        let route = channels
+            .route(agent, &choice)
+            .map_err(|error| unprocessable(error.to_string()))?;
+        if crate::config::channel_snowflake(&route.channel).is_none() {
+            return Err(unprocessable(format!(
+                "agent {agent} has no valid {} channel for this routine",
+                route.provider.as_str()
+            )));
+        }
+        if choice.provider.is_some() {
+            choice.provider = Some(route.provider.as_str().into());
+        }
+    }
     let execution = definition_for_create(
         body.execution_mode.as_deref(),
         body.runner.as_ref(),
@@ -338,6 +375,8 @@ pub async fn attach_routine(
         .attach_routine_with_choice(
             NewRoutine {
                 agent_id,
+                description: body.description,
+                is_test: body.is_test,
                 fallback_agent_id: None,
                 max_retries: None,
                 script_ref,
@@ -354,7 +393,7 @@ pub async fn attach_routine(
             },
             execution.as_ref(),
             DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-            &ProviderChoice::default(),
+            &choice,
             token_hash.as_deref(),
             lifecycle,
         )
@@ -363,7 +402,7 @@ pub async fn attach_routine(
     let discord_log = routine_discord_logger(&state)?
         .log_routine_event_by_id(&store, &routine.id, RoutineLifecycleEvent::Attached)
         .await;
-    let routine = routine_view(&store, routine).await?;
+    let routine = routine_view(&state.config.routines, &store, routine).await?;
     let mut body = json!({ "routine": routine, "discord_log": discord_log });
     let mut headers = HeaderMap::new();
     if let Some(token) = token {
@@ -434,7 +473,7 @@ pub async fn patch_routine(
         .await
         .map_err(definition_store_error)?
         .ok_or_else(|| missing("", &routine_id))?;
-    let routine = routine_view(&store, routine).await?;
+    let routine = routine_view(&state.config.routines, &store, routine).await?;
     Ok(Json(json!({ "routine": routine })))
 }
 

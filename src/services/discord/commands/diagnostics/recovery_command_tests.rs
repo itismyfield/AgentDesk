@@ -440,6 +440,10 @@ async fn deferred_report(
         5,
         "{calls:?}"
     );
+    if !health && !via_skill {
+        let ack: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(ack["data"]["flags"].as_u64().unwrap_or_default() & 64, 0);
+    }
     let followup = responses.next().expect("status followup");
     assert!(followup.contains("/webhooks/"), "{calls:?}");
     let body = followup.splitn(3, ' ').nth(2).unwrap();

@@ -2,7 +2,7 @@ use super::*;
 
 const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-type DuplicateStamp = (std::time::Instant, bool);
+use crate::services::discord::shared_state::IntakeStamp as DuplicateStamp;
 type MessageDigests = dashmap::DashMap<String, DuplicateStamp>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,13 +42,13 @@ fn begin_arrival(
     use dashmap::mapref::entry::Entry;
     match entries.entry(key.to_owned()) {
         Entry::Vacant(entry) => {
-            entry.insert((now, thread));
+            entry.insert((now, thread, session_runtime::read_deadline()));
             Err(Arrival::First)
         }
         Entry::Occupied(mut entry) => {
             let seen = *entry.get();
             if now.duration_since(seen.0) >= MSG_DEDUP_TTL {
-                entry.insert((now, thread));
+                entry.insert((now, thread, session_runtime::read_deadline()));
                 Err(Arrival::First)
             } else if thread && !seen.1 {
                 Ok(seen)
@@ -83,7 +83,7 @@ pub(super) async fn admit_message_id(
         return Arrival::Changed;
     }
     let taken = owns || !super::busy_inject::thread_may_take(provider, parent, message);
-    entry.insert((now, true));
+    entry.insert((now, true, session_runtime::read_deadline()));
     if taken {
         Arrival::ParentOwns
     } else {
@@ -98,14 +98,40 @@ pub(super) async fn parent_owns_message(
 ) -> bool {
     let Some(parent) = parent else { return false };
     let read = crate::logging::intake_stage::Span::start(message.get(), "dedup_actor");
-    let snapshot = mailbox_snapshot(shared, parent).await;
-    let owns = snapshot.active_user_message_id == Some(message)
-        || snapshot
-            .intervention_queue
-            .iter()
-            .any(|item| item.message_id == message || item.source_message_ids.contains(&message));
+    let owns = parent_holds(shared, parent, message).await;
     read.finish(if owns { "parent_owned" } else { "not_owned" });
     owns
+}
+
+async fn parent_holds(
+    shared: &SharedData,
+    parent: serenity::ChannelId,
+    message: serenity::MessageId,
+) -> bool {
+    use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
+    if let Some(mailbox) = shared.mailbox_peek(parent) {
+        let running = mailbox.snapshot().await;
+        if running.active_user_message_id == Some(message)
+            || running.active_absorbed_source_ids.contains(&message)
+        {
+            return true;
+        }
+        match mailbox.v2_input_location(message.get()).await {
+            Ok(InputLocation::Queued | InputLocation::Held) => return true,
+            Ok(InputLocation::Left) => return false,
+            Ok(InputLocation::Unobserved) | Err(_) => {}
+        }
+    }
+    crate::services::turn_orchestrator::read_channel_queue(
+        &shared.provider,
+        &shared.token_hash,
+        parent,
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(%parent, message_id = %message, %error, "parent queue unreadable; thread input runs");
+        None
+    })
+    .is_some_and(|queue| queue.held_sources().owed.contains(&message.get()))
 }
 
 pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
@@ -117,12 +143,6 @@ pub(super) fn left_for_remote_writer(data: &Data, channel: u64) -> bool {
     };
     tracing::info!(%channel, owner = %remote.owner, "O input left unread for its remote writer");
     true
-}
-
-pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
-    crate::services::tui_o::cutover::boot_snapshot().is_some_and(|snapshot| {
-        snapshot.channels().contains(&channel.get()) || snapshot.child(channel.get()).is_some()
-    })
 }
 
 #[derive(Debug)]
@@ -213,16 +233,55 @@ pub(super) fn content_has_explicit_user_mention(content: &str, user_id: serenity
     content.contains(&format!("<@{raw_id}>")) || content.contains(&format!("<@!{raw_id}>"))
 }
 
-pub(super) fn should_skip_for_missing_required_mention(
+pub(in crate::services::discord) fn is_forwarded(message: &serenity::Message) -> bool {
+    !message.message_snapshots.is_empty()
+        || message
+            .message_reference
+            .as_ref()
+            .is_some_and(|reference| reference.kind == serenity::MessageReferenceKind::Forward)
+}
+
+pub(in crate::services::discord) fn forwarded_message(
+    message: &serenity::Message,
+) -> Option<Box<serenity::Message>> {
+    if !is_forwarded(message) {
+        return None;
+    }
+    let mut input = Box::new(message.clone());
+    if !input.content.trim().is_empty() {
+        input.content.push_str("\n\n");
+    }
+    input.content.push_str("[전달한 글]");
+    let mut readable = false;
+    for snapshot in &mut input.message_snapshots {
+        let text = snapshot.content.trim();
+        readable |= !text.is_empty() || !snapshot.attachments.is_empty();
+        for line in text.lines() {
+            input.content.push_str("\n> ");
+            input.content.push_str(line);
+        }
+        input.attachments.append(&mut snapshot.attachments);
+    }
+    if !readable {
+        input.content.push_str(
+            " Discord가 본문이나 첨부를 제공하지 않아 읽을 수 없다고 한 줄로 알려 주세요.",
+        );
+    }
+    Some(input)
+}
+
+pub(in crate::services::discord) fn should_skip_for_missing_required_mention(
     settings: &DiscordBotSettings,
     effective_channel_id: serenity::ChannelId,
     content: &str,
-    bot_user_id: serenity::UserId,
+    bot_user_id: impl Into<Option<serenity::UserId>>,
 ) -> bool {
     settings
         .require_mention_channel_ids
         .contains(&effective_channel_id.get())
-        && !content_has_explicit_user_mention(content, bot_user_id)
+        && !bot_user_id
+            .into()
+            .is_some_and(|id| content_has_explicit_user_mention(content, id))
 }
 
 pub(super) fn strip_leading_bot_mention(text: &str) -> String {

@@ -1,6 +1,5 @@
 use super::*;
 
-/// The startup event a Herdr launch logs, naming its execution.
 fn herdr_launch(source: SourceId) -> Vec<u8> {
     let mut event: serde_json::Value = serde_json::from_slice(&startup(source)).unwrap();
     event["execution_nonce"] = "herdr-p8-3".into();

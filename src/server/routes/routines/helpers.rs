@@ -111,20 +111,8 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
 }
 
 pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
-    let normalized = script_ref.trim().replace('\\', "/");
-    if normalized.is_empty() {
-        return Err(AppError::bad_request("script_ref is required"));
-    }
-    Ok(normalized)
-}
-
-pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
-    match status {
-        "running" | "succeeded" | "failed" | "skipped" | "paused" | "interrupted" => Ok(()),
-        other => Err(AppError::bad_request(format!(
-            "unsupported routine run status '{other}'"
-        ))),
-    }
+    crate::services::routines::script_refs::normalize_script_ref(script_ref)
+        .ok_or_else(|| AppError::bad_request("script_ref is required"))
 }
 
 pub(super) fn normalize_routine_run_limit(limit: Option<i64>) -> i64 {

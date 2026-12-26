@@ -9,15 +9,11 @@ use crate::services::session_host::model::HostError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestoreUnverified {
-    /// No connection, no handshake, or its peer process could not be read.
     NoPeer,
-    /// The server answered, but its version or protocol is not one this adapter supports.
     VersionNotVerified,
     PlatformUnsupported,
     ProcessUnreadable,
-    /// The peer pid's process changed while it was read, or started after the connection.
     ProcessChanged,
-    /// A fresh connection reached another server than the one checked.
     ServerChanged,
 }
 
@@ -27,7 +23,6 @@ pub(crate) struct HerdrHello {
     pub protocol: u32,
 }
 
-/// A pong must echo the ping id; its version and protocol are returned as reported.
 pub(crate) fn hello_result(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -52,8 +47,6 @@ pub(crate) fn hello_result(
     }
 }
 
-/// Repeats a read-only attempt until it gets any reply or `deadline` passes; the result
-/// keeps whatever the answering attempt returned alongside its outcome.
 pub(crate) fn retry_read<W>(
     deadline: Instant,
     backoff: Duration,
@@ -68,7 +61,6 @@ pub(crate) fn retry_read<W>(
     }
 }
 
-/// Execution evidence joins a snapshot only when both replies name the same known server.
 pub(crate) fn fence_witness(
     observation: HerdrObservation,
     snapshot: &Witnessed,

@@ -66,7 +66,7 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
             UnitDeriver::new(8_800_005, provider).with_tool_cards(pieces::ToolCardInputs {
                 known: Default::default(),
                 recorded_cards: Default::default(),
-                switch: Arc::new(|| true),
+                switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
             });
         let mut start = 0;
         for line in &records[..=call_index] {
@@ -601,7 +601,6 @@ async fn a_finished_tool_leaves_no_debt_when_its_card_post_ended_unresolved() {
 
 #[tokio::test(start_paused = true)]
 async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply() {
-    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
@@ -649,7 +648,7 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
             pieces::ToolCardInputs {
                 known: Default::default(),
                 recorded_cards: Default::default(),
-                switch: Arc::new(|| true),
+                switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
             },
         );
         let line = bare_tool("open", "Bash");
@@ -664,8 +663,8 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
         let [Derived::Piece(piece)] = closed.as_slice() else {
             panic!("{closed:?}");
         };
-        let rows = cards.closed.pop().expect("closed card");
-        writer.record(CardEntry::Closed { rows }.into()).unwrap();
+        let entry = cards.entries.pop().expect("closed card");
+        writer.record(entry.into()).unwrap();
         let ledger = writer.store().ledger();
         let (serial, anchor_id) = (ledger.next_serial(), ledger.anchor());
         writer
@@ -710,7 +709,6 @@ async fn a_card_edit_waits_for_an_unfinished_post_and_ends_when_it_cannot_apply(
 
 #[tokio::test(start_paused = true)]
 async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
-    use crate::services::tui_o::store::ledger::tool_cards::CardEntry;
     use std::time::Duration;
     use tokio::time::{Instant, advance};
 
@@ -720,7 +718,7 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
         pieces::ToolCardInputs {
             known: Default::default(),
             recorded_cards: Default::default(),
-            switch: Arc::new(|| true),
+            switch: Arc::new(|| crate::services::tui_o::store::tool_card_switch::Level::Detail),
         },
     );
     let at = chrono::Utc::now();
@@ -759,11 +757,11 @@ async fn a_command_that_fails_after_its_script_marks_the_posted_card() {
     let cards = deriver.cards.as_mut().unwrap();
     advance(Duration::from_secs(2)).await;
     let closed = cards.expire(Instant::now());
-    let rows = cards.closed.pop().expect("closed card");
+    let entry = cards.entries.pop().expect("closed card");
     for work in &called {
         assert_eq!(writer.deliver(work).await, Step::Done);
     }
-    writer.record(CardEntry::Closed { rows }.into()).unwrap();
+    writer.record(entry.into()).unwrap();
     for work in &closed {
         assert_eq!(writer.deliver(work).await, Step::Done);
     }

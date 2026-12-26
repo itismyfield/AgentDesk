@@ -1,6 +1,3 @@
-//! Persistent state of the O writer under `<runtime_root>/o_store`: once-written `init` and
-//! `o_era`, the delivery ledger, and the raw spool with cursors. Damage halts; it never re-inits.
-
 pub mod agy_delivery;
 pub mod agy_spool;
 pub(crate) mod anchor_bindings;
@@ -17,6 +14,7 @@ pub mod rotation;
 mod source_refresh;
 pub mod spool;
 pub mod thread_children;
+pub(crate) mod tool_card_level;
 pub mod tool_card_switch;
 pub(crate) mod wake;
 pub use wake::wake as wake_writer;
@@ -47,15 +45,12 @@ pub const LEDGER_FILE: &str = "ledger.jsonl";
 pub const SPOOL_DIR: &str = "spool";
 pub const CURSOR_DIR: &str = "cursor";
 
-/// Derived per channel from its boot ownership, never read from config; no store is created unless
-/// enabled.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoreConfig {
     pub enabled: bool,
 }
 
-/// A source bound at the switch; its cursor starts at `delivery_start` with that prefix hash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitSource {
     pub source_id: SourceId,
@@ -72,28 +67,22 @@ pub struct Initialized {
     pub at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_parent: Option<u64>,
-    /// A prelaunch init's settled binding prefix: O applies only binds past this seq.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_binding_seq: Option<u64>,
 }
 
 impl Initialized {
-    /// Where binding replay starts: the checkpoint, else a prelaunch init's settled prefix.
     pub fn binding_floor(&self, checkpoint: Option<u64>) -> Option<u64> {
         checkpoint.or(self.initial_binding_seq)
     }
 }
 
-/// How a channel's `init` came to be, kept beside its fields; one written without it is `Fresh`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InitOrigin {
     #[default]
     Fresh,
-    /// A Codex takeover of the rollout Legacy was running, whose turn turn mode waits for.
     LateCodexTakeover,
-    /// A Claude takeover of a transcript bound before its first output; turn mode waits for that
-    /// execution to end.
     LateClaudeTakeover,
     ExternalAdopted,
 }
@@ -112,16 +101,13 @@ pub enum HaltReason {
     SpoolTailMismatch,
 }
 
-/// The channel's O output stops and alarms from the first occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Halt {
     pub reason: HaltReason,
     pub detail: String,
-    /// The I/O error behind the halt, so a caller can tell a passing condition from damage.
     pub io: Option<io::ErrorKind>,
 }
 
-/// I/O errors a later attempt may not meet: no space, or a call that was interrupted or would block.
 pub fn transient_io(kind: io::ErrorKind) -> bool {
     use io::ErrorKind::{Interrupted, QuotaExceeded, StorageFull, WouldBlock};
     matches!(kind, StorageFull | QuotaExceeded | Interrupted | WouldBlock)
@@ -131,9 +117,7 @@ pub fn transient_io(kind: io::ErrorKind) -> bool {
 pub enum StoreError {
     Io(io::Error),
     Halt(Halt),
-    /// The channel spool is at its cap; the caller pauses the source and alarms.
     SpoolFull,
-    /// An API precondition failed; nothing was written.
     Rejected(String),
 }
 
@@ -183,8 +167,6 @@ pub(super) fn damage(detail: impl Into<String>) -> StoreError {
     StoreError::halt(HaltReason::StoreDamage, detail.into())
 }
 
-/// Whether no store of `channel` was ever laid out under `runtime_root`: only a `NotFound` counts,
-/// since no production path removes a channel directory once made.
 pub fn no_channel_store(runtime_root: &Path, channel: u64) -> bool {
     not_found(&runtime_root.join(STORE_DIR_NAME).join(channel.to_string()))
 }
@@ -194,10 +176,8 @@ fn not_found(path: &Path) -> bool {
     matches!(entry, Err(error) if error.kind() == io::ErrorKind::NotFound)
 }
 
-/// Serializes a first activation's init and era seal with an open that finishes an interrupted one.
 static SEALING: Mutex<()> = Mutex::new(());
 
-/// `<runtime_root>/o_store`; the enabled flag is the only way to obtain one.
 pub struct OStore {
     root: PathBuf,
 }
@@ -208,7 +188,6 @@ impl OStore {
         Self::open_for_writer(config, runtime_root, |_| true)
     }
 
-    /// Writer recovery can exclude an isolated channel from repairing an unsealed era.
     pub(crate) fn open_for_writer(
         config: &StoreConfig,
         runtime_root: &Path,
@@ -217,7 +196,6 @@ impl OStore {
         Self::open_checked(config, runtime_root, PARENT_DIR_FSYNC_FLUSHES, can_seal)
     }
 
-    /// Refuses to enable where a directory fsync is a no-op: names and cursors would not be durable.
     fn open_checked(
         config: &StoreConfig,
         runtime_root: &Path,
@@ -240,8 +218,6 @@ impl OStore {
         Ok(Some(store))
     }
 
-    /// Seals the era a late takeover's or a prelaunch's `begin_era_as` left unsealed: only when its
-    /// `init` is the store's sole one and the channel recovers under that era. Else it holds.
     fn seal_interrupted_takeover(&self, can_seal: impl FnOnce(u64) -> bool) {
         let Ok(None) = self.read_era() else { return };
         let Ok(channels) = self.channels_with_init() else {
@@ -257,8 +233,6 @@ impl OStore {
         let Ok(Some(init)) = self.read_init(channel) else {
             return;
         };
-        // Only a prelaunch init with a floor and no output yet, every source from byte 0, seals as
-        // Fresh; any other Fresh init holds.
         let empty = init.sources.iter().all(|source| source.delivery_start == 0);
         let prelaunch = init.initial_binding_seq.is_some() && empty;
         match origin {
@@ -292,7 +266,6 @@ impl OStore {
         Ok(durable::create_once(&self.root.join(ERA_FILE), &bytes)?)
     }
 
-    /// The store as an operator tool reads it: nothing is created or swept.
     pub fn existing(runtime_root: &Path) -> Option<Self> {
         let root = runtime_root.join(STORE_DIR_NAME);
         root.is_dir().then_some(Self { root })
@@ -302,14 +275,10 @@ impl OStore {
         self.root.join(channel.to_string())
     }
 
-    /// Whether anything of the channel's store may exist, even without its `init`; an unreadable
-    /// entry counts.
     pub fn has_channel_dir(&self, channel: u64) -> bool {
         !not_found(&self.channel_dir(channel))
     }
 
-    /// Channels whose directory holds an `init` entry, readable or not. Only canonical ids count,
-    /// so `042` never stands for channel 42.
     pub fn channels_with_init(&self) -> io::Result<std::collections::BTreeSet<u64>> {
         let mut channels = std::collections::BTreeSet::new();
         for entry in std::fs::read_dir(&self.root)? {
@@ -358,7 +327,6 @@ impl OStore {
         }
     }
 
-    /// The origin `init` records; `Fresh` when it records none or there is no `init`.
     pub fn read_init_origin(&self, channel: u64) -> Result<InitOrigin, StoreError> {
         #[derive(Deserialize)]
         struct Recorded {
@@ -371,8 +339,6 @@ impl OStore {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    /// Lays out the channel and an empty ledger, then publishes `init` exactly once.
-    /// An era channel is never initialized again, even when its `init` is gone.
     pub(crate) fn init_channel(
         &self,
         init: &Initialized,
@@ -382,7 +348,6 @@ impl OStore {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    /// As `init_channel`, recording `origin`; a `Fresh` init keeps its old bytes.
     pub(crate) fn init_channel_as(
         &self,
         init: &Initialized,
@@ -424,9 +389,6 @@ impl OStore {
         self.begin_era_as(init, origin, scope, child)
     }
 
-    /// A first activation's `init`: a later channel of a sealed era, or else the channel the era is
-    /// sealed over. Opening the store finishes a takeover's seal a crash cut off after its `init`.
-    /// A thread child's `init` also needs its verified relationship to its parent.
     pub(crate) fn begin_era_as(
         &self,
         init: &Initialized,
@@ -436,7 +398,6 @@ impl OStore {
     ) -> Result<(), StoreError> {
         let _sealing = SEALING.lock().unwrap_or_else(PoisonError::into_inner);
         let sealed = self.read_era()?.is_some();
-        // This build writes child stores; build-info reports the same switch to the deploy guard.
         self.init_channel_checked(init, origin, scope, child, true)?;
         if sealed {
             return Ok(());
@@ -450,8 +411,6 @@ impl OStore {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    /// First writer start: initializes only channels still lacking `init`, then seals `o_era` once.
-    /// A sealed era is returned unchanged; a damaged pre-era `init` stops the switch.
     pub(crate) fn begin_era(
         &self,
         channels: &[u64],
@@ -480,12 +439,10 @@ impl OStore {
         Ok(era)
     }
 
-    /// Recovers one channel; `None` means it has no store and is not an era channel.
     pub fn open_channel(&self, era: &OEra, channel: u64) -> Result<Option<ChannelStore>, Halt> {
         self.open_channel_withdrawing(era, channel, None)
     }
 
-    /// Recovers as `open_channel` does, first taking back `unsent` if it is the ledger's last line.
     pub fn open_channel_withdrawing(
         &self,
         era: &OEra,
@@ -551,7 +508,6 @@ pub(super) struct RecoveryCosts {
     pub spool_records: u64,
 }
 
-/// One recovered channel. After an I/O error it refuses writes until reopened through recovery.
 pub struct ChannelStore {
     dir: PathBuf,
     init: Initialized,
@@ -561,7 +517,6 @@ pub struct ChannelStore {
     spool_generation: u64,
     segment_max: u64,
     spool_cap: u64,
-    /// The kind of the first I/O error, which leaves the store refusing writes.
     failed: Option<io::ErrorKind>,
     recovery: RecoveryCosts,
 }
@@ -579,12 +534,10 @@ impl ChannelStore {
         &self.ledger
     }
 
-    /// The in-memory ledger changes on append and source refresh.
     pub(super) fn ledger_revision(&self) -> u64 {
         self.ledger_revision
     }
 
-    /// The runtime root of `<root>/o_store/<channel>`, beside which End records live.
     pub(super) fn runtime_root(&self) -> Result<&Path, String> {
         (self.dir.parent())
             .filter(|parent| {
@@ -601,18 +554,15 @@ impl ChannelStore {
         None
     }
 
-    /// The I/O error that made the store refuse writes, if any.
     pub fn io_failure(&self) -> Option<io::ErrorKind> {
         self.failed
     }
 
-    /// Small segments let a test see GC keep or drop a source's older records.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_segment_max_for_tests(&mut self, max: u64) {
         self.segment_max = max;
     }
 
-    /// Delivery entries only; GC uses its guarded writer and retained approvals are replayed.
     pub fn append_ledger(&mut self, entry: LedgerEntry) -> Result<(), StoreError> {
         if matches!(
             entry,
@@ -868,8 +818,6 @@ mod tests {
         assert_eq!(store.read_init(1).unwrap(), Some(init));
     }
 
-    /// A prelaunch init with no output a crash left without era is sealed on the next open and
-    /// keeps its floor; a floorless or output-holding Fresh init stays unsealed.
     #[test]
     fn opening_seals_a_prelaunch_init_cut_off_before_its_era_but_not_a_floorless_or_sourced_one() {
         let floorless = initialized(1, Vec::new());
@@ -900,7 +848,6 @@ mod tests {
         assert_eq!(opened.init().binding_floor(None), Some(4));
         assert_eq!(opened.init().binding_floor(Some(6)), Some(6));
 
-        // A Fresh init with a source and a floor is no prelaunch init: it stays unsealed.
         let runtime = tempfile::tempdir().unwrap();
         let (path, body) = (runtime.path().join("legacy.jsonl"), b"{}\n");
         std::fs::write(&path, body).unwrap();
@@ -921,7 +868,6 @@ mod tests {
             .unwrap();
         assert_eq!(enabled(runtime.path()).read_era().unwrap(), None);
 
-        // A bound transcript still empty holds no output: its prelaunch init seals at byte 0.
         let runtime = tempfile::tempdir().unwrap();
         let path = runtime.path().join("empty.jsonl");
         std::fs::write(&path, b"").unwrap();
@@ -978,7 +924,6 @@ mod tests {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ChannelStore {
-    /// Shrinks the segment and spool limits so a test can fill the spool.
     pub fn set_limits_for_test(&mut self, segment_max: u64, spool_cap: u64) {
         (self.segment_max, self.spool_cap) = (segment_max, spool_cap);
     }

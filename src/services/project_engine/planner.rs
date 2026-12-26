@@ -36,10 +36,12 @@ const FINISHED: &str = "SELECT MAX(e.seq) FROM project_events e
 
 #[derive(Default)]
 struct Room {
+    slots: usize,
+    reviews: usize,
     open: Vec<Run>,
     trusted: BTreeSet<String>,
-    limited: BTreeSet<String>,
-    at_work_line: BTreeSet<String>,
+    danger: Option<u64>,
+    paused: Vec<String>,
     resting: BTreeSet<Uuid>,
     capped: BTreeSet<Uuid>,
     online: BTreeSet<String>,
@@ -84,6 +86,10 @@ async fn each_wakeup<F: Future<Output = Result<Option<DateTime<Utc>>>>>(
             () = tokio::time::sleep(wait.unwrap_or(most).clamp(Duration::from_secs(1), most)) => {}
         }
     }
+}
+
+fn reviewing(run: &Run) -> bool {
+    decision::owner_review(run) && run.evidence["limit_review"]["sent"] == true
 }
 
 impl Room {
@@ -147,15 +153,32 @@ impl Room {
             if self.rests(config, open, &run) {
                 self.resting.insert(run.id);
             }
+            self.reviews += usize::from(reviewing(&run));
             self.open.push(run);
         }
     }
 
-    fn threads(&self) -> usize {
-        self.open
-            .iter()
-            .filter(|run| self.active(run) && threaded(run))
-            .count()
+    fn provider(&self, name: &str, lane: bool, makes: bool) -> Result<(), &'static str> {
+        if self.paused.iter().any(|by| by == name) {
+            return Err("provider_paused");
+        }
+        let now = Utc::now().timestamp();
+        let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
+        let spent = snapshots::is_deferring(name, self.danger, now)
+            || makes && snapshots::is_at_work_line(name, pct, free_sec, now);
+        if !(lane && name == ProviderKind::Claude.as_str()) && spent {
+            return Err("provider_limited");
+        }
+        Ok(())
+    }
+
+    fn admit_review(&mut self, name: &str, needed: usize) -> bool {
+        if self.slots < needed || self.provider(name, false, false).is_err() {
+            return false;
+        }
+        self.slots -= needed;
+        self.reviews += needed;
+        true
     }
 
     fn load(
@@ -167,9 +190,8 @@ impl Room {
         by: &Candidate,
     ) -> Result<usize, &'static str> {
         let limits = &config.projects;
-        if limits.paused_providers.contains(&by.provider) {
-            return Err("provider_paused");
-        }
+        let makes = stage.role() == Some(role) && stage.judges().is_none();
+        self.provider(&by.provider, by.lane.is_some(), makes)?;
         let asked = open.item.eval.as_ref().map(|eval| &eval["candidate"]);
         let judged = stage.gate(role, by);
         match asked {
@@ -179,44 +201,29 @@ impl Room {
             }
             _ => {}
         }
-        let host_picks_account = by.lane.is_some() && by.provider == ProviderKind::Claude.as_str();
-        let makes = stage.role() == Some(role) && stage.judges().is_none();
-        let spent = self.limited.contains(&by.provider)
-            || makes && self.at_work_line.contains(&by.provider);
-        if !host_picks_account && spent {
-            return Err("provider_limited");
-        }
-        if let Some(lane) = &by.lane {
-            let name = open
-                .case
-                .tools
-                .get(lane)
-                .and_then(|tool| tool.resource.as_ref());
-            let taken = self.open.iter().filter(|run| {
-                run.resource.as_ref() == name
-                    && !self.parked(run)
-                    && (run.resource_held
-                        || run.state == State::Reserved
-                        || run.check_after.is_none())
-            });
-            let seats = name.and_then(|name| limits.resources.get(name));
-            if seats.is_some_and(|seats| taken.count() >= *seats as usize) {
-                return Err("lane_full");
-            }
-        } else if self.threads() >= limits.max_agent_runs as usize {
-            return Err("agent_runs_full");
-        }
-        Ok(self
-            .open
-            .iter()
-            .filter(|run| run.agent() == Some(by) && !self.parked(run))
-            .filter(|run| {
-                by.lane.is_none()
+        let held = |run: &&Run| {
+            !self.parked(run)
+                && (by.lane.is_none()
                     || run.resource_held
                     || run.state == State::Reserved
-                    || run.check_after.is_none()
-            })
-            .count())
+                    || run.check_after.is_none())
+        };
+        let taken = self.open.iter().filter(held);
+        if let Some(lane) = &by.lane {
+            let tool = open.case.tools.get(lane);
+            let name = tool.and_then(|by| by.resource.as_ref());
+            let used = taken.clone().filter(|run| run.resource.as_ref() == name);
+            let seats = name.and_then(|name| limits.resources.get(name));
+            if seats.is_some_and(|seats| used.count() >= *seats as usize) {
+                return Err("lane_full");
+            }
+        } else {
+            let threads = taken.clone().filter(|run| working(run) && threaded(run));
+            if threads.count() + self.reviews >= limits.max_agent_runs as usize {
+                return Err("agent_runs_full");
+            }
+        }
+        Ok(taken.filter(|run| run.agent() == Some(by)).count())
     }
 }
 
@@ -232,13 +239,13 @@ impl Engine {
         let mut room = self.room(config, &opened, online).await?;
         let busy = |run: &&Run| run.state != State::Reserved && room.active(run) && threaded(run);
         let busy = room.open.iter().filter(busy).count();
-        let mut slots = (config.projects.max_agent_runs as usize).saturating_sub(busy);
+        room.slots = (config.projects.max_agent_runs as usize).saturating_sub(busy + room.reviews);
         let ours = |run: &&Run| {
             run.open() && (run.owner == Owner::Server || run.executor == Executor::Decision)
         };
         for open in &opened {
             for run in open.case.runs.iter().filter(ours) {
-                let tended = self.tend(config, open, run, &offline, &mut slots, &room);
+                let tended = self.tend(config, open, run, &offline, &mut room);
                 let tended = tokio::time::timeout(TEND_LIMIT, tended).await;
                 if let Err(error) = tended.map_err(Error::from).flatten() {
                     tracing::warn!(run = %run.id, %error, "project run not advanced");
@@ -251,6 +258,13 @@ impl Engine {
         for project in &projects {
             if let Err(error) = self.tell_finished(config, &project.id).await {
                 tracing::warn!(project = %project.id, %error, "finished project not told");
+            }
+            let admit = |name: &str| room.admit_review(name, 1);
+            if project.live()
+                && self.bots.is_some()
+                && let Err(error) = self.rules(config, project, admit).await
+            {
+                tracing::warn!(project=%project.id,%error,"rule review deferred");
             }
         }
         self.close_sessions(&opened, &projects).await?;
@@ -316,30 +330,16 @@ impl Engine {
         opened: &[Open],
         online: BTreeSet<String>,
     ) -> Result<Room> {
-        let danger = policy::effective_danger_pct_pg(&self.pool).await;
-        let now = Utc::now().timestamp();
-        let roles = opened
-            .iter()
-            .flat_map(|open| open.case.definition.roles.values());
-        let providers: BTreeSet<_> = roles.flatten().map(|by| &by.provider).collect();
-        let reached = |stops: &dyn Fn(&str) -> bool| {
-            let names = providers.iter().filter(|name| stops(name));
-            names.map(|name| name.to_string()).collect()
-        };
-        let policy::WorkLine { pct, free_sec } = policy::WORK_LINE;
         let mut room = Room {
             online,
-            limited: reached(&|name| snapshots::is_deferring(name, danger, now)),
-            at_work_line: reached(&|name| snapshots::is_at_work_line(name, pct, free_sec, now)),
+            danger: policy::effective_danger_pct_pg(&self.pool).await,
+            paused: config.projects.paused_providers.clone(),
             trusted: evals::trusted(&self.pool, &config.projects.judge_eval).await?,
             ..Room::default()
         };
         for open in opened {
-            room.add(
-                config,
-                open,
-                open.case.runs.iter().filter(|run| run.open()).cloned(),
-            );
+            let active = open.case.runs.iter().filter(|run| run.open());
+            room.add(config, open, active.cloned());
         }
         room.cap(opened);
         Ok(room)
@@ -351,15 +351,15 @@ impl Engine {
         open: &Open,
         run: &Run,
         offline: &BTreeSet<String>,
-        slots: &mut usize,
-        room: &Room,
+        room: &mut Room,
     ) -> Result<()> {
         if run.executor == Executor::Decision {
             if open.item.eval.is_some() {
                 let why = "표본은 사람에게 묻지 않습니다.";
                 return end(&self.pool, config, run, Outcome::Cancelled, why).await;
             }
-            return self.tend_decision(config, open, run).await;
+            let admit = |provider: &str| room.admit_review(provider, usize::from(!reviewing(run)));
+            return self.tend_decision(config, open, run, admit).await;
         }
         let stopping = open.project.control == Control::Stopping;
         let hurried = stopping && open.project.stop_mode == Some(StopMode::Immediate);
@@ -367,14 +367,13 @@ impl Engine {
         if stopped && run.evidence["cancel"].is_null() {
             return cancel(&self.pool, config, run).await;
         }
-        let full = *slots == 0 && threaded(run) || room.capped.contains(&run.id);
+        let full = room.slots == 0 && threaded(run) || room.capped.contains(&run.id);
         let resting = room.resting.contains(&run.id);
-        if self
-            .watch(config, open, run, offline, full, resting)
-            .await?
-        {
+        let watched = self.watch(config, open, run, offline, full, resting);
+        if watched.await? {
             return Ok(());
         }
+        let slots = &mut room.slots;
         match run.agent() {
             Some(by) if by.lane.is_none() => self.tend_thread(config, open, run, by, slots).await,
             _ => Ok(()),

@@ -1,7 +1,3 @@
-//! Intake for an O-owned channel runs only where that channel's writer can take it: the gateway
-//! hosting a resumed actor while it holds the lease. A new placement is also held off the O home
-//! and ends a pending adoption on it. Every other channel routes as before.
-
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::{TransientIntake, owner_record::OwnerIdentity};
 use crate::services::session_host::thread_host::reattach_route;
@@ -17,15 +13,11 @@ pub(crate) use input::{classify_text_input_placement, selected_codex_input};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IntakeRoute {
-    /// Not an O channel, or the writer is off: existing placement applies unchanged.
     Unselected,
-    /// This process's writer can take the channel now.
     Gateway,
-    /// An O channel this process must not run; held, never handed to Legacy.
     Hold(String),
 }
 
-/// The execution observation takes precedence over the configured O home.
 #[derive(Debug)]
 pub struct RemoteWriter {
     pub owner: String,
@@ -47,7 +39,7 @@ pub fn remote_writer(provider: &str, channel: u64) -> Option<RemoteWriter> {
     super::test_override::with_channels(|snapshot| remote_in(snapshot?, provider, channel))
 }
 
-pub(crate) fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
+pub fn configured_home(provider: &str, channel: u64) -> Option<(u64, String, bool)> {
     super::with_boot_channels(|snapshot| {
         let boot = snapshot?;
         if boot.kind(channel)? != provider_kind(provider)? {
@@ -173,7 +165,6 @@ pub fn route(provider: &str, channel: u64) -> IntakeRoute {
     route_parsed(provider, || Some(channel))
 }
 
-/// `route` for a claimed input row: unlike a readiness read, it supersedes a retired child store.
 pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
     match super::claimed_child_input(channel) {
         Ok(()) => input::claude_missing_route(provider, channel, route(provider, channel)).await,
@@ -181,7 +172,6 @@ pub(crate) async fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
     }
 }
 
-/// For a textual destination; an unparseable one is held once any channel is O-owned.
 pub(crate) fn route_text(provider: &str, channel: &str) -> IntakeRoute {
     route_parsed(provider, || channel.parse().ok())
 }
@@ -210,7 +200,6 @@ fn placed_with(
     }
 }
 
-/// O-owned channels this process must not claim for `provider`, as stored in intake rows.
 pub(crate) fn held_channels(provider: &str) -> Vec<String> {
     held_with(provider, judge)
 }
@@ -246,8 +235,6 @@ fn held_with(
         .collect()
 }
 
-/// A known destination reads only its own adoption, so another channel's adoption in progress
-/// never delays it; an unknown one is held once any channel is O-owned.
 fn route_parsed(provider: &str, channel: impl FnOnce() -> Option<u64>) -> IntakeRoute {
     route_parsed_with(provider, channel, judge)
 }
@@ -462,13 +449,6 @@ impl Observed {
     }
 }
 
-pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
-    let seen = Observed::now(provider, channel);
-    seen.writer == WriterState::Starting
-        && super::owned_kind(channel).is_some()
-        && seen.wait() == Some(TransientIntake::WriterStarting)
-}
-
 fn writer_route(provider: &str, channel: u64) -> IntakeRoute {
     let writer = writer_seen(channel);
     let seen = Observed::now(provider, channel);
@@ -502,7 +482,6 @@ pub fn local_writer_pending(provider: &str, channel: u64, route: &IntakeRoute) -
             .unwrap_or_else(|| Observed::now(provider, channel).wait().is_some())
 }
 
-/// A known terminal startup failure of this provider's current local O writer.
 pub fn startup_failed(provider: &str, channel: u64) -> bool {
     host::channel_startup_failure(channel).is_some()
         && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
@@ -523,7 +502,6 @@ pub(super) fn accepts(channel: u64) -> bool {
     writer_seen(channel) == WriterState::Ready
 }
 
-/// Stands in for this process's writer readiness on the current thread.
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_probe {
     use std::cell::RefCell;
@@ -544,7 +522,6 @@ pub mod test_probe {
         ProbeGuard(PROBE.with(|cell| cell.replace(Some(Box::new(probe)))))
     }
 
-    /// Each readiness read takes the next answer; a read past the list fails the test.
     pub fn answers(answers: &[bool]) -> ProbeGuard {
         let mut answers = answers.to_vec().into_iter();
         answer_with(move |channel| {

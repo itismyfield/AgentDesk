@@ -1,10 +1,7 @@
+use crate::db::message_outbox::{self, ORDERED};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::*;
 use crate::services::cluster::intake_router_hook::owner_record::event as routing;
-
-fn routing_reclaim_seconds() -> i64 {
-    routing::RECLAIM_SECONDS
-}
 
 pub(super) async fn next_wakeup_delay(
     pool: &PgPool,
@@ -13,18 +10,18 @@ pub(super) async fn next_wakeup_delay(
 ) -> Result<std::time::Duration, sqlx::Error> {
     use chrono::{DateTime, Utc};
     let (now, due): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
-        "SELECT NOW(), MIN(
+        sqlx::AssertSqlSafe(format!("SELECT NOW(), MIN(
              CASE WHEN status = 'pending' THEN COALESCE(next_attempt_at, NOW())
-                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 THEN $3 ELSE $1 END)::bigint
+                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 OR starts_with(reason_code,'remote_agent.') THEN $3 ELSE $1 END)::bigint
                                             * INTERVAL '1 second'), NOW())
              END
          )
          FROM message_outbox
-         WHERE status IN ('pending', 'processing')",
+         WHERE status IN ('pending', 'processing'){ORDERED}")),
     )
     .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
     .bind(routing::SOURCE)
-    .bind(routing_reclaim_seconds())
+    .bind(routing::RECLAIM_SECONDS)
     .fetch_one(pool)
     .await?;
     Ok(due.map_or(fallback, |due| {
@@ -41,53 +38,12 @@ pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     pool: &PgPool,
     claim_owner: &str,
 ) -> Vec<PendingMessageOutboxRow> {
-    let rows = match sqlx::query(
-        "WITH capability AS MATERIALIZED (
-            SELECT set_config('agentdesk.outbox_image_consumer_v1', 'enabled', true)
-        ), candidates AS (
-
-            SELECT id, attachment_data IS NOT NULL AS image
-              FROM message_outbox CROSS JOIN capability
-             WHERE (
-                    status = 'pending'
-                    AND (
-                        next_attempt_at IS NULL
-                        OR next_attempt_at <= NOW()
-                    )
-                 )
-                OR (
-                    status = 'processing'
-                    AND (
-                        claimed_at IS NULL
-                        OR claimed_at <= NOW() - ((CASE WHEN source = $3 THEN $4 ELSE $1 END)::bigint * INTERVAL '1 second')
-                    )
-                )
-             ORDER BY id ASC
-             FOR UPDATE SKIP LOCKED
-             LIMIT 10
-        ), claimed AS (
-            -- Strict id-order prefix that stops before the second image.
-            SELECT id FROM (
-                SELECT id, COUNT(*) FILTER (WHERE image) OVER (ORDER BY id) AS images
-                  FROM candidates
-            ) ordered
-             WHERE images <= 1
-        )
-        UPDATE message_outbox mo
-           SET status = 'processing',
-               claimed_at = NOW(),
-               claim_owner = $2,
-               error = NULL
-          FROM claimed
-         WHERE mo.id = claimed.id
-        RETURNING mo.id, mo.target, mo.content, mo.bot, mo.source, mo.reason_code, mo.session_key, mo.retry_count, mo.claim_owner, mo.claimed_at,
-                  mo.attachment_filename, mo.attachment_content_type, mo.attachment_data",
+    let rows = match message_outbox::claim_pending(
+        pool,
+        claim_owner,
+        MESSAGE_OUTBOX_CLAIM_STALE_SECS,
+        (routing::SOURCE, routing::RECLAIM_SECONDS),
     )
-    .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
-    .bind(claim_owner)
-    .bind(routing::SOURCE)
-    .bind(routing_reclaim_seconds())
-    .fetch_all(pool)
     .await
     {
         Ok(rows) => rows,
@@ -126,14 +82,5 @@ pub(in crate::server) async fn holds_claim_lease_pg(
     pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> Result<bool, sqlx::Error> {
-    let held = sqlx::query(
-        "UPDATE message_outbox SET delivery_fence_checked_at = NOW()
-          WHERE id = $1 AND claim_owner = $2 AND claimed_at = $3 AND status = 'processing'",
-    )
-    .bind(row.id)
-    .bind(&row.claim_owner)
-    .bind(row.claimed_at)
-    .execute(pool)
-    .await?;
-    Ok(held.rows_affected() == 1)
+    message_outbox::holds_lease(pool, row.lease()).await
 }

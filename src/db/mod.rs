@@ -23,12 +23,10 @@ pub mod imsg_reply;
 pub mod intake_outbox;
 pub mod intake_outbox_delivery_proof;
 pub(crate) mod intake_outbox_dispatch_stamp;
-pub mod intake_outbox_dispatched_audit;
-pub mod intake_outbox_force_fail;
 pub mod intake_outbox_open_status;
 pub mod intake_outbox_status;
 pub mod integration_sync;
-pub(crate) mod message_outbox;
+pub mod message_outbox;
 pub mod my_tasks;
 pub mod o_channel_activation;
 #[cfg(any(test, feature = "test-support"))]
@@ -42,7 +40,6 @@ pub mod relay_dead_letter;
 pub mod replay_disposition;
 pub mod session_agent_resolution;
 pub mod session_evidence;
-pub mod session_observability;
 pub mod session_status;
 pub mod session_transcripts;
 #[cfg(any(test, feature = "test-support"))]

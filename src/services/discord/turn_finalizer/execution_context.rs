@@ -1,7 +1,7 @@
 #[cfg(unix)]
 use crate::domain::human_input::native_source::Episode;
+use crate::domain::provider::ProviderKind;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Debug)]
 pub struct ExecutionContext {
@@ -18,7 +18,6 @@ pub struct ExecutionContext {
     pub input_origin_ids: Vec<String>,
     pub agy_imessage_source_sha256: Option<String>,
     pub intake_outbox_id: Option<i64>,
-    pub busy_followup_retry_user_msg_id: u64,
     pub user_text: String,
     pub session_id: Option<String>,
     pub session_key: Option<String>,
@@ -58,7 +57,6 @@ impl ExecutionContext {
             input_origin_ids: Vec::new(),
             agy_imessage_source_sha256: None,
             intake_outbox_id: None,
-            busy_followup_retry_user_msg_id: user_msg_id,
             user_text,
             session_id: None,
             session_key: None,

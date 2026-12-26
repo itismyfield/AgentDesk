@@ -1,6 +1,3 @@
-//! The binding event log as O reads it: records in seq order and a change notice. O never
-//! writes it; the log implements `BindingEvents` and is the one thing passed to the actor.
-
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::{
@@ -58,7 +55,6 @@ pub enum BindingCause {
 #[serde(rename_all = "snake_case")]
 pub enum BindingTarget {
     Source(SourceId),
-    /// The transcript file did not exist yet; a later `Resolved` names it.
     Pending {
         payload_session_id: String,
         payload_transcript_path: PathBuf,
@@ -83,9 +79,10 @@ pub enum BindingRecord {
         parent_hint: Option<SourceId>,
         evidence: BindingEvidence,
     },
-    /// Names the file of the `Pending` bind at `resolves_seq`.
-    Resolved { resolves_seq: u64, source: SourceId },
-    /// A refused bind may close one Pending without binding a source.
+    Resolved {
+        resolves_seq: u64,
+        source: SourceId,
+    },
     Rejected {
         detail: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,7 +92,6 @@ pub enum BindingRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingEvent {
-    /// Per-channel, starting at 1 and increasing by one.
     pub seq: u64,
     pub channel_id: u64,
     pub provider: ShadowProvider,
@@ -175,10 +171,7 @@ pub fn bound_source(event: &BindingEvent) -> Option<&SourceId> {
 }
 
 pub trait BindingEvents: Send + Sync + 'static {
-    /// The channel's events with a seq above `after`, in seq order.
     fn binding_events_since(&self, channel: u64, after: u64) -> Result<Vec<BindingEvent>, String>;
-    /// The channel's whole log as recorded, with no bind held by the current source policy; a log
-    /// without such a policy reads as delivered.
     fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
         self.binding_events_since(channel, 0)
     }
@@ -193,7 +186,6 @@ pub trait BindingEvents: Send + Sync + 'static {
         index.validate()?;
         Ok(index)
     }
-    /// The channel's latest committed seq, updated after each append.
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64>;
 }
 
@@ -228,15 +220,11 @@ impl OfferLog {
     }
 }
 
-/// The P5 binding event log read as O's port; a corrupt or unreadable log is an error, never a
-/// shorter list, so the actor alarms instead of acting on a partial history.
 pub struct BindingLog;
 
 impl BindingLog {
     fn read(channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        let Some(history) = p5::binding_judgments(channel).map_err(|e| e.to_string())? else {
-            return Ok(Vec::new());
-        };
+        let history = p5::binding_judgments(channel).map_err(|e| e.to_string())?;
         history
             .since(after)
             .map(|(event, reclaims)| judged_from_p5(event, reclaims))
@@ -256,8 +244,9 @@ impl BindingEvents for BindingLog {
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let projection = p5::project_binding_history(channel, |history| {
-            let events = || history.iter().flat_map(|history| history.since(0));
-            let foreign_channel = events().any(|(event, _)| event.channel_id != channel);
+            let foreign_channel = history
+                .since(0)
+                .any(|(event, _)| event.channel_id != channel);
             Ok(BindingProjection {
                 foreign_channel,
                 history,
@@ -279,7 +268,7 @@ impl BindingEvents for BindingLog {
 
 #[cfg(unix)]
 struct BindingProjection {
-    history: Option<Arc<p5::claude_fold::JudgedHistory>>,
+    history: Arc<p5::claude_fold::JudgedHistory>,
     foreign_channel: bool,
     index: Mutex<Option<Arc<NativeBindings>>>,
 }
@@ -287,12 +276,11 @@ struct BindingProjection {
 #[cfg(unix)]
 impl BindingProjection {
     fn index(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        let rows = || self.history.iter().flat_map(|history| history.since(0));
         let mut cached = self.index.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(index) = &*cached {
             return Ok(index.clone());
         }
-        let events = rows()
+        let events = (self.history.since(0))
             .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect::<Result<_, _>>()?;
         static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -303,8 +291,6 @@ impl BindingProjection {
     }
 }
 
-/// One channel's P5 log as its actor reads it; an event of another channel or provider is an
-/// error, so the actor alarms instead of following a foreign bind.
 pub struct ChannelBindingLog {
     channel: u64,
     provider: ShadowProvider,

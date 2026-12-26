@@ -66,7 +66,6 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/db/intake_outbox/worker_status.rs:86,137,200,228,294,330,407,422`
 - `src/db/intake_outbox_delivery_proof.rs:7,9,42,134,137,165,168,185,207,236`
 - `src/db/intake_outbox_dispatch_stamp.rs:11`
-- `src/db/intake_outbox_dispatched_audit.rs:41`
 - `src/db/intake_outbox_force_fail.rs:63,83,93,110`
 - `src/db/o_channel_activation.rs:104`
 - `src/db/o_channel_activation/owner.rs:26`
@@ -89,7 +88,7 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs:101`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:289,348,480,488,516,635`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:306,314`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:160`
+- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:160` (removed, #9307)
 - `src/services/discord/session_idle_cleanup.rs:512`
 - `src/services/tui_o/ownership/execution.rs:211,265`
 - `migrations/postgres/0080_intake_outbox_provider.sql:20,29,41,64`
@@ -118,7 +117,7 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/services/discord/commands/session_owner.rs:180`
 - `src/services/discord/runtime_bootstrap/owner_cleanup.rs:294,372,431,449,463,595,690,709`
 - `src/services/discord/runtime_bootstrap/owner_execution.rs:329`
-- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:166,168`
+- `src/services/discord/runtime_bootstrap/queued_recovery_held.rs:166` (removed, #9307; lines 166, 168)
 - `src/services/message_outbox.rs:631`
 - `src/services/tui_o/ownership/execution.rs:213`
 
@@ -127,3 +126,5 @@ File and line numbers below refer to `d19243f127762083436c96c74888df8ee3436155`.
 - `src/bootstrap.rs:123`
 - `src/services/remote_agent_mailbox.rs:111`
 - `src/services/remote_agent_mailbox/store.rs:62,79,84,115,177,204,246,268,290,294,318`
+
+<!-- doc-path-refs: removed src/db/intake_outbox_force_fail.rs -->

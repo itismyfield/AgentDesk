@@ -8,8 +8,8 @@ use sha2::Digest;
 use super::binding::{BindingEvent, BindingEvents, BindingLog, bound_source};
 use super::input_facts::InputFacts;
 use super::restart_end::{durable_for_binding, scoped_end};
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::hook_server::{EndFailedTurn, FailedStop};
-use crate::services::provider::ProviderKind;
 use crate::services::tui_o::shadow::capture::{
     FileMatch, Fingerprint, file_match, hash_prefix_into, read_at,
 };
@@ -67,6 +67,18 @@ pub fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool, String
 }
 
 impl Bound {
+    pub fn answering(self, root: &Path) -> Result<bool, String> {
+        let len = Fingerprint::path(&self.binding.source)
+            .map_err(|(_, error)| error)?
+            .len;
+        let (mut facts, _) = self.facts(root)?;
+        while let Err(error) = facts.read_through(len) {
+            let resume = facts.resume_point().ok_or(error)?;
+            facts = InputFacts::resume(facts.binding().clone(), resume)?;
+        }
+        Ok(facts.model_turn_open())
+    }
+
     fn facts(self, root: &Path) -> Result<(InputFacts, BindingEvent), String> {
         let Self {
             binding,

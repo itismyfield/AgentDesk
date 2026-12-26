@@ -1,5 +1,3 @@
-//! Timed writer stages and distinct request-start and durable-Posted observations.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -24,7 +22,6 @@ struct Run {
     done: AtomicU64,
 }
 
-// Writer-private; test builds also name it, as the field type of the captured `Event` below.
 mod details {
     use super::{Duration, LedgerBytes, ReplaySummary};
 
@@ -55,10 +52,7 @@ mod details {
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
 }
-#[cfg(not(any(test, feature = "test-support")))]
 pub(super) use details::Details;
-#[cfg(any(test, feature = "test-support"))]
-pub use details::Details;
 
 pub(super) struct ResumeReplay {
     started: Instant,
@@ -222,7 +216,6 @@ impl Trace {
         let elapsed = finished.duration_since(replay.started);
         if let Some((started, source_before)) = replay.postprocess {
             let source_during = replay.costs.source_open_verify - source_before;
-            // Source checks in the cleanup pass belong to the source bucket.
             replay.costs.postprocess = finished
                 .duration_since(started)
                 .saturating_sub(source_during);

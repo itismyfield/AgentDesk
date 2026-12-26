@@ -2,6 +2,7 @@
 pub mod busy;
 mod first_input;
 mod input_hold;
+pub use input_hold::capture_codex_start;
 mod replacement;
 pub use replacement::ChangedOptions;
 use replacement::TurnSettings;
@@ -71,6 +72,7 @@ pub struct CodexHerdrTurn<'a> {
     pub channel_id: u64,
     pub endpoint: HerdrLaunchEndpoint,
     pub row: Option<&'a HostedRecord>,
+    pub session_id: Option<&'a str>,
     pub prompt: &'a str,
     pub working_dir: &'a str,
     pub system_prompt: Option<&'a str>,
@@ -406,6 +408,7 @@ fn fresh_launch<T: CodexSeat>(
         child
     };
     let turn = &CodexHerdrTurn {
+        session_id: turn.session_id.filter(|_| !replacing),
         row: retired.as_ref().map(|row| &row.record).or(turn.row),
         ..turn.clone()
     };
@@ -475,13 +478,8 @@ fn fresh_launch<T: CodexSeat>(
         return launched(open(launch, prepare, Some(preparation)));
     }
     let root = home.join("sessions");
-    let cleared_since = |at| {
-        let cleared = resume_plan::cleared_since_pg(turn.pool, &turn.owner, at);
-        runtime.block_on(cleared).map_err(|error| error.to_string())
-    };
     let moved = <T as Seat>::moved(turn.channel_id);
-    let start =
-        restart_intent::resume_of(turn, moved, || ports.effort_resume(), &cleared_since, &root)?;
+    let start = restart_intent::resume_of(turn, moved, || ports.effort_resume(), &root)?;
     let (mut launch, fallback) = launch_of(turn, Some(root), start);
     launch.child = child;
     let prepare = Box::new(
@@ -682,9 +680,7 @@ pub fn launch_of_for_test(
 ) -> Result<HerdrLaunch, String> {
     let root = provider_root.map(|home| home.join("sessions"));
     let start = match root.as_deref() {
-        Some(root) => {
-            restart_intent::resume_of(turn, None, || ports.effort_resume(), &|_| Ok(false), root)?
-        }
+        Some(root) => restart_intent::resume_of(turn, None, || ports.effort_resume(), root)?,
         None => StartIntent::Fresh,
     };
     Ok(launch_of(turn, root, start).0)
@@ -701,8 +697,7 @@ pub fn pane_command_for_test(
     ),
 ) -> Result<HerdrLaunchCommand, String> {
     let root = launch.2.join("sessions");
-    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &|_| Ok(false), &root)?
-    {
+    let previous = match restart_intent::resume_of(turn, None, || Ok(None), &root)? {
         StartIntent::Fallback(previous) => Some(previous),
         _ => None,
     };
@@ -879,13 +874,12 @@ fn followup<T: CodexSeat>(
                             return Err(owned_hold("source_unavailable"));
                         }
                         let plan = crate::services::codex_tui::input::owned_prompt_plan(&frame)?;
-                        let at = std::fs::metadata(&path)
-                            .map_err(|_| owned_hold("source_unavailable"))?
-                            .len();
+                        let start = capture_codex_start(&nonce, &path)
+                            .ok_or_else(|| owned_hold("source_unavailable"))?;
                         followup_write(
                             (&logical, channel, &nonce),
                             cancel.as_deref(),
-                            (&path, at),
+                            start,
                             target.as_ref(),
                             (&frame, &plan),
                         )
@@ -899,13 +893,12 @@ fn followup<T: CodexSeat>(
             )?)
         }
         None => with_composer_mutation_lock(logical, || {
-            let at = std::fs::metadata(&path)
-                .map_err(|_| refused(PromptRefused::NoSource))?
-                .len();
+            let start = capture_codex_start(nonce, &path)
+                .ok_or_else(|| refused(PromptRefused::NoSource))?;
             followup_write(
                 (logical, turn.channel_id, nonce),
                 turn.cancel.as_deref(),
-                (&path, at),
+                start,
                 target.as_ref(),
                 (turn.prompt, &plan),
             )
@@ -943,10 +936,11 @@ fn checked_epoch() -> Result<CheckedEpoch, SubmissionError> {
 fn followup_write(
     at: (&str, u64, &str),
     cancel: Option<&CancelToken>,
-    (path, before): (&Path, u64),
+    start: HerdrTurnStart,
     target: &impl CodexSeat,
     (prompt, plan): (&str, &[TuiInputAction]),
 ) -> Result<Option<(u64, Option<input_hold::Own>)>, SubmissionError> {
+    let (path, before) = (start.source.as_path(), start.offset);
     target.admit(path).map_err(|veto| {
         owned_hold(match veto {
             Veto::Modal => "Modal",
@@ -954,9 +948,8 @@ fn followup_write(
         })
     })?;
     let epoch = checked_epoch()?;
-    let start = Some((path, before));
-    let held = target.hold((at.0, at.2), prompt, start)?;
-    let written = write_guarded(at, cancel, epoch, target, plan, start)?;
+    let held = target.hold((at.0, at.2), prompt, Some((path, before)))?;
+    let written = write_guarded(at, cancel, epoch, target, plan, Some(start))?;
     Ok(written.then(|| (before, held.map(input_hold::Own::submitted))))
 }
 
@@ -966,19 +959,15 @@ fn write_guarded(
     (epoch_scope, checked): CheckedEpoch,
     target: &impl CodexSeat,
     plan: &[TuiInputAction],
-    start: Option<(&Path, u64)>,
+    start: Option<HerdrTurnStart>,
 ) -> Result<bool, SubmissionError> {
     let (logical, _, nonce) = at;
     let mut denied = false;
+    let first = start.is_none();
     let run = observed_input(
         cancel,
         nonce,
-        || {
-            start.map(|(path, offset)| HerdrTurnStart {
-                offset,
-                ..HerdrTurnStart::at_end_of(nonce, path, None)
-            })
-        },
+        || start,
         || {
             let permit = match checked
                 .as_ref()
@@ -997,7 +986,7 @@ fn write_guarded(
                     };
                 }
             };
-            let result = target.type_in(at, plan, start.is_none(), cancel);
+            let result = target.type_in(at, plan, first, cancel);
             drop(permit);
             result
         },

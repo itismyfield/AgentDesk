@@ -99,10 +99,7 @@ async fn call_target(
         .extension(crate::server::routes::auth::loopback_peer())
         .body(Body::from(body.to_string()))
         .unwrap();
-    let response = discord::OWNER_ADOPTS_FOR_TEST
-        .scope(true, app.clone().oneshot(request))
-        .await
-        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
@@ -545,6 +542,8 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
             runner: RunnerSpec::quickjs(&script_ref),
         };
         let routine = store.attach_routine_with_execution(NewRoutine {
+            description: None,
+            is_test: false,
             agent_id: Some("busy-entry".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
@@ -563,9 +562,9 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
         let claimed = store.claim_run_now(&routine.id).await.unwrap().unwrap();
         let run_id = claimed.run_id.clone();
         let origin = format!("routine:{}:run:{run_id}", routine.id);
-        let outcome = discord::OWNER_ADOPTS_FOR_TEST.scope(true, execute_claimed_script_run(
+        let outcome = execute_claimed_script_run(
             &store, &loader, Some(&registry), claimed, false, None,
-        )).await.unwrap().unwrap();
+        ).await.unwrap().unwrap();
         assert_eq!(outcome.status, "succeeded", "{:?}", outcome.error);
         let result = outcome.result_json.unwrap();
         assert_eq!(result["start_status"], "accepted");
@@ -582,13 +581,14 @@ fn routine_long_prompt_accepts_once_and_replays_after_claim_closes_pg() {
         let admission = RoutineInputClaim::routine(store.clone(), run_id);
         assert!(admission.check().await.is_err());
         let target = registry.input_target("claude", CHANNEL, false).await.unwrap();
-        let repeated = discord::OWNER_ADOPTS_FOR_TEST.scope(true, registry.start_agent_turn(
+        let repeated = registry.start_agent_turn(
             &target,
             RoutineTurnStartRequest {
+                interrupt_policy: None,
                 admission, provider: "claude".into(), channel_id: CHANNEL, parent_channel_id: CHANNEL,
                 prompt: prompt.clone(), origin_id: origin,
             },
-        )).await.unwrap();
+        ).await.unwrap();
         assert_eq!(repeated.turn_id, expected_turn);
         assert_eq!(repeated.status, RoutineTurnStartStatus::Accepted);
         let state = intake.mailbox.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();

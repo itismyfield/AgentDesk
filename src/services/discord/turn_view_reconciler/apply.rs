@@ -67,7 +67,7 @@ impl TurnViewReconciler {
                 break 'marker TurnViewDelivery::Delivered;
             }
             if returned {
-                use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+                use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
                 if shared
                     .mailbox(channel)
                     .v2_input_location(message.get())
@@ -116,6 +116,11 @@ impl TurnViewReconciler {
                 self.persist_target(target, &applied, shared, source);
             } else {
                 self.finalize_target_locked(target, &applied, source, &lock);
+                if state.terminal()
+                    && shared.provider == crate::services::provider::ProviderKind::Antigravity
+                {
+                    self.injected.forget(target);
+                }
             }
             TurnViewDelivery::Delivered
         };

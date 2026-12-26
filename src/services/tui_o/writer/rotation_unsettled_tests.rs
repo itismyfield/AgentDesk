@@ -1,5 +1,3 @@
-//! The O actor's unsettled-rotation projection across clears, and the host's readiness view of it.
-
 use super::*;
 use crate::services::tui_o::writer::actor::run_projecting;
 
@@ -23,8 +21,6 @@ fn herdr_configured() -> crate::config::session_hosts::ForcedSessionHosts {
     crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(CHANNEL, "mac-mini")])
 }
 
-// T-C5/T-C7: after a clear the old tail posts before the new source and nothing is posted twice;
-// the old source counts as unsettled until O retires it, after its successor was bound.
 #[tokio::test(start_paused = true)]
 async fn a_cleared_source_stays_unsettled_until_retired_and_its_tail_posts_once() {
     let (harness, a_path, a) = switched_over(&row("m0", "before the clear"));

@@ -90,29 +90,12 @@ export function describeRoutineSchedule(
   language: "ko" | "en" | "ja" | "zh",
 ): string {
   const trimmed = schedule?.trim();
-  if (!trimmed) {
-    return language === "ko" ? "수동 실행" : "Manual run";
-  }
-
-  const every = trimmed.match(/^@every\s+(\d+)(ms|s|m|h|d)$/i);
-  if (every) {
-    const value = Number(every[1]);
-    const unit = every[2].toLowerCase();
-    const label =
-      unit === "d"
-        ? language === "ko"
-          ? "일"
-          : "d"
-        : unit === "h"
-          ? language === "ko"
-            ? "시간"
-            : "h"
-          : unit === "m"
-            ? language === "ko"
-              ? "분"
-              : "m"
-            : unit;
-    return language === "ko" ? `${value}${label}마다` : `Every ${value}${label}`;
+  if (!trimmed) return language === "ko" ? "정기 예약 없음" : "Manual run";
+  const every = trimmed.match(/^@?every\s+(\d+)\s*(s(?:ecs?|econds?)?|m(?:ins?|inutes?)?|h(?:rs?|ours?)?|d(?:ays?)?)$/i);
+  if (every && Number(every[1]) > 0) {
+    const unit = every[2][0].toLowerCase();
+    const label = ({ s: "초", m: "분", h: "시간", d: "일" } as Record<string, string>)[unit];
+    return language === "ko" ? `${Number(every[1])}${label}마다` : `Every ${every[1]}${unit}`;
   }
 
   const parts = trimmed.split(/\s+/);
@@ -120,6 +103,14 @@ export function describeRoutineSchedule(
     const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
     const hourNum = Number(hour);
     const minuteNum = Number(minute);
+    if (hour === "*" && dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
+      const step = Number(minute.match(/^\*\/(\d+)$/)?.[1]);
+      if (step > 0 && 60 % step === 0) return language === "ko" ? `${step}분마다` : `Every ${step}m`;
+      if (minute === "*") return language === "ko" ? "매분" : "Every minute";
+      if (Number.isInteger(minuteNum) && minuteNum >= 0 && minuteNum < 60) {
+        return language === "ko" ? (minuteNum ? `매시 ${minuteNum}분` : "매시 정각") : `Hourly at :${pad2(minuteNum)}`;
+      }
+    }
     const hourStep = hour.match(/^\*\/(\d+)$/);
     const minuteList = parseNumberList(minute, 0, 59);
     const hourRange = parseNumberRange(hour, 0, 23);
@@ -133,7 +124,7 @@ export function describeRoutineSchedule(
       dayOfWeek === "*"
     ) {
       const value = Number(hourStep[1]);
-      if (Number.isInteger(value) && value > 0 && value <= 23) {
+      if (Number.isInteger(value) && value > 0 && value <= 23 && 24 % value === 0) {
         if (minuteNum === 0) {
           return language === "ko"
             ? `${value}시간마다 정각`
@@ -177,7 +168,7 @@ export function describeRoutineSchedule(
             : language === "zh"
               ? `每天 ${startClock}~${endClock}`
               : `Daily ${startClock}-${endClock}`;
-      if (interval && interval > 0) {
+      if (interval && (startHour === endHour || interval === 30)) {
         return language === "ko"
           ? `${rangeLabel}, ${interval}분마다`
           : language === "ja"
@@ -186,7 +177,7 @@ export function describeRoutineSchedule(
               ? `${rangeLabel}，每 ${interval} 分钟`
               : `${rangeLabel}, every ${interval}m`;
       }
-      return rangeLabel;
+      if (language !== "ko") return rangeLabel;
     }
     if (
       Number.isInteger(hourNum) &&
@@ -218,43 +209,57 @@ export function describeRoutineSchedule(
     }
   }
 
-  return trimmed;
+  return language === "ko" ? "예약 실행" : trimmed;
+}
+
+export function seoulSchedule(routine: RoutineRecord) {
+  return !routine.schedule_timezone || routine.schedule_timezone === "Asia/Seoul";
+}
+
+export function routineSchedule(routine: RoutineRecord, language: "ko" | "en" | "ja" | "zh") {
+  if (language === "ko") {
+    if (!routine.schedule && routine.next_due_at) return "지정 시각";
+    if (routine.schedule && !seoulSchedule(routine)) return "예약 실행";
+  }
+  return describeRoutineSchedule(routine.schedule, language);
 }
 
 export function statusTone(routine: RoutineRecord): "info" | "success" | "warn" | "neutral" | "danger" {
-  if (routine.in_flight_run_id) return "info";
+  if (isRoutineRunning(routine)) return "info";
   if (routine.status === "enabled") return "success";
   if (routine.status === "paused" || routine.status === "detached") return "neutral";
   return "danger";
 }
 
-export function isRoutineClosed(routine: RoutineRecord): boolean {
-  return routine.status === "paused" && (routine.pause_reason === "completed" || routine.pause_reason === "expired");
+export function canChangeRoutine(routine: RoutineRecord): boolean {
+  return (routine.status === "enabled" || routine.status === "paused") &&
+    !["completed", "expired", "screen"].includes(routine.pause_reason ?? "");
 }
 
 export function statusLabel(routine: RoutineRecord, t: TFunction): string {
-  if (routine.in_flight_run_id) {
-    return t({ ko: "진행 중", en: "Running", ja: "実行中", zh: "运行中" });
+  if (isRoutineRunning(routine)) {
+    return t({ ko: "실행 중", en: "Running", ja: "実行中", zh: "运行中" });
   }
   if (routine.status === "enabled") {
-    return t({ ko: "활성", en: "Active", ja: "有効", zh: "活跃" });
+    return t({ ko: "켜짐", en: "Active", ja: "有効", zh: "活跃" });
   }
   if (routine.status === "paused") {
     if (routine.pause_reason === "completed") return t({ ko: "완료", en: "Completed", ja: "完了", zh: "已完成" });
     if (routine.pause_reason === "expired") return t({ ko: "만료", en: "Expired", ja: "期限切れ", zh: "已过期" });
+    if (routine.pause_reason === "screen") return t({ ko: "화면 대기", en: "Waiting for screen", ja: "画面待ち", zh: "等待屏幕" });
     if (routine.pause_reason === "decision") return t({ ko: "결정 대기", en: "Awaiting decision", ja: "決定待ち", zh: "等待决定" });
     return t({ ko: "일시정지", en: "Paused", ja: "一時停止", zh: "已暂停" });
   }
   if (routine.status === "detached") {
-    return t({ ko: "분리됨", en: "Detached", ja: "切り離し", zh: "已分离" });
+    return t({ ko: "연결 해제", en: "Detached", ja: "切り離し", zh: "已分离" });
   }
-  return routine.status;
+  return t({ko:"상태 확인 중", en:routine.status, ja:routine.status, zh:routine.status});
 }
 
 export function runStatusTone(status: string | null | undefined): "info" | "success" | "warn" | "neutral" | "danger" {
-  if (status === "succeeded") return "success";
+  if (status === "succeeded" || status === "completed") return "success";
   if (status === "running") return "info";
-  if (status === "failed" || status === "interrupted") return "danger";
+  if (status === "failed" || status === "error" || status === "interrupted") return "danger";
   return "neutral";
 }
 
@@ -265,30 +270,32 @@ export function runInputQueued(run: Partial<Pick<RoutineRunRecord, "status" | "a
     result.reason === "input_enqueued";
 }
 
-export function runSummaryLabel(run: RoutineRunRecord | null | undefined, t: TFunction): string | null {
+export function runSummaryLabel(run: Parameters<typeof runInputQueued>[0], t: TFunction): string {
   return runInputQueued(run)
-    ? t({ ko: "입력 적재됨", en: "Input queued", ja: "入力をキューに追加済み", zh: "输入已入队" })
+    ? t({ ko: "보냄", en: "Input queued", ja: "入力をキューに追加済み", zh: "输入已入队" })
     : runStatusLabel(run?.status, t);
 }
 
-export function runStatusLabel(status: string | null | undefined, t: TFunction): string | null {
-  if (!status) return null;
+export function runStatusLabel(status: string | null | undefined, t: TFunction): string {
+  if (!status) return t({ko:"아직 실행 전", en:"No runs yet", ja:"未実行", zh:"尚未运行"});
   switch (status) {
+    case "completed":
     case "succeeded":
-      return t({ ko: "최근 성공", en: "Last succeeded", ja: "前回成功", zh: "最近成功" });
+      return t({ ko: "완료", en: "Succeeded", ja: "前回成功", zh: "最近成功" });
+    case "error":
     case "failed":
-      return t({ ko: "최근 실패", en: "Last failed", ja: "前回失敗", zh: "最近失败" });
+      return t({ ko: "실패", en: "Failed", ja: "前回失敗", zh: "最近失败" });
     case "skipped":
-      return t({ ko: "최근 스킵", en: "Last skipped", ja: "前回スキップ", zh: "最近跳过" });
+      return t({ ko: "건너뜀", en: "Skipped", ja: "前回スキップ", zh: "最近跳过" });
     case "running":
-      return t({ ko: "최근 진행 중", en: "Last running", ja: "前回実行中", zh: "最近运行中" });
+      return t({ ko: "실행 중", en: "Running", ja: "前回実行中", zh: "最近运行中" });
     case "paused":
-      return t({ ko: "최근 일시정지", en: "Last paused", ja: "前回一時停止", zh: "最近暂停" });
+      return t({ ko: "일시정지", en: "Paused", ja: "前回一時停止", zh: "最近暂停" });
     case "interrupted":
-      return t({ ko: "최근 중단", en: "Last interrupted", ja: "前回中断", zh: "最近中断" });
+      return t({ ko: "중단", en: "Interrupted", ja: "前回中断", zh: "最近中断" });
     default:
       return t({
-        ko: `최근 ${status}`,
+        ko: "상태 확인 중",
         en: `Last ${status}`,
         ja: `前回${status}`,
         zh: `最近 ${status}`,
@@ -300,6 +307,7 @@ export function formatDateTime(value: string | null, localeTag: string): string 
   const time = parseTime(value);
   if (time == null) return "-";
   return new Date(time).toLocaleString(localeTag, {
+    hour12: false,
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -323,73 +331,54 @@ export function formatRelative(value: string | number | null, localeTag: string,
 export function filterLabel(filter: RoutineFilter, t: TFunction): string {
   switch (filter) {
     case "enabled":
-      return t({ ko: "활성", en: "Active", ja: "有効", zh: "活跃" });
+      return t({ ko: "켜짐", en: "Active", ja: "有効", zh: "活跃" });
     case "paused":
       return t({ ko: "일시정지", en: "Paused", ja: "一時停止", zh: "已暂停" });
     case "detached":
-      return t({ ko: "분리", en: "Detached", ja: "切り離し", zh: "分离" });
+      return t({ ko: "연결 해제", en: "Detached", ja: "切り離し", zh: "分离" });
     case "all":
     default:
       return t({ ko: "전체", en: "All", ja: "すべて", zh: "全部" });
   }
 }
 
-function includesAny(value: string, terms: string[]): boolean {
-  return terms.some((term) => value.includes(term));
+export function storedRoutineName(routine: RoutineRecord) {
+  const stem = routine.script_ref?.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "");
+  return routine.name.trim() === stem ? "" : routine.name.trim();
 }
 
-function humanizeRoutineName(name: string): string {
-  return name
-    .replace(/\.(js|ts|sh)$/i, "")
-    .split(/[-_/]+/)
-    .filter(Boolean)
-    .join(" ");
+export function routineDisplay(routine: RoutineRecord | undefined, t: TFunction) {
+  const korean = t({ ko: "ko", en: "en", ja: "ja", zh: "zh" }) === "ko";
+  const usable = (text?: string | null) => text && (!korean || /[가-힣]/.test(text)) ? text.trim() : "";
+  const name = routine && usable(korean ? storedRoutineName(routine) : routine.name);
+  const saved = usable(routine?.description);
+  const script = usable(routine?.script_description);
+  const title = name || script || saved || t({ ko: "이름을 정하지 않은 루틴", en: "Unnamed routine", ja: "名前のないルーチン", zh: "未命名例程" });
+  const description = saved || script || t({ ko: "설명을 입력해 주세요", en: "Add a description", ja: "説明を入力してください", zh: "请输入说明" });
+  return { title, description: title === description ? "" : description };
 }
 
-export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): string {
-  const haystack = `${routine.name} ${routine.script_ref}`.toLowerCase();
-  if (includesAny(haystack, ["worktree", "janitor", "local-worktree-gc"])) {
-    return t({
-      ko: "오래된 로컬 worktree와 임시 빌드 캐시를 안전 기준에 맞춰 정리합니다.",
-      en: "Cleans stale local worktrees and temporary build caches with safety gates.",
-      ja: "古いローカルworktreeと一時ビルドキャッシュを安全条件付きで整理します。",
-      zh: "按安全规则清理过期本地 worktree 和临时构建缓存。",
-    });
+export function skipReason(run: Pick<RoutineRunRecord, "id" | "result_json">, routine: RoutineRecord | undefined, t: TFunction) {
+  const reasons = new Map([
+    ["already_triggered_today", t({ko:"오늘은 이미 실행했어요", en:"Already ran today", ja:"本日は実行済みです", zh:"今天已运行"})],
+    ["before_daily_slot", t({ko:"오늘 실행할 시각이 아직 되지 않았어요", en:"Not due yet today", ja:"今日の実行時刻の前です", zh:"还未到今天的运行时间"})],
+    ["delivery_unconfirmed", t({ko:"앞선 요청이 전달됐는지 확인되지 않았어요", en:"Previous delivery unconfirmed", ja:"前の配信は未確認です", zh:"上次发送尚未确认"})],
+    ["same_detection", t({ ko: "새로 감지된 내용이 없어요", en: "Nothing new detected", ja: "新しい情報はありません", zh: "未检测到新内容" })],
+  ]);
+  function translate(code: string) {
+    if (/^not_detected(?:\s*:\s*exited\s+1)?$/.test(code)) {
+      return t({ ko: "실행 조건에 맞는 항목을 찾지 못했어요", en: "No matching items found", ja: "実行条件に合う項目がありません", zh: "未找到符合运行条件的项目" });
+    }
+    if (/^not_detected\s*:/.test(code)) {
+      return t({ ko: "실행 조건을 확인하지 못했어요", en: "Could not check the trigger", ja: "実行条件を確認できませんでした", zh: "无法检查运行条件" });
+    }
+    return reasons.get(code);
   }
-  if (includesAny(haystack, ["dependency-update"])) {
-    return t({
-      ko: "Agent CLI, 핵심 crate, CVE 등 외부 의존성 변경을 추적합니다.",
-      en: "Tracks external dependency updates across Agent CLIs, core crates, and CVEs.",
-      ja: "Agent CLI、主要crate、CVEなど外部依存関係の更新を追跡します。",
-      zh: "跟踪 Agent CLI、核心 crate 和 CVE 等外部依赖更新。",
-    });
-  }
-  if (includesAny(haystack, ["queue-stability"])) {
-    return t({
-      ko: "큐 안정성 신호를 점검하고 필요한 복구 작업을 묶어 실행합니다.",
-      en: "Checks queue stability signals and batches needed recovery work.",
-      ja: "キュー安定性シグナルを確認し、必要な復旧作業をまとめます。",
-      zh: "检查队列稳定性信号并批量执行必要恢复工作。",
-    });
-  }
-  if (includesAny(haystack, ["automation-candidate"])) {
-    return t({
-      ko: "자동화 후보를 감지, 추천, 또는 실행하는 모니터링 루틴입니다.",
-      en: "Detects, recommends, or executes automation candidates.",
-      ja: "自動化候補を検出、推薦、または実行する監視ルーチンです。",
-      zh: "用于检测、推荐或执行自动化候选项的监控例程。",
-    });
-  }
-  if (includesAny(haystack, ["working-watchdog"])) {
-    return t({
-      ko: "작업 중인 에이전트/세션 상태를 감시하고 이상 신호를 찾습니다.",
-      en: "Watches active agent and session health for anomalies.",
-      ja: "稼働中のエージェントとセッション状態を監視します。",
-      zh: "监控运行中的智能体和会话健康状态。",
-    });
-  }
-
-  return humanizeRoutineName(routine.name || routine.script_ref || routine.id);
+  const result = run.result_json;
+  const code = isRecord(result) && typeof result.reason === "string" ? result.reason.trim() : "";
+  const latest = routine?.last_run?.id === run.id && routine.last_run.status === "skipped";
+  const reason = code || (latest ? routine.last_result?.trim() : "");
+  return translate(reason ?? "") ?? (/[가-힣]/.test(code) ? code : t({ko:"기록된 사유를 확인할 수 없어요", en:"Reason unavailable", ja:"理由は不明です", zh:"原因不明"}));
 }
 
 export function previewValue(value: unknown, fallback = "-"): string {
@@ -615,6 +604,7 @@ export function runResultNoteLabel(key: string, t: TFunction): string {
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";
 
 export function isRoutineRunning(routine: RoutineRecord): boolean {
+  if (routine.status === "paused" && (routine.pause_reason === "screen" || routine.pause_reason === "decision")) return false;
   return Boolean(routine.in_flight_run_id) || routine.last_run?.status === "running";
 }
 

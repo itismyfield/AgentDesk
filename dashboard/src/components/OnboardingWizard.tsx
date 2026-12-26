@@ -12,6 +12,7 @@ import {
 } from "./onboardingDraft";
 import { providerSuffix } from "./onboarding/providerConfig";
 import type { CompletionChecklistItem } from "./onboarding/OnboardingWizardSections";
+import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
 import { buildOnboardingWizardDerived } from "./onboarding/OnboardingWizardDerived";
 import { useOnboardingDraftLifecycle } from "./onboarding/useOnboardingDraftLifecycle";
@@ -42,7 +43,9 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null);
 
   // Step control
-  const [step, setStep] = useState(initialDraft?.step ?? 1);
+  const [engine, setEngine] = useState(initialDraft?.engine ?? null);
+  const [step, setStep] = useState(1);
+  const [required, setRequired] = useState<string[] | null>(null);
   const TOTAL_STEPS = 5;
 
   // Step 1: Bot tokens
@@ -58,7 +61,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [validating, setValidating] = useState(false);
 
   // Step 2: Provider verification
-  const [providerStatuses, setProviderStatuses] = useState<Record<string, ProviderStatus>>(initialDraft?.providerStatuses ?? {});
+  const [providerStatuses, setProviderStatuses] = useState<Record<string, ProviderStatus>>({});
   const [checkingProviders, setCheckingProviders] = useState(false);
 
   // Step 3: Agent selection
@@ -89,6 +92,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   const primaryProvider = providerBots[0]?.provider ?? "claude";
   const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
+  const dependenciesEnabled = draftSyncReady && step >= 2;
+  const engineSetup = useEngineSetup(dependenciesEnabled, engine, setEngine);
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
     providerBots.length > 0 &&
@@ -98,35 +103,17 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const providersReady =
     uniqueProviders.length > 0 &&
     uniqueProviders.every(
-      (provider) => providerStatuses[provider]?.installed && providerStatuses[provider]?.logged_in,
+      (provider) => providerStatuses[provider]?.installed && providerStatuses[provider]?.logged_in && providerStatuses[provider]?.install && providerStatuses[provider]?.login,
     );
-  const agentsReady =
-    agents.length > 0 &&
-    agents.every((agent) => Boolean(agent.prompt.trim()));
-  const customAgents = agents.filter((agent) => agent.custom);
-  const customAgentsReady = customAgents.every((agent) => Boolean(agent.description.trim()));
-  const hasSelectedGuild = Boolean(selectedGuild.trim());
-  const channelAssignmentsReady =
-    agents.length > 0 &&
-    channelAssignments.length === agents.length &&
-    channelAssignments.every(
-      (assignment) =>
-        Boolean((assignment.channelId || assignment.channelName).trim()) &&
-        Boolean((assignment.channelName || assignment.recommendedName).trim()),
-    );
+  const agentsReady = Boolean(required && !required.includes("agents"));
+  const customAgentsReady = Boolean(required && !required.includes("description"));
+  const hasSelectedGuild = Boolean(required && !required.includes("selected_guild"));
+  const channelAssignmentsReady = Boolean(required && !required.includes("channel_assignments"));
   const newChannelCount = channelAssignments.filter((assignment) => !assignment.channelId).length;
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
-  const overwriteAcknowledged = !hasExistingSetup || confirmRerunOverwrite;
-  const completionReady =
-    providerBotsReady &&
-    commandReady &&
-    providersReady &&
-    agentsReady &&
-    hasSelectedGuild &&
-    channelAssignmentsReady &&
-    ownerIdValid &&
-    notifyReady &&
-    overwriteAcknowledged;
+  const overwriteAcknowledged = Boolean(required && !required.includes("confirm_rerun_overwrite"));
+  const completionReady = required?.length === 0 && Boolean(engineSetup?.ready) && !checkingProviders &&
+    providerBotsReady && commandReady && notifyReady && providersReady;
 
   const setRailItemRef = useCallback((stepNumber: number, node: HTMLDivElement | null) => {
     railItemRefs.current[stepNumber] = node;
@@ -160,6 +147,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     customDescEn,
     customName,
     customNameEn,
+    engine: engineSetup?.engine ?? null,
     hasExistingSetup,
     notifyToken,
     onComplete,
@@ -193,6 +181,9 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   });
 
   const { resetDraft } = useOnboardingDraftLifecycle({
+    setRequired,
+    engine,
+    setEngine,
     agents,
     commandBotInfo,
     commandToken,
@@ -257,8 +248,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   }, [step]);
 
   useEffect(() => {
-    if (step === 2) void checkProviders();
-  }, [step, checkProviders]);
+    if (dependenciesEnabled) void checkProviders();
+  }, [dependenciesEnabled, checkProviders]);
 
   useEffect(() => {
     if (step === 4 && guilds.length === 0) void fetchChannels();
@@ -268,6 +259,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     if (agents.length > 0) {
       const suffix = providerSuffix(primaryProvider);
       setChannelAssignments((prev) => {
+        if (selectedTemplate === "solo" && agents.length === 1 && prev.length > 1 &&
+          prev.every((entry) => entry.agentId === agents[0].id)) return prev;
         const previousByAgent = new Map(
           prev.map((assignment) => [assignment.agentId, assignment]),
         );
@@ -287,7 +280,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     } else {
       setChannelAssignments([]);
     }
-  }, [agents, primaryProvider]);
+  }, [agents, primaryProvider, selectedTemplate]);
 
   const guild = guilds.find((g) => g.id === selectedGuild);
   const {
@@ -310,6 +303,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     completionChecklist,
     completionReady,
     customAgentsReady,
+    requiredProgramsReady: Boolean(engineSetup?.ready),
     hasExistingSetup,
     hasSelectedGuild,
     isKo,
@@ -355,6 +349,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       draftNoticeDetail={draftNoticeDetail}
       draftNoticeTitle={draftNoticeTitle}
       draftNoticeVisible={draftNoticeVisible}
+      engineSetup={engineSetup}
       error={error}
       expandedAgent={expandedAgent}
       chooseAgentKind={chooseAgentKind}
@@ -381,7 +376,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       selectedGuild={selectedGuild}
       selectedTemplate={selectedTemplate}
       setAgents={setAgents}
-      setCommandToken={setCommandToken}
+      setCommandToken={(token: string) => { setCommandBotInfo(null); setGuilds([]); setCommandToken(token); }}
       setChannelAssignments={setChannelAssignments}
       setProviderBots={setProviderBots}
       setConfirmRerunOverwrite={setConfirmRerunOverwrite}
@@ -392,7 +387,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       setDraftNoticeVisible={setDraftNoticeVisible}
       setExpandedAgent={setExpandedAgent}
       setItemRef={setRailItemRef}
-      setNotifyToken={setNotifyToken}
+      setNotifyToken={(token: string) => { setNotifyBotInfo(null); setNotifyToken(token); }}
       setOwnerId={setOwnerId}
       setSelectedGuild={setSelectedGuild}
       step={step}

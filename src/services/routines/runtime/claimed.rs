@@ -21,10 +21,7 @@ pub async fn execute_claimed_script_run(
         return Ok(Some(expired_outcome(claimed)));
     }
     let state = store.check_state(&claimed.routine_id).await?;
-    if wake
-        && has_runner
-        && crate::services::routines::builtin_check::recognizes(&claimed.script_ref)
-    {
+    if has_runner && crate::services::routines::builtin_check::recognizes(&claimed.script_ref) {
         let action = crate::services::routines::builtin_check::evaluate(
             &claimed.script_ref,
             &claimed.name,

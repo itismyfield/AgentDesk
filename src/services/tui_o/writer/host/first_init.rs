@@ -1,7 +1,3 @@
-//! A channel's first activation: the init it starts from, written only under the gate's admission
-//! and only unless Legacy took it.
-//! A Codex channel may start with no source bound yet, or over sources holding only metadata.
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -61,16 +57,13 @@ impl ReadinessClaim {
     }
 }
 
-/// Bytes a channel's metadata prefixes may hold; the read runs under the adoption lock.
 const METADATA_BUDGET: u64 = 1 << 20;
 
-/// The store a first activation committed and the binding log it judged.
 pub(super) struct Started<B> {
     pub(super) store: ChannelStore,
     pub(super) bindings: Arc<B>,
 }
 
-/// Activates `fresh` for `channel`; `None` once the channel was held, released or told to stop.
 pub(super) async fn start<I: HostIo>(
     io: &Arc<I>,
     (channel, provider): (u64, ShadowProvider),
@@ -81,6 +74,7 @@ pub(super) async fn start<I: HostIo>(
 ) -> Option<Started<I::Bindings>> {
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
+    let registered = crate::services::session_host::thread_host::registration(channel).is_some();
     let owner_fresh = io.execution_permit(channel).is_some_and(|permit| {
         permit.is_ok_and(|permit| {
             matches!(
@@ -103,6 +97,14 @@ pub(super) async fn start<I: HostIo>(
                 channel,
                 &format!("external adoption: {detail}"),
             );
+            return None;
+        }
+    } else if registered {
+        if candidate.peek() == Adoption::Pending && !candidate.defer(channel) {
+            return None;
+        }
+        let init = prelaunch(&**io, (channel, provider), &fresh, &*log, candidate, gate);
+        if !unless_stopped(stopping, init).await? {
             return None;
         }
     } else if owner_fresh {
@@ -154,7 +156,6 @@ pub(super) async fn start<I: HostIo>(
                 unless_stopped(stopping, until_owned(gate)).await?;
                 let facts =
                     unless_stopped(stopping, io.activation_facts(channel, provider)).await?;
-                // Facts read before a lost gate are not acted on; wait for Owned and read again.
                 if owned_now(gate) {
                     break facts;
                 }
@@ -170,7 +171,6 @@ pub(super) async fn start<I: HostIo>(
                     activation::activate(&fresh, channel, facts, &*log, local, candidate)
                 })
             };
-            // A gate closed after the facts were judged wrote nothing; wait for Owned again.
             if let Some(created) = decided {
                 break created;
             }
@@ -206,8 +206,6 @@ pub(super) async fn start<I: HostIo>(
     }
 }
 
-/// Writes the first `init` under the gate's admission: a drain's close or a lease transition waits
-/// for its synchronous I/O and the activation serial lock. `None` once the gate is not Owned.
 fn admitted(
     _channel: u64,
     gate: &OwnershipGate,
@@ -236,8 +234,6 @@ fn admitted(
     gate.admit(activate)
 }
 
-/// A Codex init judged under the adoption lock: none while the typed log names no source, else
-/// each bound source from the end of a prefix holding only metadata.
 pub(super) fn codex_sources<B: BindingEvents>(
     bindings: &B,
     channel: u64,
@@ -267,7 +263,6 @@ pub(super) fn codex_sources<B: BindingEvents>(
     Ok(sources)
 }
 
-/// Whether `event` names a source as bound, resolved, replaced or parent.
 fn names_source(event: &BindingEvent) -> bool {
     match &event.record {
         BindingRecord::Bound {
@@ -281,7 +276,6 @@ fn names_source(event: &BindingEvent) -> bool {
     }
 }
 
-/// `source` read whole as complete session, turn and token-count records of the same file.
 fn metadata_only(source: &SourceId, budget: &mut u64) -> Result<Scanned, String> {
     let path = source.path.display();
     let scanned = scan(&source.path, *budget)?;
@@ -393,7 +387,9 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
-        if io.late_adopt_enabled() {
+        if io.late_adopt_enabled()
+            || crate::services::session_host::thread_host::registration(channel).is_some()
+        {
             until_owned(gate).await;
             let at = (channel, provider);
             let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
@@ -418,6 +414,36 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    #[cfg(unix)]
+    if let Some(intent) = crate::services::session_host::thread_host::registration(channel) {
+        use crate::services::session_host::adopted;
+        if !io
+            .producer_observation(channel, provider)
+            .await
+            .is_some_and(|r| r.presence == ProducerPresence::Absent)
+        {
+            return Err("waiting for external session".into());
+        }
+        let path = intent.original.ok_or("missing registration")?.path;
+        let settled = || {
+            let floor = settled_prefix(&log.binding_history(channel)?, channel)?;
+            let pin = adopted::pin_transcript(&intent.native_session, &path)
+                .map_err(|e| e.to_string())?;
+            let source = InitSource {
+                source_id: source_id(&pin),
+                delivery_start: pin.delivery_start,
+                prefix_hash: pin.prefix_hash,
+            };
+            Ok((vec![source], floor))
+        };
+        let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+        let facts = Default::default();
+        let activate =
+            || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
+        return admitted(channel, gate, None, activate)
+            .unwrap_or_else(|| Err("execution gate closed before init".into()))
+            .map(|()| true);
+    }
     let fresh_thread = !prelaunch
         && matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex)
         && candidate.child_surface().is_some();
@@ -496,7 +522,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     } else {
         Ok(false)
     };
-    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let epoch = expected.epoch();
     let current = epoch.is_some() && gate.current() == expected;
     let blocker = fenced.facts.final_blocker().filter(|_| current);
@@ -602,7 +627,6 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
     })
 }
 
-/// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
 fn settled_prefix(events: &[BindingEvent], channel: u64) -> Result<u64, String> {
     let mut seqs = events.iter().zip(1..);
     let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);

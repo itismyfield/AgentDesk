@@ -93,7 +93,7 @@ provider 인증은 독립 config home에 사전 준비하며 운영 credential �
 | --- | --- | --- |
 | `src/cli/dcserver.rs:305`, `:272`, `:291`, `:454` | pgrep 후보·ps eww·root substring으로 중복 종료 | 전역 duplicate cleanup을 비활성화하고 supervisor/lease 경로만 사용 |
 | `src/services/discord/tmux_reaper.rs` (removed; former lines 700), `:752`, `:776`, `:728` | 전체 ps-axo·ppid1·wrapper argv로 kill, root 검사 없음 | test orphan reaper off. release output-file의 고아 줄을 선택하지 않는 음성 시험; receipt reap만 허용 |
-| `src/services/session_backend.rs:445` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
+| `src/services/session_backend.rs`의 `owned_cli_groups` | 전체 PID/PPID에서 wrapper 자식 선택 | receipt wrapper baseline 선확인 후 범위가 제한된 조회 |
 | `src/services/discord/turn_stop/process_table.rs`(삭제됨) | /stop의 보조 PID 탐색 삭제 | 보존 정책에서 토큰 취소·시험 자식 생존을 확인 |
 | `src/services/process.rs:609` → `src/services/provider_cli/session_guard.rs:190` | 전체 ps aux에서 존재 확인 | receipt PID 대상 조회로 대체. 개별 PID의 args/etime/pgid 조회도 같은 소유 경계 적용 |
 
@@ -180,9 +180,9 @@ claim에 `input_source: allowed_bot`을 붙이고 아래 분기를 명시한다(
 | 텍스트 provenance admission | `src/services/discord/turn_admission.rs`의 `is_allowed_turn_sender`; `src/services/discord/router/intake_gate.rs:496` | 평문 Driver 입력은 통과한다고 가정하지 않음. 현재 허용되는 DISPATCH envelope로 보내고 실제 admission witness 확인 |
 | auth·취소 보존 | `src/services/discord/router/intake_gate.rs:514`, `:526` | auth bypass·preserve_on_cancel=false. 인간 인증/입력 보존 coverage0 |
 | 봇 전용 dedup | `src/services/discord/router/intake_gate.rs:767` | 30초 dedup이 있는 입력임을 기록. 인간 dedup과 동일하다고 주장하지 않음 |
-| 연속 입력 병합 | `src/services/discord/router/intake_gate.rs:832`; `src/services/discord/router/intake_gate/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |
+| 연속 입력 병합 | `src/services/discord/router/intake_gate.rs`의 `handle_event`; `src/services/discord/router/intake_gate/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |
 | queued ack 카드 | [설계 당시 `render_visible_queued_ack`](https://github.com/itismyfield/AgentDesk/blob/4e0db0cccd59169a09f25fe162d8cc1b2755e96e/src/services/discord/router/intake_gate.rs#L1038-L1040) | 인간만 카드 생성. Driver reaction 증거로 인간 ack 카드 칸을 채우지 않음 |
-| dispatch thread guard | `src/services/discord/router/intake_gate.rs:839` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
+| dispatch thread guard | `src/services/discord/router/intake_gate.rs`의 `handle_event` | allowed bot의 parent 입력만 별도 큐 경로. 인간 parent/thread routing coverage로 승격 금지 |
 | source generation·노드 적격성 | `src/services/discord/router/intake_queue_transaction.rs:124`; `src/services/cluster/intake_router_hook/placement.rs:79`; `src/services/cluster/intake_worker_capabilities.rs:220` | 인간 user_instruction과 bot/automation source가 다르고 preserve_on_cancel이 노드 적격성까지 전달됨. 인간 source/배치 coverage0 |
 
 생성기는 input_source와 필수 단언의 source applicability를 대조한다. 인간 전용 병합/ack/auth/보존 및 인간 thread-routing 계약은 allowed_bot claim으로 채울 수 없다.

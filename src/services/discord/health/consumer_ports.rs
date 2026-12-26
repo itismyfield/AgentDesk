@@ -6,6 +6,7 @@ use sqlx::PgPool;
 
 use super::{HealthRegistry, ProviderEntry};
 use crate::domain::bot_role::UtilityBotRole;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
@@ -21,7 +22,6 @@ use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -146,7 +146,11 @@ impl HostedIdlePort for HealthRegistry {
         Box::pin(async move {
             #[cfg(unix)]
             {
-                if guard.retry_deferred().await {
+                use crate::services::session_host::registry::end_reader;
+                if guard
+                    .retry_deferred(|record| end_reader(record).is_some_and(|read| !read().ended))
+                    .await
+                {
                     return Err("idle_retry_deferred");
                 }
                 match terminate_idle_herdr(pool, key, guard, |provider, channel| {

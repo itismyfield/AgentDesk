@@ -1,4 +1,3 @@
-//! A managed writer starts only after its adoption and readiness claim agree.
 use super::*;
 use std::time::Duration;
 use tokio::sync::Notify;
@@ -119,7 +118,6 @@ fn prioritize(
     }
 }
 
-/// [`start`] over the supplied owned channels.
 pub fn start_managed<I: HostIo>(
     provider: ShadowProvider,
     pg_gateway: bool,

@@ -5,7 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::native_settlement::{
     AttemptId, AttemptPhase, ControlFence, NativeControlKind, NativeControlPermit,
-    NativeControlResult,
+    NativeControlResult, Receipt,
 };
 use adk_runtime::services::provider::CancelToken;
 use serde_json::json;
@@ -34,6 +34,11 @@ pub(in crate::services::discord) struct Claim {
 }
 
 impl Claim {
+    pub async fn user_receipt(&self) -> Option<(String, Receipt)> {
+        let state = self.store.lock().await;
+        state.settlement().user_receipt(&self.id).cloned()
+    }
+
     pub async fn record(self, result: NativeControlResult) -> Result<(), String> {
         self.store
             .lock()

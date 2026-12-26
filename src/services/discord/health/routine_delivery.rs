@@ -7,6 +7,7 @@ use sqlx::PgPool;
 
 use super::{HealthRegistry, HttpStart, ThreadTurnRuntime, resolve_bot_http};
 use crate::db::postgres::PooledAdvisoryLock;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::adk_session::registered_channel_fallback_name;
 use crate::services::discord::agentdesk_config::thread_inheritance_enabled;
@@ -14,7 +15,6 @@ use crate::services::discord::http::dispatch_untrusted_channel_text;
 use crate::services::discord::router::HeadlessTurnStartError;
 use crate::services::discord::session_runtime::resolve_channel_name;
 use crate::services::discord::settings::validate_bot_channel_routing;
-use crate::services::provider::ProviderKind;
 use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
     RoutineTurnStartRequest, RoutineTurnStartStatus,

@@ -14,7 +14,7 @@ use super::settled_frontier::RetainedBarrier;
 use super::{
     CATCH_UP_RETRY_DEFERRED_REARM_LIMIT, CATCH_UP_RETRY_FETCH_FAILURE_LIMIT, CatchUpRetryState,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::ClearChannelResult;
 
 pub(super) fn arm_catch_up_retry_state(
@@ -477,12 +477,14 @@ pub(in crate::services::discord) async fn clear_channel_discarding_catch_up_back
     channel_id: ChannelId,
 ) -> ClearChannelResult {
     let cleared = mailbox_clear_channel(shared, provider, channel_id).await;
-    discard_cleared_backlog(
-        shared,
-        provider,
-        channel_id,
-        cleared.discarded_message_ids.iter().map(|id| id.get()),
-    );
+    if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
+        discard_cleared_backlog(
+            shared,
+            provider,
+            channel_id,
+            cleared.discarded_message_ids.iter().map(|id| id.get()),
+        );
+    }
     cleared
 }
 

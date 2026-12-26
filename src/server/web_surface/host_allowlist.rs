@@ -7,14 +7,6 @@ use crate::config::Config;
 
 const IP_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const TAILSCALE_REQUERY_INTERVAL: Duration = Duration::from_secs(60);
-const TAILSCALE_TIMEOUT: Duration = Duration::from_secs(3);
-const TAILSCALE_CLI: &[&str] = &[
-    "tailscale",
-    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-    "/opt/homebrew/bin/tailscale",
-    "/usr/local/bin/tailscale",
-    "/usr/bin/tailscale",
-];
 
 pub(crate) struct HostAllowlist {
     names: RwLock<HashSet<String>>,
@@ -207,7 +199,7 @@ impl HostAllowlist {
         if let Some(status) = tests::tailscale_status(self) {
             return status;
         }
-        tailscale_status().await
+        crate::services::platform::binary_resolver::tailscale_status().await
     }
 }
 
@@ -426,20 +418,6 @@ fn interface_ips() -> HashSet<IpAddr> {
         .iter()
         .flat_map(|(_, data)| data.ip_networks().iter().map(|net| net.addr.to_canonical()))
         .collect()
-}
-
-async fn tailscale_status() -> Option<serde_json::Value> {
-    for program in TAILSCALE_CLI {
-        let mut command = tokio::process::Command::new(program);
-        command.args(["status", "--json"]).kill_on_drop(true);
-        let Ok(Ok(output)) = tokio::time::timeout(TAILSCALE_TIMEOUT, command.output()).await else {
-            continue;
-        };
-        if output.status.success() {
-            return serde_json::from_slice(&output.stdout).ok();
-        }
-    }
-    None
 }
 
 pub(crate) fn parse_tailscale_self(status: &serde_json::Value) -> (Vec<String>, Vec<IpAddr>) {

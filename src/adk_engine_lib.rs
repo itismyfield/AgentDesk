@@ -91,7 +91,6 @@ pub mod github;
 pub mod ui;
 
 pub mod services {
-    pub(crate) use adk_runtime::services::agent_protocol;
     pub(crate) use adk_runtime::services::agy_acp;
     pub(crate) use adk_runtime::services::channel_roles;
     pub(crate) use adk_runtime::services::claude;
@@ -108,7 +107,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
-    pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
     pub(crate) use adk_runtime::services::provider_usage;
     pub(crate) use adk_runtime::services::session_forwarding;
@@ -155,7 +153,6 @@ pub mod services {
         pub(crate) use adk_runtime::services::discord::runtime_store;
         pub(crate) use adk_runtime::services::discord::session_transition;
 
-        pub mod busy_followup_retry_store;
         pub mod inject_disposition;
         pub mod health {
             pub mod health_port;
@@ -182,17 +179,8 @@ pub mod services {
         mod replay_disposition_compatibility;
         #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
         mod replay_disposition_consumer;
-        #[path = "../db/session_observability/background_ordering_pg_tests.rs"]
-        mod session_observability_background_ordering_pg;
         #[path = "../db/status_check_migration_tests.rs"]
         mod status_check_migration;
-    }
-
-    #[cfg(test)]
-    #[path = "."]
-    mod krx_db_tests {
-        #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
-        mod dispatched_sessions_authority_tests;
     }
 
     #[cfg(all(test, unix))]

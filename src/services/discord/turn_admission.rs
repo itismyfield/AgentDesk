@@ -1,8 +1,6 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
-use super::SharedData;
-
 use crate::domain::outbound::alert_origin::{encode_origin_marker, strip_operational_alert_origin};
 
 const MONITOR_AUTO_TURN_ORIGIN_LITERAL: &str = "[origin=monitor_auto_turn]";
@@ -228,11 +226,4 @@ mod allowed_turn_sender_tests {
             visible_marker,
         ));
     }
-}
-
-pub async fn resolve_command_bot_user_id(shared: &SharedData) -> Option<u64> {
-    let registry = shared.health_registry()?;
-    registry
-        .utility_bot_user_id(crate::domain::bot_role::UtilityBotRole::Command)
-        .await
 }

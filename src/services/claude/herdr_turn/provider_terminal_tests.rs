@@ -1,7 +1,6 @@
 use super::terminal_replay::read_ended;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 const ASSISTANT: &str =
@@ -44,25 +43,16 @@ fn read(
     path: &Path,
     lines: &[&str],
     token: &Arc<CancelToken>,
-    alive_for: Duration,
 ) -> (Vec<StreamMessage>, Option<ClaudeTurnTerminal>) {
     let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
-    std::fs::write(path, body).unwrap();
-    let alive = Arc::new(AtomicBool::new(true));
+    std::fs::write(path, &body).unwrap();
     let (tx, rx) = mpsc::channel();
-    let reader = {
-        let (path, token, alive) = (path.display().to_string(), token.clone(), alive.clone());
-        std::thread::spawn(move || {
-            let alive = move |_| (!alive.load(Ordering::SeqCst)).then(String::new);
-            read_to_provider_terminal(&path, 0, &tx, &token, alive)
+    let terminal =
+        read_to_provider_terminal(path.to_str().unwrap(), 0, &tx, token, |(offset, _)| {
+            assert_eq!(offset, body.len() as u64);
+            Some(String::new())
         })
-    };
-    let deadline = Instant::now() + alive_for;
-    while !reader.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    alive.store(false, Ordering::SeqCst);
-    let terminal = reader.join().unwrap().unwrap();
+        .unwrap();
     (rx.try_iter().collect(), terminal)
 }
 
@@ -78,7 +68,7 @@ fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
     let next = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"next turn"}]}}"#;
     let turn = [PROMPT, ASSISTANT, INTERRUPT];
     let lines = [&turn[..], &[next]].concat();
-    let (frames, terminal) = read(&path, &lines, &token, Duration::from_secs(5));
+    let (frames, terminal) = read(&path, &lines, &token);
     let terminal = terminal.expect("the interrupt ends the turn");
     assert_eq!(terminal.kind, NativeTerminalKind::Aborted);
     assert_eq!(terminal.end, record_end(&turn));
@@ -97,13 +87,7 @@ fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
 
     for (name, last, result) in [("result", RESULT, "answer"), ("duration", TURN_END, "")] {
         let path = dir.path().join(format!("{name}.jsonl"));
-        let terminal = read(
-            &path,
-            &[PROMPT, ASSISTANT, last],
-            &token,
-            Duration::from_secs(5),
-        )
-        .1;
+        let terminal = read(&path, &[PROMPT, ASSISTANT, last], &token).1;
         let terminal = terminal.expect("a completion ends the turn");
         assert_eq!(terminal.kind, NativeTerminalKind::Completed, "{name}");
         assert_eq!(terminal.result, result, "{name}");
@@ -111,15 +95,10 @@ fn a_herdr_claude_turn_ends_only_on_its_own_transcript_terminal() {
 
     let path = dir.path().join("previous.jsonl");
     let previous = [ASSISTANT, INTERRUPT, RESULT, TURN_END, PROMPT, ASSISTANT];
-    let (_, terminal) = read(&path, &previous, &token, Duration::from_millis(400));
+    let (_, terminal) = read(&path, &previous, &token);
     assert!(terminal.is_none(), "an earlier turn's tail ends nothing");
     let path = dir.path().join("running.jsonl");
-    let (frames, terminal) = read(
-        &path,
-        &[PROMPT, ASSISTANT],
-        &token,
-        Duration::from_millis(300),
-    );
+    let (frames, terminal) = read(&path, &[PROMPT, ASSISTANT], &token);
     assert!(terminal.is_none(), "a dead pane is no terminal: {frames:?}");
 }
 
@@ -128,7 +107,6 @@ type TerminalCoordinates = (u64, NativeTerminalKind, u64);
 fn read_and_replay(
     path: &Path,
     lines: &[serde_json::Value],
-    alive_for: Duration,
 ) -> (Option<TerminalCoordinates>, Option<TerminalCoordinates>) {
     let input = chrono::Utc::now();
     let stamp = (input + chrono::Duration::seconds(1)).to_rfc3339();
@@ -141,7 +119,7 @@ fn read_and_replay(
         })
         .collect();
     let stamped: Vec<&str> = stamped.iter().map(String::as_str).collect();
-    let (_, terminal) = read(path, &stamped, &herdr_token(), alive_for);
+    let (_, terminal) = read(path, &stamped, &herdr_token());
     let mut file = std::fs::File::open(path).unwrap();
     let len = file.metadata().unwrap().len();
     let replayed = replay_herdr_turn(&mut file, input, len);
@@ -165,21 +143,19 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
         let tail = [summary(json!(true)), reply("AFTER"), parse(last)];
         [&head[..], &tail[..]].concat()
     };
-    let alive = Duration::from_secs(5);
     for (name, last, kind) in [
         ("completed", TURN_END, NativeTerminalKind::Completed),
         ("aborted", INTERRUPT, NativeTerminalKind::Aborted),
     ] {
         let lines = [compacted(last), vec![reply("NEXT")]].concat();
         let path = dir.path().join(format!("{name}.jsonl"));
-        let (read, replayed) = read_and_replay(&path, &lines, alive);
+        let (read, replayed) = read_and_replay(&path, &lines);
         let body = std::fs::read_to_string(&path).unwrap();
         let end = body.trim_end().rfind('\n').unwrap() as u64 + 1;
         assert_eq!(read, Some((0, kind, end)), "{name}");
         assert_eq!(replayed, Some((0, kind, end)), "{name}");
     }
 
-    let short = Duration::from_millis(400);
     let mut refused = Vec::new();
     for flag in [None, Some(json!(false)), Some(json!("true"))] {
         let mut second = prompt.clone();
@@ -206,11 +182,7 @@ fn a_compact_summary_neither_starts_nor_splits_a_herdr_claude_turn() {
     refused.push(("summary without its own prompt".into(), orphan));
     for (n, (name, lines)) in refused.into_iter().enumerate() {
         let path = dir.path().join(format!("refused-{n}.jsonl"));
-        assert_eq!(
-            read_and_replay(&path, &lines, short),
-            (None, None),
-            "{name}"
-        );
+        assert_eq!(read_and_replay(&path, &lines), (None, None), "{name}");
     }
 }
 
@@ -240,12 +212,12 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
         let completed = vec![notice.clone(), reply("task answer"), parse(TURN_END)];
         for (name, turn) in [("refused", refused), ("completed", completed)] {
             let path = dir.path().join(format!("{name}-{meta}.jsonl"));
-            let alone = read_and_replay(&path, &turn, Duration::from_millis(400));
+            let alone = read_and_replay(&path, &turn);
             if alone != (None, None) {
                 wrong.push(format!("{name} meta={meta} alone: {alone:?}"));
             }
             let lines = [turn, own()].concat();
-            let read = read_and_replay(&path, &lines, Duration::from_secs(5));
+            let read = read_and_replay(&path, &lines);
             let mut file = std::fs::File::open(&path).unwrap();
             let len = file.metadata().unwrap().len();
             let expected = Some((0, NativeTerminalKind::Completed, len));
@@ -270,7 +242,7 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
             parse(TURN_END),
         ];
         let path = dir.path().join(format!("own-refused-{meta}.jsonl"));
-        let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+        let (live, replay) = read_and_replay(&path, &rows);
         for result in [live, replay] {
             assert_eq!(
                 result.map(|(_, kind, _)| kind),
@@ -281,7 +253,7 @@ fn a_task_notification_turn_never_settles_a_herdr_claude_input() {
         let mut during = own();
         during.splice(1..1, [notice, refusal("note")]);
         let path = dir.path().join(format!("during-{meta}.jsonl"));
-        let read = read_and_replay(&path, &during, Duration::from_secs(5));
+        let read = read_and_replay(&path, &during);
         let expected = Some((
             0,
             NativeTerminalKind::Completed,
@@ -314,7 +286,7 @@ fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
         parse(ASSISTANT),
         parse(TURN_END),
     ];
-    let read = read_and_replay(&path, &rows, Duration::from_secs(5));
+    let read = read_and_replay(&path, &rows);
     let completed = Some((
         0,
         NativeTerminalKind::Completed,
@@ -324,10 +296,7 @@ fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
 
     let path = dir.path().join("unanswered.jsonl");
     let rows = [own.clone(), note.clone(), parse(ASSISTANT), parse(TURN_END)];
-    assert_eq!(
-        read_and_replay(&path, &rows, Duration::from_millis(400)),
-        (None, None)
-    );
+    assert_eq!(read_and_replay(&path, &rows), (None, None));
     let path = dir.path().join("answered.jsonl");
     let rows = [
         own,
@@ -336,7 +305,7 @@ fn a_task_notification_answer_never_completes_an_unanswered_herdr_input() {
         parse(ASSISTANT),
         parse(TURN_END),
     ];
-    let (live, replay) = read_and_replay(&path, &rows, Duration::from_secs(5));
+    let (live, replay) = read_and_replay(&path, &rows);
     let end = std::fs::metadata(&path).unwrap().len();
     let completed = Some((0, NativeTerminalKind::Completed, end));
     assert_eq!((live, replay), (completed, completed));
@@ -376,12 +345,7 @@ fn herdr_claude_transcript_only_completion_preserves_text_and_terminal_boundary(
     let turn = [PROMPT, ASSISTANT, RESULT];
     let later =
         r#"{"type":"assistant","message":{"content":[{"type":"text","text":"outside turn"}]}}"#;
-    let (frames, terminal) = read(
-        &path,
-        &[PROMPT, ASSISTANT, RESULT, later],
-        &token,
-        Duration::from_secs(5),
-    );
+    let (frames, terminal) = read(&path, &[PROMPT, ASSISTANT, RESULT, later], &token);
     let terminal = terminal.expect("the complete transcript closes without a hook");
     assert_eq!(terminal.kind, NativeTerminalKind::Completed);
     assert_eq!(terminal.result, "answer");

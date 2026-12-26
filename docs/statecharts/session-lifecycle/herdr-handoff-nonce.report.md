@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/control/managed_reset.rs -->
 # Herdr handoff nonce judgment after a tmux switch
 
 <!-- doc-path-refs: removed src/services/tui_prompt_dedupe/pending.rs -->
@@ -32,7 +33,7 @@ names another host ([pre-T3 Claude host gate](https://github.com/itismyfield/Age
 | Herdr create: row Pending, host marker, nonce | `herdr_launch.rs:482-499` | `Launch` success: `marker = h2`, `hostKind = herdr` |
 | Herdr create failing after its markers | `herdr_launch.rs:531-548` (indeterminate / NotSent) | `Start = "failedcreate"` (`h1`, pane may run) |
 | Herdr marker write failing during create | `herdr_launch.rs:495-510` (host marker at :493, nonce stamp at :497, then `retire_unsent`) | NOT_MODELED: host may be `herdr` while the nonce is missing or removed |
-| Nonce write failure removes the nonce | `tmux_common/spawn_markers.rs:261-267` | NOT_MODELED: marker absent, so the judgment refuses as before |
+| Nonce write failure removes the nonce | `tmux_common/spawn_markers.rs:182-188` | NOT_MODELED: marker absent, so the judgment refuses as before |
 | kill-tmux API | [T3 이전 tmux cleanup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/dispatched_sessions/tmux_cleanup.rs#L338) | `KillTmux` (markers stay) |
 | Session temp cleanup (removes `.spawn_nonce`) | [Session cleanup at baseline](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/tmux_common.rs#L1186-L1260); callers `tmux_reaper.rs` (removed; former lines 344,687), `turn_lifecycle.rs:503`, [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/tmux_recreate.rs#L59), `clear_teardown/execution_cleanup.rs`, `managed_reset.rs`, [Claude wrapper cleanup](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/claude.rs#L2605), [direct TUI cleanup](https://github.com/itismyfield/AgentDesk/blob/94194fc65b814bb69746721f3ad7520c9f633336/src/services/claude/tui_session_launch.rs#L57) | marker absent: never refused (unchanged, not modeled) |
 | Input-owner handoff close | `queue_io/input_owner/claude_handoff.rs,241-258` → [T3 이전 pinned tmux](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/claude/session_handoff/pinned_tmux.rs#L224-L338) | `Begin`, `Close` (`CloseWorks`) |

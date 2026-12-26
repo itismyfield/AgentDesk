@@ -1,105 +1,252 @@
-<!-- doc-path-refs: removed src/services/provider_cli/session_guard.rs -->
-<!-- doc-path-refs: removed policies/timeouts.js src/services/auto_queue/runtime.rs -->
-# 사용자 기능 지도의 tmux·Herdr 동작
+# 사용자 동작 전수표: Herdr, hc, rex
 
-기준 소스는 `origin/main`의 `cd9951d3cac6a4f0b81d02789facabbc6ed2a55d`다. [#8128](https://github.com/itismyfield/AgentDesk/issues/8128)은 각 현행 tmux 사용자 결과를 Herdr에서도 제공할 것을 요구한다. [#8275](https://github.com/itismyfield/AgentDesk/issues/8275)의 11-20 08:44 KST 결정은 #7583과 #8128이 완료된 뒤 tmux 퇴역을 재개한다는 뜻이다. 지금 #8275의 GitHub 상태는 CLOSED/NOT_PLANNED다.
+기준은 이 문서를 마지막으로 고친 커밋의 소스다(2026-12-26). 표의 줄은 [사용자 기능 지도](user-feature-map.md)의 49줄 전부와, 지도에 없는 전환·종료·외부 세션 묶기 27줄이다. 예전 표는 tmux와 Herdr를 견줬고 [옛 커밋](https://github.com/itismyfield/AgentDesk/blob/31658ab9369708197ce6f0cfa0d90ff681abce33/docs/herdr-parity-next-feature-map.design.md)에 있다.
 
-11-20 10:2x KST 사용자 결정 A를 반영했다. 복원 창 자동 정리는 서버가 불변 복원 계보, 복원 이후 활동 이력 없음, 남은 작업 없음을 닫는 시점에 함께 증명하는 창에 한정한다. W1은 격리 환경에서 이 증거를 읽어 확인하는 작업이다. W2에서 필요한 서버 능력이 없거나 증거가 불명확하면 해당 창은 남긴다.
+**결론: #7583의 "다름 0, 또는 남은 줄마다 불가피한 이유와 사용자 확인" 기준은 아직 채워지지 않았다.** hc와 rex에서 다르거나 확인하지 못한 줄은 4절에 모았다. 사용자가 확인한 차이는 10·56번이고, 나머지는 미충족이다. 그중 61번은 고쳐야 할 결함이다.
 
-이 표는 [#8123 사용자 기능 지도](user-feature-map.md)에 붙일 호스트 열의 설계다. 기존 11개 `feature_id`와 host/provider/surface/state/qualifiers 키를 사용한다. 한 기능에서 결과가 갈리는 표면·명령은 같은 행 ID 아래 세부 행으로 둔다. `추가 관찰 항목`은 현행 지도에 정확히 대응하는 계약이 없는 경우다. 예를 들어 세션 화면 출력과 턴 본문 전달은 서로 다른 사용자 결과다. 상세 근거와 구현 처방은 [관리 명령·진단](herdr-parity-next-admin.design.md)과 [clear 종료·재시작 정리](herdr-parity-next-lifecycle.design.md)를 참조한다.
+| 판정 | 근거 | hc | rex |
+|---|---|---:|---:|
+| 같음 | 실측 | 9 | 6 |
+| 같음 | 시험 | 19 | 22 |
+| 같음 | 코드 | 26 | 28 |
+| 다름 | 실측 | 0 | 0 |
+| 다름 | 시험 | 3 | 3 |
+| 다름 | 코드 | 6 | 5 |
+| 미확인 | - | 8 | 8 |
+| 해당 없음 | - | 5 | 4 |
+| 합계 | | 76 | 76 |
 
-**같음**은 명시한 조건에서 코드상 동일한 사용자 계약이다. **다름**은 확인한 사용자 결과 또는 지원 범위의 차이다. 양쪽 실제 실행 증거의 부재는 해당 담당 이슈에 별도로 명시한다. **불가피(사유)**는 사용자에게 보이는 차이와 승인 상태를 함께 적는다. `herdr` 열은 실제 Herdr 실행을 뜻한다. Herdr 설정 부모 아래 tmux로 뜨는 자식은 스레드 행에 따로 적었다. 좌표는 기준 SHA에서 읽는다.
+## 1. 읽는 법
 
-| 기능 지도 ID / 사용자 진입점 | tmux 동작 | Herdr 동작 | 판정·담당 | 진입점과 상태를 만들거나 소비하는 인접 경로 |
-| --- | --- | --- | --- | --- |
-| `message-delivery` / Discord 채널 첫 입력·idle 후속 | owner를 통해 provider 세션 시작·재사용 후 응답 | host admission과 O readiness를 거쳐 Herdr에서 provider 세션 시작·재사용 후 응답 | 같음 · #8120의 실제 양쪽 실행 수용은 계속 필요 | `src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/turn_host.rs:212`, `src/services/herdr_launch.rs:410`. Cancel·clear는 아래 행. Claude/Codex의 E-50/E-51은 양쪽 4개 전달 명세 |
-| `message-delivery` / 출력 본문·placeholder·도구 카드·푸터 | O 선택 surface의 writer가 기록·전달, legacy는 기존 relay | O writer 수용을 확인하고 launch. 자식 surface의 O 선택·복원은 스레드 행에서 확인 | 같음 · O-ready 활성 직접 채널의 출력 계약. 자식·복원 검증 #8118/#7651/#8120 | `src/services/tui_o/channel_policy.rs:74`, `src/services/tui_o/cutover/channel_gate.rs`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70` |
-| `message-delivery` / API `turn/start`·`turn/deliver` 직접 채널 | owner 시작·busy inject·queue | 직접 채널의 외부 Start 및 busy Herdr inject는 연결됨. 생성 요청의 증거·input provenance에 따라 준비되지 않은 내부 snapshot은 기존 거절 | 같음 · 검증된 외부 직접 채널 계약 main 충족(T1 `c58617c5ca` 및 mm3 `ef2256904f`). 나머지 origin·스레드는 #8125 | `src/server/routes/domains/runtime.rs:132–138`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/router/message_handler/headless_turn.rs:35,157`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge` |
-| `message-delivery` / API의 idle transcript 제출·origin 보존 | tmux 전용 fast path와 일반 owner/queue 경로 | 일반 owner/queue 경로와 실제 Herdr pane의 evidence가 있는 inject. tmux 제출 fast path는 조건 제외 | 다름 · #8125가 origin별 동일 custody와 전달 시점 검증 | `src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`, `src/server/routes/agents_turn_deliver/origin_admission.rs:9,85`. Cancel 후 중복 전송 금지 |
-| `message-delivery` / iMessage 답장 대상 | 기존 caller target과 provider session으로 발신 대화 연결 | 공통 launch record도 읽음. 이름 fallback과 부모 바인딩은 기존 방식이라 live child identity를 잃을 수 있음 | 다름 · #8125 live child 입력, #8128 조회 API 뒤 외부 스킬 연결 | 저장소 밖 imessage-send 스킬의 `imsg_send.py` 201·215·227·239·263행 및 `imsg_fork.py` 67·77·85행. 현 로컬 스킬의 `tmux_alive`는 정의만 확인, 실제 호출 결함으로 집계하지 않음 |
-| `busy-input` / 사용자 입력이 진행 턴에 합류 | 공통 busy owner에서 source를 확인, submit 후 결과 정산 | 같은 경로와 exact pane/source pin으로 현재 턴에 합류. 증거 부족 시 보류 | 같음 · #8114 실제 Herdr Claude 사용 확인으로 종료. 양쪽 provider·native/managed 지연과 전량 확인 #8120 | `src/services/discord/router/intake_gate/busy_inject.rs:82,279,298,307,369`, `src/services/discord/router/message_handler/intake_turn.rs:161`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge` |
-| `busy-input` / 사람이 터미널에서 먼저 시작한 턴 | native source를 관측한 뒤 busy owner 합류 | #8114 공통 operation의 Herdr source 사용. source 미확인 또는 pane 교체는 보류 | 같음 · exact source를 확인한 턴의 계약. managed 증거를 native GREEN으로 환산하지 않으며 #8120 native witness 필요 | `src/services/discord/turn_presence/activity/unbound.rs:305`, `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:18,58`, `src/services/discord/router/intake_gate/busy_inject.rs` |
-| `reaction-display` / 입력 반응 | ➕ 직접 표시 계약. 실제 첫 시도 거절 시 📬→➕ 보고 | 같은 표시 계약. #8114 실제 Herdr 시험에서 📬→➕ 관측 | 다름 · #8113의 host/source 조합별 잔여, #8120 반응 이력 | `src/services/discord/router/intake_queue_transaction.rs:331,339`, `src/services/discord/router/intake_gate/busy_inject.rs`. [#8114 종료 댓글](https://github.com/itismyfield/AgentDesk/issues/8114)과 #8113 참조 |
-| `cancel-stop` / 활성 턴의 `/stop`·`!stop`·HTTP Cancel | turn/token fence와 취소 보존·중단 | 동일 대상 정산 계약과 Herdr holder의 중지. actual target이나 nonce 확인 실패 시 거절 | 같음 · 활성 채널 턴의 계약. 걸린 턴은 별도 행. 자식 host 판정 #8118, 사람 입력 보존 실기 #8120 | `src/services/discord/commands/stop.rs:84,98`, `src/services/discord/commands/control.rs`의 `cmd_stop`·`run_stop`, `src/server/routes/domains/runtime.rs:123`. 부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:210` |
-| `cancel-stop` / `/stop` 걸린 턴 해제 | 취소된 토큰이 남고 inflight가 없으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작 | Herdr holder 응답 뒤 해당 후처리를 건너뜀. 일반 활성 턴 중단과 수동 lease 해제는 기존 경로로 가능 | 다름 · #8128 Z. #7583 S07c의 stop 호출부, holder 변경이 필요할 때 S07f와 조율 | `src/services/discord/commands/stop.rs:69–75,178–195`, `src/services/discord/host_liveness.rs`, `src/services/discord/zombie_foreground_release.rs:250–306,327–337`. 동일 시나리오에서 취소된 exact 토큰과 종료 증거가 있으면 pane·native ID·큐를 보존하면서 다음 입력이 진행한다. 새 토큰·활성 턴·불명확한 증거에서는 lease를 유지한다 |
-| `cancel-stop` / 수동 lease 확인·해제 API 및 CLI (#8705에서 제거) | `GET /api/turn-lease/{provider}/{channel_id}` 또는 `agentdesk turn-lease inspect`에서 exact lease를 확인. `POST /api/turn-lease/release` 또는 `agentdesk turn-lease release`에 그 identity와 사유를 제출 | 동일 API와 CLI가 고유 런타임 owner를 찾고 exact lease를 정산. 응답의 `provider_terminal_confirmed`는 `false`이며 운영자가 종료를 확인하는 기존 계약을 사용 | 같음 · 기존 수동 정산 유지. Z는 `/stop`의 확인된 종료 증거와 공통 exact 정산을 사용 | [당시 CLI](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/cli/turn_lease.rs) → [inspect·release 라우트](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/server/routes/turn_lease.rs#L15-L47) → [registry](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/services/discord/turn_lease/registry.rs#L15-L37) → [턴 임대 정산](https://github.com/itismyfield/AgentDesk/blob/cd9951d3cac6a4f0b81d02789facabbc6ed2a55d/src/services/discord/turn_lease.rs) |
-| `cancel-stop` / API `POST /api/agents/{id}/turn/stop` | 활성 세션을 골라 queue 보존 stop을 실행하고 결과 응답 | `host_unsupported`가 있으면 중단 전 409 `session_host_not_tmux` | 다름 · #8128 H는 현재 Herdr holder 중단 포트를 그대로 소비해 독립 착수 가능. holder 변경은 #7583 S07f | `src/server/routes/domains/runtime.rs:138`, `src/server/routes/agents_stop.rs:4,28,41,68,99,108`, `src/services/queue.rs`, `src/services/discord/commands/stop.rs:98` |
-| `cancel-stop` / UI·API Terminate/force-kill | exact row 및 tmux fence에서 세션 종료 | 별도 exact hosted row·pane identity 검증 후 Herdr 종료. 거절·미확인은 별도 결과 | 같음 · 명시 권한·대상이 검증된 경우에 종료한다는 계약. lifecycle trait 수렴은 #7583 | `src/server/routes/domains/runtime.rs:79–84,103`, 현재 `src/services/dispatched_sessions/termination.rs`, `src/services/dispatched_sessions/herdr_kill.rs:17`, `src/services/discord/herdr_terminate.rs:411,447,691` |
-| `cancel-stop` / `/cancel-queued` | 큐에서 exact 입력 ID의 취소 결과 | 동일 owner 큐 절차 | 같음 · #8120 실기 | `src/services/discord/commands/control.rs`의 `cmd_cancel_queued`, `src/services/discord/commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`. stop/clear와 별도 queued item transition |
-| `reset-clear` / `!clear`·`/clear` 실행 종료와 새 세션 | 기존 실행 종료 및 selector를 잊고 후속 입력에서 새 세션 | exact hosted 종료와 selector 정리 후 후속 입력에서 새 세션 | 같음 · main 종료 계약. 지난 세션 기록은 아래 별도 행 | `src/services/discord/commands/text_commands.rs:65`, `src/services/discord/commands/control.rs`의 `cmd_clear`·`clear_channel_session_state`·`clear_channel_session_state_with_audit`, `src/services/discord/commands/control/clear_teardown.rs:47,76,148,243`. E-50/E-51은 순서·증거 범위가 다름 |
-| `reset-clear` / clear 이전 세션의 종료 기록 | 증거를 읽고 exact 종료를 먼저 수행. 종료가 확인된 경우 기존 Claude summary/usage 및 Codex 기록을 저장 | hosted 종료가 수집 분기를 우회하거나 legacy probe가 거절. E는 기존 nonce·source로 exact 종료 확인 뒤 적격 기록을 저장하고 실패를 경고한다. 다음 입력의 fresh 시작은 그대로 진행한다. Codex seal 자격은 첫 시도에서 소비하며 해당 시도가 거절되거나 resume하면 이후 fresh에 넘겨주지 않는다 | 다름 · #8128 E0 격리 시험은 독립 착수 가능. 공통 기록 연결 E는 #7583 S07b 이후, 종료 본체 변경 시 S07c, binding context 변경 시 S07f와 조율 | `src/services/discord/commands/control/clear_teardown.rs:76,104–122,148`, `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:45`, [T3 이전 codex end record](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/clear_teardown/codex_end_record.rs#L15), `src/services/codex_tui/execution_end/attempt.rs:168–195`. Stop·Terminate 경계는 행 2 상세 |
-| `reset-clear` / `!restart`·`/restart` 확인된 실제 직접 채널 | 경고·취소·PreserveSession stop·reset 후 기존 대화에 인사말 시도 | exact 종료 후 같은 native 세션 seed를 owner가 이어서 실행, 실패/불확인 표시 | 같음 · main `ef2256904f`→`35693e24cb`에서 연결된 기존 사용자 경로. 자식 실제 locator는 #8118 대조 뒤 필요할 때만 R2a | `src/services/discord/commands/restart.rs:213,268,289,308,336,360,385`, `src/services/discord/commands/restart/herdr.rs:30,253,371,431,546` |
-| `reset-clear` / restart 인사말과 대기 메시지 순서 | 기존 대기 메시지 뒤 인사말 | 대기 메시지 앞 인사말 | 불가피(인사말은 새 실행의 첫 입력이자 내구 요청 기록). 사용자 승인 완료(11-13 20:15 KST) | [기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/herdr.rs:253,431`. clear가 seed를 취소하는 경계도 보존 |
-| `reset-clear` / provider reset·dispatch recreate | 실제 대상 row에 reset을 적용하고 명령별로 새 실행 또는 동일 대화를 선택 | 공유 reset·recreate 경로는 실제 호스트와 실행을 검증한다 | 다름 · #8128 R2a. reset·relaunch는 #7583 S07b, recreate는 S07c | `src/services/discord/admin_host_guard.rs`, [T3 이전 tmux recreate](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/tmux_recreate.rs), `src/services/discord/commands/control/provider_reset.rs` |
-| `reset-clear` / `/resume`·API resume-previous | 선택한 이전 대화의 native selector를 다시 연결 | 기존 legacy 가드에서 hosted 경로의 explicit 복원 거절 | 다름 · #8128 R2b. #7583 actual locator와 S07b reset·relaunch, S07c 모델 선택 접점 | `src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`. clear·restart 후 옛 selector 재연결 경계 |
-| `reset-clear` / 자동 큐 reset·routine session reset·강제 recovery·doctor | slot/row/inflight 재확인 뒤 안전한 대상만 repair | 현행 자동 reset 및 legacy repair의 hosted 보호·거절 | 다름 · #8128 R2c는 R2a 결과와 기존 조건부 SQL 및 exact 실행 fence를 소비. 다음 run으로 재할당된 slot은 보존 | `src/services/auto_queue/runtime.rs:177–193,349,475`, `src/services/discord/admin_host_guard.rs`, `src/services/routines/session_control.rs:103–117`, `src/services/discord/health/recovery.rs:242`, `src/server/routes/domains/runtime.rs:42,87,112`, `src/server/routes/health_api/session_repair.rs:17,76,111` |
-| `reset-clear` / dcserver 부팅·재시작 뒤 실행 복원 | row/marker/inflight 검사로 재연결 | hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도 | 다름 · #8118, #7583 및 #8120 E-8/E-9/E-19/E-61/E-63의 실제 세대·입력·출력 증거 | `src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:189,210`, `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342` |
-| `reset-clear` / Herdr 서버 재시작 뒤 빈 셸 잔류 | 관리 workspace 껍데기가 복원되는 동작 없음 | shell-only workspace가 남을 수 있음. W1은 격리 환경에서 읽기 전용으로 증명 가능성을 확인한다. W2는 불변 복원 계보, 복원 이후 활동 없음, 남은 작업 없음이 닫는 시점의 단일 서버 판정에서 확인될 때만 닫는다 | 다름 · #8128 W1/W2. 사용자 결정 A는 증명된 빈 창에만 적용. 원자 서버 검증 능력이 W2 선행 조건 | `src/services/herdr_launch/prepared.rs:11`, `src/services/discord/herdr_terminate/root_replaced.rs:69,342`, `src/services/session_host/herdr/pane_probe.rs:205–244`, `src/services/herdr_launch.rs:468–475`. Retired 행이 successor에 덮여 증거가 사라지면 자격 종료 |
-| `reset-clear` / 5분 주기 정책의 6시간 idle 정리 | 적격 메인 채널의 idle 실행을 닫고 selector를 보존. 다음 입력은 같은 대화 재개 | 정책이 부르는 기존 `kill-tmux`의 legacy guard가 Herdr를 건너뜀 | 다름 · #8128 R2c, #7583 S07e 이후. 기존 idle·소유 guard와 selector 보존 계약 적용 | `policies/timeouts.js:23,76`, `policies/timeouts/idle-kill.js:43–64,123–140`, `src/server/routes/domains/runtime.rs:83`, `tmux_cleanup (T3 이전),145–206`. active dispatch와 child는 이 정책 대상에서 제외 |
-| `reset-clear` / 배포 후 smoke 초기화 | 격리 E2E cell의 lease/turn CAS·!clear ACK | 현 배포 smoke reset의 Herdr preset skip 또는 generic ready. 별도 Herdr 관측·continuous 활성화는 main에 있음 | 다름 · #8120이 양쪽 동일 초기 전제 확인 책임 | `scripts/e2e/post_deploy_smoke.sh`, `scripts/e2e/post_deploy_turn_smoke.py:411,419,434,446,508,519`, `scripts/e2e/tui_relay/channel_reset.py:4,14`. generic ready로 초기화 성공을 증명할 수 없음 |
-| `threads` / preferred node의 첫 입력 | 부모 scope bootstrap 및 thread placement | 같은 placement. 지정 노드 슬롯이 없어 첫 입력을 잃는 #8115 결함은 수리됨 | 같음 · #8115 placement 계약. child host·출력 선택은 다음 행 | `src/services/discord/session_runtime.rs:404`, `src/services/cluster/intake_router_hook/placement.rs:16`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70` |
-| `threads` / 실제 child host·source·O 출력 | 대상 child의 기존 host/session과 독립 출력 | H 부모 아래 child가 실제 tmux/legacy일 수 있는 잔여. 부모 설정과 actual child locator를 각각 관측 | 다름 · #8118 전환과 boot adoption, #8120 실기 | `src/services/discord/session_runtime.rs:404,433`, `src/services/tui_o/channel_policy.rs:74,346`, `src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/router/intake_gate/busy_inject.rs:187`. Cancel·clear·부팅을 동일 actual child로 확인 |
-| `threads` / turn/start·deliver로 실행 중인 자식 접근 | 검증된 live child의 thread target 허용 | 같은 live child resolver 사용 | 같음 · T2a `386f983364`의 live child admission 계약 | `src/server/routes/agents_turn_target.rs:191,222`, `src/server/routes/agents_turn_target/thread.rs:13,89`, `src/server/routes/domains/runtime.rs:133–138`. Stop·stale child·thread GC 경계 확인 |
-| `threads` / 외부 API로 세션 없는 자식의 첫 턴 시작 | Discord에서 bootstrap한 live child를 받은 뒤 API 진입 가능. 세션 없는 경우 API 진입이 제한 | 같은 진입 제한. 첫 입력으로 여는 Herdr child의 host/출력 전환은 #8118에 남음 | 같음 · 양쪽의 API no-session 진입과 queued owner는 #8125 공통 잔여. 별도 child host/출력 상속은 #8118 | `src/server/routes/agents_turn_target/thread.rs:13,89`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/session_runtime.rs:404,433` |
-| `threads` / 장기 idle GC·selector·child store | 측정된 idle/source와 exact child row에서 cleanup·retirement | hosted/unknown 보호와 상속·실제 child 판정 필요. live state 보호 유지 | 다름 · #8118 O/H, #7583 host 판정. 임의 child 삭제 권한 추가 없음 | `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:210` |
-| `dm` / DM 대화·target 격리 | private channel/provider agent 권한 및 outbound bot 분리 | 공통 DM 게이트. host와 무관하게 같은 발신/격리 규칙을 사용 | 같음 · 공통 권한 및 출력 정책. 각 host의 DM/Gateway 실제 실행은 #8120 | `src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`, `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146` |
-| `routines` / Headless·채널·스레드·예약·retry | 해당 execution mode의 owner 시작과 기록. 예약 scope 고정 | common route를 재사용하는 경로와 기존 종속 start의 제한이 함께 있음. child host 및 origin 전파 미확인 | 다름 · #8117 실행 모드 분류는 main 충족. #8118/#8125 스레드·start, #8120 원래 예약 provenance 실기 | `src/services/routines/agent_executor.rs`, `src/services/routines/agent_executor/launch.rs:5,72,144,198` |
-| `routines` / persistent `POST /api/routines/{id}/session/kill` | 요청에 귀속된 실행을 종료. host guard가 보존하면 세션 row도 유지 | 기존 force-kill 호출의 legacy host 판정이 별도 hosted 종료를 열지 않음 | 다름 · #8128 R2c는 R2a 효과와 #7583 actual-owner 종료 포트를 소비 | `src/server/routes/domains/ops.rs`, `src/server/routes/routines/handlers.rs`, `src/services/routines/session_control.rs:120–132,676–698`, `src/services/turn_lifecycle.rs:157–164,345–357` |
-| `routines` / fresh 실행 완료 후 정리 | run을 claim했을 때의 routine 소유권과 result로 해당 실행만 종료 | 기존 fresh teardown은 동일 legacy force-kill 경계를 사용. 실행과 row 보존을 별도 검증해야 함 | 다름 · #8128 R2c. R2a 효과 및 #7583 actual-owner 종료 포트 | `src/services/routines/agent_executor.rs`, `src/services/routines/session_control.rs:155–171,676–698`. 기존 소유권과 exact 행을 함께 확인 |
-| `routines` / 부팅 시 중단된 fresh 실행 정리 | 복원된 run의 소유 기록과 다른 실행 중인 run을 확인해 고아 실행만 종료 | 이름이 같아도 다른 host 또는 교체 run은 건드리지 않는 기존 조건이 적용. 실제 Herdr 종료는 legacy 효과에서 빠짐 | 다름 · #8128 R2c. R2a 효과 및 #7583 actual-owner 종료 포트 | `src/server/routine_runtime.rs` (`routine_runtime_loop`), `src/services/routines/agent_executor.rs` (`teardown_recovered_fresh_session`), `src/services/routines/session_control.rs` (`teardown_fresh_session_by_name`, `session_key_is_remote_owned`). 소유 증거 부재 및 교체 실행의 종료 0건 검증 |
-| `herdr-handoff` / tmux→Herdr 넘김 | 기존 승인·resume 근거에 따라 목적 Herdr로 넘김 | 정확한 Herdr 재입력·취소 및 owner 승인 상태 정산 | 같음 · 검증된 channel의 세션 연속 계약, #8077 구현. 양쪽 실제 세대 및 Cancel 입증 #8120 | `src/services/herdr_launch.rs:64,410`, `src/services/discord/router/herdr_consent.rs:128,206,388`, `src/services/discord/commands/stop.rs:98`. E-19/E-30의 기존 identity는 Herdr에 그대로 적용할 수 없음 |
-| `herdr-handoff` / 사용자 소유 Herdr 서버 동의/복귀 | 외부 Herdr 서버 승인 대상 없음 | `!herdr consent retry/return`과 부팅 recovery로 승인·복귀 | 불가피(사용자 소유 Herdr 서버 접근 동의). 이 항목의 #8128 최종 확인은 미기록 | `src/services/discord/commands/command_policy.rs:110`, `src/services/discord/router/herdr_consent.rs:31,128,206,388`, `src/services/discord/router/herdr_consent/return_input.rs:8,47,160`. #8118 child 대상 상속 |
-| `herdr-handoff` / 터미널 UI 배치 | tmux 세션·pane 노출 | logical child별 Herdr workspace·tab·pane 노출 | 불가피(서로 다른 앱의 native UI 배치). 같은 workspace UX의 제품 결정은 #7583, #8128 최종 확인은 미기록 | `src/services/herdr_launch.rs:379`, `src/services/herdr_launch/prepared.rs:11`, [상속 설계 §5](session-host-parity.design.md#5-사용자-결정-필요남길-차이) |
-| `effort-model` / Claude `/model` | 저장 후 필요 시 동일 대화로 TUI 재기동 | 저장 경로, active pane 즉시 적용을 위한 relaunch 조건은 제외 | 다름 · #8128 R2b, #8109 적용 경로 | `src/services/discord/commands/config/provider_settings.rs:182,190,196,229,272`, [T3 이전 relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/relaunch.rs#L343). clear/stop 시 pending 전이 확인 |
-| `effort-model` / Claude `/effort`·`/fast` | 저장·apply 의도 반영. 없는 live pane은 다음 실행 적용 분기 | live pane 직접 적용. live pane 없음의 거절·저장 차이 확인 대상 | 다름 · #8109. 실제 reset이 필요한 fast 설정의 소비는 #8128 R2b | `src/services/discord/commands/tui_passthrough.rs:80,341`, `src/services/discord/commands/fast_mode.rs:54,107`, `src/services/discord/commands/tui_passthrough/herdr_settings.rs:183,282` |
-| `effort-model` / Codex 메시지 본문 `/model` | Codex local 컴포저 안내 | 같은 local 컴포저 안내 | 같음 · #8120 E-37은 안내 뒤 입력 admission의 부분 명세 | `src/services/discord/router/message_handler/pre_admission_control.rs:129,133`, `tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml:14` |
-| `effort-model` / Codex `/effort`·ultra | effort 저장 및 후속 적용 경로 | Herdr `/effort` 진입은 live Claude만 허용하므로 거절 | 다름 · Herdr Codex effort 진입과 적용 #8109 | `src/services/discord/commands/config/effort.rs:122,142,167,219`, `src/services/discord/commands/tui_passthrough.rs:341`. 설정 소비 `src/services/discord/commands/control.rs:225` |
-| `effort-model` / 이미 저장된 Codex goals와 reset pending 소비 | 저장된 launch 설정과 pending을 다음 승인된 실행에 적용 | 저장된 값과 pending을 실제 관리 실행의 reset에 적용 | 다름 · #8128 R2b | `src/services/discord/commands/config.rs`, `src/services/discord/commands/control.rs`, `src/services/codex.rs` |
-| `campaigns` / 캠페인 진행·승인·실행 투영 | 원장 노드의 작업·실패·대기 상태 표시 | 동일한 원장 조회와 상태 표시 | 같음 · 원장 조회 계약. #7438 단일 엔진 및 #8120 live | `src/db/campaigns/tests.rs`의 `postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg` 및 `src/server/web_surface/tests.rs`의 `retired_server_campaign_routes_are_not_found_including_with_spa_installed`. |
-| 추가 관찰 항목 / Claude `/compact` | live 권한 확인 후 기존 Claude command 입력 | legacy guard가 넘기기 전에 거절 | 다름 · #8128 C. #7583 S07c 입력 포트, Claude readiness 변경 시 S07a | `src/services/discord/commands/tui_passthrough.rs:171,190,197,243,373`. Cancel/clear와 같은 exact binding 사용 |
-| 추가 관찰 항목 / `/status`·`/health`·`/inflight` 및 `/skill` 진단 | tmux live 상태와 화면 일부 | 일부 상태 본문은 공통, 이름 probe는 unsupported 또는 legacy label | 다름 · #8128 D. #7583 S07b 보고 및 S07c 세션 상세 | `src/services/discord/commands/diagnostics/reports.rs:37,131,208,291,391`, `src/services/discord/commands/diagnostics/session_details.rs:3`, `src/services/discord/commands/skill.rs:148,158,168`. stop/clear와 경합한 화면은 현재 locator의 결과로만 표시 |
-| 추가 관찰 항목 / `/queue` 및 공통 목록 | 공통 queue·inflight/leases·metadata 조회 | 공통 queue·inflight/leases·metadata 조회 | 같음 · 공통 보고의 데이터 계약. #8120 실기 | `src/services/discord/commands/diagnostics/reports.rs:523,752`, `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용 |
-| 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output`·`/tmux-output`·`agentdesk diag` | 최근 화면과 상태·메타데이터 제공 | tmux probe/화면이 guard로 생략되고 `host_unsupported`·`session_host_not_tmux` 노출 | 다름 · #8128 D, #7583 S07a agent 조회, S07e output 관찰 포트 | `src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs:156,206,641,924,947`, `src/services/agents/turn.rs:268,310,494`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs` (`cmd_diag`), `src/cli/run.rs:311`. watch-agent-turn이 이 API를 소비 |
-| 추가 관찰 항목 / watch-agent-turn | 실제 상태·최근 터미널 출력 관찰 | 기존 tmux 출력 API·직접 probe에 의존해 Herdr 화면 누락 가능 | 다름 · #8128 D와 외부 호출자 확인 | `src/services/dispatched_sessions/output.rs:90,179`, 저장소 밖 watch-agent-turn 스킬 문서 60·66·88·94행 |
-| 추가 관찰 항목 / CLI `reset-tmux`·API `kill-tmux` | raw tmux 이름 기반 cleanup. 다른 host 소유 marker는 보존 | 이 raw host 계약의 대상에서 제외. 사용자 수준 종료는 Terminate/force-kill 행으로 제공 | 불가피(raw tmux 세션 이름과 정리 계약). #8275 퇴역 대상, 사용자 최종 확인은 미기록 | `src/cli/utils.rs`의 `handle_reset_tmux`·`kill_agentdesk_tmux_sessions_local`(퇴역 전), `src/server/routes/domains/runtime.rs:83`, [T3 이전 tmux cleanup](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/dispatched_sessions/tmux_cleanup.rs#L20). 별도 idle 정책 호출과 selector 보존은 위 행에서 판정 |
-| 추가 관찰 항목 / provider auth login | 인증 전용 tmux terminal·attach | 물리 로그인 UI의 Herdr 대응 필요 여부와 기존 권한 확인 | 다름 · #7583 Windows·수명, #8275 전에 별도 제품 검토. 행 1에는 TUI 대화 세션의 reset만 포함 | `src/server/routes/provider_auth_profiles.rs:511,516`, `src/services/provider_cli/session_guard.rs:51,184` |
-| 추가 관찰 항목 / `GET /api/sessions?restart_gate=1` | 로컬 legacy tmux 활성 턴에만 restart_gate_local_tmux=true 표시 | Herdr 세션은 restart_gate_local_tmux=false로 표시 | 다름 · #8275 raw tmux projection, #7583 actual locator. 배포·수동 재시작은 이 표시로 진행 여부를 결정하지 않음 | `src/server/routes/domains/runtime.rs:145`, `src/server/routes/agents_crud.rs`. Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs`) |
-| 추가 관찰 항목 / Qwen 관리 세션 | Unix에서 tmux 사용 가능하면 기존 Qwen TUI 실행 | Herdr turn plan 허용 대상은 Claude·Codex | 다름 · #7583 provider 범위에서 추적. #8123 현행 provider 축은 Claude·Codex | `src/services/qwen.rs` (removed), former lines 316,339,342,357, `src/services/turn_host.rs:390,399,406`, `scripts/generate_user_feature_map.py:31` |
-| 추가 관찰 항목 / 일반 사용자 명령 | `/help`, `/pwd`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call`, `/sidecar`, `/allowall` 공통 handler·정책 | 같은 handler·정책. 별도 agent dispatch·host 실행 효과는 해당 기능 행에서 판정 | 같음 · 명령 정책, #8120 실기 | `src/services/discord/commands/command_policy.rs`의 `SLASH_COMMAND_RISKS`, `src/services/discord/commands/help.rs:83`, `src/services/discord/commands/session.rs`, `src/services/discord/commands/receipt.rs:19`, `src/services/discord/commands/system_prompt.rs:97`, `src/services/discord/commands/skill.rs`, `src/services/discord/commands/node.rs:292`, `src/services/discord/commands/tool_call.rs:180`, `src/services/discord/commands/sidecar.rs:10`, `src/services/discord/commands/config.rs:559` |
-| 추가 관찰 항목 / 폐지한 30개 `!` 명령 | 공통 폐지·slash 대체 안내 | 같은 도움말 | 같음 · main 충족 | `src/services/discord/commands/command_policy.rs:72–103,117`, `src/services/discord/commands/text_commands.rs:65,76` |
+| 판정 | 뜻 |
+|---|---|
+| 같음 | `기준 동작` 칸에 적은 대로 움직인다 |
+| 다름 | 사용자에게 보이는 결과가 기준과 다르다 |
+| 미확인 | 코드만으로 말할 수 없거나, 아직 돌려 보지 않았다 |
+| 해당 없음 | 그 호스트에 없는 기능이거나 은퇴한 기능이다 |
 
-## 한 표로 생성할 계약
+괄호 안은 근거의 세기다. **실측**은 실물 hc·rex에서 본 것, **시험**은 두 호스트를 흉내 낸 `FakeCore`로 도는 시험, **코드**는 호스트를 묻지 않는 같은 함수를 지난다는 뜻이며 따로 돌려 보지는 않았다. 시험은 이 문서에서 다시 돌리지 않았고, 통과 여부는 PR CI가 말한다. 두 호스트가 같은 길을 지나면 근거는 한 번만 적었다.
 
-현 [수기 정본](user-feature-map.rows.yaml)과 [생성기](../scripts/generate_user_feature_map.py)는 11개 ID와 host별 applicable 조합을 이미 고정한다. 구현 조각은 `validate_rows`(`scripts/generate_user_feature_map.py:96`)에서 각 기존 기능에 위 호스트 열을 매핑하는 선언을 검사하고, `render`(`:375`)가 **같은 기능 표에 tmux 동작·Herdr 동작·판정/담당 열을 출력**하도록 한다. 세부 계약은 같은 ID 아래 배치하며, 실제 host별 근거가 갈리면 현재 `tuple_key`(`:62`)의 provider/surface/state/qualifiers를 인용한다. 기존 ID가 없는 관리·진단·legacy 항목도 같은 표에서 별도 행으로 출력한다. 실행 명세가 아직 없는 행은 행 수준 호스트 계약으로만 표시하고 existing applicable/required 키는 그대로 보존한다. 기존 시나리오별 `covered`는 `generate`(`:337`)의 실제 선언 조합과 필수 assertion 기준으로 계산한다. 그 키나 계약을 제거하도록 ratchet을 조정하지 않는다.
+## 2. 실측과 사용자 결정
 
-11개 ID 및 부속 행, 양쪽 동작, 판정, 담당, 근거가 표에 있어야 한다. `다름` 행은 담당 이슈를, `불가피` 행은 구체 사유와 사용자 확인 상태를 요구한다. 11-13 승인된 인사말 순서 외에는 승인 완료로 올릴 근거를 추가로 확인한다. 기존 명령의 기능을 표에 추가하는 데 새 운영 명령·스위치는 필요 없다.
+| 이름 | 언제, 무엇을 | 결과 |
+|---|---|---|
+| [M1](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8045070806) | 12-25 05:12, hc 0.1.23·rex 1.0.1, Discord 없이 첫 글 | hc·rex × Claude·Codex 각각 3번 중 3번 |
+| [M2](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8057245760) | 12-25 14:27, hc Codex 새 세션 첫 글(격리 드라이버) | 3번 중 3번, 겹쳐 들어간 글 0 |
+| [M3](https://github.com/itismyfield/AgentDesk/issues/7583) | 12-25 15:28부터, 시험 스레드 두 개를 hc로(이슈 본문 "hc 실기 1차") | 같은 대화 2/2, 새 대화 첫 글 Claude 3/3·Codex 3/3, 그림 1/1, 답 도중 중단 뒤 이어 묻기 2/2 |
+| [M4](https://github.com/itismyfield/AgentDesk/issues/7583) | 12-25 16:07(hc)·17:14(rex), 14단계 답 도중 배포 재시작(이슈 본문) | Claude·Codex 모두 끝까지 마치고 답 1번씩 |
+| [M5](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8060435659) | 12-25 16:47–16:52, 배포본 `9a1ad474d`, 쉬는 채널의 엔진 바꾸기 | Claude hc→rex→hc→rex, Codex hc→rex. 앞 대화를 기억함 2/2·1/1. rex 새 대화 첫 글 3/3씩 |
+| [M6](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8069031695) | 12-25 23:33–23:40, 배포본 `462ba3ad3`, Claude가 답하는 도중 글 두 개를 보내고 바꾸기 | hc→rex, Herdr→hc 2번 중 2번. 이때 찾은 결함 둘은 #11325에서 고쳤고, 고친 뒤 실물로는 아직 보지 않았다 |
+| [M7](https://github.com/itismyfield/AgentDesk/issues/8265) | 12-25 20:35, 배포본 `960ca2fac4`, **Herdr**의 외부 Claude 묶기 | 다른 노드 3번, 입력 6/6, 순서 3/3, 스레드마다 답 1번, 부모 채널 0건 |
+| M8 | 12-26 오전, 답하는 도중 Discord 글 하나를 더 보내기(`i7583-rex-names-first` 지시서에 적힌 코디 실측, 고치기 전) | 글이 안내로 다시 올라온 수: rex 5번 중 5번, hc 1번 중 1번, Herdr 3번 중 0번 |
+| M9 | 12-26 11:00쯤, 따로 띄운 rex 1.0.1과 1.1.0-preview.4, 서버를 SIGTERM과 SIGKILL로 끝내고 다시 띄우기(4가지) | 네 가지 모두 같다. 세션 2개 → 다시 뜬 뒤 2개, 2개를 더 만들고 다시 띄우면 4개. 남은 세션은 전부 빈 셸이고 처음에 띄운 프로그램은 없다. 세션·블록 번호와 라벨은 그대로다. 프로그램은 실제 Claude 대신 쓴 대역이다 |
+| M10 | 12-26 11:44쯤, 따로 띄운 rex 1.0.1 | 프로그램이 스스로 끝나거나 블록만 닫으면 블록 없는 세션이 목록에 남는다. 서버를 다시 띄워도 남는다. 다시 띄운 뒤 남은 셸은 자식이 없고 전경이 자기 자신이다. `session.list_blocks`는 떼어 놓은 블록도 센다. `session.destroy`로 지우면 세션이 하나 준다 |
 
-- RED는 현재 재생성된 기능 지도에서 호스트 열과 차이가 있는 세부 행을 찾을 수 없거나, fixture의 미등록 ID·호스트 한쪽 누락·다름에 담당 이슈 누락·불가피 사유/승인 상태 누락이 유효하게 처리되는 경우다.
-- GREEN은 동일 기능 ID와 scope의 한 생성 표에 양쪽 동작과 판정이 나타나고, 위 누락 fixture 모두 검사 오류를 받는 경우다. 기존 applicable/required 조합, coverage, scenario qualifier가 그대로인지 검증한다. 생성물은 `python3 scripts/generate_user_feature_map.py --write --base-ref origin/main`에서 기록하고 `--check`와 CI의 User feature map generation contract(`scripts/ci/checks.d/0540-user-feature-map-generation-contract.sh`)로 검사한다.
-- 원인 제거 뮤턴트는 필수 host 열 검사나 render join을 제거하고 대응 시험이 RED임을 확인한 뒤 복원 SHA를 대조한다. 이 레그에서 실행할 검사는 현행 coverage 선언 검사와 문서 행 대조다. E-50/E-51의 4/23은 명세 연결 숫자다. 양쪽 실행은 #8120에서 별도로 head·실행 수·assertion·실제 host의 증거를 모은다.
-- 행 4 상태 차트는 **해당 없음(관측 계약과 문서 생성만 바뀌어 세션 전이가 없음)**이다.
-- M의 생성 계약은 지금 착수할 수 있다. 현재 판정의 기준은 위 SHA다. 구현 조각별 증거가 확인되면 최종 판정을 갱신한다. 생성 표는 일반 중지, 걸린 턴 해제, 수동 lease 해제를 각각 표시한다. 현재 generator·정본·검사 입력 목록으로 추산한 변경은 prod 1개(`scripts/generate_user_feature_map.py`)와 그 시험, 수기 YAML/생성물이다. 원시 순 코드 증가는 +60~120줄(검사/정규화 +30~55, 렌더 +25~50, 배선 +5~15)로 예상하며 공통 보고서의 실측 보정을 적용한다. #7583 실행 코드와 파일 공유가 없다.
+M7은 Herdr에서 잰 값이라 `기준 동작` 칸에만 쓴다. hc와 rex의 결과로 세지 않는다.
 
-## 검색 재현
+| 이름 | 사용자 결정 |
+|---|---|
+| [U1](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-7211830575) | 11-27: hc 터미널은 사람이 붙어 함께 쓰는 채널이 아니다. 화면 판독과 초안 감지를 가져가지 않는다 |
+| [U2](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-7231323150) | 11-28: 유휴 정리는 hc에도 같은 계약으로 넣는다 |
+| [U3](https://github.com/itismyfield/AgentDesk/issues/7583) | 12-19 `osc-a2ui-1219`(이슈 본문): 상태는 프로그램이 낸 신호로 받고, AgentDesk는 화면을 읽지 않는다 |
+| [U4](https://github.com/itismyfield/AgentDesk/issues/7583#issuecomment-8039050030) | 12-24 `lean7583 ③`: Claude `/model`과 `/effort ultra`는 쉴 때 같은 대화로 다시 여는 방식으로 hc·rex에만 넣는다 |
+| U5 | 11-13 20:15: `/restart` 인사말이 대기 글보다 먼저 나가는 순서를 승인([설계 §3.8](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정)) |
+| [U6](https://github.com/itismyfield/AgentDesk/issues/11414) | 12-26: 밖에서 띄운 세션을 hc와 rex에서도, Claude·Codex·agy 모두 스레드에 붙이고 뗄 수 있게 한다. Herdr는 그 뒤에 지운다 |
+| U7 | 12-26: 세션 이름은 채널 이름, 스레드면 스레드 이름으로 하고 창 이름은 provider 이름으로 한다(`i7583-rex-names-first` 지시서) |
+
+## 3. 전수표
+
+| 번호 | 기능 지도 ID / 사용자 동작 | 기준 동작(Herdr) | hc | rex | 근거 |
+|---:|---|---|---|---|---|
+| 1 | `busy-input` / 사용자 입력이 진행 턴에 합류 | 도는 턴에 글을 한 번 넣는다. 승인·질문을 기다리는 중에도 넣는다. 대상을 확인하지 못하면 대기열에 둔다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/router/intake_gate/busy_inject.rs:143`. 시험 Claude `src/services/discord/queue_io/input_owner/effect/herdr_tests.rs:356`, Codex `src/services/discord/queue_io/input_owner/effect/codex_herdr_tests.rs:255` |
+| 2 | `busy-input` / 사람이 터미널에서 먼저 시작한 턴 | 터미널에서 시작한 턴을 알아보고 다음 글을 그 턴에 넣는다. 세션이 바뀌었으면 보류한다 | 해당 없음 · hc 터미널은 사람이 붙어 함께 쓰지 않는다(U1) | 미확인 · 같은 함수를 지나지만 rex 창에서 먼저 시작한 턴으로 본 시험과 실측이 없다 | 코드 `src/services/discord/turn_presence/activity/unbound/herdr_bound.rs:93` |
+| 3 | `campaigns` / 캠페인 진행·승인·실행 투영 | 이슈 원장에서 진행·실패·대기를 읽어 보여 준다 | 같음(코드) | 같음(코드) | 원장 조회라 터미널 호스트를 묻지 않는다. 시험 `src/db/campaigns/tests.rs:533` |
+| 4 | `cancel-stop` / 활성 턴의 `/stop`·`!stop`·HTTP Cancel | 도는 턴을 멈추고, 기다리던 사람 글은 남긴다. 실행이 바뀌었으면 거절한다 | 같음(실측) · 멈춘 뒤 이어 묻기 2번 중 2번(M3) | 같음(시험) | 코드 `src/services/discord/commands/stop.rs:110`. 시험 `src/services/discord/turn_stop/codex_stop_delivery_tests.rs:71` |
+| 5 | `cancel-stop` / `/stop` 걸린 턴 해제 | 취소한 턴이 남아 있으면 그 세션이 끝난 것을 확인한 뒤에만 턴을 풀고 기다리던 글을 시작한다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/zombie_foreground_release.rs:165`. 시험 `src/services/discord/turn_stop/herdr_stop_pane_tests.rs:273` |
+| 6 | `cancel-stop` / API `POST /api/agents/{id}/turn/stop` | 활성 세션의 턴을 멈추고 대기열은 남긴다. 멈출 대상을 확인하지 못하면 거절한다 | 같음(코드) | 같음(코드) | 코드 `src/server/routes/agents_stop.rs:16`, `src/services/agents/turn.rs:42`. 확정된 실행 기록이면 호스트를 묻지 않는다. 멈추는 동작은 4번과 같다 |
+| 7 | `cancel-stop` / UI·API Terminate/force-kill | 지정한 실행이 맞을 때만 세션을 끝낸다. 호스트가 답하지 않으면 409로 거절한다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/herdr_terminate.rs:927`. 시험 `src/services/discord/herdr_terminate_route_tests.rs:634`, `src/services/session_host/registry/tests.rs:39` |
+| 8 | `cancel-stop` / `/cancel-queued` | 글 번호로 대기 글을 취소한다 | 같음(코드) | 같음(코드) | 대기열만 고치고 터미널을 부르지 않는다. 코드 `src/services/discord/commands/control.rs:527` |
+| 9 | `dm` / DM 대화 퇴역·채널 알림 분리 | DM은 턴을 시작하지 않는다 | 같음(코드) | 같음(코드) | 터미널을 고르기 전에 거절한다. 근거는 [기능 지도](user-feature-map.md)의 같은 줄과 같다 |
+| 10 | `effort-model` / Claude `/model` | 저장하고, 떠 있는 세션에는 적용하지 않는다. 다음에 새로 여는 세션부터 쓴다 | 다름(시험) · 쉬는 세션이면 다음 글에서 닫고, 같은 대화를 새 모델로 다시 연다 | 다름(시험) · hc와 같다 | 코드 `src/services/session_host/hosted_turn_launch.rs:254`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1163` |
+| 11 | `effort-model` / Claude `/effort`·`/fast` | 떠 있는 세션에 바로 적용한다. 세션이 없으면 저장하고 다음 기동부터 쓴다. `ultra`는 56번 | 같음(시험) | 같음(시험) · `/fast`는 코드까지 | 코드 `src/services/session_host/hosted_run.rs:256`. 시험 `src/services/discord/commands/tui_passthrough/herdr_settings_tests.rs:326`, hc의 `/fast` `src/services/discord/commands/tui_passthrough/herdr_settings_tests.rs:1386` |
+| 12 | `effort-model` / Codex 메시지 본문 `/model` | 모델을 고르는 길을 안내하고 턴을 시작하지 않는다 | 같음(코드) | 같음(코드) | 터미널을 고르기 전에 끝난다. 코드 `src/services/discord/router/message_handler/pre_admission_control.rs:66` |
+| 13 | `effort-model` / Codex `/effort`·ultra | 저장하고, 세션을 닫은 뒤 같은 대화를 새 effort로 다시 연다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/effort_restart/herdr.rs:30` |
+| 14 | `herdr-handoff` / tmux→Herdr 넘김 | 은퇴. tmux 호스트를 지워(#10482) 넘길 출발지가 없다 | 해당 없음 · 엔진을 바꾸는 동작은 50번부터 본다 | 해당 없음 · hc와 같다 | 지운 커밋 `9b3828bab0` |
+| 15 | `herdr-handoff` / 터미널 UI 배치 | 채널마다 Herdr의 workspace·tab·pane을 만든다 | 다름(코드) · 채널마다 hc 세션 하나를 만든다 | 다름(코드) · 채널마다 rex 세션 하나를 만든다 | 코드 `src/services/session_host/herdr_core/host.rs:79`, `src/services/session_host/rex/host.rs:138` |
+| 16 | `message-delivery` / Discord 채널 첫 입력·idle 후속 | 첫 글이면 세션을 열고, 다음 글은 같은 세션에 넣는다. 글마다 한 번만 들어간다 | 같음(실측) · M1, M2, M3 | 같음(실측) · M1, M5 | 코드 `src/services/session_host/hosted_turn_launch.rs:56`, `src/services/session_host/hosted_turn_launch.rs:116`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:740` |
+| 17 | `message-delivery` / 출력 본문·placeholder·도구 카드·푸터 | 공통 출력 작성기가 답과 도구 카드, 푸터를 쓴다 | 같음(실측) · 14단계 답이 한 번 올라왔다(M4). 카드·푸터만 따로 보지는 않았다 | 같음(실측) · hc와 같다(M4) | 호스트 화면이 아니라 provider 기록을 읽는다. 코드 `src/services/tui_o/channel_policy.rs:618` |
+| 18 | `message-delivery` / API `turn/start`·`turn/deliver` 직접 채널 | 같은 접수 길로 턴을 시작하거나 대기열에 넣는다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/turn_deliver.rs:419` |
+| 19 | `message-delivery` / API의 idle transcript 제출·origin 보존 | 일반 대기열 길로 넣고 누가 보냈는지를 남긴다 | 같음(코드) | 같음(코드) | 코드 `src/server/routes/agents_turn_deliver/origin_admission.rs:9` |
+| 20 | `message-delivery` / iMessage 답장 대상 | 실행 기록에서 발신한 대화를 찾아 답장을 돌려보낸다 | 미확인 · 저장소 밖 스킬이라 이 장비에서 읽지 못했다 | 미확인 · hc와 같다 | 저장소 밖 imessage-send 스킬 |
+| 21 | `reaction-display` / 입력 반응 | 합류가 확인되면 ➕를 한 번 단다 | 같음(코드) | 같음(코드) | 합류 확인은 1번 시험이 두 호스트에서 본다. 표시는 호스트를 묻지 않는다. 코드 `src/services/discord/turn_view_reconciler/reaction_set.rs:16` |
+| 22 | `reset-clear` / `!clear`·`/clear` 실행 종료와 새 세션 | 세션을 끝내고, 다음 글을 새 대화로 연다 | 같음(시험) · 새 대화 첫 글은 M3에서 봤다 | 같음(시험) · 새 대화 첫 글은 M5에서 봤다 | 코드 `src/services/discord/commands/control/clear_teardown.rs:271`. 시험 `src/services/discord/herdr_terminate_route_tests.rs:653`, `src/services/session_host/terminal_switch/tests.rs:126` |
+| 23 | `reset-clear` / clear 이전 세션의 종료 기록 | 끝낸 세션의 요약과 사용량을 남긴다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/control/clear_teardown/clear_end_record.rs:10` |
+| 24 | `reset-clear` / `!restart`·`/restart` 확인된 실제 직접 채널 | 세션을 끝내고 같은 대화를 다시 열어 인사말을 보낸다. 끝낸 것을 확인하지 못하면 거절한다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/commands/restart/herdr.rs:184`. 시험 `src/services/discord/herdr_terminate/restart_recovery_tests.rs:117`, 거절은 hc로 `src/services/discord/commands/restart.rs:464` |
+| 25 | `reset-clear` / restart 인사말과 대기 메시지 순서 | 인사말이 먼저, 기다리던 글이 다음이다(U5) | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/restart/herdr.rs:325` |
+| 26 | `reset-clear` / provider reset·퇴역한 tmux dispatch recreate | 떠 있는 세션이 있으면 초기화를 거절한다. recreate는 은퇴했다 | 같음(시험) | 같음(코드) | 코드 `src/services/discord/admin_host_guard.rs:104`. 시험 `src/services/discord/admin_host_guard_tests.rs:197` |
+| 27 | `reset-clear` / `/resume`·API resume-previous | 지금 세션을 끝내고, 확인한 이전 대화로 다시 연다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/restart/herdr.rs:378`, `src/services/session_resume.rs:240` |
+| 28 | `reset-clear` / 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지) | 확인하지 못한 세션은 고치지 않고 거절한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/recovery.rs:61`, `src/cli/doctor/orchestrator.rs:532` |
+| 29 | `reset-clear` / dcserver 부팅·재시작 뒤 실행 복원 | 떠 있는 세션에 다시 붙고, 끝난 세션은 정리한다 | 같음(실측) · 답 도중 재시작에도 답이 한 번 올라왔다(M4) | 같음(실측) · hc와 같다(M4) | 코드 `src/services/discord/recovery_engine/herdr_reader.rs:691`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:701` |
+| 30 | `reset-clear` / Herdr 서버 재시작 뒤 빈 셸 잔류 | 셸만 남은 창이 남을 수 있다 | 미확인 · 끝난 세션을 남기지 않게 만들지만(`keep:false`) 서버 재시작 뒤를 세지 않았다 | 같음(실측) · 세션이 모두 빈 셸로 남고, 다시 띄울 때마다 쌓인다(M9: 2개→2개, 4개→4개). 실행 기록을 정리하기 전에 그 셸을 끝내도록 고쳤다. 고친 쪽은 시험만 있다. 이미 끝난 실행의 `/restart`와 답하는 도중 끝난 실행은 아직 셸을 남긴다 | 코드 `src/services/session_host/herdr_core/host.rs:90`, `src/services/session_host/rex/host.rs:229`, `src/services/session_host/registry.rs:476`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1092` |
+| 31 | `reset-clear` / 5분 주기 정책의 idle 정리(기본 6시간) | 6시간 쉰 세션을 끝내고 대화는 남긴다 | 같음(시험) | 같음(시험) · 실행 표지가 맞는 블록만 닫는다 | 코드 `src/services/session_host/idle_cleanup.rs:20`, `src/services/discord/herdr_terminate.rs:1111`. 시험 `src/server/routes/dispatched_sessions_tests.rs:560`, `src/server/routes/dispatched_sessions_tests.rs:605` |
+| 32 | `reset-clear` / 배포 후 smoke 초기화 | 배포 뒤 시험 채널에 글을 보내 답이 오는지 본다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 다름(코드) · 확인하는 칸이 Herdr뿐이다 | 코드 `scripts/deploy-release.sh:134`, `scripts/e2e/post_deploy_turn_smoke.py:488` |
+| 33 | `routines` / 예약·채널·새 스레드 입력과 후속 답장 | 정한 때에 채널이나 새 스레드로 글을 넣고 턴을 시작한다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/routine_delivery.rs:128` |
+| 34 | `routines` / 루틴이 만든 스레드의 유휴 세션 정리 | 1시간 쉬면 끝낸다 | 같음(코드) | 같음(시험) | 31번과 같은 판정을 지난다. 시험 `src/server/routes/dispatched_sessions_tests.rs:551` |
+| 35 | `threads` / preferred node의 첫 입력 | 지정한 노드에서 첫 세션을 연다 | 같음(시험) | 같음(코드) | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:740` |
+| 36 | `threads` / 실제 child host·source·O 출력 | 스레드는 부모 채널의 엔진을 따른다. 세션이 떠 있는 동안에는 지금 호스트에 머문다 | 같음(실측) · 시험 스레드 두 개(M3) | 같음(실측) · 시험 스레드(M5) | 코드 `src/services/session_host/thread_host.rs:90`. 시험 `src/services/session_host/terminal_switch/tests.rs:308`, `src/services/session_host/terminal_switch/tests.rs:337` |
+| 37 | `threads` / turn/start·deliver로 실행 중인 자식 접근 | 떠 있는 스레드 세션에 바로 넣는다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/thread_turn.rs:30` |
+| 38 | `threads` / 외부 API로 세션 없는 자식의 첫 턴 시작 | 부모 채널의 엔진으로 첫 세션을 연다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/turn_deliver/prepared.rs:58` |
+| 39 | `threads` / 장기 idle GC·selector·child store | 끝난 스레드의 행과 저장소를 지운다. 떠 있으면 남긴다 | 같음(코드) | 같음(코드) | 31번에서 끝난 행을 처리한다. 코드 `src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:47` |
+| 40 | 추가 관찰 항목 / Claude `/compact` | 쉬는 세션에 한 번 넣고, 끝날 때까지 다음 글을 붙잡는다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/commands/tui_passthrough/compact.rs:104`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1198` |
+| 41 | 추가 관찰 항목 / `/status`·`/health` 및 `/skill` 진단 | 닿지 않는 터미널 서버를 이름과 함께 알린다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/admin_host_guard.rs:9`. 시험 `/health` `src/server/routes/health_api/runtime_profile.rs:251` |
+| 42 | 추가 관찰 항목 / `/queue` 및 공통 목록 | 대기열과 세션 정보를 보여 준다 | 같음(코드) | 같음(코드) | 터미널을 부르지 않는다. 코드 `src/services/discord/commands/diagnostics/mod.rs:54` |
+| 43 | 추가 관찰 항목 / API `/agents/{id}/turn`·diag·세션 `/output` | 터미널 화면을 읽어 보여 준다 | 다름(시험) · 화면을 읽지 않고 `session_output_not_attached`로 답한다 | 다름(시험) · hc와 같다 | 코드 `src/services/dispatched_sessions/output.rs:164`. 시험 `src/services/session_host/registry/tests.rs:169` |
+| 44 | 추가 관찰 항목 / watch-agent-turn | 화면을 이어 읽어 턴이 끝났는지 본다 | 다름(코드) · 읽을 화면이 없다 | 다름(코드) · 읽을 화면이 없다 | 43번의 답을 그대로 쓴다 |
+| 45 | 추가 관찰 항목 / API `/sessions/{session_key}/idle-cleanup`와 퇴역한 `kill-tmux` | 요청한 세션이 쉬고 있으면 끝낸다 | 같음(코드) | 같음(코드) | 31번과 같은 경로다. 코드 `src/services/dispatched_sessions/idle_candidates.rs:288` |
+| 46 | 추가 관찰 항목 / provider auth login | 로그인 창은 채널 세션과 상관없이 별도 tmux 세션으로 연다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 해당 없음 · 채널의 호스트를 쓰지 않는다 | 코드 `src/server/routes/provider_auth_profiles.rs:427` |
+| 47 | 추가 관찰 항목 / 퇴역한 `GET /api/sessions?restart_gate=1` projection | 은퇴. tmux 표시를 지웠다 | 해당 없음 · 은퇴 | 해당 없음 · 은퇴 | 지운 커밋 `9b3828bab0`(#10482) |
+| 48 | 추가 관찰 항목 / 일반 사용자 명령 | 같은 처리기와 같은 권한 규칙을 쓴다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/commands/command_policy.rs:88`. 터미널을 다루는 명령은 저마다의 줄에서 본다 |
+| 49 | 추가 관찰 항목 / 폐지한 30개 `!` 명령 | 없어진 명령이라고 알려 준다 | 같음(코드) | 같음(코드) | 터미널을 고르기 전에 끝난다. 코드 `src/services/discord/commands/text_commands.rs:33` |
+| 50 | 지도에 없음 / `/terminal`로 쉬는 채널의 엔진 바꾸기, Claude | 같은 대화를 고른 엔진에서 이어 연다. Herdr에서 떠날 수 있고, Herdr로 돌아가는 선택지는 없다 | 같음(실측) · hc→rex(M5) | 같음(실측) · rex→hc(M5) | 코드 `src/services/session_host/terminal_switch.rs:116`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1387`. 비상 때 Herdr로 되돌리는 절차는 [운영 안내](agent-maintenance/herdr-runbook.md)에 있다 |
+| 51 | 지도에 없음 / `/terminal`로 쉬는 채널의 엔진 바꾸기, Codex | 50번과 같다 | 같음(실측) · hc→rex(M5) | 같음(시험) · rex→hc는 실물로 재지 않았다 | 50번 시험이 두 provider를 모두 돈다 |
+| 52 | 지도에 없음 / 답하는 도중 글 두 개를 보내고 엔진 바꾸기, Claude | 도는 턴을 멈추고, 두 글을 새 엔진에서 순서대로 한 번씩 답한다 | 같음(실측) · hc→rex, Herdr→hc(M6) | 같음(시험) · 도는 rex에서 떠나는 쪽은 실물로 재지 않았다 | 시험 `src/services/discord/herdr_terminate/http_force_tests/restart_channel_tests.rs:449`, `src/services/discord/herdr_terminate/http_force_tests/restart_channel_tests.rs:2615` |
+| 53 | 지도에 없음 / 답하는 도중 글 두 개를 보내고 엔진 바꾸기, Codex | 52번과 같다 | 같음(시험) · 실물은 12월 27일 07:00 뒤에 본다 | 같음(시험) · 실물은 12월 27일 07:00 뒤에 본다 | 시험 `src/services/session_host/terminal_switch/tests.rs:112`, 멈춘 턴에 합류한 글은 `src/services/discord/turn_finalizer/native_receipt_tests.rs:3394`. 글을 넘기는 코드는 52번과 같다 |
+| 54 | 지도에 없음 / 답하는 도중 보낸 Discord 글이 안내로 다시 올라오지 않는다 | Discord가 넣은 글은 `tui direct input` 안내로 다시 올리지 않는다. Herdr는 3번 중 0번 올라왔다(M8) | 같음(시험) · 고치기 전에는 1번 중 1번 다시 올라왔다(M8) | 같음(시험) · 고치기 전에는 5번 중 5번 다시 올라왔다(M8) | 코드 `src/services/tui_o/writer/input_notices/admission.rs:56`, `src/services/discord/turn_finalizer/active_supply.rs:1215`. 시험 `src/services/discord/turn_finalizer/native_receipt_tests.rs:3813` |
+| 55 | 지도에 없음 / Codex 모델·`/fast` 바꾸기 | 다음 턴부터 새 설정을 쓴다. 세션을 닫고 같은 대화를 새 설정으로 다시 연다 | 같음(시험) · 떠 있는 세션에 `/model … --speed=fast`를 넣는다. 기본값으로 되돌릴 때만 다시 연다 | 같음(시험) · hc와 같다 | 코드 `src/services/session_host/hosted_run.rs:256`. 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1140` |
+| 56 | 지도에 없음 / Claude `/effort ultra` | 저장하고 다음 기동부터 쓴다 | 다름(시험) · 쉬는 세션이면 다음 글에서 닫고, 같은 대화를 ultra로 다시 연다 | 다름(시험) · hc와 같다 | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1278` |
+| 57 | 지도에 없음 / 모델·effort를 API와 CLI로 바꾸기 | 채널이 있는 노드에서 저장하고 같은 적용 길을 지난다 | 같음(코드) | 같음(코드) | 코드 `src/services/discord/health/channel_clear.rs:91`. 시험 `src/services/discord/health/registry_tests.rs:2025`, `src/cli/args.rs:1077` |
+| 58 | 지도에 없음 / 그림이 붙은 글 | 그림을 내려받아 글과 함께 세션에 넘긴다 | 같음(실측) · 1번 중 1번(M3) | 같음(코드) | 코드 `src/services/discord/router/message_handler/attachments.rs:78` |
+| 59 | 지도에 없음 / 큰 대화나 부하로 시작이 늦는 Claude 세션 | 살아 있는 동안 같은 세션을 이어서 기다린다. 시작을 알리면 기다리던 글을 넣는다. 끝난 세션만 정리하고 다시 띄운다 | 같음(시험) | 같음(시험) | 코드 `src/services/discord/queue_io/input_owner/pending_recovery.rs:112`. 시험 `src/services/discord/herdr_terminate/never_started_tests.rs:534`, `src/services/discord/herdr_terminate/never_started_tests.rs:540`, `src/services/session_host/hosted_turn_launch/tests.rs:991` |
+| 60 | 지도에 없음 / 쉬는 동안 저절로 끝난 세션 | 끝난 것을 확인해 정리한다. 다음 세션은 Claude가 같은 대화로, Codex가 새 대화로 연다 | 같음(시험) | 같음(시험) | 시험 `src/services/session_host/hosted_turn_launch/tests.rs:1061` |
+| 61 | 지도에 없음 / 답하는 도중 끝난 세션 | 턴을 닫고 끝났다고 알린다. Codex는 다음 글에서 같은 대화를 잇는다 | 다름(코드) · 결함. 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 다름(코드) · 결함. hc와 같다 | 코드 `src/services/discord/turn_finalizer/active_supply.rs:322`, `src/services/discord/turn_finalizer/provider_exit.rs:25`. Herdr 시험 `src/services/discord/turn_finalizer/native_terminal_tests.rs:1099` |
+| 62 | 지도에 없음 / 터미널 서버가 다시 뜬 뒤 같은 대화 잇기 | 세션이 없어진 것을 확인하고 같은 대화를 다시 연다 | 미확인 · 서버를 다시 띄운 뒤를 본 시험과 실측이 없다 | 미확인 · hc와 같다 | 코드 `src/services/discord/recovery_engine/herdr_server_replaced.rs:244` |
+| 63 | 지도에 없음 / 터미널에 보이는 세션 이름 | 창 이름에 채널 이름이 들어 있어 어느 채널인지 알아볼 수 있다 | 다름(코드) · 영문 소문자 이름은 채널(스레드) 이름으로 보인다. 한글이거나 이미 쓰는 이름이면 hc가 붙인 주소로 보인다 | 같음(시험) · 세션은 채널(스레드) 이름, 창은 `Claude`나 `Codex`다 | 코드 `src/services/session_host/herdr_core/host.rs:39`, `src/services/session_host/rex/host.rs:82`, Herdr `src/services/herdr_launch/prepared.rs:36`. 시험 `src/services/session_host/event_stream/contract_tests.rs:142` |
+| 64 | 지도에 없음 / 같은 노드: 사람이 띄운 Claude를 스레드 하나에 묶기 | 같은 대화를 쓰는 세션이 하나일 때만 묶는다. AgentDesk가 띄운 세션과 이미 묶인 세션은 거절한다(M7) | 같음(시험) | 같음(시험) | 코드 `src/services/discord/external_adopt.rs:394`, `src/services/session_host/herdr/external_probe.rs:157`. 시험 `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:1427`, `src/services/discord/router/message_handler/provider_dispatch_herdr_reconnect_tests.rs:1437` |
+| 65 | 지도에 없음 / 같은 노드: 묶은 스레드에 보낸 첫 두 글의 순서 | 두 글이 순서대로 한 번씩 들어간다(M7) | 같음(시험) | 같음(시험) | 64번 시험이 넣은 글 목록까지 견준다 |
+| 66 | 지도에 없음 / 같은 노드: 답이 묶은 스레드에 한 번 올라온다 | 글마다 답이 한 번 올라온다(M7) | 같음(코드) | 같음(코드) | 17번과 같은 출력 길이고, 올릴 곳은 실행 기록에 적힌 채널(묶은 스레드)이다. 이 줄을 따로 본 hc·rex 시험과 실측은 없다 |
+| 67 | 지도에 없음 / 같은 노드: 부모 채널에는 답이 0건이다 | 부모 채널에는 올라오지 않는다(M7) | 같음(코드) | 같음(코드) | 66번과 같다 |
+| 68 | 지도에 없음 / 다른 노드: 사람이 띄운 Claude를 스레드 하나에 묶기 | 세션이 있는 노드에서 찾아 묶는다(M7) | 미확인 · 코드는 노드를 가리지 않지만 다른 노드에서 돌려 보지 않았다 | 미확인 · 코드는 노드를 가리지 않지만 다른 노드에서 돌려 보지 않았다 | 코드 `src/server/routes/herdr_terminate.rs:208`가 요청을 그 노드로 넘긴다 |
+| 69 | 지도에 없음 / 다른 노드: 묶은 스레드에 보낸 첫 두 글의 순서 | 두 글이 순서대로 한 번씩 들어간다(M7) | 미확인 | 미확인 | 68번과 같다 |
+| 70 | 지도에 없음 / 다른 노드: 답이 묶은 스레드에 한 번 올라온다 | 글마다 답이 한 번 올라온다(M7) | 미확인 | 미확인 | 68번과 같다 |
+| 71 | 지도에 없음 / 다른 노드: 부모 채널에는 답이 0건이다 | 부모 채널에는 올라오지 않는다(M7) | 미확인 | 미확인 | 68번과 같다 |
+| 72 | 지도에 없음 / AgentDesk 서버를 다시 띄운 뒤의 묶음(장비 재부팅 아님) | 묶음이 그대로 살아나고 다음 글이 들어간다. 프로세스가 바뀌었으면 거절한다 | 같음(시험) | 같음(시험) | 코드 `src/services/session_host/registry.rs:727`. 64번 시험이 다시 띄운 뒤까지 돈다 |
+| 73 | 지도에 없음 / 터미널 서버만 다시 뜬 뒤의 묶음 | 서버가 바뀌면 그 세션도 끝나므로 묶음을 정리한다 | 미확인 · 세션이 서버보다 오래 살아 묶음이 남아야 한다. 모델로만 확인했다 | 미확인 · 세션은 남지만 안에서 돌던 프로그램은 사라지고 빈 셸이 된다(M9). 묶은 Claude로는 보지 않았다 | 모델 [외부 세션 묶기](statecharts/session-lifecycle/herdr-external-adoption.report.md#session-cores-7583) |
+| 74 | 지도에 없음 / 사람이 띄운 Codex를 스레드에 묶기 | 같은 방식으로 묶는다 | 다름(코드) · 거절한다 | 다름(코드) · 거절한다 | 코드 `src/services/session_host/herdr/external_probe.rs:234` |
+| 75 | 지도에 없음 / 사람이 띄운 agy를 스레드에 묶기 | 거절한다 | 같음(코드) | 같음(코드) | 묶기는 #11414에서 만든다. 코드 `src/services/session_host/herdr/external_probe.rs:446` |
+| 76 | 지도에 없음 / agy 채널 | 터미널을 쓰지 않고 ACP로 대화한다. `/stop`, `/clear`, `/resume`, 설정은 ACP 연결에서 처리한다 | 해당 없음 · 터미널이 없다. `/terminal`은 거절한다 | 해당 없음 · hc와 같다 | 코드 `src/services/session_host/terminal_switch.rs:123`. agy를 터미널에서 돌리는 방식은 #11415에서 따로 정한다 |
+
+## 4. 다른 줄과 확인하지 못한 줄
+
+`사용자 확인`은 그 차이를 남겨도 된다고 사용자가 답한 기록이다. 기록이 없으면 미충족이다.
+
+| 번호 | 다른 점 또는 모르는 점 | 이유 | 사용자 확인 | 충족 | 끝내려면 |
+|---|---|---|---|---|---|
+| 10 | 쉬는 Claude 세션이 새 모델로 다시 열린다. Herdr는 다음 새 세션부터 쓴다 | 은퇴할 Herdr에는 만들지 않기로 했다 | 있음(U4) | 충족 | 실물 1번: 쉬는 채널에서 모델을 바꾸고 글 하나. 앞 대화를 기억하고 새 모델이 답한다 |
+| 56 | 쉬는 Claude 세션이 ultra로 다시 열린다. Herdr는 다음 기동부터 쓴다 | 10번과 같다 | 있음(U4) | 충족 | 10번과 함께 본다 |
+| 15 | 창 배치가 Herdr의 workspace·tab·pane이 아니라 세션 목록이다 | 앱이 달라 같게 만들 수 없다 | 없음 | 미충족 | 사용자가 이 차이를 받아들이는지 답하면 끝난다 |
+| 32 | 배포 뒤 자동 확인이 hc·rex 채널을 보지 않는다 | 확인하는 칸이 `claude-herdr`와 `codex-herdr`뿐이다 | 없음 | 미충족 | 업무 채널을 옮길 때 칸을 hc·rex로 바꾸고, 배포 뒤 글 하나에 답 하나가 오는지 본다 |
+| 43·44 | 세션 화면을 보여 주는 API와 도구가 빈 답을 낸다 | AgentDesk는 화면을 읽지 않기로 했다(U3) | 방침만 있음. 이 결과를 두고 답한 기록은 없다 | 미충족 | 이 API를 없앨지, provider 기록으로 채울지 사용자가 고른다 |
+| 61 | 답하는 도중 세션이 끝나면 턴이 닫히지 않고 안내도 없다. Codex는 다음 글이 새 대화로 간다 | 결함이다. `src/services/discord/turn_finalizer/active_supply.rs:322`가 호스트 이름이 `herdr`인 시도만 고르는데, 12-24(`b63ce3d638`)부터 hc·rex의 시도에는 실제 호스트 이름이 적힌다. 코드로 확인했고 재현하지는 않았다 | 없음 | 미충족 | 고친 뒤 두 호스트에서, 답하는 도중 시험 채널의 Claude와 Codex를 끝낸다. 종료 안내가 1번 오고 다음 글이 같은 대화로 이어지는지 본다 |
+| 63 | hc에서는 한글 채널이나 이미 쓰는 이름이 채널 이름으로 보이지 않고 hc가 붙인 주소로 보인다 | hc 0.1.23이 한글 이름과 겹치는 이름을 거절한다. 원래 이름은 라벨 `adk_name`에 남긴다 | 없음. 사용자는 채널 이름으로 보이게 해 달라고 했다(U7) | 미충족 | 사용자가 이 차이를 받아들이거나, hc가 한글 표시 이름을 받게 되면 끝난다 |
+| 74 | 사람이 hc·rex에서 띄운 Codex는 묶을 수 없다 | 이번에는 Claude만 hc·rex로 넓혔다 | 없음. 사용자가 Codex도 되게 해 달라고 했다(U6) | 미충족 | #11414에서 만들고, hc와 rex에서 띄운 Codex를 묶어 글의 답이 스레드에 한 번 오는지 본다 |
+| 73 | 터미널 서버만 다시 떴을 때 묶음이 남는지 모른다 | 모델로만 확인했다. rex는 세션만 남고 프로그램은 사라지므로(M9) 묶음이 정리되어야 한다 | 없음 | 미충족 | 격리한 hc와 rex에서 띄운 Claude를 묶고 서버만 다시 띄운다. 세션이 남았으면 다음 글이 들어가고, 없어졌으면 묶음이 정리된다 |
+| 2 | rex 창에서 사람이 먼저 시작한 턴에 Discord 글이 합류하는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | rex 창에서 글을 쳐 턴을 시작하고, 도는 동안 Discord 글을 보낸다. 같은 턴에 한 번 들어가고 ➕가 하나 달린다 |
+| 20 | iMessage 답장이 보낸 채널로 돌아오는지 모른다 | 저장소 밖 스킬이라 여기서 읽지 못했다 | 없음 | 미충족 | 그 스킬이 있는 맥에서, hc와 rex 채널이 보낸 iMessage에 답장한다. 답이 그 채널에 한 번 온다 |
+| 30 | hc 서버가 다시 뜬 뒤 셸만 남은 세션이 쌓이는지 모른다 | hc는 세지 않았다. rex는 쌓이는 것을 확인하고(M9) 고쳤다. 세션에 AgentDesk가 만든 블록 하나만 있고 그 셸이 쉴 때만 끝낸다. 사람이 그 셸을 다른 프로그램으로 바꿔 놓은 경우(`exec`)는 구별하지 못한다. 프로그램이 스스로 끝난 뒤 남는 블록 없는 세션(M10)은 유휴 정리와 다음 글이 실행 기록을 정리할 때 함께 지우고, 삭제가 거절되면 기록을 남겨 다시 시도한다. 재시작 복구가 끝난 실행을 정리하는 경로는 아직 남긴다 | 없음 | 미충족 | 격리한 hc에 세션 둘을 만들고 서버를 다시 띄운 뒤 남은 세션 수를 센다. rex는 고친 판을 배포한 뒤 서버를 다시 띄우고 글을 보내, 빈 셸이 늘지 않는지 본다. rex의 기본 한도는 64개다 |
+| 62 | 터미널 서버가 다시 뜬 뒤 같은 대화로 이어지는지 모른다 | 시험과 실측이 없다 | 없음 | 미충족 | 격리한 hc와 rex에서 글 하나를 주고받고 서버를 다시 띄운 뒤 글 하나를 더 보낸다. 앞 대화를 기억하고 떠 있는 세션은 하나다 |
+| 68–71 | 다른 노드의 hc·rex에서 띄운 Claude를 묶었을 때를 모른다 | Herdr에서만 쟀다(M7) | 없음 | 미충족 | 다른 노드의 hc와 rex에서 Claude를 하나씩 띄우고 `agentdesk herdr adopt --node <노드> --session-id <대화>`로 묶는다. 글 둘을 2초쯤 띄워 보낸다. 입력 2/2, 보낸 순서, 묶은 스레드에 답 1번씩, 부모 채널 0건을 각각 적는다 |
+
+실물 확인이 남은 항목
+
+- 31·34·39·45번은 배포 뒤 hc와 rex에서 루틴 1시간, 일반 6시간이 지나면 해당 실행만 끝나고 대화가 남는지 확인한다.
+- 54번: 고친 판을 배포한 뒤 hc와 rex에서 답하는 도중 글 하나를 보낸다. 답은 한 번씩, 안내는 0개다. 터미널에 직접 친 글의 안내는 그대로 1개다.
+- 63번: 배포한 뒤 rex에서 새로 뜬 세션과 비운 뒤의 세션이 채널(스레드) 이름으로 보이는지 본다. 배포 전에 뜬 세션은 옛 이름 그대로다.
+- 59번: 부하가 낮을 때 hc와 rex에서 지어낸 작은 기록과 270MB 안팎 기록을 각각 세 번 열어, 시작부터 `SessionStart`까지의 시간과 그때 부하를 적는다. 09:10에 rex가 37초 안에 시작하지 못한 까닭이 기록 크기인지 부하인지는 아직 모른다.
+- 24번: `/restart`를 연속 5번 하고 매번 바로 뒤에 글을 보낸다. 인사말 턴이 끝나고 그 글이 답을 받는다(#8399).
+- 51번: 쉬는 Codex 채널을 rex에서 hc로 옮긴다. 앞 대화를 기억한다.
+- 52번: rex에서 떠나는 쪽, 뒤에서 명령이 도는 rex 세션, 답이 끝난 뒤 게시되기 전의 전환을 본다. #11325에서 고친 두 곳이다.
+- 53번: Codex가 답하는 도중 글 두 개를 보내고 엔진을 바꾼다. 12월 27일 07:00 뒤에 본다.
+- 55번: 떠 있는 Codex 세션에서 모델과 `/fast`를 바꾸고 다음 답이 새 설정인지 본다(#8128). 역시 12월 27일 뒤다.
+- 64–67번과 72번: 같은 노드의 hc와 rex에서 띄운 Claude를 묶고 68번과 같은 값을 적는다. AgentDesk 서버를 다시 띄운 뒤 글 하나를 더 보낸다. 실물 hc·rex의 응답에 지금 도는 프로세스 번호(`foreground.pid`)가 없으면 묶기가 모두 거절되므로 이것부터 본다.
+
+## 5. provider별로 볼 줄
+
+| 대상 | 볼 줄 | 지금까지 |
+|---|---|---|
+| Claude | 모델·effort 10·11·56, 답 도중 전환 52 | 설정은 두 호스트 시험까지. 답 도중 전환은 hc→rex와 Herdr→hc를 실물로 봤다(M6) |
+| Codex | 모델·`/fast` 55, 답 도중 전환 53 | 둘 다 시험까지. 실물은 12월 27일 07:00 뒤에 본다 |
+| agy | 76, 묶기 75 | 터미널이 없어 전환·화면·유휴 정리 줄이 모두 해당 없음이다 |
+| 스레드 | 일반 스레드 35–39, 외부 세션 묶기 64–75 | 일반 스레드는 실물로 봤다. 외부 세션은 같은 노드가 시험까지, 다른 노드는 미확인이다 |
+
+## 6. 은퇴해서 뺀 옛 줄
+
+예전 표에 있었지만 기능이 없어져 이 표에 넣지 않은 줄이다.
+
+| 옛 줄 | 뺀 이유 |
+|---|---|
+| `cancel-stop` / 수동 lease 확인·해제 API와 CLI | #8705에서 지움(`dce801096e`) |
+| `dm` / DM 대화 | #8813에서 끝냄. 지금 남은 약속은 9번이다 |
+| `routines` / 헤드리스·retry, `session/kill`, 끝난 실행 정리, 부팅 때 정리 | #8595·#8738에서 루틴을 채널 입력 하나로 바꾸며 지움(`139358f258`, #9709). 지금 동작은 33·34번이다 |
+| `herdr-handoff` / 사용자 소유 Herdr 서버 동의와 복귀 | #10202에서 지움(`41d0cc860b`, #10525) |
+| `effort-model` / 저장된 Codex goals와 reset 대기 | #8705에서 지움(`7fe37efc1c`) |
+| `reset-clear` / 자동 큐 reset | #9278에서 지움(`e7cd90cf22`). 남은 강제 recovery·doctor는 28번이다 |
+| CLI `reset-tmux`, API `kill-tmux` | CLI는 `3e3b7e0689`, API는 tmux 호스트와 함께 #10482에서 지움 |
+| Qwen 관리 세션 | #8466에서 지움(`20fb036745`) |
+
+## 7. 줄 수 맞춰 보기
+
+지도의 모든 줄이 hc와 rex 칸을 하나씩 갖는지 세는 명령이다. `REV`에 `31658ab9369708197ce6f0cfa0d90ff681abce33`을 넣으면 고치기 전 상태를 센다.
 
 ```sh
-git grep -n -E 'herdr_endpoint\(|managed_reset_refusal|channel_refusal|host_unsupported|row_is_legacy_tmux' cd9951d3ca -- src
-git grep -n -E 'TEXT_COMMANDS|SLASH_COMMAND_RISKS|cmd_(clear|restart|stop|resume|compact)' cd9951d3ca -- src/services/discord/commands
-git grep -n -E '/turn(/(start|deliver|stop))?|/force-kill|/kill-tmux|/resume-previous|/tmux-output|stale-mailbox/repair' cd9951d3ca -- src/server/routes/domains
-git grep -n -E 'operator_released|release_zombie_foreground_turn|turn-lease|herdr_user_stop' cd9951d3ca -- src
-git grep -n -E 'GOAL_LIFECYCLE_SUBCOMMANDS|minimum_idle_minutes|kill_routine_session|teardown_(recovered_)?fresh_session' cd9951d3ca -- src policies
-git grep -n -E 'end_herdr|recover_retired|restore_inflight_turns|filter_safe_slot_thread_reset_targets|preserve_herdr_session' cd9951d3ca -- src scripts/e2e
-git grep -n -E 'feature_id:|coverage_claims|feature_contract' cd9951d3ca -- docs/user-feature-map.rows.yaml tests/e2e/tui_relay/scenarios
+python3 - <<'PY'
+import re, subprocess
+from collections import Counter
+
+REV = ''
+
+def table(path, head):
+    text = subprocess.check_output(['git', 'show', f'{REV}:{path}'], text=True) if REV else open(path, encoding='utf-8').read()
+    lines = text.split('\n')
+    start = next(i for i, line in enumerate(lines) if line.startswith('|') and head in line)
+    rows = []
+    for line in lines[start:]:
+        if not line.startswith('|'):
+            break
+        rows.append([cell.strip() for cell in line.strip('|').split(' | ')])
+    return rows[0], rows[2:]
+
+def key(cell):
+    name, _, action = cell.replace('`', '').partition(' / ')
+    return name.strip(), action.split('<br>')[-1].strip()
+
+_, wanted = table('docs/user-feature-map.md', '기능·범위')
+wanted = Counter(key(row[0]) for row in wanted)
+head, rows = table('docs/herdr-parity-next-feature-map.design.md', '기능 지도 ID /')
+where = next(i for i, name in enumerate(head) if name.startswith('기능 지도 ID /'))
+print(f'지도 {sum(wanted.values())}줄, 이 표 {len(rows)}줄')
+for host in ('hc', 'rex'):
+    filled = [row for row in rows if host in head and row[head.index(host)]]
+    seen = Counter(key(row[where]) for row in filled)
+    verdicts = Counter(re.match(r'같음|다름|미확인|해당 없음', row[head.index(host)])[0] for row in filled)
+    print(host, '빠진 줄', sum((wanted - seen).values()), '겹친 줄', sum(n - 1 for n in seen.values()), dict(verdicts))
+print('다른 노드 묶기', sum('다른 노드:' in row[where] for row in rows), '줄')
+PY
 ```
 
-판정에는 운영 상태를 사용하지 않았다. 저장소 밖 도구는 위의 로컬 스크립트와 스킬 문서 정의만 읽었다.
+고치기 전(`31658ab936`):
 
-<!-- doc-path-refs: removed policies/timeouts/idle-kill.js -->
+```text
+지도 49줄, 이 표 55줄
+hc 빠진 줄 49 겹친 줄 0 {}
+rex 빠진 줄 49 겹친 줄 0 {}
+다른 노드 묶기 0 줄
+```
 
-<!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs src/services/routines/session_control.rs -->
+지금:
 
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/return_input.rs -->
-
-<!-- doc-path-refs: removed src/services/discord/health/turn_deliver/inject/herdr.rs src/services/discord/health/turn_deliver/inject.rs -->
-
-<!-- doc-path-refs: removed tests/e2e/tui_relay/scenarios/E-37-codex-model-local-control.yaml -->
+```text
+지도 49줄, 이 표 76줄
+hc 빠진 줄 0 겹친 줄 0 {'같음': 50, '해당 없음': 5, '다름': 13, '미확인': 8}
+rex 빠진 줄 0 겹친 줄 0 {'같음': 52, '미확인': 8, '다름': 12, '해당 없음': 4}
+다른 노드 묶기 4 줄
+```

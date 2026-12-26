@@ -1,4 +1,3 @@
-// Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
 #![cfg(unix)]
 
 use super::*;
@@ -7,6 +6,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
 };
+use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 fn item(channel: u64, id: u64) -> PendingQueueItem {
@@ -27,7 +27,6 @@ fn attempt(nonce: &str) -> AttemptIdentity {
     .unwrap()
 }
 
-/// An adopted owner on `channel`'s queue file, as a boot finds it.
 async fn adopt(channel: u64) -> (ChannelMailboxRegistry, ChannelMailboxHandle) {
     let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let file = root
@@ -39,7 +38,6 @@ async fn adopt(channel: u64) -> (ChannelMailboxRegistry, ChannelMailboxHandle) {
     (registry, handle)
 }
 
-/// Admits each id under its own ticket with a caller context naming it.
 async fn admit(handle: &ChannelMailboxHandle, channel: u64, ids: &[u64]) {
     for id in ids {
         let context = json!({"caller": id});
@@ -49,8 +47,6 @@ async fn admit(handle: &ChannelMailboxHandle, channel: u64, ids: &[u64]) {
     }
 }
 
-/// What an older binary left: the unit reserved over `unit` refused as proven unsent and retained
-/// with its resend ask `told` or not, and the queue then holding `queued` with only their own binds.
 async fn retain(handle: &ChannelMailboxHandle, unit: &'static [u64], queued: Vec<u64>, told: bool) {
     let channel_items = move |owner: &Owner, id: u64| {
         let found = owner
@@ -98,7 +94,6 @@ async fn retain(handle: &ChannelMailboxHandle, unit: &'static [u64], queued: Vec
         .unwrap();
 }
 
-/// Queued ids in order, and each id's ticket standing and caller context as callers read them.
 async fn read(handle: &ChannelMailboxHandle, channel: u64) -> (Vec<u64>, Vec<String>) {
     let ids: Vec<u64> = (handle.v2_request(|slot| {
         let owner = slot.as_ref().ok_or("no owner")?;
@@ -143,8 +138,6 @@ async fn requeue(handle: &ChannelMailboxHandle) -> usize {
     moved.await.unwrap()
 }
 
-/// A retained input whose resend ask already went out stays retained through every boot and is
-/// never moved; one whose ask was never posted requeues once with its tickets and caller contexts.
 #[tokio::test(flavor = "current_thread")]
 async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
     let _root = TestRuntimeRootGuard::new();
@@ -178,7 +171,6 @@ async fn only_an_untold_proven_unsent_input_requeues_and_a_told_one_stays() {
     }
 }
 
-/// An explicit clear discards queued and retained originals whether their notice was sent or not.
 #[tokio::test(flavor = "current_thread")]
 async fn a_clear_takes_untold_inputs_and_leaves_told_ones_retained() {
     let _root = TestRuntimeRootGuard::new();

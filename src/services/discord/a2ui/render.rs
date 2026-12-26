@@ -1,4 +1,5 @@
 use super::{Surface, SurfaceError, component_index, components, fields, text};
+use crate::domain::message_split::byte_index_at_discord_message_units as unit_end;
 use crate::domain::message_split::{UnicodeWidthStr, discord_message_units};
 use chrono::{DateTime, Utc};
 use regex::Regex;
@@ -66,6 +67,14 @@ pub enum Control {
     },
 }
 
+#[derive(Clone, Copy)]
+pub enum Phase<'a> {
+    Live,
+    Disabled,
+    Refused(&'a str),
+    Pressed(&'a str, usize),
+}
+
 impl Control {
     pub fn button_action_at(&self, timestamp: DateTime<Utc>) -> Option<Value> {
         let Self::Button { action } = self else {
@@ -78,14 +87,14 @@ impl Control {
 }
 
 pub(super) fn validate(surface: &Surface) -> Result<(), SurfaceError> {
-    message(surface, |_, i| i.to_string(), true, false).map(drop)
+    message(surface, |_, i| i.to_string(), true, Phase::Live).map(drop)
 }
 
 pub(super) fn message<'a>(
     surface: &'a Surface,
     mut custom_id: impl FnMut(&'a Value, usize) -> String,
     strict: bool,
-    disabled: bool,
+    phase: Phase<'_>,
 ) -> Result<RenderedSurface, SurfaceError> {
     if !surface.model.is_object() {
         return Err(SurfaceError("data model must be an object"));
@@ -99,6 +108,7 @@ pub(super) fn message<'a>(
     };
     let open = surface.catalog == OPENUI;
     let mut controls = HashMap::new();
+    let mut mounted = Vec::new();
     let mut mount =
         |node: &'a Value, take: &mut dyn FnMut(&str) -> Result<&'a Value, SurfaceError>| {
             if open && node["component"] == "LinkButton" {
@@ -127,8 +137,14 @@ pub(super) fn message<'a>(
                 return Err(SurfaceError("invalid or duplicate custom ID"));
             }
             payload["custom_id"] = json!(id);
-            if disabled {
+            if matches!(phase, Phase::Disabled | Phase::Pressed(..)) {
                 payload["disabled"] = json!(true);
+            }
+            mounted.push((node, payload.clone()));
+            if let (Phase::Pressed(word, index), Some(label)) = (phase, payload.get_mut("label"))
+                && index == controls.len()
+            {
+                *label = json!(word);
             }
             controls.insert(id, control);
             Ok(payload)
@@ -289,6 +305,32 @@ pub(super) fn message<'a>(
     if parts.is_empty() {
         return Err(SurfaceError("empty Discord message"));
     }
+    let line = match phase {
+        Phase::Pressed(word, index) if index < mounted.len() => {
+            let (node, button) = &mounted[index];
+            let mut names = Vec::new();
+            for (menu, payload) in &mounted {
+                let path = menu["value"]["@path"].as_str().unwrap_or_default();
+                let options = payload["options"].as_array();
+                let chosen = options.and_then(|_| surface.model.pointer(path)?.as_array());
+                for (i, value) in chosen.into_iter().flatten().enumerate() {
+                    let mut options = options.into_iter().flatten();
+                    let option = options.find(|option| option["value"] == *value);
+                    let sent = option.filter(|_| sends(node, &format!("{path}/{i}/")));
+                    names.extend(sent.and_then(|option| option["label"].as_str()));
+                }
+            }
+            let name = button["label"].as_str().filter(|_| names.is_empty());
+            names.extend(name);
+            format!("{word} · {}", names.join(", ").replace('\n', " "))
+        }
+        Phase::Refused(reason) => reason.to_owned(),
+        _ => String::new(),
+    };
+    let line = &line[..unit_end(&line, TEXT_LIMIT.saturating_sub(characters))];
+    if !line.is_empty() && count < COMPONENT_LIMIT {
+        parts.push(json!({"type":10,"content":line}));
+    }
     let mut message = DiscordMessage::container(parts, json!({"parse":[]}));
     if let Some(color) = accent {
         if !color.as_u64().is_some_and(|v| v <= 0xffffff) {
@@ -301,6 +343,18 @@ pub(super) fn message<'a>(
         controls,
         charts,
     })
+}
+
+fn sends(node: &Value, choice: &str) -> bool {
+    let context = &node["action"]["event"]["context"];
+    let bound = context.as_object().into_iter().flat_map(Map::values);
+    let own = node["selections"].as_array().into_iter().flatten();
+    let bound = bound.chain(own.map(|own| &own["value"]));
+    let paths = bound
+        .chain([&node["value"]])
+        .filter_map(|v| v["@path"].as_str());
+    let mut rests = paths.filter_map(|p| choice.strip_prefix(if p == "/" { "" } else { p }));
+    rests.any(|rest| rest.starts_with('/')) || (node["component"] == "Button" && context.is_null())
 }
 
 type Take<'r, 'a> = &'r mut (dyn FnMut(&str) -> Result<&'a Value, SurfaceError> + 'r);
@@ -678,17 +732,16 @@ pub(super) fn table(headers: &Value, rows: &Value) -> Result<String, SurfaceErro
     let width = widths.iter().sum::<usize>() + 3 * (headers.len() - 1);
     let mut lines = Vec::new();
     if !fixed || width > 32 {
+        for cell in grid.iter_mut().flatten() {
+            let value = cell.trim();
+            *cell = if value.is_empty() { "-" } else { value }.replace(['\n', '\r'], " ");
+        }
+        lines.push(format!("-# {}", grid[0].join(" · ")));
         for row in &grid[1..] {
-            if headers.len() == 2 {
-                lines.push(format!(
-                    "- **{}**: {} · **{}**: {}",
-                    grid[0][0], row[0], grid[0][1], row[1]
-                ));
-                continue;
-            }
-            lines.push(format!("**{}**", row[0]));
-            for (key, value) in grid[0].iter().zip(row) {
-                lines.push(format!("- {key}: {value}"));
+            let first = row[0].replace('\\', r"\\").replace('*', r"\*");
+            lines.push(format!("**{first}**"));
+            if row.len() > 1 {
+                lines.push(row[1..].join(" · "));
             }
         }
         return Ok(lines.join("\n"));

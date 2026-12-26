@@ -106,9 +106,7 @@ pub(super) fn run_bot_build_shared_data(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        dispatch: DispatchRoutingState {
-            intake_dedup: dashmap::DashMap::new(),
-        },
+        dispatch: DispatchRoutingState::default(),
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: {
@@ -259,12 +257,24 @@ pub(in crate::services::discord) mod test_fixture {
             assert!(shared.restart.native_channel_owners.set(owners).is_ok());
         }
 
-        pub(crate) fn restart(&self, previous: Arc<SharedData>) -> Arc<SharedData> {
+        pub(crate) async fn restart(&self, previous: Arc<SharedData>) -> Arc<SharedData> {
+            use crate::test_support::wait::{WAIT_CAP, poll_within};
             let mut next = make_shared_data_for_tests_with_storage(previous.pg_pool.clone());
             let data = Arc::get_mut(&mut next).unwrap();
             data.provider = previous.provider.clone();
             data.token_hash = previous.token_hash.clone();
-            drop(previous);
+            let mut previous =
+                Some(previous).filter(|old| old.restart.native_channel_owners.get().is_some());
+            poll_within(
+                async || {
+                    previous = previous.take().and_then(|old| Arc::try_unwrap(old).err());
+                    previous.as_ref().map_or(Ok(()), |old| {
+                        Err(format!("predecessor SharedData strong references (including rig): {}", Arc::strong_count(old)))
+                    })
+                },
+                WAIT_CAP,
+                "stored runtime predecessor release (inspect live-turn notice, reaction drain, registry)",
+            ).await.unwrap();
             self.attach(&next);
             next
         }

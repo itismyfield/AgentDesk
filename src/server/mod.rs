@@ -156,7 +156,6 @@ pub(crate) async fn run(
         crate::services::session_host::idle_workspaces::spawn(
             pool,
             crate::config::session_hosts::local_node(),
-            crate::config::session_hosts::idle_cleanup_threshold().idle_for(),
         );
     }
     if modules.dashboard {
@@ -207,19 +206,6 @@ pub(crate) async fn run(
     Ok(())
 }
 
-async fn upsert_kv_meta_pg_ignore(pg_pool: &PgPool, key: &str, value: &str) {
-    sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pg_pool)
-    .await
-    .ok();
-}
-
 async fn record_periodic_job_execution_pg(
     pg_pool: &PgPool,
     label: &str,
@@ -232,9 +218,13 @@ async fn record_periodic_job_execution_pg(
     let key_status = format!("last_tick_{}_status", label);
     let key_duration = format!("last_tick_{}_duration_ms", label);
 
-    upsert_kv_meta_pg_ignore(pg_pool, &key_ms, &now_ms).await;
-    upsert_kv_meta_pg_ignore(pg_pool, &key_status, status).await;
-    upsert_kv_meta_pg_ignore(pg_pool, &key_duration, &elapsed_ms).await;
+    for (key, value) in [
+        (key_ms, now_ms.as_str()),
+        (key_status, status),
+        (key_duration, elapsed_ms.as_str()),
+    ] {
+        let _ = crate::db::postgres::shared_config::put_kv_meta(pg_pool, &key, value).await;
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -596,6 +586,39 @@ mod message_outbox_retry_tests {
 
 use outbox_worker::claim::{claim_pending_message_outbox_batch_pg, holds_claim_lease_pg};
 
+#[cfg(test)]
+pub(crate) mod mailbox_fixture {
+    use super::*;
+    pub(crate) async fn stop_before_post(pool: &PgPool) {
+        let rows = claim_pending_message_outbox_batch_pg(pool, "stopped").await;
+        let [row] = rows.as_slice() else {
+            panic!("expected one publication")
+        };
+        outbox_actionable_delivery::routing_notice::checkpoint(pool, row, 0, None)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE message_outbox SET claimed_at=now()-interval '46 seconds' WHERE id=$1")
+            .bind(row.id)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    pub(crate) async fn interrupted(pool: &PgPool, registry: &HealthRegistry, worker: &str) {
+        let batch = claim_pending_message_outbox_batch_pg(pool, worker).await;
+        assert_eq!(batch.len(), 1);
+        let row = &batch[0];
+        assert!(holds_claim_lease_pg(pool, row).await.unwrap());
+        let result = outbox_actionable_delivery::deliver(registry, pool, row).await;
+        let (status, error) = result.response();
+        assert_eq!(status, "503 Service Unavailable");
+        let retry = MessageOutboxFailureAction::Retry {
+            retry_count: row.retry_count + 1,
+            backoff_secs: 0,
+        };
+        assert!(settle::settle_outbox_lease_pg(pool, row, Some((error, retry))).await);
+    }
+}
+
 async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
@@ -671,6 +694,9 @@ where
             if settled && matches!(action, MessageOutboxFailureAction::Fail { .. }) {
                 settle::release_session(pg_pool, row, &error_text).await;
                 outbox_delivery_alert::note_terminal_outbox_delivery_failure(row, &error_text);
+                if row.reason_code.as_deref() == Some("remote_agent.publish") {
+                    continue;
+                }
             }
             tracing::warn!(
                 "[outbox] ❌ msg {} → {} failed: {status} ({action:?})",

@@ -766,32 +766,38 @@ async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
 #[tokio::test]
 async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
-    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+    use crate::services::tui_o::store::tool_card_switch::{Level, ToolCardSwitch};
     let _config = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
     crate::config_live_reload::install(crate::config::Config::default());
-    let fixture = Fixture::new();
-    let root = fixture.root.path();
-    let turn = (Uuid::new_v4(), &[][..], None);
-    let epoch = fixture.epoch();
-    let mut live =
-        LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
-            .unwrap();
-    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
     let png = b"\x89PNG\r\n\x1a\nhidden";
     let finished = repeated_image_reads(png);
     let mut running = repeated_image_reads(png);
     for tool in running.tools.values_mut() {
         tool.images.clear();
     }
-    let wire = Wire::default();
-    for output in [&running, &finished] {
-        live.capture(root, output, None).unwrap();
-        live.drain_all(&wire, &Delivery).await.unwrap();
+    let mut projections = Vec::new();
+    for mode in [Level::Detail, Level::Minimal, Level::Off] {
+        let fixture = Fixture::new();
+        let root = fixture.root.path();
+        let turn = (Uuid::new_v4(), &[][..], None);
+        let epoch = fixture.epoch();
+        let mut live =
+            LiveReplay::reserve_recorded(root, &fixture.gate, epoch, fixture.lease, turn, None)
+                .unwrap();
+        ToolCardSwitch::Tool.set(root, 7, mode, 456).unwrap();
+        let wire = Wire::default();
+        for output in [&running, &finished] {
+            live.capture(root, output, None).unwrap();
+            live.drain_all(&wire, &Delivery).await.unwrap();
+        }
+        assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
+        projections.push(contents(&wire));
     }
-    assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
-    assert_eq!(contents(&wire).len(), 1);
+    assert_eq!(projections[0], projections[1]);
+    assert_eq!(projections[2].len(), 1);
+    assert!(projections[0].len() > projections[2].len());
 }
 
 #[tokio::test(start_paused = true)]
@@ -1309,7 +1315,8 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         }
     }
 
-    for releases in [true, false] {
+    let channel = 8_120_550_001;
+    for outcome in ["release", "timeout", "cancel"] {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
         let gate = OwnershipGate::default();
@@ -1317,7 +1324,7 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         let record = |id_num, body: &str| {
             let execution = Uuid::new_v4();
             let key = TurnKey {
-                destination: id(7),
+                destination: id(channel),
                 id: id(id_num),
                 nonce: Uuid::new_v4(),
             };
@@ -1331,26 +1338,66 @@ async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor()
         let (execution, plan) = record(101, "old answer");
         let wire = Wire::default();
         let projection = Finishing(tokio::sync::Semaphore::new(0));
-        let finish = finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &projection);
-        tokio::pin!(finish);
+        let mut finish = Box::pin(finish_recorded(
+            root,
+            &gate,
+            epoch,
+            &plan,
+            &wire,
+            &Delivery,
+            &projection,
+        ));
         assert!(futures::poll!(finish.as_mut()).is_pending());
         assert_eq!(
             wire.messages.lock().unwrap().last().unwrap().content,
             DONE_FOOTER
         );
-        let clear = close_for_clear(root, &gate, epoch, 7, execution);
-        tokio::pin!(clear);
+        let clear_guard = crate::services::herdr_launch::clear_epoch::begin_clear(
+            "antigravity",
+            "fixture",
+            channel,
+        );
+        let deadline = tokio::time::Instant::now() + crate::services::discord_http::REQUEST_LIMIT;
+        let mut clear = Box::pin(wait_for_channel_writers(root.to_owned(), channel, deadline));
         assert!(futures::poll!(clear.as_mut()).is_pending());
-        if !releases {
-            assert!(clear.await.unwrap_err().would_block());
+        assert!(
+            close_for_clear(root, &gate, epoch, channel, execution)
+                .await
+                .unwrap_err()
+                .would_block()
+        );
+        if outcome == "timeout" {
+            assert!(
+                matches!(clear.await, Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+            );
+            drop(clear_guard);
+            drop(finish);
+            assert!(
+                finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &Settled)
+                    .await
+                    .unwrap()
+            );
             continue;
         }
-        projection.0.add_permits(1);
-        assert!(finish.await.unwrap());
+        if outcome == "cancel" {
+            drop(finish);
+        } else {
+            projection.0.add_permits(1);
+            assert!(finish.await.unwrap());
+        }
         clear.await.unwrap();
+        assert!(
+            !finish_recorded(root, &gate, epoch, &plan, &wire, &Delivery, &Settled)
+                .await
+                .unwrap()
+        );
+        close_for_clear(root, &gate, epoch, channel, execution)
+            .await
+            .unwrap();
+        drop(clear_guard);
         let (_, next) = record(102, "new answer");
         for _ in 0..2 {
-            close_for_clear(root, &gate, epoch, 7, execution)
+            close_for_clear(root, &gate, epoch, channel, execution)
                 .await
                 .unwrap();
             assert!(
@@ -2126,8 +2173,46 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
-    let footer = recover_permission_turn(None, &Effects::default()).await;
+    let (footer, _) = recover_permission_turn(None, &Effects::default()).await;
     assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
+}
+
+#[tokio::test]
+async fn recorded_recovery_keeps_both_footer_times_when_controller_restarts_mid_turn() {
+    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+    use chrono::{Duration, Utc};
+
+    let started = Utc::now() - Duration::minutes(8);
+    let source = TranscriptSource {
+        session_key: "fixture".into(),
+        logical_channel: 7,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: started.to_rfc3339(),
+        prompt_context: None,
+        channel_context: true,
+        default_usage_profile: false,
+    };
+    let (footer, ended) = recover_permission_turn(Some(source), &Effects::default()).await;
+    assert_eq!(
+        footer,
+        render(
+            Outcome::Completed,
+            Footer {
+                elapsed_ms: Some((ended - started).num_milliseconds().try_into().unwrap()),
+                started: Some(started),
+                ended: Some(ended),
+                model: Model {
+                    name: Some("Gemini"),
+                    effort: Some("high"),
+                    fast: false,
+                },
+                context_pct: Some(37),
+                quota: None,
+            }
+        )
+    );
 }
 
 #[tokio::test]
@@ -2190,7 +2275,7 @@ async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quo
             channel_context: true,
             default_usage_profile,
         };
-        let footer = recover_permission_turn(Some(source), &effects).await;
+        let (footer, _) = recover_permission_turn(Some(source), &effects).await;
         assert_completed_footer(&footer);
         assert!(footer.starts_with("-# ⏱️ 8분"), "{footer}");
         assert!(footer.contains(" · Gemini (high) · 📦 37%"), "{footer}");
@@ -2912,7 +2997,10 @@ async fn recover_recorded_turn(
     messages[1].content.clone()
 }
 
-async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
+async fn recover_permission_turn(
+    source: Option<TranscriptSource>,
+    effects: &Effects,
+) -> (String, chrono::DateTime<chrono::Utc>) {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
     use std::process::Stdio;
@@ -2999,11 +3087,13 @@ esac"#])
             tokio::task::yield_now().await;
         }
         running.await.unwrap().unwrap();
+        let ended = output::recorded_prompt(&relay_dir, &header, lease.key)
+            .unwrap().unwrap().terminal_at.expect("recorded prompt terminal time");
         let messages = port.messages.lock().unwrap();
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].content, "recovered answer");
         assert_eq!(effects.releases.get(), releases + 1);
-        messages[1].content.clone()
+        (messages[1].content.clone(), ended)
     }, WAIT_CAP).await
 }
 
@@ -4921,6 +5011,10 @@ IFS= read -r stop
                 &Delivery,
             ))
             .await
+            .map(|(plan, live)| {
+                drop(live);
+                plan
+            })
         };
         let key = |message| TurnLease {
             key: TurnKey {

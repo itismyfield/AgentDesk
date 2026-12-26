@@ -1,9 +1,27 @@
-macro_rules! routine_columns {
+macro_rules! display_join {
     () => {
-        "id, agent_id, script_ref, name, status, execution_strategy, schedule, next_due_at,
-         last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
-         max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
-         expires_at, created_at, updated_at, source_message_url"
+        " LEFT JOIN kv_meta d ON d.key = 'routine-display:' || r.id "
+    };
+}
+
+macro_rules! display_name {
+    () => {
+        "COALESCE(d.value::jsonb->>'name', r.name) AS name"
+    };
+}
+
+macro_rules! routine_select {
+    () => {
+        concat!(
+            "SELECT id, agent_id, script_ref, ", display_name!(),
+            ", d.value::jsonb->>'description' AS description,
+             COALESCE(d.value::jsonb->'is_test' = 'true'::jsonb, false) AS is_test,
+             status, execution_strategy, schedule, next_due_at,
+             last_run_at, last_result, checkpoint, discord_thread_id, timeout_secs, fallback_agent_id,
+             max_retries, in_flight_run_id, pause_reason, post_prompt, wake_on_check, one_shot,
+             r.expires_at, created_at, updated_at, source_message_url FROM routines r",
+            display_join!()
+        )
     };
 }
 macro_rules! claim_columns {
@@ -122,6 +140,8 @@ pub struct RecoveredRoutineRun {
 
 #[derive(Debug, Clone)]
 pub struct NewRoutine {
+    pub description: Option<String>,
+    pub is_test: bool,
     pub agent_id: Option<String>,
     pub fallback_agent_id: Option<String>,
     pub max_retries: Option<i32>,
@@ -140,6 +160,9 @@ pub struct NewRoutine {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct RoutinePatch {
+    #[serde(default, deserialize_with = "deserialize_nullable_text_patch")]
+    pub description: Option<Option<String>>,
+    pub is_test: Option<bool>,
     pub name: Option<String>,
     pub fallback_agent_id: Option<Option<String>>,
     pub max_retries: Option<i32>,
@@ -156,11 +179,11 @@ pub struct RoutinePatch {
     pub agent_id: Option<String>,
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
-    #[serde(default, deserialize_with = "deserialize_source_message_url_patch")]
+    #[serde(default, deserialize_with = "deserialize_nullable_text_patch")]
     pub source_message_url: Option<Option<String>>,
 }
 
-fn deserialize_source_message_url_patch<'de, D>(
+fn deserialize_nullable_text_patch<'de, D>(
     deserializer: D,
 ) -> std::result::Result<Option<Option<String>>, D::Error>
 where
@@ -222,15 +245,13 @@ impl RoutineStore {
         auto_resumable: bool,
     ) -> Result<Vec<RoutineRecord>> {
         sqlx::query_as(concat!(
-            "SELECT ",
-            routine_columns!(),
+            routine_select!(),
             r#"
-            FROM routines
             WHERE status = 'paused'
               AND updated_at < $1
               AND CASE WHEN $2 THEN
                       pause_reason = 'failure'
-                      AND (expires_at IS NULL OR expires_at > clock_timestamp())
+                      AND (r.expires_at IS NULL OR r.expires_at > clock_timestamp())
                       AND (schedule IS NOT NULL OR next_due_at IS NOT NULL)
                   ELSE COALESCE(pause_reason, '')
                       NOT IN ('completed', 'expired', 'decision', 'screen')
@@ -244,15 +265,6 @@ impl RoutineStore {
         .fetch_all(&*self.pool)
         .await
         .map_err(|e| anyhow!("list paused routines (auto_resumable={auto_resumable}): {e}"))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn claim_run_now(&self, routine_id: &str) -> Result<Option<ClaimedRoutineRun>> {
-        let Some(placement) = self.run_placement(routine_id, None).await? else {
-            return Ok(None);
-        };
-        self.claim_placed_run_now(routine_id, &placement, None)
-            .await
     }
 
     pub async fn claim_placed_run_now(
@@ -294,11 +306,8 @@ impl RoutineStore {
             {
                 channel = crate::db::agents::load_agent_channel_bindings_on(&mut *tx, agent)
                     .await?
-                    .and_then(|bindings| match placement.choice.provider.as_deref() {
-                        Some(name) => crate::domain::provider::ProviderKind::from_str(name)
-                            .filter(|kind| kind.is_supported())
-                            .and_then(|kind| bindings.bound_parent_channel(&kind)),
-                        None => bindings.primary_channel(),
+                    .and_then(|bindings| {
+                        bindings.selected_channel(placement.choice.provider.as_deref())
                     })
                     .as_deref()
                     .and_then(snowflake);

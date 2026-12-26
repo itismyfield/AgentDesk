@@ -36,7 +36,6 @@ async fn replay(writer: &mut Writer, records: &[CapturedRecord]) -> Vec<Derived>
     derived
 }
 
-/// The request leaves, but a failed outcome append makes the next writer reconcile Prepared.
 async fn crash_after_uncertain_post(harness: &Harness, writer: &mut Writer, piece: &PieceWork) {
     let ledger = ledger_path(harness);
     let planted = Arc::new(Mutex::new(None));

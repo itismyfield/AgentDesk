@@ -24,7 +24,7 @@ async fn onboarding_status_is_accepted_by_migrated_constraint_pg() {
         resolution: ChannelResolutionKind::ProvidedId,
     };
 
-    persist_onboarding_pg(&pool, &body, "codex", &[mapping])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
         .await
         .expect("the onboarding agent write must satisfy agents_status_known_check");
     let stored: String =
@@ -78,7 +78,7 @@ async fn onboarding_bot_tokens_never_rest_in_kv_meta_pg() {
     }))
     .expect("onboarding body");
 
-    persist_onboarding_pg(&pool, &body, "codex", &[])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[])
         .await
         .expect("persist onboarding");
     let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM kv_meta WHERE key = ANY($1)")
@@ -163,7 +163,7 @@ async fn onboarding_completion_skips_department_writes_pg() {
         resolution: ChannelResolutionKind::ProvidedId,
     };
 
-    persist_onboarding_pg(&pool, &body, "codex", &[mapping])
+    persist_onboarding_pg(pool.begin().await.unwrap(), &body, "codex", &[mapping])
         .await
         .expect("persist onboarding");
 
@@ -266,6 +266,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         "version": 1, "updated_at_ms": 7, "step": 2,
         "provider_bots": [{"provider": "codex", "token": "fixture"}],
         "provider_statuses": {"codex": {"installed": true}},
+        "engine": "hc",
         "agents": [{"id": "coder"}],
         "channel_assignments": [{"agent_id": "coder"}],
     }))
@@ -282,8 +283,8 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         "provider_bots": [{"provider": "codex", "token": "", "bot_info": null}],
         "command_token": "", "notify_token": "",
         "command_bot_info": null, "notify_bot_info": null,
-        "provider_statuses": {"codex": {"installed": true, "logged_in": false, "version": null}},
-        "selected_template": null,
+        "provider_statuses": {},
+        "engine": "hc", "selected_template": null,
         "agents": [{"id": "coder", "name": "", "name_en": null, "description": "",
                     "description_en": null, "prompt": "", "custom": false}],
         "custom_name": "", "custom_desc": "", "custom_name_en": "", "custom_desc_en": "",
@@ -306,7 +307,7 @@ async fn onboarding_draft_responses_keep_their_json_bodies() {
         .unwrap_or_else(|_| panic!("draft put"));
     assert_eq!(
         json!(body.0),
-        json!({"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
+        json!({"required":["command_token","agents","selected_guild","channel_assignments"],"ok": true, "available": true, "draft": stored, "secret_policy": secret_policy})
     );
     let (_, body) = draft_get(&state)
         .await

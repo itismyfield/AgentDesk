@@ -64,12 +64,14 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
         "A must hold the actual mailbox actor"
     );
     discord::bot_runtime::increment_global_active(&shared, "cancel backstop fixture A");
-    actor
-        .replace_queue(
-            vec![preserved_queue_item(channel.get() + 10)],
-            discord::queue_persistence_context(&shared, &provider, channel),
-        )
-        .await;
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &actor,
+        channel,
+        preserved_queue_item(channel.get() + 10),
+        &shared.queue_persistence_context(&provider),
+    )
+    .await
+    .unwrap();
 
     let barrier = release_support::install_release_pause(channel);
     let mut release = tokio::spawn({
@@ -122,9 +124,23 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
             .is_some_and(|token| Arc::ptr_eq(token, &next_token)),
         "B must own the actor before A resumes"
     );
-    assert_eq!(before.intervention_queue.len(), 1);
-    assert!(before.intervention_queue[0].preserve_on_cancel());
-    let queue_before = format!("{:?}", before.intervention_queue);
+    assert_eq!(before.queue_depth(), 1);
+    let queue_before = actor
+        .v2_request(|slot| {
+            let items = &slot.as_ref().unwrap().snapshot.items;
+            assert_eq!(items.len(), 1);
+            assert!(
+                crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+                    items[0].clone(),
+                    std::time::SystemTime::now(),
+                    std::time::Instant::now(),
+                )
+                .preserve_on_cancel()
+            );
+            serde_json::to_value(items).map_err(|error| error.to_string())
+        })
+        .await
+        .unwrap();
     let active_before = shared.restart.global_active.load(Ordering::Relaxed);
     assert_eq!(active_before, 1, "only successor B holds a foreground slot");
 
@@ -149,7 +165,16 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     assert_eq!(after.active_request_owner, before.active_request_owner);
     assert_eq!(after.active_turn_nonce, before.active_turn_nonce);
     assert_eq!(after.active_turn_kind, before.active_turn_kind);
-    assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
+    assert_eq!(
+        actor
+            .v2_request(|slot| {
+                serde_json::to_value(&slot.as_ref().unwrap().snapshot.items)
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap(),
+        queue_before
+    );
     assert_eq!(
         shared.restart.global_active.load(Ordering::Relaxed),
         active_before

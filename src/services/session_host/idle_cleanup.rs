@@ -1,6 +1,6 @@
-use super::{HostKind, HostKindMarker, herdr_endpoints, read_host_kind_marker};
+use super::{HostKind, HostKindMarker, read_host_kind_marker};
 use crate::db::dispatched_sessions::hosted_execution::{
-    CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
+    CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
     idle_cleanup_minutes_sql, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
@@ -8,7 +8,6 @@ use sqlx::PgPool;
 
 pub struct IdleWorkspaceSweep<'a> {
     pub logical_key: &'a str,
-    /// Current executions' pane IDs and their launch markers.
     pub current: &'a [(String, String)],
     pub dispatch_in_flight: bool,
     pub idle_for: std::time::Duration,
@@ -17,69 +16,62 @@ pub struct IdleWorkspaceSweep<'a> {
 
 #[derive(Clone, Copy)]
 pub struct HostedIdlePolicy {
-    pub local_owner_enabled: fn(&str) -> bool,
+    pub local_execution_enabled: fn(&HostedExecution) -> bool,
     pub minimum_idle_minutes: fn() -> u64,
+}
+
+impl HostedIdlePolicy {
+    pub(super) const fn live(local_execution_enabled: fn(&HostedExecution) -> bool) -> Self {
+        Self {
+            local_execution_enabled,
+            minimum_idle_minutes: || crate::config::session_idle().close_minutes,
+        }
+    }
 }
 
 pub fn idle_cleanup_support(
     row: &CleanupRow,
-    local_owner_enabled: fn(&str) -> bool,
+    local_execution_enabled: fn(&HostedExecution) -> bool,
 ) -> Result<(), CleanupHostRefusal> {
-    if row
+    use CleanupHostRefusal::{NotHosted, RowConflict, Unsupported};
+    let key = row
         .session_key
         .as_deref()
-        .and_then(tmux_name_from_session_key)
-        .is_none()
-    {
-        return Err(CleanupHostRefusal::NotHosted);
-    }
-    let support = match row.hosted_record() {
-        Ok(HostedRecord::Known(record)) if record.external().is_some() => {
-            return Err(CleanupHostRefusal::Unsupported(
-                super::adopted::EXTERNAL_OWNED,
-            ));
-        }
-        Ok(HostedRecord::Known(record)) => {
-            herdr_endpoints()
-                .idle_cleanup_support(Some(&record))
-                .map_err(CleanupHostRefusal::Unsupported)?;
-            let logical = &record.owner.logical_key;
-            if !local_owner_enabled(&record.owner.owner_node)
-                || crate::config::runtime_root().as_deref()
-                    != Some(std::path::Path::new(&record.owner.runtime_root))
-                || row
-                    .session_key
-                    .as_deref()
-                    .and_then(SessionIdentity::parse)
-                    .is_none_or(|key| {
-                        key.tmux_name != *logical
-                            || key
-                                .provider_from_key
-                                .is_some_and(|provider| provider != record.owner.provider)
-                            || key
-                                .token_hash
-                                .is_some_and(|token| token != record.owner.discord_token_hash)
-                    })
-                || read_host_kind_marker(logical) != HostKindMarker::Known(HostKind::Herdr)
-                || row.locator_keys().any(|key| {
-                    tmux_name_from_session_key(key).is_none_or(|name| {
-                        !matches!(
-                            read_host_kind_marker(&name),
-                            HostKindMarker::Absent | HostKindMarker::Known(HostKind::Herdr)
-                        ) || crate::services::session_backend::process_session_pid(&name).is_some()
-                    })
-                })
-            {
-                return Err(CleanupHostRefusal::RowConflict);
-            }
-            Ok(())
-        }
-        Ok(HostedRecord::Legacy | HostedRecord::Unknown(_)) => {
-            return Err(CleanupHostRefusal::NotHosted);
-        }
-        Err(_) => return Err(CleanupHostRefusal::RowConflict),
+        .and_then(SessionIdentity::parse)
+        .ok_or(NotHosted)?;
+    let HostedRecord::Known(record) = row.hosted_record().map_err(|_| RowConflict)? else {
+        return Err(NotHosted);
     };
-    support.map_err(CleanupHostRefusal::Unsupported)
+    if record.external().is_some() {
+        return Err(Unsupported(super::adopted::EXTERNAL_OWNED));
+    }
+    let owner = &record.owner;
+    let at = record.location.as_ref().ok_or(NotHosted)?;
+    if !cfg!(unix)
+        || record.state != HostedState::Bound
+        || at.execution_node != owner.owner_node
+        || !local_execution_enabled(&record)
+    {
+        return Err(Unsupported("herdr_idle_cleanup_requires_core"));
+    }
+    let marker = HostKindMarker::Known(HostKind::from_persisted(&at.host).ok_or(NotHosted)?);
+    if crate::config::runtime_root().as_deref() != Some(std::path::Path::new(&owner.runtime_root))
+        || key.tmux_name != owner.logical_key
+        || key.provider_from_key.is_some_and(|p| p != owner.provider)
+        || key
+            .token_hash
+            .is_some_and(|hash| hash != owner.discord_token_hash)
+        || read_host_kind_marker(&owner.logical_key) != marker
+        || row.locator_keys().any(|key| {
+            tmux_name_from_session_key(key).is_none_or(|name| {
+                let found = read_host_kind_marker(&name);
+                found != HostKindMarker::Absent && found != marker
+            })
+        })
+    {
+        return Err(RowConflict);
+    }
+    Ok(())
 }
 
 pub trait HostedIdlePort: Send + Sync {
@@ -120,8 +112,8 @@ impl HostedIdleGuard {
         policy: HostedIdlePolicy,
     ) -> bool {
         self.record.as_ref() == expected
-            && matches!(confirm_idle_cleanup_key_pg(pool, session_key, Some(self.minutes), policy).await,
-                Ok(Some(guard)) if &guard == self)
+            && matches!(confirm_idle_cleanup_key_pg(pool, session_key, self.minutes, policy).await,
+                Ok(guard) if &guard == self)
     }
 }
 
@@ -164,9 +156,9 @@ pub async fn eligible_hosted_pg(
 pub async fn confirm_idle_cleanup_key_pg(
     pool: &PgPool,
     session_key: &str,
-    minimum_idle_minutes: Option<u64>,
+    requested: u64,
     policy: HostedIdlePolicy,
-) -> Result<Option<HostedIdleGuard>, CleanupHostRefusal> {
+) -> Result<HostedIdleGuard, CleanupHostRefusal> {
     let found = match load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(session_key)).await
     {
         HostedLookup::Found(found) => found,
@@ -178,14 +170,13 @@ pub async fn confirm_idle_cleanup_key_pg(
         .await
         .map_err(|_| CleanupHostRefusal::LookupFailed)?
         .ok_or(CleanupHostRefusal::RowMissing)?;
-    idle_cleanup_support(&row, policy.local_owner_enabled)?;
+    idle_cleanup_support(&row, policy.local_execution_enabled)?;
     if row.hosted_record().as_ref() != Ok(&found.record) {
         return Err(CleanupHostRefusal::RowConflict);
     }
     let HostedRecord::Known(record) = found.record else {
         return Err(CleanupHostRefusal::NotHosted);
     };
-    let requested = minimum_idle_minutes.ok_or(CleanupHostRefusal::NotHosted)?;
     let (_, minutes, seen) = eligible_hosted_pg(pool, &[row.id], policy, requested)
         .await
         .pop()
@@ -193,12 +184,12 @@ pub async fn confirm_idle_cleanup_key_pg(
         .ok_or(CleanupHostRefusal::Unsupported(
             "session_occupied_or_recent",
         ))?;
-    Ok(Some(HostedIdleGuard {
+    Ok(HostedIdleGuard {
         row: row.id,
         seen,
         minutes: minutes as u64,
         record,
-    }))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

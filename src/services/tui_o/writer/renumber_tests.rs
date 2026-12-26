@@ -1,6 +1,3 @@
-//! A reboot renumbers a transcript's dev while its inode stays: a restarted writer reads it as the
-//! source it stored, and a replaced or rewritten file still halts.
-
 use std::io::{Seek, SeekFrom};
 
 use super::*;
@@ -9,7 +6,6 @@ use crate::services::tui_o::shadow::capture::{renumber, same_file};
 const REBOOT: u64 = 1 << 40;
 const SECOND_REBOOT: u64 = 1 << 41;
 
-/// `stored`'s file as a stat names it now, after a renumber.
 fn live(path: &Path, stored: &SourceId) -> SourceId {
     let now = source_id_for(&stored.session_id, path).unwrap();
     assert!(
@@ -47,7 +43,6 @@ async fn a_renumbered_source_replaced_shrunk_or_rewritten_still_halts_the_restar
         polls(3).await;
         halt(stop, task).await;
         let bytes = std::fs::read(&a_path).unwrap();
-        // The renumbered inode stays linked, so no other test's file takes its number.
         std::fs::hard_link(&a_path, a_path.with_file_name("kept.jsonl")).unwrap();
         let _reboot = renumber::shift(&a_path, REBOOT);
         let next = a_path.with_file_name("next.jsonl");

@@ -1,5 +1,3 @@
-//! The Herdr input executor from its real entry points: a real socket transport against an
-//! in-process server that, like Herdr, answers the one request a connection carries and closes.
 #![cfg(unix)]
 
 #[path = "herdr_gate/enter_readmit_tests.rs"]
@@ -25,7 +23,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::InputRefusal, host_input::InputRun, host_input::InputTarget,
-    host_input::StopCause, host_input::run_plan,
+    host_input::StopCause,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
@@ -38,7 +36,6 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
-use crate::services::session_host::HostKind;
 use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
@@ -54,10 +51,8 @@ use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
 
-/// The pid every dial reaches unless a test scripts another server.
 const SERVER: u32 = 7;
 
-/// The server pid each dial reaches, in dial order; the last one repeats.
 fn peers(pids: Vec<u32>) -> PeerReader {
     let pids = Mutex::new(pids);
     Box::new(move |_stream| {
@@ -104,8 +99,6 @@ fn admitted_witness(rig: &Rig) -> ServerWitness {
     }
 }
 
-/// A test runtime root holding the launch context and a Herdr `.host_kind` marker, admission
-/// open, and the server.
 struct Rig {
     server: Server,
     context: PathBuf,
@@ -131,7 +124,6 @@ fn marker_path() -> String {
     crate::services::session_host::session_temp_path(LOGICAL, "host_kind")
 }
 
-/// The launch's own provider: its environment names this execution's context.
 fn launched_os(rig: &Rig) -> Arc<dyn ProcessOs> {
     Arc::new(FakeOs::launched(env_naming(&rig.context)))
 }
@@ -150,7 +142,6 @@ fn registry(rig: &Rig, pids: Vec<u32>) -> HerdrRegistry {
     HerdrRegistry::with_transport(endpoint(&rig.server), transport(&rig.server, pids))
 }
 
-/// The production chain: this node's registry, the row's execution, then the input target.
 fn hosted_target(rig: &Rig, pids: Vec<u32>, os: Arc<dyn ProcessOs>) -> InputTarget {
     let _registry = herdr_registry::force_for_test(
         registry(rig, pids).with_reads((Ok(admitted_witness(rig)), os)),
@@ -170,8 +161,6 @@ fn run(target: &InputTarget, actions: &[TuiInputAction]) -> InputRun {
     host_input::run_herdr(herdr(target), actions, None)
 }
 
-// A prompt reaches a Herdr pane as one bracketed paste and an Enter, each on a connection of
-// its own to the server E7 named, with no byte after any reply.
 #[test]
 fn herdr_plan_pastes_once_bracketed_then_enter_each_on_its_own_connection() {
     let rig = rig();
@@ -210,12 +199,9 @@ fn a_foreground_child_gone_since_its_listing_does_not_refuse_the_prompt() {
     }
 }
 
-// The server behind the socket changed between the gate and the write: that connection
-// carries 0 bytes and nothing follows.
 #[test]
 fn a_server_changed_after_the_gate_gets_no_byte() {
     let rig = rig();
-    // E7 and the three pane readings reach server 7; the write's connection reaches 8.
     let pids = vec![SERVER, SERVER, SERVER, SERVER, 8];
     let target = hosted_target(&rig, pids, launched_os(&rig));
     let stopped = run(
@@ -234,8 +220,6 @@ fn a_server_changed_after_the_gate_gets_no_byte() {
     );
 }
 
-// A `.host_kind` marker naming another host, or no readable host, refuses input and cancel
-// keys alike with nothing written; the same target writes once the marker names Herdr again.
 #[test]
 fn a_marker_not_naming_herdr_refuses_every_write() {
     use HerdrGateRefusal as Why;
@@ -412,7 +396,9 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     closing.reopen();
     drop(closing);
 
-    herdr(&external).pin(Mutation::Cancel).unwrap();
+    herdr(&external)
+        .pin(Mutation::Cancel(Duration::ZERO))
+        .unwrap();
     talks_in(NEXT);
     let _ = herdr(&external).interrupt();
     assert_eq!(
@@ -422,7 +408,9 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     );
     talks_in(SID);
 
-    herdr(&external).pin(Mutation::Cancel).unwrap();
+    herdr(&external)
+        .pin(Mutation::Cancel(Duration::ZERO))
+        .unwrap();
     runtime.block_on(async {
         let row = load_external_by_thread_pg(&elsewhere, "1")
             .await
@@ -447,7 +435,6 @@ fn an_adopted_pane_takes_keys_only_while_its_row_is_bound_pg() {
     });
 }
 
-// With admission stopped no input goes out, yet a cancel key still does, after E7 and the pane.
 #[test]
 fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     let rig = rig();
@@ -466,7 +453,6 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
         [json!({"pane_id": PANE, "keys": ["esc"]})]
     );
 
-    // The cancel key is still refused once the pane no longer runs the stored execution.
     let root_gone = hosted_target(&rig, vec![SERVER], replaced_root(&rig));
     assert_eq!(
         run(&root_gone, &[TuiInputAction::Escape]),
@@ -475,13 +461,11 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     assert_eq!(rig.server.sends().len(), 1, "no second cancel");
 }
 
-// Only a registered endpoint of this node holding the row's execution makes a target; any
-// other pane is refused and no connection is made.
 #[test]
 fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let rig = rig();
     let bound = stored(&rig.server, HostedState::Bound);
-    let unsupported = InputRefusal::Unsupported(HostKind::Herdr);
+    let unsupported = InputTarget::Refused(InputRefusal::Unknown);
     let mut foreign = bound.clone();
     foreign.location.as_mut().unwrap().execution_node = "mac-book".into();
     let mut other_key = bound.clone();
@@ -497,21 +481,14 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let forced = herdr_registry::force_for_test(registry(&rig, vec![SERVER]));
     for stored in cases {
         let target = InputTarget::from_record_for_test(&stored);
-        assert_eq!(target, InputTarget::Refused(unsupported), "{stored:?}");
-        let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let gate = crate::services::session_host::herdr_endpoints()
-            .target(&bound)
-            .expect("fixture target");
-        let ran = run_plan(&target, &gate, &plan, None);
-        assert_eq!(ran, InputRun::Refused(unsupported));
+        assert_eq!(target, unsupported, "{stored:?}");
     }
-    // A Herdr pane that reads missing is never handed to recreation.
     let target = InputTarget::from_record_for_test(&bound);
     assert!(matches!(target, InputTarget::Herdr(_)));
     drop(forced);
     assert_eq!(
         InputTarget::from_record_for_test(&bound),
-        InputTarget::Refused(unsupported),
+        unsupported,
         "no registry, no target"
     );
     assert!(rig.server.conns().is_empty(), "{:?}", rig.server.conns());
@@ -521,7 +498,6 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_herdr_once,
 };
 
-// Isolate the live config snapshot from parallel tests that install their own config.
 fn run_terminate_child(name: &str) -> bool {
     let name = format!("services::discord::krx_session_host_test_host::herdr_gate::{name}");
     if let Some(child) = std::env::var_os(TERMINATE_TEST_CHILD) {
@@ -605,8 +581,6 @@ fn m0_terminate_off_has_zero_effect() {
     assert_eq!(rig.server.mutations().len(), 1);
 }
 
-// The pane-verified override admits only an absent marker and only for a terminate: another
-// host, an unreadable or unrecognized marker, and input or cancel keys stay refused unwritten.
 #[test]
 fn by_pane_override_admits_only_an_absent_marker_for_terminate() {
     if run_terminate_child("by_pane_override_admits_only_an_absent_marker_for_terminate") {
@@ -715,8 +689,6 @@ fn m1_input_pin_races_terminate_across_fresh_targets() {
     herdr(&a).discard_pin();
 }
 
-/// The termination service driven end to end against the fake server, a throwaway PG row and a
-/// scripted OS.
 mod service {
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -730,7 +702,6 @@ mod service {
 
     type CloseHook = Box<dyn FnOnce() + Send>;
 
-    /// The recorded pane as the server lists it: gone from the start, after a close, or never.
     pub(super) struct PaneLife {
         inner: Arc<dyn HerdrTransport>,
         gone: AtomicBool,
@@ -748,7 +719,6 @@ mod service {
             })
         }
 
-        /// Runs once, after the close reached the server and before the service reads the end.
         pub(super) fn on_close(&self, hook: CloseHook) {
             *self.on_close.lock().unwrap() = Some(hook);
         }
@@ -782,7 +752,6 @@ mod service {
             witness: &ServerWitness,
         ) -> crate::services::session_host::herdr_for_test::contract::HerdrOutcome {
             let outcome = self.inner.call_with_witness(call, witness);
-            // The service's only witnessed write is its close; `closes` asserts the shape.
             if !call.request.is_read_only_for_test() {
                 if self.vanish_on_close {
                     self.gone.store(true, Ordering::SeqCst);
@@ -808,7 +777,6 @@ mod service {
         }
     }
 
-    /// This node's registry, live switch and one PG row holding `row`, with its hold taken.
     pub(super) struct Service {
         pub(super) pool: sqlx::PgPool,
         db: TestPostgresDb,
@@ -833,7 +801,8 @@ mod service {
             let _node = crate::config::session_hosts::force_for_test(Some("mac-mini"), &[]);
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let shared = crate::services::discord::make_shared_data_for_tests();
+            let mut shared = crate::services::discord::make_shared_data_for_tests();
+            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
             let mut record = stored(&rig.server, HostedState::Bound);
             record.owner.discord_token_hash = shared.token_hash.clone();
             record.execution_nonce = nonce.into();
@@ -863,7 +832,6 @@ mod service {
             terminate_explicit_herdr_for_test(request, self.shared.clone(), &self.pool).await
         }
 
-        /// The row's state and nonce.
         pub(super) async fn row(&self) -> (String, String) {
             sqlx::query_as("SELECT hosted_execution->>'state', hosted_execution->>'execution_nonce' FROM sessions WHERE session_key = $1")
                 .bind(KEY).fetch_one(&self.pool).await.unwrap()
@@ -895,7 +863,6 @@ mod service {
             .block_on(future)
     }
 
-    /// A launch of `nonce` under the rig's runtime root, its provider alive.
     pub(super) fn launch_of(nonce: &str) -> Arc<dyn ProcessOs> {
         Arc::new(FakeOs::launched(env_naming(&context(nonce))))
     }
@@ -923,7 +890,6 @@ fn m1_service_missing_pane_absent_provider_retires_pg() {
         let (probe_shared, probe_window) = (service.shared.clone(), window.clone());
         probe_settlement_window(Box::new(move || {
             Box::pin(async move {
-                // Input that arrives after the hold is gone: a fresh target of the execution and the queue.
                 let pane = herdr_registry::registry().target(&record).unwrap();
                 let pinned = pane.pin(Mutation::Input);
                 pane.discard_pin();
@@ -1034,7 +1000,6 @@ fn m1_afterwrite_never_auto_retries_pg() {
         );
         assert_eq!(service.row().await, ("bound".into(), NONCE.into()));
         assert!(held(NONCE));
-        // A repeated command judges afresh: a root replaced since then refuses before any write.
         os.swap(replaced_root(&rig));
         assert_eq!(
             service.terminate(NONCE).await,
@@ -1091,7 +1056,6 @@ fn m1_retire_cas_failure_keeps_hold_pg() {
         let mut successor = stored(&rig.server, HostedState::Bound);
         successor.owner.discord_token_hash = service.shared.token_hash.clone();
         successor.execution_nonce = service::SUCCESSOR.into();
-        // A successor row lands between the close and the retire CAS.
         pane.on_close(Box::new(move || {
             runtime.block_on(async {
                 sqlx::query("UPDATE sessions SET hosted_execution = $2 WHERE session_key = $1")
@@ -1115,8 +1079,6 @@ fn m1_retire_cas_failure_keeps_hold_pg() {
     });
 }
 
-// The captured actor stops answering between the hold release and the settlement check;
-// an unanswered read is never an idle mailbox.
 #[test]
 fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
     if run_terminate_child("m2_settlement_mailbox_unreadable_is_indeterminate_pg") {
@@ -1130,7 +1092,6 @@ fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
     block_on(async {
         let service = Service::start(&rig, pane, os, NONCE).await;
         let channel = serenity::model::id::ChannelId::new(1);
-        // The mailbox actor lives on a runtime of its own, so the test can end it mid-service.
         let (started, stop) = (
             std::sync::mpsc::channel(),
             tokio::sync::oneshot::channel::<()>(),
@@ -1179,8 +1140,6 @@ fn m2_settlement_mailbox_unreadable_is_indeterminate_pg() {
     });
 }
 
-// A stop between the close and the retire CAS leaves the row Bound with hold, turn and fence; a
-// rerun retires without a second close (a real restart also drops the mailbox turn and fence).
 #[test]
 fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
     if run_terminate_child("m2t_u8_stop_between_close_and_cas_then_rerun_pg") {
@@ -1199,7 +1158,6 @@ fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
         pane.on_close(Box::new(move || {
             let _ = stopped_tx.send(());
         }));
-        // The stop fires inside the close call, so the run is dropped before it sees the reply.
         let first = tokio::select! {
             biased;
             _ = stopped_rx => None,
@@ -1207,7 +1165,6 @@ fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
         };
         assert_eq!(first, None, "the run stopped after its close");
         assert_eq!(closes(&rig).len(), 1);
-        // The rerun loads this row as the service does: still Bound under the same nonce.
         let pool: &sqlx::PgPool = &service.pool;
         let bound = Some((HostedState::Bound, NONCE.to_string()));
         assert_eq!(row(pool, service::KEY).await, bound);

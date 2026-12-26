@@ -2,6 +2,7 @@ use crate::services::discord::health::test_support::LogSink as Captured;
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::tui_o::cutover::test_override::isolated_binding_case;
 use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
 
 const T: u64 = BOUND_TRANSCRIPT_FROZEN_ALERT_SECS;
@@ -61,6 +62,12 @@ fn old_transcript() -> tempfile::NamedTempFile {
 
 #[test]
 fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
+    if !isolated_binding_case(concat!(
+        module_path!(),
+        "::a_continuing_stall_warns_once_across_consumers_and_ticks"
+    )) {
+        return;
+    }
     let transcript = old_transcript();
     let path = transcript.path().to_string_lossy().into_owned();
     let read = |turn_age_secs| {
@@ -102,6 +109,12 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
 
 #[tokio::test]
 async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
+    if !isolated_binding_case(concat!(
+        module_path!(),
+        "::an_o_delivery_stall_reaches_health_and_leaves_when_o_moves"
+    )) {
+        return;
+    }
     let channel = 7_333_301;
     let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
         channel,

@@ -8,9 +8,9 @@ use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
 
 use super::SharedData;
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::hook_server::subscribe_hook_events;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{ObservedTuiPrompt, hosted_source};
 use tracing::Instrument;
 
@@ -58,8 +58,6 @@ use self::codex_idle_rollout::spawn_codex_idle_rollout_relay;
 
 mod synthetic_start_wiring;
 
-#[cfg(unix)]
-pub(in crate::services::discord) use super::task_notification_delivery::background_child_completion;
 #[cfg(unix)]
 mod claude_idle_runtime;
 #[cfg(unix)]

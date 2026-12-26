@@ -11,11 +11,10 @@ pub mod hosted_execution;
 mod provider_session_claim;
 pub use provider_session_claim::normalized_provider_session;
 mod provider_session_selector;
-pub use provider_session_selector::{
-    ProviderSessionIds, load_provider_session_ids_pg, rebind_session_provider_by_id_pg,
-};
+pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
+pub mod recorded_turn;
 #[cfg(unix)]
 #[path = "dispatched_sessions/rotation_selector.rs"]
 pub mod rotation_selector;
@@ -135,8 +134,8 @@ async fn load_bound_session_ids_pg(
     Ok(rows.into_iter().flatten().collect())
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod selector_cleanup_tests {
+#[cfg(test)]
+mod selector_cleanup_tests {
     pub struct TestPostgresDb {
         _lifecycle: crate::db::postgres::PostgresTestLifecycleGuard,
         admin_url: String,
@@ -195,44 +194,6 @@ pub mod selector_cleanup_tests {
         }
     }
 
-    pub async fn seed_session_with_selectors(
-        pool: &sqlx::PgPool,
-        session_key: &str,
-        status: &str,
-        active_dispatch_id: Option<&str>,
-    ) {
-        sqlx::query(
-            "INSERT INTO sessions
-             (session_key, status, active_dispatch_id, provider, last_heartbeat,
-              claude_session_id, raw_provider_session_id, created_at)
-             VALUES ($1, $2, $3, 'claude', NOW() - INTERVAL '7 hours',
-                     'claude-selector-1841', 'raw-selector-1841',
-                     NOW() - INTERVAL '7 hours')",
-        )
-        .bind(session_key)
-        .bind(status)
-        .bind(active_dispatch_id)
-        .execute(pool)
-        .await
-        .unwrap(); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-    }
-
-    pub async fn session_state(
-        pool: &sqlx::PgPool,
-        session_key: &str,
-    ) -> (String, Option<String>, Option<String>, Option<String>) {
-        sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
-            "SELECT status, active_dispatch_id, claude_session_id, raw_provider_session_id
-             FROM sessions
-             WHERE session_key = $1",
-        )
-        .bind(session_key)
-        .fetch_one(pool)
-        .await
-        .unwrap() // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-    }
-
-    #[cfg(test)]
     async fn upsert_claude_selector_session(
         pool: &sqlx::PgPool,
         session_key: &str,
@@ -265,11 +226,9 @@ pub mod selector_cleanup_tests {
         .expect("upsert selector session"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
     }
 
-    #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_stale_session_id_pg, load_provider_session_ids_pg,
-            mark_raw_provider_transcript_growth_if_observed_pg, reset_provider_session_pg,
+            clear_stale_session_id_pg, load_provider_session_ids_pg, reset_provider_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
@@ -483,58 +442,6 @@ pub mod selector_cleanup_tests {
             assert!(
                 !ids.raw_provider_transcript_growth_proven,
                 "a fresh raw id starts from its own baseline, not the old file's proof"
-            );
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
-
-        #[tokio::test]
-        async fn raw_provider_transcript_growth_flag_only_observation_does_not_raise_watermark() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:raw-selector-watermark-kill-path";
-            let raw_session_id = "48fdb7f3-0000-4000-8000-000000000000";
-
-            upsert_claude_selector_session(
-                &pool,
-                session_key,
-                Some("c62c2dc8-0000-4000-8000-000000000000"),
-                Some(raw_session_id),
-            )
-            .await;
-            update_raw_provider_transcript_len_watermark_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                10,
-            )
-            .await
-            .expect("write baseline watermark"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-
-            mark_raw_provider_transcript_growth_if_observed_pg(
-                &pool,
-                session_key,
-                Some("claude"),
-                raw_session_id,
-                12,
-            )
-            .await
-            .expect("kill path records sticky proof only"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-            let ids = load_provider_session_ids_pg(&pool, session_key, Some("claude"))
-                .await
-                .expect("load provider ids after growth-only observation") // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-                .expect("session row after growth-only observation"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
-
-            assert_eq!(
-                ids.raw_provider_transcript_len_watermark,
-                Some(10),
-                "kill-path evidence must not record the dead transcript's final length"
-            );
-            assert!(
-                ids.raw_provider_transcript_growth_proven,
-                "kill-path evidence may preserve growth proof without raising the watermark"
             );
 
             pool.close().await;
@@ -902,36 +809,6 @@ pub async fn update_raw_provider_transcript_len_watermark_pg(
                     IS DISTINCT FROM NULLIF(BTRIM($3), '') THEN FALSE
                ELSE COALESCE(raw_provider_transcript_growth_proven, FALSE)
                     OR ($4 > COALESCE(raw_provider_transcript_len_watermark, 0))
-             END
-         WHERE session_key = $1
-           AND ($2::TEXT IS NULL OR provider = $2)",
-    )
-    .bind(session_key)
-    .bind(provider)
-    .bind(raw_provider_session_id)
-    .bind(observed_len)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("{error}"))
-}
-
-pub async fn mark_raw_provider_transcript_growth_if_observed_pg(
-    pool: &PgPool,
-    session_key: &str,
-    provider: Option<&str>,
-    raw_provider_session_id: &str,
-    observed_len: u64,
-) -> Result<u64, String> {
-    let observed_len = i64::try_from(observed_len).unwrap_or(i64::MAX);
-    sqlx::query(
-        "UPDATE sessions
-         SET raw_provider_transcript_growth_proven = CASE
-               WHEN NULLIF(BTRIM(raw_provider_transcript_watermark_session_id), '')
-                    = NULLIF(BTRIM($3), '')
-                AND $4 > COALESCE(raw_provider_transcript_len_watermark, 0)
-               THEN TRUE
-               ELSE raw_provider_transcript_growth_proven
              END
          WHERE session_key = $1
            AND ($2::TEXT IS NULL OR provider = $2)",

@@ -1,5 +1,3 @@
-//! Physical ends are scoped to the old binding and applied between captured records.
-
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
@@ -269,7 +267,6 @@ pub(super) fn verified_observed(
     })
 }
 
-/// Called on a worker before folding native records; the current resume nonce may be newer.
 pub fn validated(
     ends: Vec<RestartEnd>,
     history: &[BindingEvent],
@@ -327,7 +324,12 @@ fn verify(
             .iter()
             .any(|event| scope_matches(&end, event, binding))
         {
-            rejected(&end, "binding scope mismatch");
+            let reason = "binding scope mismatch";
+            if same_source(&binding.source, &end.source) {
+                rejected(&end, reason);
+            } else {
+                tracing::debug!(end_id = %end.end_id, reason = %reason, "restart end not applied");
+            }
             continue;
         }
         end.source = binding.source.clone();
@@ -751,7 +753,6 @@ pub(super) fn verified_now(
     Ok(checked)
 }
 
-/// Loading precedes both boot replay and capture, so no unit crosses its end before sealing.
 pub async fn refresh<P, L, A, B>(
     writer: &mut ChannelWriter<P, L, A>,
     deriver: &mut UnitDeriver,

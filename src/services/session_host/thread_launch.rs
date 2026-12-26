@@ -1,5 +1,3 @@
-//! Selects the next host from a thread's checked policy and execution observations.
-
 use super::host_decision::HoldReason;
 use super::thread_host::{PolicyHost, note_live, parent_policy};
 use super::{HostPresence, herdr_endpoints};
@@ -8,7 +6,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::host_observation::HostKind;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::turn_host::{expected_owner, is_live_thread_endpoint};
 #[cfg(unix)]
 use crate::{
@@ -19,10 +17,8 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HerdrLaunchKind {
-    /// A new execution, including a successor to a Retired execution.
     Fresh,
     ChildFresh,
-    /// Reuse the execution selected by its Bound row.
     Bound,
 }
 

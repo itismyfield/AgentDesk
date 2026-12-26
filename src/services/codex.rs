@@ -44,9 +44,6 @@ pub struct CodexLaunchOptions {
     pub(crate) developer_instructions: Option<String>,
     pub(crate) resume_session_id: Option<String>,
     pub(crate) model: Option<String>,
-    #[cfg(any(test, feature = "test-support"))]
-    pub reasoning_effort: Option<String>,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) reasoning_effort: Option<String>,
     pub(crate) compact_token_limit: Option<u64>,
     pub(crate) readonly_mode: bool,
@@ -782,6 +779,7 @@ mod verified_admission_tests {
         cancel: Arc<CancelToken>,
     ) -> CodexHerdrTurn<'a> {
         CodexHerdrTurn {
+            session_id: None,
             pool,
             owner: idle.row.owner.clone(),
             channel_id: idle.row.owner.channel_id.parse().unwrap(),

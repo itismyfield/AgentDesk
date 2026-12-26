@@ -3,8 +3,8 @@ use serde_json::{Map, Value, json};
 use crate::db::projects::items::Item;
 use crate::db::projects::runs::Open;
 use crate::domain::pipeline::{
-    Artifact, BUDGET_STAGE, Case, Criteria, Executor, Kind, Outcome, OutputKind, Part, Run, Stage,
-    Work,
+    Artifact, BUDGET_STAGE, Case, Criteria, Criterion, Executor, Kind, Outcome, OutputKind, Part,
+    Run, Stage, Work,
 };
 
 const TITLE_CHARS: usize = 100;
@@ -78,9 +78,15 @@ pub(super) fn feedback(case: &Case, run: &Run) -> Vec<Value> {
     listed
 }
 
+pub(super) fn safe_reason(text: &str) -> String {
+    let clean = crate::utils::redact::redact_known_secrets(text);
+    crate::utils::format::safe_prefix(&clean, 1024).to_owned()
+}
+
 pub(super) fn reasons(case: &Case, run: &Run) -> Vec<String> {
     let watched = case.runs.iter().find(|by| run.target_run_id == Some(by.id));
-    let mut listed = Vec::new();
+    let escalation = run.evidence["limit_review"]["escalation"].as_str();
+    let mut listed: Vec<_> = escalation.into_iter().map(str::to_owned).collect();
     for field in ["exception", "error"] {
         let why = watched.and_then(|by| by.evidence[field].as_str());
         listed.extend(why.map(str::to_owned));
@@ -202,17 +208,7 @@ pub(super) fn entry(open: &Open, run: &Run, api: &str) -> Value {
     })
 }
 
-fn criteria(case: &Case, stage: &Stage) -> Value {
-    match &stage.part {
-        Part::Judge(judge) => match &judge.criteria {
-            Some(Criteria::Listed(listed)) => json!(listed),
-            _ => json!(case.spec.acceptance),
-        },
-        Part::Maker(_) => json!(case.spec.acceptance),
-    }
-}
-
-fn form(case: &Case, stage: &Stage, run: &Run) -> Value {
+fn form(case: &Case, stage: &Stage, run: &Run, criteria: &[Criterion]) -> Value {
     if run.kind == Kind::Triage {
         return json!({"status": "ok", "pick": "retry_stage | return_to | wait", "stage": "",
             "key": "", "reason": "고른 이유"});
@@ -230,10 +226,9 @@ fn form(case: &Case, stage: &Stage, run: &Run) -> Value {
             }
         }
         Part::Judge(_) => {
-            let listed = criteria(case, stage);
-            let listed = listed.as_array().into_iter().flatten();
-            let marks: Vec<_> = listed
-                .map(|by| json!({"id": by["id"], "pass": true, "reason": "떨어지면 이유"}))
+            let marks: Vec<_> = criteria
+                .iter()
+                .map(|by| json!({"id": by.id, "pass": true, "reason": "떨어지면 이유"}))
                 .collect();
             let classes: Vec<_> = stage.on_fail.keys().collect();
             let mut form = if case.definition.by_draft(stage) {
@@ -263,9 +258,16 @@ pub fn brief(open: &Open, run: &Run, api: &str) -> Value {
         "round": case.round(run), "brief": task});
     brief["item"]["body"] = json!(case.spec.body);
     brief["item"]["input"] = json!(case.spec.input);
-    brief["criteria"] = stage.map_or(Value::Null, |stage| criteria(case, stage));
+    let mut criteria = &case.spec.acceptance;
+    if let Some(Part::Judge(judge)) = stage.map(|stage| &stage.part)
+        && let Some(Criteria::Listed(listed)) = &judge.criteria
+    {
+        brief["item"]["acceptance"] = json!(case.spec.acceptance);
+        criteria = listed;
+    }
+    brief["criteria"] = json!(stage.map(|_| criteria));
     brief["verdicts"] = json!(verdicts(case, run));
-    brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run));
+    brief["submit"] = stage.map_or(Value::Null, |stage| form(case, stage, run, criteria));
     brief["submit_other"] = json!([
         {"status": "pending", "check_after_s": 600, "reason": "아직 판정할 때가 아닌 이유"},
         {"status": "needs_decision", "question": "사람에게 물을 것",

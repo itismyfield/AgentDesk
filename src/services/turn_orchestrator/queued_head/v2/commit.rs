@@ -17,7 +17,15 @@ pub enum Fault {
 }
 
 impl Owner {
+    pub(super) fn confirms_unpublished(&self) -> bool {
+        self.pending.is_none()
+            && super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)
+                .is_ok()
+            && read(&self.path).is_ok_and(|actual| actual == self.bytes)
+    }
+
     pub(super) fn commit(&mut self, mut next: SnapshotV2) -> Result<(), String> {
+        super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)?;
         next.prune_retry_wait();
         next.forget_departed_unkeyed_attempts();
         next.prune_hold_notices();
@@ -101,6 +109,7 @@ impl Owner {
     }
 
     pub fn recover(&mut self) -> Result<(), String> {
+        super::super::super::pending_queue_persistence::refuse_dispatch_marker(&self.path)?;
         let Some((candidate, _)) = self.pending.as_ref() else {
             return Ok(());
         };
@@ -114,7 +123,6 @@ impl Owner {
             if self.fault == Fault::Sync {
                 return Err("candidate sync unavailable".into());
             }
-            // Flush a writable file handle; parent directories use the shared sync helper.
             std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -150,7 +158,6 @@ impl Owner {
         }
     }
 
-    /// Correlates adoptions and conflicts without exposing queue contents or namespace/path text.
     fn alarm_unproved_snapshot(&self, reason: &'static str) {
         use adk_failure_policy::{Failure, resolve};
         resolve(Failure::IntegrityUnproved, |alarm| {
@@ -251,7 +258,6 @@ impl SnapshotV2 {
             let ticket = receipt
                 .strip_prefix("tk:")
                 .and_then(|value| value.split_once(':'));
-            // A partitioned ticket can name a larger original than the member still in custody.
             let protects_custody = ticket.is_some_and(|(_, digest)| {
                 digests.contains(digest)
                     || (!digests.is_empty()

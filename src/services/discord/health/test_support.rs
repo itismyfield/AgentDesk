@@ -155,13 +155,6 @@ pub(in crate::services::discord) fn isolated_runtime_root() -> (
     (env, dir, lock)
 }
 
-pub(in crate::services::discord) fn queued(message_id: u64) -> Intervention {
-    queued_at_generation(
-        message_id,
-        crate::services::discord::runtime_store::load_generation(),
-    )
-}
-
 pub(in crate::services::discord) fn queued_for_process(message_id: u64) -> Intervention {
     queued_at_generation(
         message_id,

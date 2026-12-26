@@ -1,9 +1,9 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::runtime_guide::{Bindings, Rendered, render_section};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::UserRecord;
 use crate::services::discord::response_sanitizer::PromptSection;
-use crate::services::provider::ProviderKind;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChannelKind {
@@ -70,7 +70,7 @@ pub(super) struct ChannelVm<'a> {
 }
 
 impl ChannelVm<'_> {
-    pub(super) fn render(&self, cards: bool) -> Option<Rendered> {
+    pub(super) fn render(&self) -> Option<Rendered> {
         let direct = self.context.kind == ChannelKind::Direct;
         let values = Bindings::default()
             .value("legacy_context", self.context.literal.clone())
@@ -80,7 +80,6 @@ impl ChannelVm<'_> {
             .value("current_path", Some(self.current_path.to_owned()))
             .value("provider", self.context.provider.clone())
             .value("profile", Some(self.profile.to_owned()))
-            .flag("channel.cards", !direct && cards)
             .flag("dm", direct)
             .flag("workspace.docs", self.docs)
             .rows(

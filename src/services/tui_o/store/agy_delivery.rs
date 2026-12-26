@@ -476,7 +476,10 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None)
+        crate::services::herdr_launch::clear_epoch::admit_recorded(
+            plan.key.destination.get(),
+            || Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None),
+        )?
     }
 
     fn open_at(
@@ -537,14 +540,19 @@ impl<'a> Journal<'a> {
         }
         let dir = recorded_dir(root, lease.key.destination.get(), only_new)?
             .ok_or_else(|| damage("recorded agy journal is missing"))?;
-        Self::live_at(
-            Backing::Recorded { failed: false },
-            &dir,
-            lease,
-            (execution_nonce, inputs, transcript),
-            origin,
-            only_new,
-        )
+        crate::services::herdr_launch::clear_epoch::admit_recorded(
+            lease.key.destination.get(),
+            || {
+                Self::live_at(
+                    Backing::Recorded { failed: false },
+                    &dir,
+                    lease,
+                    (execution_nonce, inputs, transcript),
+                    origin,
+                    only_new,
+                )
+            },
+        )?
     }
 
     #[cfg(unix)]
@@ -703,15 +711,19 @@ impl<'a> Journal<'a> {
         key: TurnKey,
     ) -> Result<(PathBuf, JournalLock, Option<State>), StoreError> {
         let path = dir.join(format!("{}.json", key.id));
+        let lock = JournalLock(Some(Self::lock(dir, key)?));
+        let state = read_state(&path)?;
+        Ok((path, lock, state))
+    }
+
+    fn lock(dir: &Path, key: TurnKey) -> Result<durable::LockedFile, StoreError> {
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        let lock =
-            durable::LockedFile::try_lock(options.open(dir.join(format!("{}.lock", key.id)))?)?;
-        let lock = JournalLock(Some(lock));
-        let state = read_state(&path)?;
-        Ok((path, lock, state))
+        Ok(durable::LockedFile::try_lock(
+            options.open(dir.join(format!("{}.lock", key.id)))?,
+        )?)
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -798,6 +810,18 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
         Ok(_) => Err(damage("invalid agy delivery directory")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn writer_busy(root: &Path, key: TurnKey) -> Result<bool, StoreError> {
+    let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
+        return Ok(false);
+    };
+    match Journal::lock(&dir, key) {
+        Ok(_) => Ok(false),
+        Err(error) if error.would_block() => Ok(true),
+        Err(error) => Err(error),
     }
 }
 
@@ -915,25 +939,17 @@ impl TurnLease {
         let tokens = usage
             .and_then(TurnTokenUsage::context_tokens)
             .and_then(|tokens| i64::try_from(tokens).ok());
-        sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW(),
-                                tokens=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN $5 ELSE tokens END,
-                                tokens_updated_at=CASE WHEN $5::bigint IS NOT NULL AND hosted_execution->>'execution_nonce'=$4 THEN NOW() ELSE tokens_updated_at END
-                         WHERE provider IN ('antigravity','claude','codex') AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2
-                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                 OR hosted_execution->>'state'='retired'
-                                 OR hosted_execution->>'execution_nonce'=$4)))",
-                    )
-                    .bind(self.key.destination.to_string())
-                    .bind(token_hash)
-                    .bind(self.key.nonce.to_string())
-                    .bind(execution.map(|execution| execution.simple().to_string()))
-                    .bind(tokens)
-                    .execute(pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
-        Ok(())
+        crate::db::dispatched_sessions::recorded_turn::RecordedTurn {
+            channel_id: &self.key.destination.to_string(),
+            discord_token_hash: token_hash,
+            turn_nonce: &self.key.nonce.to_string(),
+        }
+        .settle_pg(
+            pool,
+            execution.map(|execution| execution.simple().to_string()),
+            tokens,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }

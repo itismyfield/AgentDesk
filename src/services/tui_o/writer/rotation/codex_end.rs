@@ -1,5 +1,3 @@
-//! A sealed execution end proves only its recorded old-to-fresh edge, including after restore.
-
 use super::*;
 use crate::services::codex_tui::execution_end::identity;
 use crate::services::tui_o::store::codex_end::{CodexEnd, ContextSnapshot, EndBasis};
@@ -16,6 +14,40 @@ struct Edge {
     seal_seq: u64,
 }
 
+impl BindingEvent {
+    pub(super) fn hosted_codex_relaunch_from(&self, old: &Self) -> bool {
+        if self.provider != ShadowProvider::Codex
+            || self.provider != old.provider
+            || old.channel_id != self.channel_id
+            || old.tmux_session != self.tmux_session
+            || old.execution_nonce == self.execution_nonce
+        {
+            return false;
+        }
+        let (Ok(prior), Ok(fresh)) = (
+            execution_context("codex", &old.execution_nonce),
+            execution_context("codex", &self.execution_nonce),
+        ) else {
+            return false;
+        };
+        let owner = session_host::current_tmux_owner_marker();
+        fresh.launch_mode == "fresh"
+            && fresh.resume_start.is_none()
+            && fresh.expected_native_session_id.is_none()
+            && matches!(prior.launch_mode.as_str(), "fresh" | "resume")
+            && prior.source_policy == fresh.source_policy
+            && prior.host.is_some()
+            && prior.host == stable_host_identity()
+            && [&prior, &fresh].into_iter().all(|ctx| {
+                ctx.codex_herdr_source()
+                    && ctx.channel_id == Some(old.channel_id)
+                    && ctx.tmux_session == old.tmux_session
+                    && ctx.host == prior.host
+                    && ctx.owner_runtime_root == owner
+            })
+    }
+}
+
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn settle_codex_ends<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
@@ -26,7 +58,6 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.codex_end_due = false;
         let store = writer.store();
-        // A preliminary read avoids re-publishing seals whose edges already hold durable proof.
         let relevant = match store.codex_ends() {
             Ok(records) => records
                 .iter()
@@ -149,7 +180,6 @@ impl<B: BindingEvents> Sources<B> {
         {
             return None;
         }
-        // Later executions are outside this sealed interval and do not invalidate its history.
         let rows: Vec<_> = events
             .iter()
             .filter(|event| {
@@ -235,7 +265,6 @@ fn native_source(
         return false;
     };
     let mut source = stored.clone();
-    // Reopen proves the stored prefix before a reboot-renumbered dev reaches native validation.
     (source.dev, source.ino) = (fingerprint.dev, fingerprint.ino);
     identity::verify_source_for(context, &source, policy).is_ok_and(|observed| observed == root)
 }

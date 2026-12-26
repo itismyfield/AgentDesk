@@ -1,5 +1,6 @@
 #[cfg(unix)]
 use super::SharedData;
+use crate::db::dispatched_sessions::termination;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
 #[cfg(unix)]
@@ -49,14 +50,7 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     .ok()
     .flatten();
 
-    let _ = sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected'
-         WHERE session_key = $1 AND hosted_execution IS NULL",
-    )
-    .bind(session_key)
-    .execute(pool)
-    .await;
+    let _ = termination::disconnect_unhosted_pg(pool, session_key).await;
 
     prior_status.is_some_and(|status| status != "disconnected")
 }
@@ -128,18 +122,7 @@ pub(crate) async fn clear_recap_pointer(
     session_key: &str,
     expected_message_id: u64,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query(
-        "UPDATE sessions
-         SET idle_recap_message_id = NULL,
-             idle_recap_channel_id = NULL
-         WHERE session_key = $1
-           AND idle_recap_message_id = $2",
-    )
-    .bind(session_key)
-    .bind(expected_message_id as i64)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected() > 0)
+    termination::clear_idle_recap_pg(pool, session_key, expected_message_id as i64).await
 }
 
 pub(crate) async fn lookup_active_recap_for_channel(
@@ -635,16 +618,12 @@ pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
 #[cfg(unix)]
 async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::provider::ProviderKind::Antigravity;
-    use crate::services::turn_orchestrator::{
-        load_channel_pending_dispatch_marker_checked, read_channel_queue,
-    };
+    use crate::services::turn_orchestrator::read_channel_queue;
     let mailbox_idle = match shared.mailbox_peek(channel) {
         Some(handle) => handle.try_snapshot().await.is_ok_and(|state| {
             state.cancel_token.is_none()
                 && state.active_turn_nonce.is_none()
                 && state.active_user_message_id.is_none()
-                && state.pending_user_dispatch.is_none()
-                && state.intervention_queue.is_empty()
                 && state
                     .v2_queue
                     .is_none_or(|(depth, held)| depth == 0 && !held)
@@ -662,10 +641,6 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
             .is_none_or(|session| {
                 session.last_active.elapsed() >= std::time::Duration::from_secs(6 * 60 * 60)
             })
-        && matches!(
-            load_channel_pending_dispatch_marker_checked(&Antigravity, &shared.token_hash, channel),
-            Ok(None)
-        )
         && read_channel_queue(&Antigravity, &shared.token_hash, channel)
             .is_ok_and(|queue| queue.is_none_or(|queue| !queue.holds_input()))
 }

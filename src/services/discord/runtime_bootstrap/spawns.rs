@@ -271,18 +271,20 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     });
 }
 
-pub(super) fn run_bot_spawn_stale_session_gc(
-    shared_clone: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    let shared_for_session_gc = shared_clone.clone();
-    let name = format!("{}:discord_stale_session_gc", provider.as_str());
-    crate::services::resident_loops::spawn_resident(name, async move {
+pub(super) fn run_bot_spawn_stale_session_gc(shared: Arc<SharedData>) {
+    spawn_session_gc_once(async move {
         tokio::time::sleep(tokio::time::Duration::from_secs(120)).await;
         loop {
-            gc_stale_thread_sessions(&shared_for_session_gc).await;
+            gc_stale_thread_sessions(&shared).await;
             tokio::time::sleep(tokio::time::Duration::from_secs(600)).await;
         }
+    });
+}
+
+fn spawn_session_gc_once(task: impl Future<Output = ()> + Send + 'static) {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        crate::services::resident_loops::spawn_resident("discord_stale_session_gc", task);
     });
 }
 

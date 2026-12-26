@@ -1,5 +1,3 @@
-//! Dormant input adapter: replay O's parent transcript facts without storing turn state.
-
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -43,24 +41,20 @@ pub struct ChannelFact {
     pub binding: SourceBinding,
     pub through: u64,
     pub state: TurnState,
-    /// The open turn holds only `/effort`·`/model` echoes and their output: no model turn runs.
     pub local: bool,
 }
 
-/// One fact of the last poll in record order; nothing here is stored.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ordered {
     Opened {
         range: (u64, u64),
         native_turn_id: Option<String>,
     },
-    /// `aborted` marks an interrupt, which ends the turn without completing it.
     Closed {
         range: (u64, u64),
         native_turn_id: Option<String>,
         aborted: bool,
     },
-    /// A record whose text may hold an input frame, after its own turn facts.
     Input {
         range: (u64, u64),
         record_key: Option<String>,
@@ -68,7 +62,6 @@ pub enum Ordered {
     },
 }
 
-/// Where a reader stopped by a typed `Blocked` record may resume, and the state it held there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resume {
     pub after: u64,
@@ -108,18 +101,14 @@ pub struct InputFacts {
     events: Vec<Ordered>,
     saw_turn_evidence: bool,
     resume: Option<Resume>,
-    /// A resumed reader's carried state; only the carried turn's own closer may end it.
     carried: TurnState,
     awaiting_boundary: bool,
-    /// Whether the last close was an interrupt, kept only when this reader read an opener first, so
-    /// every receipt of that turn lies in what it read.
     last_close_aborted: Option<bool>,
     last_closed_range: Option<((u64, u64), u64)>,
     open_range: Option<(u64, u64)>,
-    opened: bool,
+    pub last_closed_at: Option<chrono::DateTime<chrono::Utc>>,
     local: bool,
     compact_pending: bool,
-    /// Queued inputs received and not yet run to a close.
     queued: queued::QueuedInputs,
     open_after: Option<u64>,
     assistant_only_from: Option<u64>,
@@ -137,12 +126,10 @@ pub struct InputFacts {
 }
 
 impl InputFacts {
-    /// A restart reconstructs from the same parent source, never from a saved turn cursor.
     pub fn open(binding: SourceBinding) -> Result<Self, String> {
         Self::open_at(binding, 0)
     }
 
-    /// Reads from a complete-line `offset`; a turn open there stays Unknown until it closes.
     pub fn open_at(binding: SourceBinding, offset: u64) -> Result<Self, String> {
         Self::open_capture(binding, offset, false)
     }
@@ -195,7 +182,7 @@ impl InputFacts {
             last_close_aborted: None,
             last_closed_range: None,
             open_range: None,
-            opened: false,
+            last_closed_at: None,
             local: false,
             compact_pending: false,
             queued: new_queue_tracker(),
@@ -215,7 +202,6 @@ impl InputFacts {
         })
     }
 
-    /// Reopens after a typed `Blocked` record; Unknown until the carried turn's closer or an opener.
     pub fn resume(binding: SourceBinding, resume: &Resume) -> Result<Self, String> {
         let mut facts = Self::open_at(binding, resume.after)?;
         facts.awaiting_boundary = true;
@@ -224,7 +210,6 @@ impl InputFacts {
         Ok(facts)
     }
 
-    /// Read-only observation: no prefix hash or durable checkpoint validation.
     pub fn open_observation_at(binding: SourceBinding, offset: u64) -> Result<Self, String> {
         Self::open_capture(binding, offset, true)
     }
@@ -235,7 +220,6 @@ impl InputFacts {
         facts.open_after = resume.open_after;
         Ok(facts)
     }
-    /// Carries a typed block only after the previous observation authenticates the handoff.
     pub fn resume_observation_checked(&self) -> Result<Self, String> {
         let Capture::Observation(old) = &self.capture else {
             return Err("handoff requires an observation capture".into());
@@ -273,23 +257,18 @@ impl InputFacts {
         self.poll_limited(max, Some((end, budget)))
     }
 
-    /// Set only when a typed `Blocked` record halted this reader.
     pub fn resume_point(&self) -> Option<&Resume> {
         self.resume.as_ref()
     }
 
-    /// Whether any record fact other than a row that does not itself open a turn was read.
     pub fn saw_turn_evidence(&self) -> bool {
         self.saw_turn_evidence
     }
 
-    /// A resumed reader that has not yet seen the carried turn's closer or a new opener.
     pub fn awaiting_boundary(&self) -> bool {
         self.awaiting_boundary
     }
 
-    /// Whether the last close read was an interrupt; `None` before a close whose turn this reader
-    /// read from an opener.
     pub fn last_close_aborted(&self) -> Option<bool> {
         self.last_close_aborted
     }
@@ -298,12 +277,10 @@ impl InputFacts {
         self.last_closed_range
     }
 
-    /// A queued input was received whose native run has not started, so a run is still owed.
     pub fn pending_receipt(&self) -> bool {
         self.queued.owed() > 0
     }
 
-    /// How many received inputs have not started their native run.
     pub fn owed_inputs(&self) -> usize {
         self.queued.owed()
     }
@@ -312,7 +289,6 @@ impl InputFacts {
         &self.binding
     }
 
-    /// Installs ends whose source, binding provenance and prefix a worker already checked.
     pub fn set_restart_ends(&mut self, ends: Vec<VerifiedEnd>) {
         let (failed, mut ends): (Vec<_>, Vec<_>) =
             ends.into_iter().partition(|end| end.failure.is_some());
@@ -349,7 +325,6 @@ impl InputFacts {
         })
     }
 
-    /// Worker-only: recheck the applied end's native prefix without replaying the reader.
     pub fn renew_restart_proof(&mut self) -> bool {
         let Some(index) = self
             .restart_ends
@@ -407,7 +382,7 @@ impl InputFacts {
             self.carried = TurnState::Unknown;
             self.awaiting_boundary = false;
             self.open_after = None;
-            self.opened = false;
+            self.last_closed_at = None;
             self.local = false;
             self.last_close_aborted = None;
             self.last_closed_range = None;
@@ -418,17 +393,14 @@ impl InputFacts {
         }
     }
 
-    /// The last poll's ordered facts.
     pub fn events(&self) -> &[Ordered] {
         &self.events
     }
 
-    /// Whether the captured prefix reaches the file's current end.
     pub fn caught_up(&self) -> Result<bool, String> {
         self.capture.caught_up().map_err(|e| e.to_string())
     }
 
-    /// Only a fully captured prefix at the file's current end can supply Idle.
     pub fn poll(&mut self, max_bytes: u64) -> Result<ChannelFact, String> {
         self.poll_limited(max_bytes, None)
     }
@@ -451,10 +423,12 @@ impl InputFacts {
         }
     }
 
-    /// The turn this reader treats as running, with its native id when one is known.
-    /// Where the open turn started and its native id, as a restart end names them.
     pub fn open_window(&self) -> Option<(u64, Option<String>)> {
         Some((self.open_after?, self.open_turn()?.cloned()))
+    }
+
+    pub fn model_turn_open(&self) -> bool {
+        !self.local && self.open_turn().is_some()
     }
 
     fn open_turn(&self) -> Option<Option<&String>> {
@@ -561,7 +535,7 @@ impl InputFacts {
         }) else {
             return;
         };
-        self.mark(TurnState::Idle, range, native_turn_id, false);
+        self.mark(TurnState::Idle, range, native_turn_id, &Value::Null);
         self.tracker = TurnTracker::starting_at(0);
         self.prompts = OpenPrompts::default();
         self.local = false;
@@ -700,7 +674,6 @@ impl InputFacts {
                     self.assistant_only_from = None;
                 }
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
-                // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
                     (&fact, self.open_turn().flatten())
                     && open != close
@@ -738,7 +711,6 @@ impl InputFacts {
                     TurnEvent::StrayIdle | TurnEvent::EdgeTurn => (Some(TurnState::Idle), None),
                     TurnEvent::None => {
                         if let RecordFact::Blocked(reason) = &fact {
-                            // Before a boundary the carried turn is still the one to protect.
                             let carried = match self.awaiting_boundary {
                                 true => self.carried.clone(),
                                 false => self.state.clone(),
@@ -768,8 +740,7 @@ impl InputFacts {
                 let opens = matches!(next, Some(TurnState::Open { .. }));
                 let first = opens && self.open_turn().is_none();
                 if let Some(next) = next {
-                    let aborted = aborted(self.binding.provider, &value);
-                    self.mark(next, range, closed, aborted);
+                    self.mark(next, range, closed, &value);
                 }
                 let open = matches!(self.state, TurnState::Open { .. });
                 self.compact_pending = open
@@ -846,12 +817,11 @@ impl InputFacts {
         )
     }
 
-    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, aborted: bool) {
+    fn mark(&mut self, next: TurnState, range: (u64, u64), closed: Option<String>, value: &Value) {
         self.physical_end_id = None;
         self.physical_snapshot = None;
         match &next {
             TurnState::Open { native_turn_id } => {
-                self.opened = true;
                 self.open_range = Some(range);
                 self.open_after = Some(range.1);
                 self.events.push(Ordered::Opened {
@@ -861,8 +831,9 @@ impl InputFacts {
             }
             _ if self.state != TurnState::Idle => {
                 self.open_after = None;
-                let opened = self.opened;
-                self.last_close_aborted = opened.then_some(aborted);
+                let aborted = aborted(self.binding.provider, value);
+                self.last_close_aborted = self.open_range.map(|_| aborted);
+                self.last_closed_at = value["timestamp"].as_str().and_then(|s| s.parse().ok());
                 self.last_closed_range = self.open_range.take().map(|open| (open, range.1));
                 self.queued.closed();
                 self.events.push(Ordered::Closed {

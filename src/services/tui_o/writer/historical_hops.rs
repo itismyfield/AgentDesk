@@ -1,5 +1,3 @@
-//! Restores applied binding relations without changing source boundaries or manufacturing proof.
-
 use std::collections::BTreeMap;
 
 use super::binding::{BindingEvent, BindingRecord};

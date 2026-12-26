@@ -92,7 +92,7 @@ fn interrupt(target: &dyn HostedRun) -> HerdrDelivery {
 }
 
 pub(super) enum RestartedStop {
-    Refused,
+    Refused(&'static str),
     Idle,
     Stop(HerdrStop),
 }
@@ -103,65 +103,53 @@ pub(super) async fn stop_restarted(
     channel: poise::serenity_prelude::ChannelId,
     expected: Option<&AgentHerdrStop>,
 ) -> RestartedStop {
-    use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+    use crate::services::claude_tui::activity::{self, Foreground};
+    use crate::services::tui_o::shadow::ShadowProvider;
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
+    use RestartedStop::{Idle, Refused, Stop};
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return RestartedStop::Refused;
+        return Refused("no_pool");
     };
     let Ok(_lock) = shared.session_transition_locks.acquire(channel).await else {
-        return RestartedStop::Refused;
+        return Refused("transition");
     };
     let id = channel.get();
     let kind = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return RestartedStop::Refused,
+        _ => return Refused("provider"),
     };
     let reader = provider.clone();
     let read = super::claude_stop_foreground::spawn_blocking(move || {
         let events = ChannelBindingLog::new(id, kind)
             .binding_events_since(id, 0)
-            .map_err(|_| ())?;
-        let Some(event) = events.last() else {
+            .map_err(|_| "binding_log")?;
+        let Some(event) = events.into_iter().next_back() else {
             return Ok(None);
         };
-        let source = bound_source(event).ok_or(())?.clone();
-        let path = source.path.to_str().ok_or(())?;
-        let Some(identity) = TurnIdentity::capture(&reader, path)? else {
+        let source = bound_source(&event).ok_or("unbound")?.clone();
+        let path = source.path.to_str().ok_or("path")?;
+        let Some(identity) = TurnIdentity::capture(&reader, path).map_err(|_| "turn_identity")?
+        else {
             return Ok(None);
         };
-        let binding = SourceBinding {
-            channel_id: id,
-            provider: kind,
-            source,
-        };
-        Ok::<_, ()>(Some((
-            event.tmux_session.clone(),
-            event.execution_nonce.clone(),
-            binding,
-            identity,
-        )))
+        Ok::<_, &str>(Some((event, source, identity)))
     })
     .await;
-    let (logical, nonce, binding, identity) = match read {
+    let (event, source, identity) = match read {
         Ok(Ok(Some(turn))) => turn,
-        Ok(Ok(None)) => return RestartedStop::Idle,
-        _ => return RestartedStop::Refused,
+        Ok(Ok(None)) => return Idle,
+        Ok(Err(reason)) => return Refused(reason),
+        Err(_) => return Refused("read_task"),
     };
-    let lookup = crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_lookup;
-    let HostedLookup::Found(found) = lookup(
-        pool,
-        std::slice::from_ref(&shared.token_hash),
-        provider,
-        id,
-        &logical,
-    )
-    .await
-    else {
-        return RestartedStop::Refused;
+    let (logical, nonce) = (event.tmux_session, event.execution_nonce);
+    let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup;
+    let tokens = std::slice::from_ref(&shared.token_hash);
+    let HostedLookup::Found(found) = lookup(pool, tokens, provider, id, &logical).await else {
+        return Refused("execution_lookup");
     };
     let HostedRecord::Known(record) = &found.record else {
-        return RestartedStop::Refused;
+        return Refused("execution_record");
     };
     let record = record.clone();
     if record.state != HostedState::Bound
@@ -172,20 +160,20 @@ pub(super) async fn stop_restarted(
         || record.owner.provider != provider.as_str()
         || shared.mailbox(channel).has_active_turn().await != Ok(false)
     {
-        return RestartedStop::Refused;
+        return Refused("execution_changed");
     }
     let Ok(turn_nonce) = found.turn_nonce(pool).await else {
-        return RestartedStop::Refused;
+        return Refused("turn_nonce");
     };
     if let Some(expected) = expected
         && (expected.execution != record
             || expected.turn_nonce != turn_nonce
             || !expected.still_assigned(pool).await)
     {
-        return RestartedStop::Refused;
+        return Refused("assignment");
     }
     let Some(target) = hosted_run::of(&record) else {
-        return RestartedStop::Refused;
+        return Refused("target");
     };
     let claim = match control::begin(
         shared.restart.native_channel_owners.get(),
@@ -202,117 +190,119 @@ pub(super) async fn stop_restarted(
         Ok(Authority::Claimed(claim)) => Some(claim),
         Ok(Authority::Ordinary) => None,
         Ok(Authority::AlreadyRequested | Authority::Settled(..)) => {
-            return RestartedStop::Stop(HerdrStop::AlreadyRequested);
+            return Stop(HerdrStop::AlreadyRequested);
         }
         Err(detail) => {
             tracing::warn!(channel_id = id, %detail, "restarted stop authority held");
-            return RestartedStop::Refused;
+            return Refused("authority");
         }
     };
     let recorded = claim.is_some();
+    let receipt = match &claim {
+        Some(claim) => claim.user_receipt().await,
+        None => None,
+    };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
-        let Some(path) = binding.source.path.to_str() else {
-            return RestartedStop::Refused;
+        let Some(path) = source.path.to_str() else {
+            return Refused("path");
         };
-        let current =
-            || source_matches(id, &logical, &nonce, &provider, path) && identity.current();
-        if !current() {
-            return RestartedStop::Refused;
-        }
-        let codex_verdict = || -> Result<(), RestartedStop> {
-            let TurnIdentity::Codex(turn) = &identity else {
-                return Err(RestartedStop::Refused);
+        let current = || source_matches(id, &logical, &nonce, &provider, path);
+        let check = || {
+            if !current() {
+                return Err(Refused("source"));
+            }
+            let turn = match &identity {
+                TurnIdentity::Claude(turn) => {
+                    let now = activity::observe_restarted_stop(&logical, target.working());
+                    if !turn.still_current() {
+                        return Err(Refused("identity"));
+                    }
+                    if now.foreground == Foreground::Idle {
+                        return Err(Idle);
+                    }
+                    if !recorded {
+                        return Err(Refused("no_claim"));
+                    }
+                    let (uuid, receipt) = receipt.as_ref().ok_or(Refused("no_user_receipt"))?;
+                    if !turn.matches(uuid, receipt) {
+                        return Err(Refused("foreign_prompt"));
+                    }
+                    let file = (source.dev, source.ino);
+                    if !now.foreground_matches(&source.path, Some(&nonce), Some(file), Some(id)) {
+                        return Err(Refused("foreground"));
+                    }
+                    if !now.starts_at(receipt.row) {
+                        return Err(Refused("foreign_prompt"));
+                    }
+                    return Ok(Some(now));
+                }
+                TurnIdentity::Codex(turn) => turn,
             };
-            let ctx = crate::services::tui_prompt_dedupe::binding_context::execution_context(
-                "codex", &nonce,
-            )
-            .map_err(|_| RestartedStop::Refused)?;
+            use crate::services::tui_prompt_dedupe::binding_context::execution_context;
+            let ctx = execution_context("codex", &nonce).map_err(|_| Refused("codex_context"))?;
             if ctx.tmux_session != logical
                 || ctx.channel_id != Some(id)
                 || ctx.owner_runtime_root != record.owner.runtime_root
                 || turn.started_time.is_none_or(|at| at < ctx.created_at)
             {
-                return Err(RestartedStop::Refused);
+                return Err(Refused("codex_execution"));
             }
             if target.ended() {
-                return Err(RestartedStop::Idle);
+                return Err(Idle);
             }
             let now = turn.current().map_err(|reason| match reason {
-                HerdrNotSent::Idle => RestartedStop::Idle,
-                _ => RestartedStop::Refused,
+                HerdrNotSent::Idle => Idle,
+                _ => Refused("codex_turn"),
             })?;
             if now.stopped(&nonce) {
-                return Err(RestartedStop::Idle);
+                return Err(Idle);
             }
             turn.unasked(&nonce, &*target)
-                .map_err(|_| RestartedStop::Refused)
-        };
-        let foreground = (provider == ProviderKind::Claude)
-            .then(|| ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding)));
-        let active = match provider {
-            ProviderKind::Claude => {
-                let Some(evidence) = foreground.as_ref() else {
-                    return RestartedStop::Refused;
-                };
-                match evidence.phase() {
-                    ClaudeTuiInterruptPhase::PromptReady if current() => {
-                        return RestartedStop::Idle;
-                    }
-                    ClaudeTuiInterruptPhase::ActiveGeneration => true,
-                    _ => false,
-                }
+                .map_err(|_| Refused("codex_approval"))?;
+            if !recorded {
+                return Err(Refused("no_claim"));
             }
-            ProviderKind::Codex => match codex_verdict() {
-                Ok(()) => true,
-                Err(verdict) => return verdict,
-            },
-            _ => false,
+            Ok(None)
         };
-        if !active
-            || !recorded
-            || !herdr_cancel_enabled()
-            || !herdr_stop_settlement_available()
-            || !target.pin_cancel()
-        {
-            return RestartedStop::Refused;
+        let first = match check() {
+            Ok(snapshot) => snapshot,
+            Err(verdict) => return verdict,
+        };
+        if !herdr_cancel_enabled() || !herdr_stop_settlement_available() {
+            return Refused("disabled");
         }
-        if !source_matches(id, &logical, &nonce, &provider, path)
-            || (provider != ProviderKind::Codex && !identity.current())
-            || !herdr_cancel_enabled()
-            || foreground
-                .as_ref()
-                .is_some_and(|evidence| !evidence.still_active(&logical, path, Some(&nonce)))
+        if !target.pin_cancel(target.cancel_wait()) {
+            return Refused("pin");
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if provider == ProviderKind::Codex
+            && let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take()
         {
+            action();
+        }
+        let recheck = check().and_then(|now| {
+            if first.zip(now).is_some_and(|(a, b)| !a.same_turn(&b)) || !current() {
+                return Err(Refused("recheck"));
+            }
+            herdr_cancel_enabled()
+                .then_some(())
+                .ok_or(Refused("disabled"))
+        });
+        if let Err(verdict) = recheck {
             target.drop_pin();
-            return RestartedStop::Refused;
+            return verdict;
         }
-        if provider == ProviderKind::Codex {
-            #[cfg(all(any(test, feature = "test-support"), unix))]
-            if let Some(action) = test_hooks::AFTER_CODEX_PIN.lock().unwrap().take() {
-                action();
-            }
-            if let Err(verdict) = codex_verdict() {
-                target.drop_pin();
-                return verdict;
-            }
-            if !source_matches(id, &logical, &nonce, &provider, path) {
-                target.drop_pin();
-                return RestartedStop::Refused;
-            }
-        }
-        RestartedStop::Stop(match interrupt(&*target) {
+        Stop(match interrupt(&*target) {
             HerdrDelivery::NotSent(why) => HerdrStop::Refused(why),
             delivery => HerdrStop::Requested(delivery),
         })
     })
     .await
-    .unwrap_or(RestartedStop::Stop(HerdrStop::Requested(
-        HerdrDelivery::Indeterminate,
-    )));
+    .unwrap_or(Stop(HerdrStop::Requested(HerdrDelivery::Indeterminate)));
     let result = match &sent {
-        RestartedStop::Stop(HerdrStop::Requested(HerdrDelivery::Indeterminate)) => None,
-        RestartedStop::Stop(HerdrStop::Requested(HerdrDelivery::Sent)) => {
+        Stop(HerdrStop::Requested(HerdrDelivery::Indeterminate)) => None,
+        Stop(HerdrStop::Requested(HerdrDelivery::Sent)) => {
             Some(NativeControlResult::InterruptAccepted)
         }
         _ => Some(NativeControlResult::Unconfirmed),
@@ -812,6 +802,9 @@ fn deliver(
         if let Some(action) = test_hooks::AFTER_IDENTITY.lock().unwrap().take() {
             action();
         }
+        let wait = target.cancel_wait();
+        let started = std::time::Instant::now();
+        let remaining = || wait.saturating_sub(started.elapsed());
         let write = || {
             let submission = state.submission.lock().unwrap_or_else(|e| e.into_inner());
             if submission.submission == HerdrSubmission::Unsubmitted {
@@ -820,9 +813,8 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
-            let foreground = (*provider == ProviderKind::Claude).then(|| {
-                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None)
-            });
+            let foreground = (*provider == ProviderKind::Claude)
+                .then(|| ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce)));
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -858,7 +850,7 @@ fn deliver(
                 }
                 _ => return Err(NotAdmitted),
             }
-            if !target.pin_cancel() {
+            if !target.pin_cancel(remaining()) {
                 return Err(Gate);
             }
             if !source_current()
@@ -919,8 +911,12 @@ fn deliver(
                 )
             }
             ProviderKind::Codex => {
-                crate::services::codex_tui::input::try_with_composer_mutation_lock(logical, write)
-                    .ok_or(Gate)?
+                crate::services::codex_tui::input::wait_with_composer_mutation_lock(
+                    logical,
+                    remaining(),
+                    write,
+                )
+                .ok_or(Gate)?
             }
             _ => Err(NotAdmitted),
         }

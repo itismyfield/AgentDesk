@@ -1,5 +1,3 @@
-//! A durable Codex End plus its exact first fresh successor Seal proves only that applied hop.
-
 use crate::services::session_host;
 use std::time::{Duration, SystemTime};
 
@@ -381,7 +379,6 @@ async fn exercise_herdr_codex_clear(
             .is_none(),
         "a bare Herdr pair does not grant verified tmux authority"
     );
-    // Capture an ordinary metadata row so the live cursor is durable before the clear.
     std::fs::OpenOptions::new()
         .append(true)
         .open(&fixture.old_path)

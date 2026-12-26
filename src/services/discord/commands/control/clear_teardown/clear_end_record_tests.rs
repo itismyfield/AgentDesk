@@ -49,7 +49,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
     }
     let _binding_root = BindingRoot(p5::test_root());
     p5::set_test_root(Some(root));
-    let log = p5::log_path(channel).unwrap().unwrap();
+    let log = p5::log_path(channel).unwrap();
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
 
     let runtime_root = session_host::current_tmux_owner_marker();

@@ -302,13 +302,12 @@ class ReleasePackagingTests(unittest.TestCase):
             guide,
         )
         values = {
+            "{{#if agent.id}}{{agent.id}}{{else}}ID{{/if}}": "a" * 32,
             "{{channel_id}}": str(2**64 - 1),
             "{{sendfile_key}}": "discord_" + "x" * 16,
             "{{bot.name}}": "p" * 32,
             "{{bot.command}}": "command",
             "{{bot.notify}}": "notify",
-            "{{#if channel.cards}}": "",
-            "{{/if}}": "",
         }
         rendered = guide
         for name, value in values.items():
@@ -319,15 +318,13 @@ class ReleasePackagingTests(unittest.TestCase):
 
         text = " ".join(guide.casefold().split())
         topics = (
-            "## tools", "## formatting", "agentdesk guide <topic>", "assistant text",
-            "tool card", "thinking block", "non-image file", "queue", "held", "!clear",
-            "!restart", "!stop", "--expect-reply", "kst", "inline code", "code block",
-            "api_friction", "lane", "campaign", "card",
+            "## tools", "agentdesk guide <topic>", "답변", "도구 카드", "생각", "기타 파일",
+            "agentdesk guide queue", "보류", "agentdesk guide commands", "--expect-reply",
+            "kst", "인라인 코드", "코드 블록", "api_friction", "lane", "campaign", "card", "키 비공개",
         )
         self.assertEqual([topic for topic in topics if topic not in text], [])
-        self.assertRegex(text, r"tool result images?[^.]*automatic")
-        self.assertRegex(text, r"(?:do not|never|don't) re-?send\b[^.]*\bimages?\b")
-        self.assertRegex(text, r"only in (?:this|your own) channel[^.]*user[^.]*(?:ask|request)")
+        self.assertRegex(text, r"결과 이미지[^.]*자동 첨부[^.]*재전송 금지")
+        self.assertIn("사용자 요청 시 자기 채널만 제어", text)
 
     def test_source_and_release_install_every_packaged_contract_asset(self):
         release = self.unpack_darwin_release()

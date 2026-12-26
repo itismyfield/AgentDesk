@@ -1,6 +1,3 @@
-//! One granted re-post send: the writer seam it needs, the permit that owns the spent slot, and
-//! the dispatch that starts its request under the gate and then owns the request's timeout.
-
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -25,14 +22,9 @@ const MARKER_CANNOT_TRAVEL: &str = "the marker cannot travel";
 const TOO_LITTLE_TIME: &str = "too little time left before the deadline";
 const WRITER_NOT_LIVE: &str = "withdrawn before the Prepared";
 
-/// What the channel's writer lends a re-post turn. The original path, Auto and an operator
-/// resume all go through the same writer, so one channel has one open Prepared at a time.
 pub trait RepostWriter {
-    /// The channel's delivery lease; dropping it releases the lease.
     type Lease: Send + 'static;
-    /// Settles an open Prepared of the channel; `false` while one is still open.
     fn settle_open(&mut self) -> impl Future<Output = bool> + Send;
-    /// Writer stop, violation, exclusion, delivery_allowed, s3act availability and drain.
     fn guard(&self) -> Result<(), String>;
     fn output_origin(
         &self,
@@ -40,22 +32,17 @@ pub trait RepostWriter {
     ) -> Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact> {
         None
     }
-    /// The anchor the piece's earlier serial replied to; a re-post replies to the same one.
     fn reply_to(&self, _key: &PieceKey) -> Option<u64> {
         None
     }
 
     fn try_lease(&self) -> Option<Self::Lease>;
     fn gate(&self) -> Arc<OwnershipGate>;
-    /// Whether holder and run still let a request leave; read without the gate lock.
     fn live(&self) -> Arc<dyn Fn() -> bool + Send + Sync>;
-    /// The shared POST count belongs to the request, including its retry waits and timeout.
     fn start_request(&self) -> Box<dyn Send> {
         Box::new(())
     }
-    /// Appends this send's ordinary Prepared at `epoch`. Runs under the gate lock: no await.
     fn prepare(&mut self, epoch: u64, permit: &DispatchPermit) -> Result<(), String>;
-    /// Records how a prepared send ended; `Unsent` withdraws the Prepared.
     fn record(&mut self, report: &DispatchReport) -> impl Future<Output = ()> + Send;
 }
 
@@ -67,17 +54,11 @@ pub enum GuardReason {
     Approval(String),
 }
 
-/// What a turn may do next. `Granted` is the only one that sends, and only through `start`.
 #[derive(Debug)]
 pub enum Admission<L> {
-    Granted {
-        permit: DispatchPermit,
-        lease: L,
-    },
-    /// Not admitted: the existing single-shot path, once.
+    Granted { permit: DispatchPermit, lease: L },
     LegacyOff,
     WaitForOpen,
-    /// Wait for fresh evidence or recovery; nothing is sent.
     ObserveOnly,
     AlreadyResolved,
     CapReached,
@@ -85,13 +66,10 @@ pub enum Admission<L> {
     GuardRejected(GuardReason),
 }
 
-/// The right to send one spent slot once. It owns the grant, so neither a re-read row nor a
-/// copy can make another; only the runner builds it from a committed grant.
 #[derive(Debug)]
 pub struct DispatchPermit {
     grant: SlotGrant,
     payload: String,
-    /// The wire deadline, counted from before the grant was asked.
     deadline: Instant,
 }
 
@@ -124,20 +102,16 @@ impl DispatchPermit {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DispatchEnd {
-    /// The gate was not owned at admission: no Prepared and no request. The slot stays spent.
     NotAdmitted,
-    /// Withdrawn before any request; no Prepared unless the writer took one.
     Withdrawn(String),
     Sent(DispatchReport),
 }
 
 enum Run {
     Done(DispatchEnd),
-    /// The request after its first poll, in a task that also holds the lease and the timeout.
     Running(JoinHandle<WireOutcome>, DispatchCounts),
 }
 
-/// Field order drops the request before its shared count, including on timeout or cancellation.
 struct CountedRequest<F> {
     request: Pin<Box<F>>,
     _running: Box<dyn Send>,
@@ -151,7 +125,6 @@ impl<F: Future> Future for CountedRequest<F> {
     }
 }
 
-/// A started dispatch. Dropping it stops only the wait: the task still ends the request.
 pub struct Started {
     grant: SlotGrant,
     envelope: Option<RepostEnvelope>,
@@ -171,8 +144,6 @@ fn withdrawn(permit: DispatchPermit, reason: &str) -> Started {
     }
 }
 
-/// Under the gate: rechecks, appends the Prepared and polls the request once. The rest of the
-/// request, its 429 waits and its timeout run in one task that holds the lease until it ends.
 pub async fn start<W: RepostWriter>(
     writer: &mut W,
     permit: DispatchPermit,
@@ -194,7 +165,6 @@ pub async fn start<W: RepostWriter>(
     let admitted = Arc::new(AtomicU64::new(0));
     let (observed, writer_live, deadline) = (gate.subscribe(), writer.live(), permit.deadline);
     let epoch = Arc::clone(&admitted);
-    // Checked before every request leaves; the gate is observed, never locked again.
     let live = Arc::new(move || {
         observed.borrow().epoch() == Some(epoch.load(Ordering::SeqCst))
             && writer_live()
@@ -231,7 +201,6 @@ pub async fn start<W: RepostWriter>(
             let request = request.expect("the first poll created the request");
             let task = tokio::spawn(async move {
                 let ended = tokio::time::timeout(POST_TIMEOUT, request).await;
-                // The request is dropped, so aborted, before the lease goes.
                 drop(lease);
                 ended.unwrap_or(WireOutcome::TimedOut)
             });
@@ -246,8 +215,6 @@ pub async fn start<W: RepostWriter>(
 }
 
 impl Started {
-    /// Waits for the request, records it with the writer and settles the slot in PostgreSQL. A
-    /// response that kept the marker also becomes the piece's receipt.
     pub async fn finish<W: RepostWriter>(
         self,
         writer: &mut W,

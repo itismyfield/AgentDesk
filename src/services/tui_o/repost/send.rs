@@ -1,6 +1,3 @@
-//! One bounded re-post dispatch: at most one counted POST. A confirmed 429 created nothing, so it
-//! is not counted and is the only reason to send again within the dispatch.
-
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,7 +7,6 @@ use serenity::{ButtonStyle, CreateActionRow, CreateButton, CreateMessage};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
-/// Discord rejects a longer nonce.
 const NONCE_LEN: usize = 25;
 const MAX_NOTE_CHARS: usize = 2048;
 pub const REPOST_NOTE: &str = "재확인 후 추가 전달";
@@ -56,7 +52,6 @@ pub fn component_footer(
     })
 }
 
-/// The identifiers every send of one piece carries: the full marker, and a nonce derived from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepostIds {
     nonce: String,
@@ -64,7 +59,6 @@ pub struct RepostIds {
 }
 
 impl RepostIds {
-    /// `None` when the marker cannot travel intact; there is no re-post without one.
     pub fn for_piece(marker: &str) -> Option<Self> {
         let footer_chars = REPOST_NOTE.chars().count() + 1 + marker.chars().count();
         if marker.trim().is_empty() || footer_chars > MAX_NOTE_CHARS {
@@ -100,7 +94,6 @@ impl RepostIds {
     }
 }
 
-/// What one dispatch sends: the stored piece content unchanged, identifiers outside it.
 #[derive(Clone, Debug)]
 pub struct RepostEnvelope {
     pub(crate) channel: u64,
@@ -114,7 +107,6 @@ pub struct RepostEnvelope {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
-    /// The message the original replied to; a deleted one leaves the re-post unreferenced.
     pub(crate) reply_to: Option<u64>,
 }
 
@@ -134,7 +126,6 @@ impl RepostEnvelope {
         Self::original(channel, content, ids)
     }
 
-    /// A piece's first post while re-posting is on: the content plus the shared nonce.
     pub(crate) fn original(channel: u64, content: String, ids: RepostIds) -> Self {
         Self {
             channel,
@@ -193,7 +184,6 @@ impl RepostEnvelope {
         self.carries_marker(created)
     }
 
-    /// A re-post counts as identified only when the created message kept its marker.
     pub(crate) fn carries_marker(&self, created: &CreatedMessage) -> bool {
         !self.additional || created.footers.iter().any(|footer| self.ids.names(footer))
     }
@@ -223,14 +213,10 @@ pub struct CreatedMessage {
 pub enum WireOutcome {
     Created(CreatedMessage),
     Withheld(String),
-    /// 400, 403 or 404: the channel refuses the bot.
     Refused(u16),
     Throttled(Option<chrono::DateTime<chrono::Utc>>),
-    /// A request left and its result is unknown; it may have posted.
     Uncertain(String),
-    /// No counted request left: the guard withdrew it or it could not be built.
     Unsent(String),
-    /// The dispatch overran its timeout; the request task was aborted and awaited.
     TimedOut,
 }
 
@@ -241,7 +227,6 @@ struct WireCount {
     throttled: AtomicU32,
 }
 
-/// Checked right before each request leaves.
 pub struct AttemptGuard {
     count: Arc<WireCount>,
     live: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -259,7 +244,6 @@ impl AttemptGuard {
         self.count.counted.load(Ordering::SeqCst) > 0
     }
 
-    /// Refuses once a counted request went out or `live` (holder, source, deadline) says stop.
     pub fn begin(&self) -> Result<(), String> {
         if self.count.counted.load(Ordering::SeqCst) > 0 {
             return Err("this dispatch already sent its counted POST".into());
@@ -272,14 +256,12 @@ impl AttemptGuard {
         Ok(())
     }
 
-    /// The request just sent drew a 429, so it leaves the count.
     pub fn throttled(&self) {
         self.count.counted.fetch_sub(1, Ordering::SeqCst);
         self.count.throttled.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-/// `wire == counted + throttled`, and `counted <= 1`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DispatchReport {
     #[cfg(any(test, feature = "test-support"))]
@@ -308,7 +290,6 @@ pub trait BoundedTransport {
     ) -> impl Future<Output = WireOutcome> + Send + 'static;
 }
 
-/// The counts of one handed-over dispatch: the same cells its guard writes.
 pub struct DispatchCounts(Arc<WireCount>);
 
 impl DispatchCounts {
@@ -327,8 +308,6 @@ impl DispatchCounts {
     }
 }
 
-/// One dispatch's request, built with its guard inside but not yet polled, so the caller can
-/// poll it first under the gate and then own its timeout. Dropped unpolled, nothing was sent.
 pub fn hand_over(
     transport: &impl BoundedTransport,
     envelope: &RepostEnvelope,
@@ -358,7 +337,6 @@ pub async fn send_within(
         Ok(Ok(outcome)) => outcome,
         Ok(Err(join)) => WireOutcome::Uncertain(format!("post task ended: {join}")),
         Err(_) => {
-            // Report only after the aborted request is gone.
             task.abort();
             let _ = (&mut task).await;
             WireOutcome::TimedOut

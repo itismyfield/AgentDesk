@@ -1,15 +1,11 @@
-//! Writer membership is fixed for the process. Gateway placement seeds legacy adoption;
-//! PG execution authority is read separately before foreign-store diagnostics.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Once, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::config::{AgentChannelConfig, Config};
+use crate::config::{AgentChannelConfig, Config, RuntimeMode};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider_hosting::RuntimeMode;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::writer::WriterAlarm;
@@ -24,7 +20,6 @@ pub(crate) use children::RetirementTicket;
 
 #[derive(Clone, Debug, Default)]
 pub struct BootChannels {
-    /// The selection and, on the home, each committed channel the selection left out.
     channels: BTreeSet<u64>,
     bindings: BTreeSet<u64>,
     children: children::ChildEntries,
@@ -32,12 +27,9 @@ pub struct BootChannels {
     init_scope: Arc<OnceLock<Arc<crate::services::session_host::surface_policy::InitScope>>>,
     selected: BTreeSet<u64>,
     agy: agy::AgySelection,
-    /// Every TUI binding in the boot config, selected or not.
     tui_bindings: BTreeSet<u64>,
     dormant_channels: BTreeSet<u64>,
-    /// Initial reservations can only be installed before this snapshot is published.
     late_adopt_capable: bool,
-    /// The boot turn selection, which live reloads never change.
     turn: crate::services::tui_o::turn_mode::TurnConfig,
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
     fallback_site: Site,
@@ -57,7 +49,6 @@ struct ExecutionReadPool {
     pool: sqlx::PgPool,
 }
 
-/// Membership as configured; the adoption states and kept committed channels are process state.
 impl PartialEq for BootChannels {
     fn eq(&self, other: &Self) -> bool {
         fn selected(boot: &BootChannels) -> impl PartialEq + '_ {
@@ -79,12 +70,10 @@ impl PartialEq for BootChannels {
 
 static BOOT: OnceLock<BootChannels> = OnceLock::new();
 
-/// The config's `tui_o` section, or its defaults when the config has none.
 pub fn tui_o_of(config: &Config) -> &TuiOConfig {
     TuiOConfig::or_default(config.tui_o.as_ref())
 }
 
-/// The channels the config selects: the explicit list, or with `all_tui` every TUI binding.
 pub(crate) fn configured_channels(config: &Config) -> BTreeSet<u64> {
     let writer = &tui_o_of(config).writer;
     if !writer.all_tui() {
@@ -95,7 +84,6 @@ pub(crate) fn configured_channels(config: &Config) -> BTreeSet<u64> {
         .unwrap_or_default()
 }
 
-/// Dormant membership as configured; only validation decides whether these writers are selected.
 pub(crate) fn configured_dormant_channels(config: &Config) -> BTreeSet<u64> {
     tui_o_of(config).writer.dormant_channels.clone()
 }
@@ -106,8 +94,6 @@ enum SelectedChannelKind {
     Agy,
 }
 
-/// The selected channels' kinds. An unset `all_tui` that cannot apply here (no cluster ids, or a
-/// binding it would reject) selects nothing instead of failing the boot.
 fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
@@ -136,8 +122,6 @@ fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedC
     listed_kinds(config, "tui_o.writer.channels", &writer.channels)
 }
 
-/// The TUI kind `channel` runs as. The inner error names why it is not a TUI; the outer one is a
-/// binding whose kind cannot be told.
 fn tui_kind(
     config: &Config,
     key: &str,
@@ -210,7 +194,6 @@ fn normalized_id(id: Option<&str>) -> Option<&str> {
     id.map(str::trim).filter(|id| !id.is_empty())
 }
 
-/// Kinds of the listed channels; each must be registered as a TUI with one provider.
 fn listed_kinds(
     config: &Config,
     key: &str,
@@ -226,7 +209,6 @@ fn listed_kinds(
     Ok(kinds)
 }
 
-/// Resolves registered bindings, rejecting invalid kinds while leaving absent channels untyped.
 fn registered_kinds(
     config: &Config,
     key: &str,
@@ -249,8 +231,6 @@ fn registered_kinds(
     Ok(kinds)
 }
 
-/// Every binding that resolves to a TUI; the rest are skipped, not rejected. A channel bound as a
-/// TUI and as something else is a conflict.
 fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     const KEY: &str = "tui_o.writer.all_tui";
     let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
@@ -324,9 +304,7 @@ impl BootChannels {
             children: children::ChildEntries::default(),
             child_alarm_clock: tokio::runtime::Handle::try_current().ok(),
             init_scope: Arc::default(),
-            tui_bindings: crate::services::provider_hosting::tui_binding_ids(config)
-                .flatten()
-                .collect(),
+            tui_bindings: crate::config::tui_binding_ids(config).flatten().collect(),
             dormant_channels,
             late_adopt_capable: tui_o.writer.late_adopt(),
             turn: tui_o.turn.clone(),
@@ -456,23 +434,18 @@ impl BootChannels {
         }
     }
 
-    /// Every channel O may own here: the selection plus, on the home, its kept committed channels.
     pub fn channels(&self) -> &BTreeSet<u64> {
         &self.channels
     }
 
-    /// The channels the boot config selected, for restart-required comparison.
     pub(crate) fn selected(&self) -> &BTreeSet<u64> {
         &self.selected
     }
 
-    /// Whether the boot config binds `channel` as a TUI, so its body is O's whether selected or not.
     pub fn tui_bound(&self, channel: u64) -> bool {
         self.tui_bindings.contains(&channel)
     }
 
-    /// An explicit setting leaving a TUI binding to Legacy, which no longer posts TUI bodies, refuses
-    /// the boot; a committed channel the home keeps is O's, and an unset selection boots.
     fn refuse_explicit_off(&self, config: &Config) -> Result<()> {
         let writer = &tui_o_of(config).writer;
         let left: Vec<u64> = self
@@ -503,7 +476,6 @@ impl BootChannels {
         )
     }
 
-    /// Installed dormant policy, kept fixed across live config reloads.
     pub(crate) fn dormant_channels(&self) -> &BTreeSet<u64> {
         &self.dormant_channels
     }
@@ -516,7 +488,6 @@ impl BootChannels {
         &self.turn
     }
 
-    /// The boot kind of a member, or of the parent a resolved child inherits its policy from.
     pub fn kind(&self, channel: u64) -> Option<RuntimeHandoffKind> {
         let configured = self.kinds.get(&channel).copied();
         configured.or_else(|| Some(self.execution_child(channel)?.ok()?.kind))
@@ -564,17 +535,14 @@ impl BootChannels {
             && self.site(channel) == &Site::Home
     }
 
-    /// `cluster.instance_id` when clustering is on: the id the home judgement used.
     pub fn configured_id(&self) -> Option<&str> {
         self.configured_id.as_deref()
     }
 
-    /// The adoption of a selected channel; none off the home or while the writer is off.
     pub fn candidate(&self, channel: u64) -> Option<&Candidate> {
         self.candidates.get(&channel)
     }
 
-    /// Claude and Codex refreshes share two connections reserved for owner observations.
     pub fn execution_read_pool(&self, runtime_pool: &sqlx::PgPool) -> sqlx::PgPool {
         if runtime_pool.is_closed() {
             return runtime_pool.clone();
@@ -713,7 +681,6 @@ impl BootChannels {
                 ..View::held(reason)
             },
             Some(Ok(permit)) => {
-                // A child keeps its one adoption across permits; only a member is seeded anew.
                 let candidate = match self.execution_child(channel) {
                     Some(Ok(child)) => child.candidate,
                     _ => {
@@ -842,7 +809,6 @@ impl BootChannels {
         true
     }
 
-    /// Every selected channel starts in `state`, as `seeded` would leave it on the home.
     #[cfg(any(test, feature = "test-support"))]
     pub fn adopted(mut self, state: Adoption) -> Self {
         self.candidates = self

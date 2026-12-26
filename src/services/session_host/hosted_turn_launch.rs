@@ -97,7 +97,9 @@ pub fn claude(
             return after(Lineage::Created);
         }
         let nonce = record.execution_nonce.clone();
-        let session = execution_context("claude", &nonce)?
+        let context = execution_context("claude", &nonce)?;
+        let resumed = context.launch_mode == "resume";
+        let session = context
             .expected_native_session_id
             .ok_or("the pending launch named no session")?;
         if !start_logged(turn.channel_id, &owner.logical_key, &nonce, &session) {
@@ -105,7 +107,7 @@ pub fn claude(
             let cause = RetryCause::PendingUnstarted { nonce };
             return Err(retry_probe::refused(turn, &session, cause, &detail));
         }
-        let attached = attach(turn, runtime, ports, &nonce, (&session, false))?;
+        let attached = attach(turn, runtime, ports, &nonce, (&session, resumed))?;
         Ok((attached, Lineage::PendingAttached { nonce }))
     };
     let ran = dispatch::execute_on::<CoreExecution>(turn, child, ports, sender, source);
@@ -306,16 +308,27 @@ impl<'a> Place<'a> {
         let nonce = reserved.in_flight.nonce().to_owned();
         let program = format!("exec {}", reserved.command.command);
         let path = merged_runtime_path().map(|path| ("PATH".to_owned(), path));
+        let title = crate::services::channel_roles::config_projection::channel_name(self.channel);
         let spec = CreateSpec {
-            host_name: &self.endpoint.herdr_session,
+            host_name: title.as_deref().unwrap_or(&self.owner.logical_key),
             cwd: &reserved.command.cwd,
             argv: &["/bin/sh".into(), "-c".into(), program],
             env: &path.into_iter().collect::<Vec<_>>(),
             idempotency_key: &nonce,
             labels: &labels,
         };
+        let proceed = self.runtime.block_on(async {
+            use super::{herdr::external_probe::available, thread_host::registration};
+            use crate::db::dispatched_sessions::hosted_execution::external::detached;
+            !detached(self.pool, &self.owner.channel_id)
+                .await
+                .unwrap_or(true)
+                && (registration(self.channel).is_none()
+                    || available(self.channel, &self.owner.provider).await)
+        });
         let made = match reserved.checked.begin_effect() {
-            Ok(_permit) => make(host, &spec),
+            Ok(_permit) if proceed => make(host, &spec),
+            Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
@@ -381,13 +394,13 @@ impl<'a> Place<'a> {
             return Err(format!("launch {nonce} is still being created"));
         }
         let host = self.host()?;
-        let found = host.find_by_idempotency_key(&self.endpoint.herdr_session, nonce);
+        let found = host.find_by_idempotency_key(nonce);
         if let Some(found) = found.map_err(|error| format!("launch {nonce}: {error:?}"))? {
             let session = HostSessionRef {
                 kind: self.kind,
                 name: &found.handle,
             };
-            end_session(&*host, session, &|| host.liveness(session))
+            end_session(&*host, session, nonce, false, &|| host.liveness(session))
                 .map_err(|why| format!("launch {nonce}: {why:?}"))?;
         }
         let retired = retire_own_pending(self.pool, self.owner, nonce, None);
@@ -440,6 +453,9 @@ impl<'a> Place<'a> {
             return;
         }
         let committed = match state {
+            HostedState::Retired if super::thread_host::registration(self.channel).is_some() => {
+                return;
+            }
             HostedState::Retired => false,
             HostedState::Bound if self.holds(record) && self.carried(record) => true,
             HostedState::Bound | HostedState::Pending => return,
@@ -466,7 +482,7 @@ fn make(host: &dyn InteractiveSessionHost, spec: &CreateSpec<'_>) -> Made {
     let session = match host.create(spec) {
         Ok(session) => session,
         Err(CreateError::Indeterminate(why)) => {
-            match host.find_by_idempotency_key(spec.host_name, spec.idempotency_key) {
+            match host.find_by_idempotency_key(spec.idempotency_key) {
                 Ok(Some(session)) => session,
                 other => return Made::Unknown(format!("{why}; looked for it again: {other:?}")),
             }

@@ -52,9 +52,6 @@ mod execution_probe {
         #[serde(serialize_with = "crate::config::RuntimeProfile::serialize_registry")]
         pub runtime_profile: crate::config::RuntimeProfile,
         pub release: Value,
-        #[cfg(not(any(test, feature = "test-support")))]
-        pub(crate) providers: BTreeMap<String, ProviderEvidence>,
-        #[cfg(any(test, feature = "test-support"))]
         pub providers: BTreeMap<String, ProviderEvidence>,
         pub tools: BTreeMap<String, bool>,
         pub repositories: BTreeMap<String, bool>,
@@ -63,10 +60,7 @@ mod execution_probe {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use execution_probe::{ExecutionProbe, ProviderEvidence};
-#[cfg(any(test, feature = "test-support"))]
-pub use execution_probe::{ExecutionProbe, ProviderEvidence};
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub(crate) struct ReadinessReport {

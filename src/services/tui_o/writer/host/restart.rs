@@ -130,7 +130,6 @@ impl<I: HostIo> Hosted<'_, I> {
                     && claude.is_none()
                     && observed.sessionless_runtime_loss(source, &known, ready)
                 {
-                    // Existing release for a source lost after a sessionless start.
                     self.io.writer_unavailable(channel);
                     break;
                 }
@@ -302,8 +301,6 @@ impl<I: HostIo> Hosted<'_, I> {
     }
 
     fn safe_replay(&self, store: ChannelStore) -> Option<ChannelStore> {
-        // Recovery may withdraw a Prepared that demonstrably never reached POST. An open
-        // Prepared after that withdrawal has an unknown result and cannot authorize a retry.
         if store.ledger().unresolved().is_some() {
             hold(
                 &self.alarms,

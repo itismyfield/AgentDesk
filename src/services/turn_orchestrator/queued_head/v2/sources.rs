@@ -47,6 +47,28 @@ impl Owner {
 
     pub(super) fn fenced(&self, item: &PendingQueueItem) -> bool {
         let wanted = identity(item);
+        let provider = self
+            .snapshot
+            .namespace
+            .as_deref()
+            .and_then(|namespace| namespace.split_once('/'))
+            .and_then(|(provider, _)| {
+                crate::services::provider::ProviderKind::from_str(provider)
+                    .filter(|kind| kind.as_str() == provider)
+            });
+        if let Some(provider) = provider
+            && wanted.sources.iter().any(|source| {
+                crate::services::tui_input::input_key::is_discord_key(source.message_id)
+                    && crate::services::tui_prompt_dedupe::terminal_sources::terminal(
+                        Some(&provider),
+                        poise::serenity_prelude::MessageId::new(source.message_id),
+                        std::time::Instant::now(),
+                    )
+                    .is_some()
+            })
+        {
+            return true;
+        }
         let mut known = self
             .snapshot
             .items
@@ -79,12 +101,7 @@ impl Owner {
 }
 
 pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
-    let mut snapshot = match super::super::compat::inspect(raw)? {
-        super::super::compat::SnapshotRead::ReadOnlyV2(snapshot) => *snapshot,
-        super::super::compat::SnapshotRead::Legacy(items, meta) => {
-            super::migration::legacy(items, meta)
-        }
-    };
+    let mut snapshot = super::super::compat::inspect(raw)?;
     if snapshot
         .namespace
         .as_deref()
@@ -101,7 +118,6 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
             return Err("original source identity mismatch".into());
         }
     }
-    // An unmatched reserved unit goes back to its single originals; an armed or unknown one stays held.
     if let Some(head) = &snapshot.head_injection
         && !super::front_holds(&snapshot.items, head)
     {
@@ -113,7 +129,6 @@ pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> 
     }
     snapshot.namespace = Some(namespace.into());
     validate_source_bindings(&snapshot)?;
-    // Released unarmed, every member still holds the queued bind its reserve kept.
     let released = (snapshot.head_injection).take_if(|head| head.phase == HeadPhase::Reserved);
     if let Some(attempt) = released.and_then(|head| head.attempt) {
         snapshot.drop_attempt_binds(&attempt);
@@ -151,8 +166,6 @@ fn validate_source_bindings(snapshot: &SnapshotV2) -> Result<(), String> {
     Ok(())
 }
 
-/// Puts an unmatched reserved unit back as single queued originals in member order, lost members
-/// included; a member whose body differs from its queue copy refuses rather than guess.
 fn ungroup(snapshot: &mut SnapshotV2, head: &InputAttempt) -> Result<(), String> {
     let mut front = Vec::new();
     for member in head.members() {

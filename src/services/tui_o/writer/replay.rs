@@ -1,5 +1,3 @@
-//! Retained replay drops only durable acknowledgements after all derivation has finished.
-
 use super::pieces::Derived;
 use crate::services::tui_o::shadow::UnitKind;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};

@@ -1,10 +1,10 @@
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::model_catalog::{
     DEFAULT_PICKER_VALUE, ModelCatalogEntry, SOURCE_PROVIDER_DEFAULT, is_default_picker_value,
     is_valid_discord_select_option_value, known_models,
 };
-use crate::services::provider::ProviderKind;
 
 const DISCORD_SELECT_MENU_OPTION_LIMIT: usize = 25;
 const EXPLICIT_MODEL_OPTION_LIMIT: usize = DISCORD_SELECT_MENU_OPTION_LIMIT - 1;
@@ -73,7 +73,7 @@ fn build_model_picker_runtime_status(
             if override_model.is_some_and(|current| current.eq_ignore_ascii_case(value)) =>
         {
             if replaces_own_effort {
-                "저장하면 저장된 effort를 지우고 모델 이름의 등급을 씁니다".to_string()
+                "저장하면 기존 effort를 지우고 모델 이름의 등급을 써요".to_string()
             } else {
                 "현재 오버라이드 유지".to_string()
             }

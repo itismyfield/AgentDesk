@@ -11,27 +11,26 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
+use super::adk_session::build_namespaced_session_key;
 use super::recovery_engine::herdr_reader::first_input_waits;
 use super::session_runtime::{is_actual_thread_kind, timed_channel_read};
 use super::shared_state::health_ports::RuntimeHealth;
 use crate::db::dispatched_sessions::hosted_execution::external::{self, AdoptRefusal, AdoptRow};
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExternalAdoption, HERDR_HOST, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedLocation,
-    HostedObservation, HostedOwnership, HostedRecord, HostedState, SourceRef,
-    derive::build_namespaced_session_key,
+    ExternalAdoption, HOSTED_EXECUTION_SCHEMA, HostedExecution, HostedObservation, HostedOwner,
+    HostedOwnership, HostedRecord, HostedState, SourceRef,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::cluster::intake_router_hook::owner_record::plan::retire_external;
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::adopted::AdoptedStanding;
 use crate::services::session_host::herdr::external_probe::{
-    ExternalSession, ExternalTarget, ProbeRefusal,
+    ExternalSession, ExternalTarget, ProbeRefusal, find_external,
 };
 use crate::services::session_host::herdr_gate::{HerdrGateRefusal, close_execution_fence};
 use crate::services::session_host::policy::permit::LaunchAdmissionGrant;
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, herdr_registry};
+use crate::services::session_host::{TerminationFence, adopted, herdr_endpoints, registry};
 use crate::services::tui_o::store::thread_children::ChildStore;
 use crate::services::tui_o::writer::host::{ChildStores, drained, process_readiness};
 use crate::services::tui_o::{cutover, store};
@@ -86,6 +85,8 @@ const OWNERSHIP_UNREAD_NOTICE: &str = "이 채널이 외부 세션에 연결되�
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,7 +124,7 @@ impl From<ProbeRefusal> for Refusal {
     fn from(refusal: ProbeRefusal) -> Self {
         let status = match refusal {
             ProbeRefusal::ProviderUnsupported => 422,
-            ProbeRefusal::ServerUnavailable(_) => 503,
+            ProbeRefusal::ServerUnavailable(_) | ProbeRefusal::PolicyUnread => 503,
             ProbeRefusal::EndpointUnknown | ProbeRefusal::PaneMissing => 404,
             _ => 409,
         };
@@ -214,7 +215,7 @@ async fn place(
     health: &dyn RuntimeHealth,
     provider: &ProviderKind,
     request: &AdoptRequest,
-    session: &ExternalSession,
+    cwd: &std::path::Path,
 ) -> Result<Place, Refusal> {
     let unserved = |parent| Refusal::new(409, "parent_not_served", parent);
     let (existing, parent) = match request.destination()? {
@@ -255,7 +256,7 @@ async fn place(
     if parent.kind != ChannelType::Text {
         return Err(Refusal::new(409, "parent_unsupported", parent.id));
     }
-    let directory = session.cwd.file_name().unwrap_or_default();
+    let directory = cwd.file_name().unwrap_or_default();
     let name = named(&request.name).map_or_else(
         || format!("{} {}", provider.as_str(), directory.to_string_lossy()),
         str::to_owned,
@@ -288,8 +289,6 @@ impl Place {
             && match self.shared.mailbox_peek(thread) {
                 Some(mailbox) => mailbox.try_snapshot().await.is_ok_and(|s| {
                     s.cancel_token.is_none()
-                        && s.pending_user_dispatch.is_none()
-                        && s.intervention_queue.is_empty()
                         && s.v2_queue.is_none_or(|(depth, held)| depth == 0 && !held)
                 }),
                 None => true,
@@ -333,14 +332,13 @@ impl Place {
     }
 }
 
-fn adoption_record(
+pub mod binding;
+
+pub(super) fn destination(
     place: &Place,
-    endpoint: &HerdrLaunchEndpoint,
-    session: &ExternalSession,
-    nonce: &str,
-) -> Result<(String, HostedExecution), Refusal> {
+    provider: &ProviderKind,
+) -> Result<(String, String, HostedOwner), Refusal> {
     let thread = place.thread.id;
-    let provider = &session.provider;
     let basis = super::session_runtime::synthetic_thread_channel_name(&place.parent.name, thread);
     let session_key = build_namespaced_session_key(
         &place.shared.token_hash,
@@ -350,6 +348,16 @@ fn adoption_record(
     let owner =
         crate::services::turn_host::expected_owner(provider, thread.get(), Some(&session_key))
             .ok_or_else(|| unavailable("this node has no runtime identity"))?;
+    Ok((basis, session_key, owner))
+}
+
+fn adoption_record(
+    place: &Place,
+    session: &ExternalSession,
+    nonce: &str,
+) -> Result<(String, HostedExecution), Refusal> {
+    let (basis, session_key, owner) = destination(place, &session.provider)?;
+    let provider = &session.provider;
     let sid = &session.provider_session_id;
     let pin = |sid: &str, path: &std::path::Path| {
         adopted::pin_transcript(sid, path)
@@ -378,14 +386,7 @@ fn adoption_record(
         schema: HOSTED_EXECUTION_SCHEMA,
         state: HostedState::Bound,
         execution_nonce: nonce.to_owned(),
-        location: Some(HostedLocation {
-            host: HERDR_HOST.to_owned(),
-            execution_node: endpoint.execution_node.clone(),
-            endpoint_config_key: endpoint.config_key.clone(),
-            socket_addr: endpoint.socket_addr.clone(),
-            named_session: endpoint.herdr_session.clone(),
-            pane_id: session.pane_id.clone(),
-        }),
+        location: Some(session.location.clone()),
         expected: Some(session.expected.clone()),
         source_ref: SourceRef {
             runtime_root: owner.runtime_root.clone(),
@@ -406,24 +407,22 @@ pub async fn adopt(
     pool: &PgPool,
     request: AdoptRequest,
 ) -> Result<Value, Refusal> {
+    if let Some(pid) = request.pid {
+        return binding::bind(health, pool, pid, request).await;
+    }
     request.check()?;
     let nonce = uuid::Uuid::new_v4().to_string();
     let (asked, probing) = (request.clone(), nonce.clone());
-    let (endpoint, session) = tokio::task::spawn_blocking(move || {
-        herdr_endpoints()
-            .probe_external(named(&asked.endpoint), asked.target()?, &probing)
+    let session = tokio::task::spawn_blocking(move || {
+        let panes = herdr_endpoints();
+        find_external(panes, named(&asked.endpoint), asked.target()?, &probing)
             .map_err(Refusal::from)
     })
     .await
     .map_err(unavailable)??;
-    let grant = herdr_endpoints()
-        .launch_host()
-        .ok_or_else(|| unavailable("herdr policy reader is not running"))?
-        .admit_external(&endpoint, &nonce, &session.witness)
-        .await
-        .map_err(|error| Refusal::new(409, "server_policy_unverified", error))?;
-    let place = place(health, &session.provider, &request, &session).await?;
-    let committed = match commit(pool, &place, &endpoint, &session, &nonce, Some(grant)).await {
+    let grant = session.admitted(herdr_endpoints(), &nonce).await?;
+    let place = place(health, &session.provider, &request, &session.cwd).await?;
+    let committed = match commit(pool, &place, &session, &nonce, grant).await {
         Ok(record) => record,
         Err(refusal) => {
             if refusal.code != "commit_unknown" {
@@ -443,12 +442,11 @@ pub async fn adopt(
 pub(super) async fn commit(
     pool: &PgPool,
     place: &Place,
-    endpoint: &HerdrLaunchEndpoint,
     session: &ExternalSession,
     nonce: &str,
     grant: Option<LaunchAdmissionGrant>,
 ) -> Result<HostedExecution, Refusal> {
-    let (session_key, record) = adoption_record(place, endpoint, session, nonce)?;
+    let (session_key, record) = adoption_record(place, session, nonce)?;
     let row = AdoptRow {
         session_key: &session_key,
         agent_id: None,
@@ -493,7 +491,7 @@ async fn connect(
         ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
         _ => RuntimeHandoffKind::CodexTui,
     };
-    adopted::register(record.clone(), herdr_registry::adopted_pane, pool);
+    adopted::register(record.clone(), registry::adopted_pane, pool);
     let selected = cutover::boot_snapshot()
         .is_some_and(|snapshot| snapshot.adopt_external_thread(record, kind));
     let Some(channel) = channel_of(record).filter(|_| selected) else {
@@ -516,6 +514,7 @@ fn summary(record: &HostedExecution) -> Value {
         "provider": record.owner.provider,
         "session_id": adoption.map(|adoption| &adoption.provider_session_id),
         "node": location.map(|location| &location.execution_node),
+        "host": location.map(|location| &location.host),
         "endpoint": location.map(|location| &location.endpoint_config_key),
         "pane_id": location.map(|location| &location.pane_id),
         "state": record.state,
@@ -531,7 +530,13 @@ pub async fn list(pool: &PgPool) -> Result<Value, Refusal> {
         .iter()
         .filter_map(|row| known(row).map(summary))
         .collect();
-    Ok(json!({ "ok": true, "adoptions": adoptions }))
+    let bindings: Vec<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(e) FROM external_threads e WHERE bind_state IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(unavailable)?;
+    Ok(json!({ "ok": true, "adoptions": adoptions,"bindings":bindings }))
 }
 
 fn known(row: &HostedObservation) -> Option<&HostedExecution> {
@@ -672,6 +677,17 @@ pub async fn unbind_offline(pool: &PgPool, thread: ChannelId) -> Result<Value, R
 }
 
 pub async fn settle_ended(shared: &Arc<SharedData>, pool: &PgPool, provider: &ProviderKind) {
+    let lock_idle = move |channel| async move {
+        let transition = shared.session_transition_locks.lock(channel).lock_owned();
+        let guard = tokio::time::timeout(LOCK_WAIT, transition).await.ok()?;
+        if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await
+            || super::mailbox_probe::settlement_holds_turn_or_unreadable(shared, channel).await
+        {
+            return None;
+        }
+        Some(guard)
+    };
+    binding::settle(pool, provider, &shared.token_hash, lock_idle).await;
     for held in adopted::of_bot(provider.as_str(), &shared.token_hash) {
         let Some(channel) = channel_of(&held) else {
             continue;

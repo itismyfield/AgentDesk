@@ -177,7 +177,9 @@ fn resumed_session(
     };
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
-    if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
+    if session_host::terminal_choice::registration(turn.channel_id).is_none()
+        && !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)?
+    {
         return Ok(lost(session, Lost::OtherAccount));
     }
     let working_dir = Path::new(turn.working_dir);
@@ -401,7 +403,9 @@ pub(crate) fn launch_on<T: Seat>(
         None
     };
     let spent = super::dead_resume::spent(turn, &observed.record);
-    let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
+    let registered = session_host::terminal_choice::registration(channel);
+    let stale = registered.is_none()
+        && super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = spent.as_ref().filter(|_| {
         stale
             && plan
@@ -412,7 +416,18 @@ pub(crate) fn launch_on<T: Seat>(
         let target = (turn.pool, turn.channel_id);
         announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
-    let (selected, decision) = if let Some(operator) = &operator {
+    let (selected, decision) = if let Some(intent) = &registered {
+        let records = events::records_strict(channel)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:?}"))?;
+        let selected = Selection {
+            session: Some(intent.native_session.clone()),
+            binding: bound_event(&records, logical).cloned(),
+            ..Default::default()
+        };
+        let resumed = resumed_session(turn, runtime, &overlay, &selected)?;
+        (selected, resumed)
+    } else if let Some(operator) = &operator {
         if parked.is_some() {
             return Err(launch_error(
                 "operator_resume",
@@ -514,10 +529,8 @@ pub(crate) fn launch_on<T: Seat>(
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
             let binding_current = || {
-                log.as_ref().map_or(binding.is_none(), |path| {
-                    matches!(events::records_strict_at(path), Ok(Ok(records))
+                matches!(events::records_strict_at(&log), Ok(Ok(records))
                     if bound_event(&records, &owner) == binding.as_ref())
-                })
             };
             owns_marker
                 && parked.as_ref().is_none_or(|prior| {
@@ -540,6 +553,7 @@ pub(crate) fn launch_on<T: Seat>(
                         events::codex::source_file_matches(file)
                             && (!approved || verified_file(file, None).ok().flatten().is_some())
                             && (operator_approved
+                                || registered.is_some()
                                 || crate::services::tmux_common::claude_session_auth_matches(
                                     &owner,
                                     &file.session_id,

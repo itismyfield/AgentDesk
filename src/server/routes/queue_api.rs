@@ -225,7 +225,7 @@ mod cancel_queue_preserve_pg_tests {
         body::{Body, to_bytes},
         http::{Method, Request, StatusCode, header},
     };
-    use poise::serenity_prelude::{ChannelId, MessageId};
+    use poise::serenity_prelude::ChannelId;
     use serde_json::Value;
     use tower::ServiceExt;
 
@@ -233,9 +233,7 @@ mod cancel_queue_preserve_pg_tests {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
-    use crate::services::turn_orchestrator::{
-        ChannelMailboxRegistry, Intervention, QueuePersistenceContext,
-    };
+    use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";
     const QUEUED_TEXT: &str = "the instruction #5176 threw away";
@@ -253,165 +251,67 @@ mod cancel_queue_preserve_pg_tests {
 
     #[tokio::test]
     async fn queue_truth_cancel_observation_rows_pg() {
-        use crate::services::discord::{make_shared_data_for_tests, runtime_store};
-        use crate::services::turn_orchestrator::{
-            load_channel_pending_queue_for_tests, registry_purge::MailboxRefusal,
-            save_channel_queue,
-        };
-        for (i, row) in [
-            "dead",
-            "drop",
-            "hydrate-drop",
-            "hydrate-closed",
-            "idle-hydrate-drop",
-            "idle-hydrate-closed",
-            "purge-empty",
-            "purge-queued",
-            "rollback",
-            "stat",
-            "corrupt",
-        ]
-        .into_iter()
-        .enumerate()
+        use crate::services::discord::runtime_store;
+        for (i, row) in ["dead", "drop", "unsupported", "corrupt"]
+            .into_iter()
+            .enumerate()
         {
-            let temp = tempfile::tempdir().unwrap();
-            let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
+            let _root = crate::config::TestRuntimeRootGuard::new();
             let db = TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
-            let channel = ChannelId::new(match row {
-                "corrupt" => 6_813_750,
-                _ => 6038750 + i as u64,
-            });
+            let channel = ChannelId::new(6038750 + i as u64);
             seed_cancel_target(&pool, channel.get()).await;
-            let shared = if row.starts_with("purge") || matches!(row, "rollback" | "corrupt") {
-                crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await
-            } else {
-                make_shared_data_for_tests()
-            };
+            let shared =
+                crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
             let (mailboxes, token) = shared.queue_fixture_parts();
             let handle = mailboxes.handle(channel);
-            let provider = ProviderKind::Claude;
-            let persistence = QueuePersistenceContext::new(&provider, "other", None);
-            if row == "purge-queued" || row == "stat" {
-                handle
-                    .replace_queue(vec![queued_user_message(42)], persistence)
-                    .await;
-            }
-            let snapshot = handle.snapshot().await;
-            let refusal = if row.ends_with("hydrate-closed") {
-                MailboxRefusal::Closed
-            } else {
-                MailboxRefusal::Unreachable
-            };
-            if row.starts_with("purge") || row.starts_with("idle-hydrate") {
-                mailboxes.insert_idle_snapshot_for_test(channel, snapshot, refusal);
-            } else if row.starts_with("hydrate") {
-                mailboxes.insert_snapshot_only_for_test(channel, snapshot, refusal);
-            }
+            let path = runtime_store::discord_pending_queue_root()
+                .unwrap()
+                .join("claude")
+                .join(token)
+                .join(format!("{}.json", channel.get()));
             if row == "dead" {
                 mailboxes.insert_unreachable_for_test(channel);
-            }
-            if row == "drop" {
+            } else if row == "drop" {
                 mailboxes.insert_reply_dropping_for_test(channel);
-            }
-            if row.contains("hydrate") {
-                save_channel_queue(&provider, token, channel, &[queued_user_message(42)], None)
-                    .unwrap();
-            }
-            let parent = runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("claude");
-            if row == "stat" {
-                std::fs::create_dir_all(&parent).unwrap();
-                std::fs::write(parent.join(token), b"not a directory").unwrap();
-            }
-            if row == "rollback" || row == "corrupt" {
-                crate::services::queue::set_pre_purge_hook_for_test(
-                    channel,
-                    vec![queued_user_message(42)],
-                    "tokB",
-                );
-            }
-            let unreadable = parent.join(format!("{}.json", channel.get()));
-            if row == "corrupt" {
-                std::fs::create_dir_all(&unreadable).unwrap();
+            } else {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                if row == "unsupported" {
+                    std::fs::write(&path, b"[]").unwrap();
+                } else {
+                    std::fs::create_dir(&path).unwrap();
+                }
             }
             let app = registered_app(&pool, &shared).await;
-            let force = row.starts_with("purge") || row == "rollback" || row == "corrupt";
-            if row == "rollback" {
-                Intervention::source_clock_sample_hook_for_tests(move || {
-                    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
-                });
-            }
-            let (status, body) = post_cancel(&app, channel.get(), force).await;
-            mailboxes.remove_fixture_for_test(channel);
-            if row == "drop" || row.starts_with("hydrate") {
+            let (status, body) = post_cancel(
+                &app,
+                channel.get(),
+                matches!(row, "unsupported" | "corrupt"),
+            )
+            .await;
+            if row == "drop" {
                 assert_eq!(status, StatusCode::CONFLICT, "{row}: {body}");
-                assert_eq!(body["code"], "conflict", "{row}: {body}");
                 assert_cancel_target_status(&pool, channel.get(), "turn_active").await;
-                if row.starts_with("hydrate") {
-                    let disk = load_channel_pending_queue_for_tests(&provider, token, channel).0;
-                    assert_eq!(
-                        disk.iter().map(|x| x.message_id.get()).collect::<Vec<_>>(),
-                        [42]
-                    );
-                }
-                assert!(
-                    dead_letter_row(&pool, channel.get()).await.is_none(),
-                    "{row}"
-                );
-            } else if row.starts_with("idle-hydrate") {
-                assert_eq!(status, StatusCode::OK, "{row}: {body}");
-                assert_explicit_null(&body, "queued_remaining");
-                assert_eq!(body["queue_disk_present_after"], true, "{row}");
-                assert_eq!(body["queue_loss_recorded"], true, "{row}");
-                let disk = load_channel_pending_queue_for_tests(&provider, token, channel).0;
-                assert_eq!(
-                    disk.iter().map(|x| x.message_id.get()).collect::<Vec<_>>(),
-                    [42]
-                );
             } else {
                 assert_eq!(status, StatusCode::OK, "{row}: {body}");
                 assert_explicit_null(&body, "queue_loss_recorded");
+                assert_explicit_null(&body, "queued_remaining");
                 if row == "dead" {
                     assert_cancel_target_status(&pool, channel.get(), "disconnected").await;
                 }
-                if row == "stat" {
-                    assert_explicit_null(&body, "queue_disk_present_before");
-                } else {
-                    if row == "rollback" {
-                        assert_eq!(body["queue_purged"], 0);
-                    } else {
-                        assert_explicit_null(&body, "queue_purged");
-                    }
-                    if row == "purge-empty" || row == "dead" || row == "corrupt" {
-                        assert_explicit_null(&body, "queued_remaining");
-                    } else {
-                        assert_eq!(
-                            body["queued_remaining"], 1,
-                            "{row}: depth must be 1, never inferred 0: {body}"
-                        );
-                    }
-                }
-                if row == "corrupt" {
-                    assert!(unreadable.is_dir(), "{row}");
-                }
-                if matches!(row, "corrupt" | "rollback") {
-                    let ids = |queue: Vec<Intervention>| {
-                        queue.iter().map(|x| x.message_id.get()).collect::<Vec<_>>()
-                    };
-                    if row == "corrupt" {
-                        let disk =
-                            load_channel_pending_queue_for_tests(&provider, "tokB", channel).0;
-                        assert_eq!(ids(disk), [42], "{row}");
-                    }
-                    assert_eq!(
-                        ids(handle.snapshot().await.intervention_queue),
-                        [42],
-                        "{row}"
-                    );
-                }
             }
+            assert!(
+                dead_letter_row(&pool, channel.get()).await.is_none(),
+                "{row}"
+            );
+            if row == "unsupported" {
+                assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+            }
+            if row == "corrupt" {
+                assert!(path.is_dir());
+            }
+            drop(handle);
+            mailboxes.remove_fixture_for_test(channel);
             pool.close().await;
             db.drop().await;
         }
@@ -547,17 +447,15 @@ mod cancel_queue_preserve_pg_tests {
         .expect("seed session row");
     }
 
-    fn queued_user_message(message_id: u64) -> Intervention {
-        Intervention {
-            queued_generation: crate::services::discord::runtime_store::process_generation(),
-            source_message_queued_generations: Vec::new(),
-            merge_consecutive: false,
-            ..crate::services::turn_orchestrator::queued_head::root_test_support::human(
-                message_id,
-                4_242,
-                QUEUED_TEXT,
-            )
-        }
+    fn queued_user_message(
+        message_id: u64,
+        channel: ChannelId,
+    ) -> crate::services::turn_orchestrator::PendingQueueItem {
+        serde_json::from_value(serde_json::json!({
+            "author_id": 4242, "message_id": message_id, "source_message_ids": [message_id],
+            "queued_generation": 5, "channel_id": channel.get(), "text": QUEUED_TEXT,
+        }))
+        .unwrap()
     }
 
     async fn seed_queued_message(
@@ -566,16 +464,23 @@ mod cancel_queue_preserve_pg_tests {
         message_id: u64,
     ) -> crate::services::turn_orchestrator::ChannelMailboxHandle {
         let handle = registry.handle(channel_id);
+        let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
+        let (path, namespace) =
+            crate::services::turn_orchestrator::v2_queue(&ctx, channel_id).unwrap();
+        handle.v2_adopt(path, namespace).await.unwrap();
         handle
-            .replace_queue(
-                vec![queued_user_message(message_id)],
-                QueuePersistenceContext::new(&ProviderKind::Claude, "", None),
+            .v2_admit_ticket(
+                queued_user_message(message_id, channel_id),
+                format!("t-{message_id}"),
             )
-            .await;
+            .await
+            .unwrap();
         assert_eq!(
-            handle.snapshot().await.intervention_queue.len(),
-            1,
-            "fixture must really enqueue one user message before the cancel"
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.len()))
+                .await
+                .unwrap(),
+            1
         );
         handle
     }
@@ -620,7 +525,10 @@ mod cancel_queue_preserve_pg_tests {
             "recorded captured losses do not prove complete removal coverage: {body}"
         );
         assert!(
-            handle.snapshot().await.intervention_queue.is_empty(),
+            handle
+                .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.is_empty()))
+                .await
+                .unwrap(),
             "force cancel must still purge the mailbox"
         );
 
@@ -661,13 +569,16 @@ mod cancel_queue_preserve_pg_tests {
             "the surviving instruction must be reported, not zeroed: {body}"
         );
 
-        let survivors = handle.snapshot().await.intervention_queue;
+        let survivors = handle
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+            .await
+            .unwrap();
         assert_eq!(
             survivors.len(),
             1,
             "a preserve cancel must not drop or duplicate the queued instruction"
         );
-        assert_eq!(survivors[0].message_id.get(), 9_102);
+        assert_eq!(survivors[0].message_id, 9_102);
         assert_eq!(survivors[0].text, QUEUED_TEXT);
 
         assert!(
@@ -690,13 +601,7 @@ mod cancel_queue_preserve_pg_tests {
 
         let channel_id = 6_038_402_u64;
         let registry = ChannelMailboxRegistry::default();
-        registry
-            .handle(ChannelId::new(channel_id))
-            .replace_queue(
-                vec![queued_user_message(9_402)],
-                QueuePersistenceContext::new(&ProviderKind::Claude, "", None),
-            )
-            .await;
+        seed_queued_message(&registry, ChannelId::new(channel_id), 9_402).await;
         let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
             provider: Some(ProviderKind::Claude),
             channel_id: Some(ChannelId::new(channel_id)),
@@ -708,15 +613,13 @@ mod cancel_queue_preserve_pg_tests {
         let loss = record_queue_loss_after_cancel(
             &target,
             &capture,
-            Some(&pool),
             crate::services::turn_cancel_queue_guard::CancelRemovalWitness::Preserve {
                 disk_lost: Some(false),
             },
-            "test_cancel",
         )
         .await;
-        assert_eq!(loss.dead_lettered_message_ids, vec![9_402]);
-        assert!(dead_letter_row(&pool, channel_id).await.is_some());
+        assert!(loss.dead_lettered_message_ids.is_empty());
+        assert!(dead_letter_row(&pool, channel_id).await.is_none());
         assert_eq!(loss.loss_recorded(), None, "{loss:?}");
         pool.close().await;
         pg_db.drop().await;

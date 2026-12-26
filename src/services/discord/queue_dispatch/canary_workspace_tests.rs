@@ -2,28 +2,37 @@ use crate::services::codex_tui::canary::CANARY_CHANNEL;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::CanaryFixture;
 use crate::services::discord::queue_dispatch::canary_workspace::parked;
-use crate::services::discord::{Arc, ChannelId, MessageId, ProviderKind, UserId};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueueIdentity};
+use crate::services::discord::{Arc, ChannelId, ProviderKind};
+use crate::services::turn_orchestrator::PendingQueueItem;
 
 const ORIGINAL_MESSAGE: u64 = 900_000_000_084_769_002;
 
-fn original(message: u64) -> Intervention {
-    Intervention {
-        author_id: UserId::new(7),
-        author_is_bot: false,
-        message_id: MessageId::new(message),
-        queued_generation: 322,
-        source_message_ids: vec![MessageId::new(message)],
-        source_message_queued_generations: Vec::new(),
-        source_text_segments: Vec::new(),
-        text: "original input".into(),
-        mode: InterventionMode::Soft,
-        created_at: std::time::Instant::now(),
-        reply_context: None,
-        has_reply_boundary: false,
-        merge_consecutive: false,
-        pending_uploads: Vec::new(),
-    }
+fn original(channel: ChannelId, message: u64) -> PendingQueueItem {
+    serde_json::from_value(serde_json::json!({
+        "author_id":7,"message_id":message,"channel_id":channel.get(),
+        "source_message_ids":[message],"queued_generation":322,"text":"original input"
+    }))
+    .unwrap()
+}
+
+async fn queue_original(fixture: &CanaryFixture, channel: ChannelId) {
+    let mailbox = fixture.shared.mailbox(channel);
+    mailbox
+        .v2_ensure_channel(
+            &fixture
+                .shared
+                .queue_persistence_context(&ProviderKind::Codex),
+            channel,
+        )
+        .await
+        .unwrap();
+    mailbox
+        .v2_admit_ticket(
+            original(channel, ORIGINAL_MESSAGE),
+            "canary-original".into(),
+        )
+        .await
+        .unwrap();
 }
 
 fn break_workspace(fixture: &CanaryFixture) {
@@ -78,7 +87,6 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
     Arc::get_mut(&mut fixture.shared).unwrap().api_port = api.port;
     let channel = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&channel);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     {
         use crate::services::tmux_common as tc;
         let fence = tc::runtime_hint_fence::RuntimeHintFence::acquire(CANARY_TMUX).unwrap();
@@ -87,38 +95,35 @@ async fn canary_without_core_session_and_unresolved_workspace_parks_original_pg(
         })
         .unwrap();
     }
-    let persistence = crate::services::discord::queue_persistence_context(
-        &fixture.shared,
-        &ProviderKind::Codex,
-        channel,
-    );
-    let queued = fixture
-        .shared
-        .mailbox(channel)
-        .enqueue(original(ORIGINAL_MESSAGE), persistence)
-        .await;
-    assert!(queued.enqueued);
-    let identity = QueueIdentity::of(&original(ORIGINAL_MESSAGE));
+    queue_original(&fixture, channel).await;
     break_workspace(&fixture);
     api.take();
-    let deps = crate::services::discord::queue_io::transport::IntakeDeps {
-        http: &api.http,
-        cache: None,
-        ctx_for_chained_dispatch: None,
-        shared: &fixture.shared,
-        token: "e51-isolated-test-bot",
-    };
+    crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queues(
+        &fixture.shared,
+        &ProviderKind::Codex,
+    )
+    .await;
+    let mailbox = fixture.shared.mailbox(channel);
+    assert_eq!(mailbox.snapshot().await.queue_depth(), 1);
+    let retained = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items[0].clone()))
+        .await
+        .unwrap();
+    let expected = original(channel, ORIGINAL_MESSAGE);
     assert_eq!(
-        crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queues_with_deps(
-            &deps,
-            &ProviderKind::Codex
+        (
+            retained.message_id,
+            retained.source_message_ids,
+            retained.queued_generation,
+            retained.text
+        ),
+        (
+            expected.message_id,
+            expected.source_message_ids,
+            expected.queued_generation,
+            expected.text
         )
-        .await,
-        0
     );
-    let retained = fixture.shared.mailbox(channel).snapshot().await;
-    assert_eq!(retained.intervention_queue.len(), 1);
-    assert_eq!(QueueIdentity::of(&retained.intervention_queue[0]), identity);
     let sent = api.take();
     assert!(
         !sent.iter().any(|call| call.contains("No active session")),
@@ -156,7 +161,7 @@ async fn workspace_hold_stays_on_the_sessionless_codex_canary_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn restored_workspace_wakes_the_parked_canary_pg() {
-    use crate::services::discord::{IdleQueueKickoffChannelOutcome, queue_io};
+    use crate::services::discord::queue_io::cancel_backstop_test_support;
     let fixture = CanaryFixture::new().await;
     let canary = ChannelId::new(CANARY_CHANNEL);
     fixture.shared.core.lock().await.sessions.remove(&canary);
@@ -165,22 +170,24 @@ async fn restored_workspace_wakes_the_parked_canary_pg() {
         fixture.shared.pg_pool.as_ref().unwrap(),
     )
     .await;
+    queue_original(&fixture, canary).await;
     let (kicked, mut kicks) = tokio::sync::mpsc::unbounded_channel();
-    let _hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, at, _| {
-        let kicked = kicked.clone();
-        Box::pin(async move {
-            if at == canary {
-                let _ = kicked.send(());
-            }
-            Some(IdleQueueKickoffChannelOutcome::default())
-        })
-    }));
+    let previous = cancel_backstop_test_support::set_owner_wake_for_tests(
+        canary,
+        Some(Arc::new(move || {
+            let _ = kicked.send(());
+        })),
+    );
     assert!(parked(&fixture.shared, &ProviderKind::Codex, canary).await);
     std::fs::write(fixture.root.path().join("unrelated"), b"").unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert!(kicks.try_recv().is_err());
     std::fs::create_dir_all(fixture.root.path().join("missing-workspace")).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), kicks.recv())
-        .await
-        .expect("the restored workspace releases the canary's input");
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), kicks.recv())
+            .await
+            .expect("the restored workspace releases the canary's input"),
+        Some(())
+    );
+    cancel_backstop_test_support::set_owner_wake_for_tests(canary, previous);
 }

@@ -73,8 +73,7 @@ impl<'a> DiscordResponseChunkTransport<'a> {
                     content_hash: content_hash(&message.content),
                     referenced_message_id: message
                         .message_reference
-                        .and_then(|reference| reference.message_id)
-                        .map(MessageId::get),
+                        .map(|reference| reference.message_id.map_or(0, MessageId::get)),
                     created_at,
                 })
             })

@@ -1,5 +1,3 @@
-//! Claude's out-of-turn recap is a separate immutable unit.
-
 use serde_json::Value;
 
 use crate::domain::message_split::{
@@ -24,7 +22,6 @@ pub(super) fn classify(record: &Value) -> Option<RecordFact> {
         UnitContent::Excluded("empty_payload")
     } else {
         let mut rendered = String::from("-# 🧭 recap");
-        // Reserve three prefix units and the newline so the splitter keeps complete rows.
         let body_limit = PLAIN_MESSAGE_SPLIT_LIMIT - 3 - 1;
         for line in text.lines() {
             rendered.push_str("\n-# ");

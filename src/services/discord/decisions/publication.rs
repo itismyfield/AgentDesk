@@ -1,6 +1,7 @@
 use adk_discord::services::discord::a2ui::{CATALOG, DiscordMessage, Surface};
 use adk_runtime::services::discord_http::admitted;
 use discord::http::{LightMethod, Request, Route};
+use discord::{ChannelId, GuildId, Http, UserId};
 use poise::serenity_prelude as discord;
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -9,6 +10,7 @@ use uuid::Uuid;
 use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
+use crate::services::discord::decision_forums::resolve_or_create;
 use crate::services::discord::http::ArchivedPublicPage;
 use crate::services::discord::{DiscordBotSettings, Error, SharedData, decision_forums};
 use crate::services::tui_o::repost::io::{send_limited, wire_client};
@@ -57,6 +59,36 @@ pub(crate) async fn may_receive(shared: &SharedData, recipient: &str) -> bool {
     Audience::named(&*shared.settings.read().await, Some(recipient)).is_some()
 }
 
+async fn target(http: &Http, request: &RequestRow) -> Result<(GuildId, ChannelId), Error> {
+    let logical: ChannelId = request.logical_channel_id.parse()?;
+    let unavailable = "decision target category unavailable";
+    let channel = admitted(logical.to_channel(http)).await?;
+    let scope = channel.guild().ok_or(unavailable)?;
+    Ok((scope.guild_id, scope.parent_id.ok_or(unavailable)?))
+}
+
+fn config() -> crate::config::decisions::DecisionsConfig {
+    crate::config::snapshot()
+        .map(|c| c.discord.decisions.clone())
+        .unwrap_or_default()
+}
+
+fn category_allows_ping(category: ChannelId, quiet: &[String]) -> bool {
+    !quiet.contains(&category.to_string())
+}
+
+pub(super) async fn can_ping(http: &Http, request: &RequestRow) -> bool {
+    let quiet = config().quiet_categories;
+    quiet.is_empty()
+        || target(http, request)
+            .await
+            .is_ok_and(|(_, id)| category_allows_ping(id, &quiet))
+}
+
+pub(super) fn mention(user: Option<UserId>) -> String {
+    user.map_or_else(String::new, |id| format!("<@{id}> "))
+}
+
 pub(super) async fn publish(
     pool: &PgPool,
     registry: &dyn DecisionRuntime,
@@ -69,26 +101,11 @@ pub(super) async fn publish(
         .http
         .application_id()
         .ok_or("decision bot unavailable")?;
-    let logical: discord::ChannelId = request.logical_channel_id.parse()?;
-    let discord::Channel::Guild(scope) = admitted(logical.to_channel(&ctx.http)).await? else {
-        return Err("decision target category unavailable".into());
-    };
-    let category = scope
-        .parent_id
-        .ok_or("decision target category unavailable")?;
-    let config = crate::config::snapshot()
-        .map(|config| config.discord.decisions.clone())
-        .unwrap_or_default();
-    let forum = decision_forums::resolve_or_create(
-        pool,
-        &*registry.command().await?,
-        &config,
-        scope.guild_id,
-        category,
-        FORUM_NAME,
-        None,
-    )
-    .await?;
+    let (guild, category) = target(&ctx.http, request).await?;
+    let config = config();
+    let command = registry.command().await?;
+    let forum =
+        resolve_or_create(pool, &command, &config, guild, category, FORUM_NAME, None).await?;
     super::ingress::remember(forum.id);
     let options = request.options.len();
     let controls = if request.multiple { 4 } else { options };
@@ -101,7 +118,8 @@ pub(super) async fn publish(
     }
     let title: String = request.title.chars().take(100).collect();
     let channel = discord::ChannelId::new(forum.id);
-    let mentions = discord::CreateAllowedMentions::new().users([recipient]);
+    let recipient = category_allows_ping(category, &config.quiet_categories).then_some(recipient);
+    let mentions = discord::CreateAllowedMentions::new().users(recipient);
     let sections = sections(request, recipient, "게시 준비 중");
     let message = layout(request, &sections, (&handles, true), mentions)?;
     let body = json!({"name": title, "message": message});
@@ -319,10 +337,15 @@ async fn render(
     request: &RequestRow,
     recipient: discord::UserId,
 ) -> Result<discord::ChannelId, Error> {
-    let sections = sections(request, recipient, &status(request));
-    let text = sections.join("\n");
-    if request.rendered.as_deref() == Some(text.as_str()) {
+    let mut sections = sections(request, None, &status(request));
+    let prefix = mention(Some(recipient));
+    if let Some(previous) = request.rendered.as_deref()
+        && previous.strip_prefix(&prefix).unwrap_or(previous) == sections.join("\n")
+    {
         return parsed(&request.publication.forum_thread_id);
+    }
+    if can_ping(http, request).await {
+        sections[0].insert_str(0, &prefix);
     }
     let thread = open_thread(registry, read_thread(http, request).await?).await?;
     let disabled = request.lifecycle != Lifecycle::Open;
@@ -332,7 +355,7 @@ async fn render(
     let mut message = json!(layout(request, &sections, controls, mentions)?);
     message["content"] = Value::Null;
     crate::services::discord::http::dispatch_channel_edit(http, thread, starter, message).await?;
-    discussion::rendered(pool, request.request_id, &text).await?;
+    discussion::rendered(pool, request.request_id, &sections.join("\n")).await?;
     Ok(thread)
 }
 
@@ -389,8 +412,9 @@ pub(super) fn recommendation(percent: Option<i16>) -> String {
     percent.map_or_else(|| "추천 확인 불가".into(), |n| format!("추천 {n}%"))
 }
 
-fn sections(request: &RequestRow, recipient: discord::UserId, status: &str) -> Vec<String> {
-    let context = format!("<@{recipient}> **{}**\n{}", request.title, request.context);
+fn sections(request: &RequestRow, recipient: Option<UserId>, status: &str) -> Vec<String> {
+    let prefix = mention(recipient);
+    let context = format!("{prefix}**{}**\n{}", request.title, request.context);
     let options = request.options.iter().enumerate().map(|(index, option)| {
         let chance = match (request.multiple, option.recommended) {
             (false, _) => format!(" · {}", recommendation(option.recommendation_percent)),

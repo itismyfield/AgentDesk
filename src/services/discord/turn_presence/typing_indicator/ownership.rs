@@ -3,9 +3,9 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, Http};
 
 use super::spawn_native_typing_indicator;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_host::TurnHost;
 
 pub fn start_launched_turn(

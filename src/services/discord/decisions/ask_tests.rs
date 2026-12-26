@@ -236,6 +236,7 @@ mod forum {
         references: Vec<(u64, String)>,
         starter: Value,
         initial: Value,
+        last_send: Value,
         wire: Vec<u8>,
         starter_edits: usize,
         history_reads: usize,
@@ -347,6 +348,7 @@ mod forum {
         if let Some(reference) = body["message_reference"]["message_id"].as_str() {
             forum.references.push((id, reference.to_string()));
         }
+        forum.last_send = body;
         let sent = message_json(id, discord_mock::BOT_ID, &content);
         forum.messages.push((id, discord_mock::BOT_ID, content));
         Json(sent)
@@ -593,6 +595,13 @@ mod forum {
             let ask: Ask = serde_json::from_value(body).unwrap();
             let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
             stored.unwrap().0
+        }
+
+        async fn age_publication(&self) {
+            sqlx::query("UPDATE decision_publications SET started_at = NOW() - INTERVAL '2 hours'")
+                .execute(&self.pool)
+                .await
+                .unwrap();
         }
 
         async fn sweep(&self) {
@@ -1452,12 +1461,7 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             let id = rig.ask().await;
             rig.sweep().await;
             if case != "fresh" {
-                sqlx::query(
-                    "UPDATE decision_publications SET started_at = NOW() - INTERVAL '2 hours'",
-                )
-                .execute(&rig.pool)
-                .await
-                .unwrap();
+                rig.age_publication().await;
             }
             match case {
                 "answered" => {
@@ -2051,6 +2055,20 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
             self.shared.settings.write().await.allowed_user_ids = users.to_vec();
         }
 
+        async fn check_followup(&self, body: &str, quiet: bool) {
+            let sent = self.drain().await;
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].0, "200 OK", "{sent:?}");
+            let forum = self.mock.lock().unwrap();
+            let text = forum.last_send["content"].as_str().unwrap();
+            let prefix = if quiet { "" } else { "<@102> " };
+            assert!(text.starts_with(&format!("{prefix}{body}")), "{text}");
+            assert_eq!(
+                forum.last_send["allowed_mentions"]["users"],
+                expected_users(quiet)
+            );
+        }
+
         async fn post_ask(&self, extra: Value) -> (StatusCode, Value) {
             use axum::body::{Body, to_bytes};
             use tower::ServiceExt;
@@ -2083,21 +2101,88 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         }
     }
 
+    fn expected_users(quiet: bool) -> Value {
+        if quiet {
+            json!([])
+        } else {
+            json!([RECIPIENT.to_string()])
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg() {
+        use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+        const PROBE: &str = "ADK_TEST_DECISION_QUIET_CATEGORY";
+        let Ok(case) = std::env::var(PROBE) else {
+            let name = format!(
+                "{}::decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg",
+                module_path!()
+            );
+            let (_, name) = name.split_once("::").unwrap();
+            for case in ["quiet", "thread", "default", "other"] {
+                let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .env(PROBE, case)
+                    .args([name, "--exact", "--nocapture"])
+                    .kill_on_drop(true);
+                let output = await_within(child.output(), WAIT_CAP * 3).await.unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{case}: {stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let (target, configured, quiet) = match case.as_str() {
+            "default" => (CHANNEL, json!({}), false),
+            "other" => (
+                CHANNEL,
+                json!({"quiet_categories": [(CATEGORY + 1).to_string(), CHANNEL.to_string()]}),
+                false,
+            ),
+            "quiet" => (
+                CHANNEL,
+                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                true,
+            ),
+            "thread" => (
+                CHILD,
+                json!({"quiet_categories": [CATEGORY.to_string()]}),
+                true,
+            ),
+            _ => unreachable!(),
+        };
         let rig = Rig::new().await;
+        let mut config = crate::config::Config::default();
+        config.data.dir = rig._root.path().join("data");
+        config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
+        let serialized = json!(config.discord.decisions);
+        crate::config_live_reload::install(config);
+        #[cfg(unix)]
+        let ready = {
+            use crate::services::discord::host_defer_gate::tests::map_channel;
+            map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
+            crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL)
+        };
         rig.allow(&[RECIPIENT, LISTED]).await;
-        let named = json!({"recipient": RECIPIENT.to_string()});
+        let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});
         let (status, asked) = rig.post_ask(named).await;
         assert_eq!(status, StatusCode::CREATED, "{asked}");
         let id: Uuid = asked["request_id"].as_str().unwrap().parse().unwrap();
-        let (text, _) = rig.starter();
-        assert!(
-            text.contains("<@102>") && !text.contains("<@100>"),
-            "{text}"
-        );
-        let pinged = rig.mock.lock().unwrap().initial["allowed_mentions"]["users"].clone();
-        assert_eq!(pinged, json!([RECIPIENT.to_string()]));
+        let initial = rig.mock.lock().unwrap().initial.clone();
+        let (starter, _) = rig.starter();
+        assert_eq!(initial["allowed_mentions"]["users"], expected_users(quiet));
+        assert_eq!(serialized, configured);
+        let stored = rig.read(id).await;
+        assert_eq!(stored.logical_channel_id, CHANNEL.to_string());
+        assert_eq!(stored.target_channel_id, target.to_string());
+
+        rig.age_publication().await;
+        rig.sweep().await;
+        rig.check_followup("아직 답이 없는 질문입니다", quiet).await;
 
         for stranger in [STRANGER, LISTED, discord_mock::BOT_ID] {
             rig.says(stranger, "1번");
@@ -2145,9 +2230,42 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .await
                 .unwrap()
         );
-        assert_eq!(rig.drain().await.len(), 1);
-        let sent = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
-        assert!(sent.starts_with("<@102> 추가 정보"), "{sent}");
+        if case == "default" {
+            let mut config = (*crate::config::snapshot().unwrap()).clone();
+            config
+                .discord
+                .decisions
+                .quiet_categories
+                .push(CATEGORY.to_string());
+            crate::config_live_reload::install(config);
+        }
+        rig.check_followup("추가 정보", quiet || case == "default")
+            .await;
+
+        let heading = &initial["components"][0]["components"][0]["content"];
+        for text in [heading.as_str().unwrap(), starter.as_str()] {
+            assert_eq!(text.contains("<@102>"), !quiet, "{text}");
+            assert!(!text.contains("<@100>"), "{text}");
+        }
+
+        let courier = Courier {
+            registry: rig.registry.clone(),
+            delivered: Mutex::default(),
+        };
+        for _ in 0..2 {
+            worker::sweep(&rig.pool, &courier, &rig.shared)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            *courier.delivered.lock().unwrap(),
+            pending
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        );
+        #[cfg(unix)]
+        drop(ready);
         rig.close().await;
     }
 

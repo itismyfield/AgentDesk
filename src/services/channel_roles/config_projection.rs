@@ -120,12 +120,11 @@ pub fn find_channel_binding<'a>(
     best.map(|(agent, provider_key, channel, _)| (agent, provider_key, channel))
 }
 
-pub fn channel_a2ui_enabled(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
+pub fn channel_has_agent_binding(channel_id: ChannelId, channel_name: Option<&str>) -> bool {
     let Some(config) = crate::config::runtime_config_optional() else {
         return false;
     };
-    find_channel_binding(&config, channel_id, channel_name)
-        .is_some_and(|(_, _, channel)| channel.a2ui_enabled)
+    find_channel_binding(&config, channel_id, channel_name).is_some()
 }
 
 static CHANNEL_NAMES: LazyLock<DashMap<u64, String>> = LazyLock::new(Default::default);
@@ -134,12 +133,16 @@ pub fn remember_channel_name(channel: ChannelId, name: &str) {
     CHANNEL_NAMES.insert(channel.get(), name.into());
 }
 
+pub(crate) fn channel_name(channel: u64) -> Option<String> {
+    CHANNEL_NAMES.get(&channel).map(|name| name.clone())
+}
+
 pub fn inherited_settings_parent(channel: ChannelId) -> Option<(ChannelId, Option<String>)> {
     let parent = known_thread_parent(channel).or_else(|| match relation(channel.get()) {
         Relation::Child { parent } => Some(parent),
         _ => None,
     })?;
-    let name = CHANNEL_NAMES.get(&parent).map(|name| name.clone());
+    let name = channel_name(parent);
     let parent = ChannelId::new(parent);
     thread_inheritance_enabled(parent, name.as_deref()).then_some((parent, name))
 }
@@ -156,12 +159,13 @@ pub fn thread_inheritance_enabled(channel_id: ChannelId, channel_name: Option<&s
 pub fn remember_channel_identity(channel: &GuildChannel) {
     if let Some(parent) = VerifiedSurface::checked_parent(channel) {
         remember_thread_parent(channel.id, ChannelId::new(parent));
-    } else if !matches!(
+    } else if matches!(
         channel.kind,
         PublicThread | PrivateThread | NewsThread | Unknown(_)
     ) {
-        remember_channel_name(channel.id, &channel.name);
+        return;
     }
+    remember_channel_name(channel.id, &channel.name);
 }
 
 pub fn channel_link_previews_enabled(channel_id: ChannelId) -> bool {

@@ -2,7 +2,6 @@
 pub enum Screen {
     Ready,
     Blocked,
-    ActiveTurn,
     Gone,
     Unknown,
 }

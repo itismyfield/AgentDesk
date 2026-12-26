@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::admin_host_guard::ManagedReset;
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::{HostDecision, host_decision};
 #[cfg(unix)]
 use crate::services::session_host::terminal_switch::Switch;
@@ -451,7 +451,7 @@ mod host_guard_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::services::discord::admin_host_guard::tests::process;
+    use crate::services::discord::admin_host_guard::tests::live_core;
     use crate::services::discord::host_defer_gate::tests::{
         Case, ScriptedTmux, map_channel, postgres,
     };
@@ -472,13 +472,13 @@ mod host_guard_tests {
         let channel = serenity::ChannelId::new(1_479_671_303_173_000_000);
         let name = provider.build_tmux_session_name("p9b1-restart");
         map_channel(&shared, channel, "p9b1-restart").await;
-        Case::Stored(Stored::Legacy)
+        Case::Stored(Stored::Hosted)
             .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
         let token = busy_turn(&shared, channel, &name).await;
-        let alive = process(&name, 68_900);
-        let configured = [(channel.get(), "mac-mini")];
-        let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &configured);
+        let core = live_core(&pool, channel).await;
+        let configured = [(channel.get(), "test-node")];
+        let _hosts = crate::config::session_hosts::force_for_test(Some("test-node"), &configured);
         let _off = force_for_test(Admission::new(false, None));
         tmux.take_calls();
         let warned = AtomicBool::new(false);
@@ -492,7 +492,7 @@ mod host_guard_tests {
             turn_kept(&shared, channel, &token).await,
             "configured: turn kept"
         );
-        assert!(alive.load(Ordering::SeqCst), "configured: process kept");
+        assert!(core.untouched(), "configured: execution kept");
         assert_eq!(
             tmux.take_calls(),
             Vec::<String>::new(),
@@ -507,7 +507,6 @@ mod host_guard_tests {
             reason.contains("no reset operation for a named session"),
             "{reason}"
         );
-        crate::services::session_backend::remove_process_session(&name);
         db.drop().await;
     }
 }

@@ -1,6 +1,5 @@
 use super::*;
 
-/// A switched-over channel `a`, whose startup bind is seq 1, and an owned gateway.
 pub fn started(body: &[u8]) -> (Harness, PathBuf, SourceId, Arc<FakeBindings>) {
     let (harness, path, source) = switched_over(body);
     let bindings = Arc::new(FakeBindings::new());
@@ -17,7 +16,6 @@ pub fn transcript(beside: &Path, name: &str, session: &str, body: &[u8]) -> (Pat
     (path, source)
 }
 
-/// A bind of `new` in pane `tmux`, named by hook `hook` (empty for a record no hook made).
 pub fn hop_at(
     seq: u64,
     tmux: &str,

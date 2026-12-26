@@ -21,7 +21,6 @@ impl Drop for WriterLease {
     }
 }
 
-/// Neither permit nor writer lease is clonable. Moving the logical head never drops this lease.
 pub struct EffectPermit {
     key: AttemptRef,
     lease: WriterLease,
@@ -37,7 +36,6 @@ impl EffectPermit {
 }
 
 fn writer(target: &TargetIdentity) -> Result<WriterLease, BeforeEffect> {
-    // Execution nonce and queue namespace do not separate writes to the same logical owner.
     let name = serde_json::to_string(&(&target.host, &target.owner, &target.root))
         .map_err(|error| error.to_string())?;
     writer_named(name)
@@ -121,8 +119,6 @@ impl Owner {
 }
 
 impl Owner {
-    /// Whether the head attempt `nonce` is still in its bootstrap window, which a modal may yet
-    /// end unsent; no observer binds such an attempt.
     pub fn bootstrapping(&self, nonce: &str) -> bool {
         self.snapshot.head_injection.as_ref().is_some_and(|head| {
             head.attempt.as_ref().is_some_and(|a| a.nonce == nonce)
@@ -145,7 +141,6 @@ impl Owner {
             Some(PayloadWindow::Bootstrap) => {}
             None => return Err("unknown payload phase".into()),
         }
-        // An approved first key may already have parked a draft; its payload is never refused.
         if self.first_key_approved.as_ref() != Some(key) && self.head_outlived_due(now) {
             self.due_refused = Some(key.clone());
             return Err("readiness_deadline".into());

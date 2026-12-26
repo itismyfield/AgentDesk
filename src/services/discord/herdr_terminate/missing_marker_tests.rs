@@ -6,9 +6,10 @@ use crate::services::discord::herdr_terminate::root_replaced::{
 };
 use crate::services::discord::herdr_terminate::test_queue;
 use crate::services::discord::recovery_engine::herdr_reader;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
+use poise::serenity_prelude::{MessageId, UserId};
 use real::missing_marker_rig::{CHANNEL, Case, TOKEN, child};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 impl Case {
     pub(crate) fn pass(&self) {
         let _enter = self.rt.enter();
@@ -48,6 +49,12 @@ fn mm_orphan_retires_with_another_live_provider_pg() {
     ));
     let before = case.record();
     let panes = case.real.panes();
+    let settled = &case.shared.restart.reconcile_done;
+    settled.store(false, Ordering::Release);
+    case.pass();
+    assert_eq!(result_for_test(&case.observation()), None);
+    assert_eq!(case.record(), before);
+    settled.store(true, Ordering::Release);
     case.pass();
     let mut retired = before.clone();
     retired.state = HostedState::Retired;
@@ -129,39 +136,21 @@ fn mm_final_new_dispatch_keeps_pg() {
     case.lose_marker();
     let (row, hold) = (case.observation(), case.hold_bytes());
     let shared = case.shared.clone();
-    let taken = Arc::new(std::sync::Mutex::new(None));
-    let keep = taken.clone();
     AFTER_FINAL_PROOF.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move || {
             Box::pin(async move {
-                test_queue::queue_original(&shared, ChannelId::new(CHANNEL)).await;
-                let selection = shared
-                    .mailbox(ChannelId::new(CHANNEL))
-                    .take_next_soft(crate::services::discord::queue_persistence_context(
-                        &shared,
-                        &ProviderKind::Claude,
-                        ChannelId::new(CHANNEL),
-                    ))
-                    .await;
-                assert!(selection.intervention.is_some() && selection.dispatch_lease.is_some());
-                *keep.lock().unwrap() = Some(selection);
+                let start = crate::services::discord::mailbox_try_start_turn;
+                let (token, owner) = (Arc::new(CancelToken::new()), UserId::new(7));
+                let (channel, message) = (ChannelId::new(CHANNEL), MessageId::new(62));
+                assert!(start(&shared, channel, token, owner, message).await);
             })
         }))
     });
     case.pass();
     assert!(AFTER_FINAL_PROOF.with(|slot| slot.borrow().is_none()));
     case.assert_kept(&row, &hold);
-    assert!(
-        case.rt
-            .block_on(async {
-                case.shared
-                    .mailbox(ChannelId::new(CHANNEL))
-                    .snapshot()
-                    .await
-            })
-            .pending_user_dispatch
-            .is_some()
-    );
+    let mailbox = case.shared.mailbox(ChannelId::new(CHANNEL));
+    assert!(case.rt.block_on(mailbox.has_active_turn()).unwrap());
 }
 
 #[test]

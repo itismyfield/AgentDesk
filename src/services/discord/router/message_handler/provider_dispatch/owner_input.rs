@@ -156,6 +156,16 @@ pub(in crate::services::discord) fn owner_drive(
         let handoff = async move {
             let original = front.clone();
             #[cfg(unix)]
+            if let Some(pool) = pool.as_ref()
+                && crate::services::discord::external_adopt::binding::waiting(
+                    pool, channel, &provider,
+                )
+                .await
+            {
+                hold_start(&mailbox, ChannelId::new(channel), &front).await;
+                return Err(Failure::veto(NoKey::new(Cause::WriterBoot, "binding_wait")));
+            }
+            #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
                 crate::services::discord::queue_io::input_owner::restart_gate::inflight(
                     provider.as_str(),
@@ -720,7 +730,7 @@ impl OwnerTurn {
         self.defer(Failure::before_key(reason));
     }
 
-    pub(in crate::services::discord) async fn defer_expiry(self, reason: &str) {
+    pub(in crate::services::discord) async fn hold_before_submit(self, reason: &str) {
         let (front, number) = (self.front().clone(), self.claim.number());
         let hold = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
@@ -731,7 +741,7 @@ impl OwnerTurn {
             Ok(())
         });
         if let Err(error) = hold.await {
-            tracing::warn!(message_id = self.front().1.message_id, %error, "expiry claim hold failed");
+            tracing::warn!(message_id = self.front().1.message_id, %error, "intake claim hold failed");
         }
         self.defer_before_submit(reason);
     }
@@ -975,7 +985,12 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
     {
         Ok(owner) => owner,
-        Err(result) => return result.map_err(Failure::from),
+        Err(result) => {
+            result.map_err(Failure::from)?;
+            return answer
+                .await
+                .map_err(|_| Failure::before_key("turn_not_started"))?;
+        }
     };
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
@@ -1000,7 +1015,15 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
         (None, _) => {
             let start = crate::services::discord::router::start_owner_front;
-            start(&deps, at, &intervention, name, owner).await.map(drop)
+            let deadline = shared
+                .dispatch
+                .intake_dedup
+                .get(&format!("mid:{}", intervention.message_id))
+                .and_then(|stamp| stamp.2);
+            let turn = start(&deps, at, &intervention, name, owner);
+            crate::services::discord::session_runtime::scope_read_deadline(deadline, turn)
+                .await
+                .map(drop)
         }
     };
     if failed.discard_recovered(&shared, channel, &started).await? {
@@ -1166,8 +1189,10 @@ fn writer_probe(
 
 pub(super) async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &Front) {
     let held = front.clone();
-    let held =
-        mailbox.v2_request(move |slot| slot.as_mut().ok_or("V2 not adopted")?.hold_front(&held));
+    let held = mailbox.v2_request(move |slot| {
+        let owner = slot.as_mut().ok_or("V2 not adopted")?;
+        owner.hold_refused_start(&held)
+    });
     if let Err(error) = held.await {
         tracing::warn!(channel_id = channel.get(), %error, "start hold unwatched");
     }

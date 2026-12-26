@@ -10,7 +10,7 @@ import {
   clearOnboardingDraft,
   isMeaningfulOnboardingDraft,
   pickPreferredOnboardingDraft,
-  restoreServerDraftTokens,
+  restoreServerDraftLocation,
   serverDraftToLocalDraft,
   writeOnboardingDraft,
   type AgentDef,
@@ -49,6 +49,8 @@ interface UseOnboardingDraftLifecycleArgs {
   ownerId: string;
   providerStatuses: Record<string, ProviderStatus>;
   selectedGuild: string;
+  engine: string | null;
+  setEngine: Setter<string | null>;
   selectedTemplate: string | null;
   setAgents: Setter<AgentDef[]>;
   setCommandBotInfo: Setter<BotInfo | null>;
@@ -76,6 +78,7 @@ interface UseOnboardingDraftLifecycleArgs {
   setSelectedTemplate: Setter<string | null>;
   setStep: Setter<number>;
   step: number;
+  setRequired: Dispatch<SetStateAction<string[] | null>>;
   suppressNextServerDraftSyncRef: MutableRefObject<boolean>;
 }
 
@@ -101,6 +104,7 @@ export function useOnboardingDraftLifecycle({
   ownerId,
   providerStatuses,
   selectedGuild,
+  engine,
   selectedTemplate,
   setAgents,
   setCommandBotInfo,
@@ -125,15 +129,17 @@ export function useOnboardingDraftLifecycle({
   setProviderStatuses,
   setResumeState,
   setSelectedGuild,
+  setEngine,
   setSelectedTemplate,
   setStep,
   step,
   suppressNextServerDraftSyncRef,
+  setRequired,
 }: UseOnboardingDraftLifecycleArgs) {
   const applyDraft = useCallback(
     (draft: OnboardingDraft) => {
       initialDraftRef.current = draft;
-      setStep(draft.step);
+      setStep(1);
       setProviderBots(
         draft.providerBots.length
           ? draft.providerBots
@@ -143,7 +149,8 @@ export function useOnboardingDraftLifecycle({
       setNotifyToken(draft.notifyToken);
       setCommandBotInfo(draft.commandBotInfo);
       setNotifyBotInfo(draft.notifyBotInfo);
-      setProviderStatuses(draft.providerStatuses);
+      setProviderStatuses({});
+      setEngine(draft.engine);
       setSelectedTemplate(draft.selectedTemplate);
       setAgents(draft.agents);
       setCustomName(draft.customName);
@@ -155,7 +162,7 @@ export function useOnboardingDraftLifecycle({
       setChannelAssignments(draft.channelAssignments);
       setOwnerId(draft.ownerId);
       setHasExistingSetup(draft.hasExistingSetup);
-      setConfirmRerunOverwrite(draft.confirmRerunOverwrite);
+      setConfirmRerunOverwrite(false);
       setCompletionChecklist(null);
       setError("");
       setDraftNoticeVisible(true);
@@ -182,6 +189,7 @@ export function useOnboardingDraftLifecycle({
       setOwnerId,
       setProviderStatuses,
       setSelectedGuild,
+      setEngine,
       setSelectedTemplate,
       setStep,
     ],
@@ -197,6 +205,7 @@ export function useOnboardingDraftLifecycle({
     setCommandBotInfo(null);
     setNotifyBotInfo(null);
     setProviderStatuses({});
+    setEngine(null);
     setSelectedTemplate(null);
     setAgents([]);
     setCustomName("");
@@ -240,6 +249,7 @@ export function useOnboardingDraftLifecycle({
     setProviderStatuses,
     setResumeState,
     setSelectedGuild,
+    setEngine,
     setSelectedTemplate,
     setStep,
   ]);
@@ -280,9 +290,8 @@ export function useOnboardingDraftLifecycle({
 
           let draftToApply = preferredDraft;
           if (preferredDraft === serverDraft) {
-            draftToApply = restoreServerDraftTokens(
+            draftToApply = restoreServerDraftLocation(
               serverDraft,
-              initialDraftRef.current,
               statusData,
             );
           }
@@ -327,6 +336,7 @@ export function useOnboardingDraftLifecycle({
 
   useEffect(() => {
     if (!draftSyncReady || completionChecklist) return;
+    setRequired(null);
     const nextDraft: OnboardingDraft = {
       version: 1,
       updatedAtMs: Date.now(),
@@ -337,6 +347,7 @@ export function useOnboardingDraftLifecycle({
       commandBotInfo,
       notifyBotInfo,
       providerStatuses,
+      engine,
       selectedTemplate,
       agents,
       customName,
@@ -395,6 +406,7 @@ export function useOnboardingDraftLifecycle({
           command_bot_info: nextDraft.commandBotInfo,
           notify_bot_info: nextDraft.notifyBotInfo,
           provider_statuses: nextDraft.providerStatuses,
+          engine: nextDraft.engine,
           selected_template: nextDraft.selectedTemplate,
           agents: nextDraft.agents.map(agentToServerDraft),
           custom_name: nextDraft.customName,
@@ -415,7 +427,11 @@ export function useOnboardingDraftLifecycle({
           confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
         }),
         signal: controller.signal,
-      }, "OnboardingDraftSavedResponse").catch(() => {});
+      }, "OnboardingDraftSavedResponse").then(({ required }) => {
+        if (!controller.signal.aborted) setRequired(required);
+      }).catch(() => {
+        if (!controller.signal.aborted) setError(isKo ? "입력을 확인하고 다시 시도하세요." : "Check the inputs and try again.");
+      });
     }, 300);
 
     return () => {
@@ -443,8 +459,12 @@ export function useOnboardingDraftLifecycle({
     ownerId,
     providerStatuses,
     selectedGuild,
+    engine,
     selectedTemplate,
     step,
+    isKo,
+    setError,
+    setRequired,
     suppressNextServerDraftSyncRef,
   ]);
 

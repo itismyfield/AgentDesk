@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/commands/control/managed_reset.rs -->
 # Codex Herdr marker-only A 설계 r4
 <!-- doc-path-refs: removed src/services/discord/health/recovery/live_agent_recovery.rs src/services/discord/recovery_engine/manual_rebind_override.rs -->
 <!-- doc-path-refs: removed src/services/discord/recovery_engine/rebind_runtime.rs -->
@@ -123,11 +124,11 @@ V2 struct의 unknown 필드 무시를 이용해 v2에 journal 필드만 덧붙�
 | `discord/runtime_bootstrap.rs:39` | active reconcile 뒤의 owner wake도 v3 채널 포함. 기존 wrapper가 공통 discovery를 부르므로 별도 알고리즘 없음 | AWake |
 | `discord/queue_io/input_owner/recovery.rs:16,39` | adopt/tick/notice에 A intent/receipt/outbox 재관찰을 연결. 미정산 상태를 먼저 drop하지 않음 | ARecover/ANotice/AAck |
 | `turn_orchestrator/queued_head/v2/sources.rs:13,48` | restore·namespace·original identity 확인. journal/outbox가 참조한 ids도 fenced. debt 정산 전 참조 history prune 금지 | ANoDuplicateEffects |
-| `discord/recovery_known_ids.rs:166`, `discord/catch_up/phase1_sweep.rs:132`, `phase2_sweep.rs:134` | v3에서도 owed/delivered projection 유지. **wake debt만으로 delivered id를 다시 owed로 만들지 않음** | source-fence·cursor 시험 |
+| `discord/queue_io/held_sources.rs`의 `merge_v2_held_sources`, `discord/catch_up/phase1_sweep.rs:132`, `phase2_sweep.rs:134` | v3에서도 owed/delivered projection 유지. **wake debt만으로 delivered id를 다시 owed로 만들지 않음** | source-fence·cursor 시험 |
 | `turn_orchestrator/queued_head/v2/origin.rs:127` | 원문이 없고 notice/outbox만 남아도 owed 상태를 발견, 새 admission으로 재발행하지 않음 | outbox-only/NoSilentLoss |
 | `turn_orchestrator/queued_head.rs:108` | legacy reservation reader가 v3도 owned로 거절 | legacy reader 음성 대조 |
-| `turn_orchestrator/dispatch_reservation.rs:459` | shutdown restart_drain이 v3를 legacy empty/save로 덮지 않음 | v3 boot 보존 시험 |
-| `turn_orchestrator/queued_head.rs`의 `parse_snapshot`, `pending_queue_persistence/snapshot_io.rs:101` | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
+| `turn_orchestrator/dispatch_reservation.rs:459` (삭제됨, #9307) | shutdown restart_drain이 v3를 legacy empty/save로 덮지 않음 | v3 boot 보존 시험 |
+| `turn_orchestrator/queued_head.rs`의 `parse_snapshot`, `pending_queue_persistence/snapshot_io.rs:101` (삭제됨, #9307) | legacy-only parser 유지: v3는 명시 오류. empty 성공으로 변환 금지 | 원시 bytes 동일 시험 |
 | `turn_orchestrator/checked_purge.rs` | actor-owned v3는 기존 owner capture 경로. actorless legacy parse는 오류로 보존. 새 purge 권한 없음 | cancel/purge 대조 |
 | `turn_orchestrator/queued_head/v2/projection.rs:162,220`, `discord/runtime_bootstrap/o_writer_host.rs:352` | 공통 holds_input은 outbox debt까지 true, ack 뒤 false. boot/host-ready와 순환 hold가 생기지 않는 통합 시험 | outbox-only boot→ack; 실제 boot 시험 필요 |
 | `turn_orchestrator/queued_head/compat.rs:49,62,69` | legacy clear/save guard는 non-v1 거절 유지. version3를 downgrade하지 않음 | clear/stop 읽기 실패·취소 회귀 |
@@ -220,7 +221,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | A-admission | `src/services/turn_orchestrator/queued_head/v2/origin.rs` | 8 | outbox-only origin debt 조회 |
 | A-admission | `src/services/turn_orchestrator/queued_head/v2/source_admission.rs` | 16 | prune_binds/expire_binds의 A debt 참조 pin |
 | A-admission | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs` | 35 | v3 boot discovery·owed/delivered catch-up fence |
-| A-admission | `src/services/turn_orchestrator/dispatch_reservation.rs` | 4 | shutdown legacy drain의 v3 보호 |
+| A-admission | `src/services/turn_orchestrator/dispatch_reservation.rs` (삭제됨, #9307) | 4 | shutdown legacy drain의 v3 보호 |
 | A-admission | `src/services/discord/queue_io/input_owner/recovery.rs` | 23 | boot adopt/tick 실패도 동일 retained controller로 반환·결과 전달 |
 | A-admission | `src/services/codex/herdr_turn.rs` | 8 | A start의 fence guard를 fresh launch로 전달만 |
 | A-admission | `src/services/herdr_launch.rs` | 5 | A guard 보유 중 Pending/host/spawn 게시 후 해제 |
@@ -249,7 +250,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `absence_launch (T3 이전),149,283,293` | 기존 거절·Source 검증 유지, under-source cleanup outer fence | ARecheck; 기존 caller 권한 불변 |
 | `tmux_common/session_markers.rs:109`, [당시 세션 파일 정리](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/tmux_common.rs#L1183-L1196) | 정상 writer/cleanup과 under-authority variant가 같은 물리 fence 참여. A는 broad cleanup 호출 금지 | AUnlinkCanonical/AUnlinkAlias의 구현 전제 |
 | `clear_relaunch (T3 이전),220` | 기존 explicit_clear Source closure 앞 fence | AChange(epoch), 권한 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:283,298`, `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs`의 `normal_end`(삭제됨), `managed_reset.rs (T3 이전 78행),117` | fence→try Source, 기존 end/kill 판단 유지. 경합 Retry | AChange(epoch), 권한 불변 |
 | `herdr_launch/runtime_marker.rs:14,26,68,91` | 기존 Fresh/Retired host·nonce·Missing 관문 유지, outer fence | A와 별도 nonce 엄격 경로 |
 | `session_backend.rs:368,383,507` | process registry present는 정리 불가. 기존 process launch/termination 권한을 A에서 호출하지 않음 | AObserve의 probe/owner evidence; 실제 insert 경합 시험 |
 | `provider_dispatch/owner_input.rs:699,704,852,859,875` | A prelude, 나머지 rest/target/claim 관문 유지. global Unknown→Idle 변경 없음 | AAdmission/AGrant |
@@ -283,7 +284,7 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `codex_tui/warm_followup.rs,1220,1252` | verified_warm / verified_warm_inner / warm_followup_on | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/admin_host_guard.rs` | row_is_legacy_tmux | AObserve registry guard; 기존 process 효과 별도 |
 | `discord/commands/control/clear_teardown/clear_end_record.rs` | vacant | AObserve registry guard; 기존 process 효과 별도 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:161,296,363` | inflight_ready / normal_end / run_with | AObserve registry guard; 기존 process 효과 별도 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs` | inflight_ready / normal_end / run_with(모두 삭제됨) | AObserve registry guard; 기존 process 효과 별도 |
 | `discord/commands/control/managed_reset.rs,93` | end_process | AObserve registry guard; 기존 process 효과 별도 |
 | [T3 이전 relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/commands/control/relaunch.rs#L102) | pane_state_of | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/health/recovery/live_agent_recovery.rs:187` | fence_runtime | AObserve registry guard; 기존 process 효과 별도 |
@@ -303,16 +304,16 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 native stop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_stop/native_stop.rs#L30) | protected | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 watcher backstop](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/turn_finalizer/watcher_backstop.rs#L99) | watcher_backstop_turn_is_terminal | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_presence/activity/unbound.rs:291,292,293,504` | host_scope_result / raw_evidence | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_presence/activity/unbound/live.rs:32,62` | local_trace | AObserve registry guard; 기존 process 효과 별도 |
+| `discord/turn_presence/activity/unbound/live.rs` | local_trace | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [T3 이전 codex tui restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/codex_tui_restore.rs#L317) | commit_live_direct_resume_fallback | AFenceContender; publisher fence |
 | [T3 이전 claude restore](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/discord/watchers/lifecycle/claude_restore.rs#L83) | claude_tui_restore_fallback_modified_since | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/host_liveness.rs` | tui_structurally_idle | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `herdr_launch/runtime_marker.rs:34,78` | clear_owned / runtime_paths | AObserve registry guard; 기존 process 효과 별도 |
+| `herdr_launch/runtime_marker.rs` | clear_owned / runtime_paths | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | [삭제 전 session probe](https://github.com/itismyfield/AgentDesk/blob/9830ec7d9c2494c00534ba416ac9444c9fb871b3/src/services/provider/session_probe.rs#L32) | tmux | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
 | `qwen/session_lifecycle.rs` (removed), former lines 378,445,469 | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `session_activity.rs:79` | resolve | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `session_backend.rs` | process_session_pid / process_session_is_alive | AObserve registry guard; 기존 process 효과 별도 |
+| `session_backend.rs` (삭제됨) | 프로세스 등록부 조회 | #7583에서 마지막 소비자와 함께 삭제되어 진입점 아님 |
 | `session_backend/auth_profiles.rs` (removed), former lines 3,12 | (module) / prepare | AObserve registry guard; 기존 process 효과 별도 |
 | [#7583 이전 process host L39, L95](https://github.com/itismyfield/AgentDesk/blob/830c044c58fca0d95947d68dc61ed277869d5f74/src/services/session_host/process_host.rs#L39) | execution_pid / presence | AObserve registry guard; 기존 process 효과 별도 |
 | `session_host/resolve.rs:19,21,36,39,127,129,132,147,148,150,389,390,397,408,409,422,423` | (module) / host_votes / kind_hint / legacy_target_host / resolve_host_kind / unread | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
@@ -333,9 +334,9 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [`claude/tui_session_launch.rs`의 direct cleanup](https://github.com/itismyfield/AgentDesk/blob/289f41b1d0f48fab0dc426e652308eced4326fce/src/services/claude/tui_session_launch.rs#L34) | prepare_and_create_claude_tui_session | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `codex.rs` | execute_streaming_local_tmux | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | [T3 이전 absence launch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/codex/absence_launch.rs#L293) | execute_observed | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `discord/commands/control/clear_teardown/execution_cleanup.rs:226` | normal_end | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
+| `discord/commands/control/clear_teardown/execution_cleanup.rs` | normal_end(삭제됨) | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/commands/control/managed_reset.rs,119` | end_process | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
-| `discord/recovery_known_ids.rs:166` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `discord/queue_io/held_sources.rs:3` | merge_v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/router/message_handler/provider_isolation.rs` | reconcile_managed_tmux_runtime_kind_for_config | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `discord/runtime_bootstrap.rs:39` | complete_active_reconcile | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `discord/runtime_bootstrap/o_writer_host.rs:352` | legacy_busy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
@@ -346,10 +347,10 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | [T3 이전 clear relaunch](https://github.com/itismyfield/AgentDesk/blob/da304c0e3597335299f169d9f51f669cf2d5fea9/src/services/tui_prompt_dedupe/runtime_binding/codex_policy/clear_relaunch.rs#L220) | commit | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_lifecycle.rs:505` | stop_turn_with_policy | AUnlink 구현의 동일 fence 전제; 기존 삭제 조건 불변 |
 | `turn_orchestrator/checked_purge.rs:128,582` | queue_file / try_purge_queue | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `turn_orchestrator/dispatch_reservation.rs:459,460` | restart_drain_legacy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `turn_orchestrator/dispatch_reservation.rs:459` (삭제됨, #9307; 당시 459·460행) | restart_drain_legacy | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/pending_queue_persistence.rs:8,20,21` | (module) | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/pending_queue_persistence/queued_recovery.rs:53,54,59,87,90,104,111,112,187` | load_pending_queues_checked / read_catalog / v2_channels / v2_held_sources | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
-| `turn_orchestrator/pending_queue_persistence/snapshot_io.rs:101` | load_channel_pending_queue_checked | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
+| `turn_orchestrator/pending_queue_persistence/snapshot_io.rs:101` (삭제됨, #9307) | load_channel_pending_queue_checked | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/policy_close.rs:285,341,362` | close / fence / reconcile | AChange(epoch); 기존 release fence 별도 |
 | `turn_orchestrator/queued_head.rs:84,108,112` | is_set / read_snapshot_meta | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |
 | `turn_orchestrator/queued_head/compat.rs:7,12,13,20,38,42,44` | (module) / holds_input / inspect / v2_holds_input | AHoldsInput/ABoot/source fence; legacy-only parse는 명시 오류 보존 |

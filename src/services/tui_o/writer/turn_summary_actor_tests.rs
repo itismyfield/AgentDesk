@@ -15,7 +15,6 @@ async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
     );
 }
 
-/// A Claude transcript left mid-turn before a restart cannot take the next turn's summary.
 #[tokio::test(start_paused = true)]
 async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns_summary() {
     let channel = 585_803;
@@ -67,7 +66,6 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
             "message":{"id":id,"content":[{"type":"text","text":text}]}}),
         )
     };
-    // The earlier provider process stopped after its answer, before Claude closed the turn.
     let (stop, task) = spawn_with(
         harness.writer(),
         ShadowProvider::Claude,
@@ -138,6 +136,7 @@ enum BacklogCase {
     SecondBoot,
     OpenCard,
     LateResult,
+    LateRepl,
     EmptyBindingSession,
 }
 
@@ -201,7 +200,27 @@ fn append_backlog_turn(path: &Path, turn: u32, answer: &str, session: Option<&st
         );
     }
     backlog_append(path, session, backlog_prompt(turn));
-    backlog_append(path, session, bare_tool(&format!("tool-{turn}"), "Read"));
+    append_backlog_progress(path, turn, answer, session, "Read");
+}
+
+fn append_backlog_progress(
+    path: &Path,
+    turn: u32,
+    answer: &str,
+    session: Option<&str>,
+    name: &str,
+) {
+    backlog_append(path, session, bare_tool(&format!("tool-{turn}"), name));
+    if name == "REPL" {
+        append(
+            path,
+            &native(serde_json::json!({
+                "type":"user","uuid":"dispatch",
+                "message":{"content":[{"type":"tool_result","tool_use_id":"tool-2","content":"dispatched"}]},
+                "toolUseResult":{"asyncDispatched":true,"evalId":7}
+            })),
+        );
+    }
     backlog_append(
         path,
         session,
@@ -297,7 +316,13 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     });
     append_backlog_turn(&path, 1, "first final answer", session);
     append_backlog_stop(&path, 1, session);
-    append_backlog_turn(&path, 2, "second final answer", session);
+    let repl = matches!(case, BacklogCase::LateRepl);
+    if repl {
+        append(&path, &backlog_prompt(2));
+        append_backlog_progress(&path, 2, "second final answer", session, "REPL");
+    } else {
+        append_backlog_turn(&path, 2, "second final answer", session);
+    }
     let stop_in_native_tail = matches!(case, BacklogCase::FirstBoot);
     if !stop_in_native_tail {
         append_backlog_stop(&path, 2, session);
@@ -331,18 +356,29 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     assert_eq!(footers, 2, "{posts:?}");
     assert_stale_backlog_ledger(&harness);
 
-    if matches!(case, BacklogCase::OpenCard | BacklogCase::LateResult) {
-        let id = if open { "tool-3" } else { "tool-2" };
-        append(
-            &path,
-            &native(serde_json::json!({
-                "type": "user", "uuid": format!("result-{id}"),
-                "message": {"content": [{
-                    "type": "tool_result", "tool_use_id": id,
-                    "is_error": false, "content": "result"
-                }]}
-            })),
-        );
+    if repl || matches!(case, BacklogCase::OpenCard | BacklogCase::LateResult) {
+        if repl {
+            append(
+                &path,
+                &native(serde_json::json!({
+                    "type":"attachment","uuid":"settled","attachment":{"type":"poll_events","envelopes":[
+                        r#"<event nonce="n" kind="repl-eval" eval="7" status="settled"><result>3</result></event>"#
+                    ]}
+                })),
+            );
+        } else {
+            let id = if open { "tool-3" } else { "tool-2" };
+            append(
+                &path,
+                &native(serde_json::json!({
+                    "type": "user", "uuid": format!("result-{id}"),
+                    "message": {"content": [{
+                        "type": "tool_result", "tool_use_id": id,
+                        "is_error": false, "content": "result"
+                    }]}
+                })),
+            );
+        }
         append(&path, &row("after-result", "body after the tool result"));
         if open {
             append_backlog_stop(&path, 3, None);
@@ -377,7 +413,8 @@ async fn stale_backlog_case(channel: u64, case: BacklogCase) {
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
 
-    if matches!(case, BacklogCase::SecondBoot) {
+    if repl || matches!(case, BacklogCase::SecondBoot) {
+        let posts = if repl { harness.port.posts() } else { posts };
         let (stop, task) = spawn();
         drain_backlog_actor().await;
         assert!(!task.is_finished());
@@ -550,6 +587,11 @@ async fn second_boot_reposts_neither_excluded_progress_nor_answers_or_footers() 
 #[tokio::test(start_paused = true)]
 async fn boot_preserves_the_open_turns_card_and_applies_its_late_result() {
     stale_backlog_case(8_801_103, BacklogCase::OpenCard).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn excluded_repl_completion_preserves_following_answer_across_restart() {
+    stale_backlog_case(8_801_199, BacklogCase::LateRepl).await;
 }
 
 #[tokio::test(start_paused = true)]

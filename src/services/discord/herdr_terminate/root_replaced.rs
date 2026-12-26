@@ -82,11 +82,6 @@ struct Cached {
 }
 type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn cache_store() -> &'static Cache {
-    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
-    &CACHE
-}
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
@@ -98,13 +93,12 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-use root_replaced_hook_tests::cache_store;
-#[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
+    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
     use_it(
-        &mut cache_store()
+        &mut CACHE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
@@ -243,8 +237,6 @@ async fn quiet(shared: &SharedData, channel: ChannelId, logical: &str) -> Result
             || state.active_turn_nonce.is_some()
             || state.active_request_owner.is_some()
             || !state.active_absorbed_source_ids.is_empty()
-            || state.pending_user_dispatch.is_some()
-            || !state.pending_user_dispatch_source_ids.is_empty()
         {
             return Err("actor or dispatch is active".into());
         }
@@ -314,6 +306,13 @@ async fn recover_report(
     transition: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
+    if !shared
+        .restart
+        .reconcile_done
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Recovery::Held("restart reconciliation incomplete".into());
+    }
     let result = recover_inner(shared, pool, row, transition, marker_missing).await;
     let reported_retired = cache(|entries| {
         entries
@@ -341,13 +340,6 @@ async fn recover_inner(
     marker_missing: bool,
 ) -> Recovery {
     let held = Recovery::Held;
-    if !shared
-        .restart
-        .reconcile_done
-        .load(std::sync::atomic::Ordering::Acquire)
-    {
-        return held("restart reconciliation incomplete".into());
-    }
     let HostedRecord::Known(record) = &row.record else {
         return held("unknown execution".into());
     };

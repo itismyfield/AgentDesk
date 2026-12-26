@@ -1,5 +1,3 @@
-//! Which process in a launched Herdr pane is the provider, from reads alone: the one
-//! foreground child of the root shell whose exec-time environment names the launch's nonce.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::collections::BTreeSet;
@@ -17,46 +15,31 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     SpawnNonceMarker, context_names_execution, stored_spawn_nonce,
 };
 
-/// How long a new pane is watched for its provider process, and how often.
 pub const PROVIDER_WINDOW: Duration = Duration::from_secs(15);
 pub(crate) const PROVIDER_POLL: Duration = Duration::from_millis(200);
-/// A Linux start reads up to a second early.
 pub const START_SLACK: Duration = Duration::from_secs(1);
 const CONTEXT_ENV: &str = "AGENTDESK_BINDING_CONTEXT=";
 
-/// Why a pane reading is not launch evidence; nothing is stored for any of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EvidenceGap {
     UnknownEndpoint,
-    /// The pane read failed or answered off-contract.
     ReadFailed(String),
     NoRoot,
     Unreported,
-    /// A reading came from another server than the one the launch was sent to.
     ServerChanged,
-    /// No foreground child of the root shell when the window closed.
     NoneYet,
-    /// Several foreground children of the root shell when the window closed; a login-startup
-    /// pipeline runs several for a moment, so it is read again until then.
     Ambiguous(Vec<u32>),
-    /// A process's parent or start could not be read.
     ProcessUnreadable(u32),
     StartedBeforeLaunch,
     EnvUnreadable,
     NonceMissing,
-    /// The environment names another execution's binding context, or one that does not check.
     OtherNonce(String),
-    /// The provider sees a Herdr variable outside the pane identity keys.
     HerdrEnvPresent(String),
-    /// The root shell or provider changed between the readings.
     Replaced,
-    /// The evidence was read but not stored on this nonce's Pending row.
     NotRecorded(String),
 }
 
 impl EvidenceGap {
-    /// A gap a slow read or a short-lived pane process leaves; the next whole reading may not
-    /// have it. A changed server, nonce or process never counts.
     pub(crate) fn transient(&self) -> bool {
         matches!(
             self,
@@ -70,13 +53,11 @@ impl EvidenceGap {
     }
 }
 
-/// One `pane.process_info` reading: root shell and foreground pids, and who answered.
 pub(crate) type PaneProcesses = (
     Result<(Option<u32>, ForegroundProcesses), String>,
     Witnessed,
 );
 
-/// OS reads of another process; tests inject a fake.
 pub trait ProcessOs: Send + Sync {
     #[cfg(unix)]
     fn has_children(&self, _pid: u32) -> Result<bool, RestoreUnverified> {
@@ -92,13 +73,11 @@ pub trait ProcessOs: Send + Sync {
     fn start(&self, pid: u32) -> Result<ProcessStart, RestoreUnverified>;
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified>;
     fn exec_path(&self, pid: u32) -> Option<String>;
-    /// When this host booted; no process that started before it can still run.
     fn boot_time(&self) -> Option<StartIdentity> {
         provenance::boot_time()
     }
 }
 
-/// Absence is separate evidence from failure to read a process start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordedProcess {
     ExactAlive,
@@ -119,8 +98,14 @@ pub(crate) fn recorded_process(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Reco
     }
 }
 
-/// `stamp`'s process is gone: proven absent, or its pid runs another process and it started
-/// before `rebooted`. Else the reading that kept it.
+pub(crate) fn process_ended(os: &dyn ProcessOs, stamp: &ProcessStamp) -> Result<bool, String> {
+    match recorded_process(os, stamp) {
+        RecordedProcess::ExactAlive => Ok(false),
+        RecordedProcess::ProvenAbsent | RecordedProcess::Replaced => Ok(true),
+        RecordedProcess::Unreadable => Err("provider unreadable".into()),
+    }
+}
+
 pub(crate) fn original_gone(
     os: &dyn ProcessOs,
     stamp: &ProcessStamp,
@@ -151,7 +136,6 @@ fn started_before(stamp: &ProcessStamp, boot: StartIdentity) -> bool {
 
 pub(crate) struct HostOs;
 
-/// Foreground information alone misses suspended or background children of a shell.
 #[cfg(unix)]
 fn process_parents() -> Result<std::collections::HashMap<u32, u32>, RestoreUnverified> {
     use crate::services::process;
@@ -206,7 +190,6 @@ impl ProcessOs for HostOs {
                 .ok()
                 .filter(|pid| *pid > 0)
                 .ok_or(RestoreUnverified::ProcessUnreadable)?;
-            // Signal zero tests existence and permissions; it never sends a termination signal.
             let result = unsafe { libc::kill(pid, 0) };
             if result == 0 {
                 return Ok(true);
@@ -389,14 +372,12 @@ pub(crate) struct ProbeRequest<'a> {
     pub provider: &'a str,
     pub nonce: &'a str,
     pub external: bool,
-    /// No process that started before this can be the launch's provider.
+    pub root_may_run_it: bool,
     pub launched_at: SystemTime,
-    /// The server the launch was sent to; every pane reading must come from it.
     pub witness: &'a ServerWitness,
     pub window: Duration,
 }
 
-/// The stored text of a process start; equal text is the same start.
 pub fn start_text(start: StartIdentity) -> String {
     match start {
         StartIdentity::Darwin { seconds, micros } => format!("darwin:{seconds}.{micros:06}"),
@@ -404,15 +385,12 @@ pub fn start_text(start: StartIdentity) -> String {
     }
 }
 
-/// What one reading of a pane runs, before anyone judges whose it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaneOccupant {
-    /// The root shell alone in the foreground.
     LoneShell {
         root: ProcessStamp,
         root_started: SystemTime,
     },
-    /// The one foreground child of the root shell, whose environment names one binding context.
     Provider {
         root: ProcessStamp,
         root_started: SystemTime,
@@ -421,7 +399,6 @@ pub enum PaneOccupant {
     Unreadable(String),
 }
 
-/// The pane's occupant from one reading `witness`'s server gave; nothing is written.
 pub(crate) fn occupant(
     reading: PaneProcesses,
     os: &dyn ProcessOs,
@@ -475,8 +452,6 @@ pub(crate) fn occupant(
     }
 }
 
-/// Root shell and provider of the pane `read` reports, as launch evidence, or why not. Each
-/// attempt is the whole proof; a gap a shell-startup child can cause is read again in the window.
 pub(crate) fn verify_expected(
     now: &ExpectedExecution,
     root: (u32, &str),
@@ -511,8 +486,6 @@ pub(crate) fn probe(
     }
 }
 
-/// Gaps from an unreported foreground list or root-shell startup children, before the
-/// launch command execs with its binding context.
 fn before_provider(gap: &EvidenceGap) -> bool {
     matches!(
         gap,
@@ -531,7 +504,7 @@ fn attempt(
     os: &dyn ProcessOs,
     request: &ProbeRequest,
 ) -> Result<ExpectedExecution, EvidenceGap> {
-    let (root, provider) = candidate(read(), os, request.witness)?;
+    let (root, provider) = candidate(read(), os, request)?;
     let (root_start, provider_start) = still_running(read, os, request.witness, root, provider)?;
     if provider_start.wall_clock + START_SLACK < request.launched_at {
         return Err(EvidenceGap::StartedBeforeLaunch);
@@ -558,25 +531,25 @@ fn attempt(
     })
 }
 
-/// The provider is the foreground process whose OS parent is the root shell; the provider's
-/// own children share its process group, so "not the shell" alone would name several.
 fn candidate(
     reading: PaneProcesses,
     os: &dyn ProcessOs,
-    witness: &ServerWitness,
+    request: &ProbeRequest,
 ) -> Result<(u32, u32), EvidenceGap> {
-    let (root, listed) = from_server(reading, witness)?;
+    let (root, listed) = from_server(reading, request.witness)?;
+    if request.root_may_run_it && listed == [root] {
+        return Ok((root, root));
+    }
     root_child(root, listed, os).map(|provider| (root, provider))
 }
 
-/// The one foreground process whose OS parent is `root`.
 fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, EvidenceGap> {
-    let mut children = Vec::new();
+    let (mut children, mut deeper) = (Vec::new(), Vec::new());
     let mut unreadable = None;
     for pid in listed.into_iter().filter(|pid| *pid != root) {
         match os.parent(pid) {
             Ok(parent) if parent == root => children.push(pid),
-            Ok(_) => {}
+            Ok(_) => deeper.push(pid),
             Err(_) if os.exists(pid) == Ok(false) => {}
             Err(_) => unreadable = unreadable.or(Some(pid)),
         }
@@ -585,11 +558,11 @@ fn root_child(root: u32, listed: Vec<u32>, os: &dyn ProcessOs) -> Result<u32, Ev
         ([_, _, ..], _) => Err(EvidenceGap::Ambiguous(children)),
         ([provider], None) => Ok(*provider),
         (_, Some(pid)) => Err(EvidenceGap::ProcessUnreadable(pid)),
-        ([], None) => Err(EvidenceGap::NoneYet),
+        ([], None) if deeper.is_empty() => Err(EvidenceGap::NoneYet),
+        ([], None) => Err(EvidenceGap::Ambiguous(deeper)),
     }
 }
 
-/// Root shell and foreground pids of a reading the launch's server gave.
 fn from_server(
     (result, answered): PaneProcesses,
     witness: &ServerWitness,
@@ -605,7 +578,6 @@ fn from_server(
     }
 }
 
-/// A fresh reading still shows the pair in the pane; their starts, read after it.
 fn still_running(
     read: &dyn Fn() -> PaneProcesses,
     os: &dyn ProcessOs,
@@ -634,7 +606,6 @@ fn forbidden_herdr_env(environ: &[String]) -> Option<&String> {
     })
 }
 
-/// The provider's exec-time environment names its binding context and may carry pane identity.
 fn check_environment(
     os: &dyn ProcessOs,
     request: &ProbeRequest,
@@ -671,7 +642,6 @@ fn check_environment(
     Ok(())
 }
 
-/// The fake OS and launch context the probe tests and the herdr socket rig share (KRX-TS).
 #[cfg(any(test, feature = "test-support"))]
 #[path = "pane_probe_support.rs"]
 pub mod test_support;

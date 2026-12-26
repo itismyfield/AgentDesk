@@ -20,14 +20,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::agents_turn_deliver::deliver_without_origin;
+use super::agents_turn_deliver::{deliver_turn_input, resume_status};
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::{HumanInputCaller, is_tailnet_peer};
 use super::respond::present;
 use super::{ApiRouter, AppState, protected_api_domain};
-use crate::domain::human_input::HumanInputDelivery;
 use crate::services::cluster::session_routing::resolve_worker_api_base_url;
-use crate::services::discord::health::HumanInputRequest;
 use crate::services::routines::store::ScreenWaitRef;
 use error::HandoffError;
 use store::{ResumeTarget, Session, Sessions};
@@ -154,6 +152,7 @@ async fn create(
     check_peer(&headers, peer, true)?;
     let base = link_origin(&state).ok_or(HandoffError::NodeNotServing)?;
     let Json(body) = body.map_err(|_| HandoffError::BadRequest)?;
+    let (id, hash) = new_secret();
     let resume = match (&body.resume_prompt, &body.routine_wait) {
         (Some(prompt), None) => {
             let prompt = prompt.trim();
@@ -179,22 +178,13 @@ async fn create(
                 Ok(_) => return Err(HandoffError::Unavailable),
                 Err(error) => return Ok(error.into_response()),
             };
-            let request = HumanInputRequest {
-                channel_id: poise::serenity_prelude::ChannelId::new(target.channel_id),
-                provider: target.provider,
-                text: format!(
-                    "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\n{prompt}"
-                ),
-                author_id: author,
-                source: "handoff".into(),
-                metadata: Some(json!({"human_input": {
-                    "source": "handoff", "author_discord_user_id": author.to_string(),
-                }})),
-                channel_name_hint: (target.thread.is_none()
-                    && !target.primary_channel.chars().all(|ch| ch.is_ascii_digit()))
-                .then_some(target.primary_channel),
-            };
-            ResumeTarget::Human(request, target.thread)
+            let payload = json!({
+                "channel_id":target.channel_id.to_string(),"handoff_parent":target.logical_channel(),
+                "provider":target.provider.as_str(),"source":"handoff","origin_id":format!("handoff:{}",hex::encode(rand::random::<[u8;32]>())),
+                "author_discord_user_id":author.to_string(),
+                "text":format!("[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\n{prompt}")
+            });
+            ResumeTarget::Human(body.agent_id, payload)
         }
         (None, Some(wait)) => {
             if caller != HumanInputCaller::ServerToken {
@@ -217,7 +207,6 @@ async fn create(
         }
         _ => return Err(HandoffError::BadRequest),
     };
-    let (id, hash) = new_secret();
     let capture = sessions
         .backend
         .check_window(body.pid, body.window_id)
@@ -462,9 +451,6 @@ async fn done(
                 .complete(state.pg_pool_ref().ok_or(HandoffError::Unavailable)?, agent)
                 .await
                 .map_err(|_| HandoffError::Unavailable)?,
-            ResumeTarget::Human(..) if state.health_registry.is_none() => {
-                return Err(HandoffError::Unavailable);
-            }
             ResumeTarget::Human(..) => true,
         };
         let target = session.resume.take().ok_or(HandoffError::Closed)?;
@@ -474,18 +460,16 @@ async fn done(
         if !completed {
             return Err(HandoffError::Closed);
         }
-        let error = match target {
-            ResumeTarget::Routine(..) => None,
-            ResumeTarget::Human(request, thread) => {
-                let registry = state.health_registry.ok_or(HandoffError::Unavailable)?;
-                match deliver_without_origin(&registry, thread.as_ref(), request).await {
-                    Ok(HumanInputDelivery::Unconfirmed { .. }) => Some("inject_unconfirmed"),
-                    Ok(_) => None,
-                    Err(error) => Some(error.kind()),
-                }
+        let (status, error) = match target {
+            ResumeTarget::Routine(..) => ("delivered", None),
+            ResumeTarget::Human(agent, payload) => {
+                let caller = HumanInputCaller::CompletedHandoff;
+                let raw = payload.to_string().into();
+                let headers = HeaderMap::new();
+                let send = deliver_turn_input(caller, State(state), Path(agent), headers, raw);
+                resume_status(send.await, &payload["channel_id"])
             }
         };
-        let status = error.map_or("delivered", |_| "failed");
         let body = json!({"ok": true, "resume_status": status, "resume_error": error});
         Ok(Json(body).into_response())
     })

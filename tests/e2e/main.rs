@@ -23,6 +23,8 @@ mod mock_support {
         serde_json::json!({"id":id.to_string(),"username":name,"bot":bot,"discriminator":"0",
             "avatar":null,"flags":0,"public_flags":0,"system":false,"mfa_enabled":false})
     }
+
+    pub(crate) async fn wait_gateway_fixture(_: &axum::http::Method, _: &str) {}
 }
 
 #[cfg(target_os = "linux")]
@@ -718,22 +720,11 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             })
             .await;
             assert_eq!(t.receipts("inputs").len(), 1);
-            t.until("never-started child retired", || {
-                let log = t.runtime_log();
-                let Some(outcome) = log.lines().find(|line| {
-                    line.contains("never-started pending recovery finished")
-                        && line.contains(&THREAD_ID.to_string())
-                }) else {
-                    return false;
-                };
-                assert!(outcome.contains("retired"), "{outcome}");
-                true
+            t.until("living child still waited for", || {
+                t.runtime_log().contains(":unstarted")
             })
             .await;
-            t.until("replacement child after missing SessionStart", || {
-                t.receipts("starts").len() >= 3
-            })
-            .await;
+            assert_eq!(t.receipts("starts").len(), 2);
             assert_eq!(t.receipts("inputs").len(), 1);
             t.release();
             t.visible("recovered-ok8118").await;
@@ -745,6 +736,7 @@ exec /usr/bin/python3 "$(dirname "$0")/probe.py" "$@"
             t.assert_inputs(&["parent8118", "held8118", "next8118"]);
             assert_eq!(t.count("recovered-ok8118"), 1);
             assert_eq!(t.count("next-ok8118"), 1);
+            assert_eq!(t.receipts("starts").len(), 2);
             assert!(
                 t.snapshot()["panes"]
                     .as_array()

@@ -1,3 +1,29 @@
+#[tokio::test]
+async fn expiry_accepts_only_its_current_uncancelled_token() {
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::sync::{Arc, atomic::Ordering};
+    let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(42));
+    let current = Arc::new(CancelToken::new());
+    let other = Arc::new(CancelToken::new());
+    assert!(super::ExpiryTurn::quiet_input(
+        &mailbox.snapshot().await,
+        None
+    ));
+    assert!(
+        mailbox
+            .try_start_turn(current.clone(), UserId::new(7), MessageId::new(42))
+            .await
+    );
+    let observed = mailbox.snapshot().await;
+    assert!(!super::ExpiryTurn::quiet_input(&observed, None));
+    assert!(!super::ExpiryTurn::quiet_input(&observed, Some(&other)));
+    assert!(super::ExpiryTurn::quiet_input(&observed, Some(&current)));
+    current.cancelled.store(true, Ordering::Release);
+    assert!(!super::ExpiryTurn::quiet_input(&observed, Some(&current)));
+}
+
 #[test]
 fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -39,35 +65,6 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     assert!(!permits_cold_dispatch(&TurnHost::Refused(
         HerdrRefusal::HostUnconfigured
     )));
-}
-
-#[test]
-fn expiry_only_accepts_the_reserved_head_with_its_live_lease_and_all_sources() {
-    use super::{Arc, ExpiryTurn, MessageId};
-    use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
-
-    let [first, head] = [2, 3].map(MessageId::new);
-    let queued = (head, Arc::<[MessageId]>::from([first, head]));
-    let mut snapshot = ChannelMailboxSnapshot {
-        pending_user_dispatch: Some(head),
-        pending_user_dispatch_source_ids: vec![first, head],
-        pending_user_dispatch_lease_held_by_caller: true,
-        ..Default::default()
-    };
-    let accepts = |s: &ChannelMailboxSnapshot| ExpiryTurn::quiet_input(s, None, Some(&queued));
-    assert!(accepts(&snapshot));
-    assert!(!ExpiryTurn::quiet_input(&snapshot, None, None));
-    snapshot.active_user_message_id = Some(first);
-    assert!(!accepts(&snapshot));
-    snapshot.active_user_message_id = None;
-    snapshot.pending_user_dispatch_lease_held_by_caller = false;
-    assert!(!accepts(&snapshot));
-    snapshot.pending_user_dispatch_lease_held_by_caller = true;
-    snapshot.pending_user_dispatch = Some(first);
-    assert!(!accepts(&snapshot));
-    snapshot.pending_user_dispatch = Some(head);
-    snapshot.pending_user_dispatch_source_ids = vec![head];
-    assert!(!accepts(&snapshot));
 }
 
 #[cfg(unix)]
@@ -194,7 +191,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
@@ -217,7 +213,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
 #[tokio::test]
 async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> anyhow::Result<()> {
     use super::{ChannelId, EXPIRED, ExpiryTarget, ProviderKind, expire_before_resume};
-    use crate::db::dispatched_sessions::rebind_session_provider_by_id_pg;
     use crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd;
     use crate::services::discord::{adk_session, make_shared_data_for_tests_with_storage};
     use std::time::{Duration, SystemTime};
@@ -246,7 +241,7 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
         &logical,
     );
     let cwd = cwd.to_str().unwrap();
-    let row = sqlx::query_scalar(
+    let row: i64 = sqlx::query_scalar(
         "INSERT INTO sessions (session_key, provider, status, channel_id, cwd, claude_session_id)
          VALUES ($1, 'claude', 'idle', $2, $3, $4) RETURNING id",
     )
@@ -274,7 +269,6 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
                 logical: Some(&logical),
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         )
@@ -285,9 +279,22 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
     let active = expire(other, &key, Some(fresh.clone())).await;
     let memory_only = expire(other, &key, Some(other_old)).await;
     let expired = expire(owner, &key, Some(old.clone())).await;
-    rebind_session_provider_by_id_pg(&pool, row, cwd, &fresh, Some(&ProviderKind::Claude))
-        .await
-        .map_err(anyhow::Error::msg)?;
+    sqlx::query(
+        "UPDATE sessions
+         SET cwd = $2,
+             claude_session_id = $3,
+             raw_provider_session_id = $3,
+             claude_session_id_recorded_at = CASE
+               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
+               ELSE COALESCE(claude_session_id_recorded_at, NOW())
+             END
+         WHERE id = $1",
+    )
+    .bind(row)
+    .bind(cwd)
+    .bind(&fresh)
+    .execute(&pool)
+    .await?;
     let replaced = expire(owner, &key, Some(old.clone())).await;
     let legacy_key = adk_session::build_legacy_session_key(&logical);
     sqlx::query(
@@ -640,7 +647,6 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
                 logical: None,
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         );
@@ -764,6 +770,7 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                 let note = TerminalMove {
                     host: "rex".into(),
                     resume: Some(crate::domain::host_observation::EffortResume {
+                        original: None,
                         native_session: id.clone(),
                         operation: "terminal-switch".into(),
                         retired_nonce: "expired".into(),
@@ -784,7 +791,6 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     logical: (provider != ProviderKind::Antigravity).then_some(logical.as_str()),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )

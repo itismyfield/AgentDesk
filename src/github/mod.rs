@@ -1,3 +1,4 @@
+pub mod issue_format;
 pub mod sync;
 
 use crate::services::platform::binary_resolver::{
@@ -46,17 +47,22 @@ fn is_powershell_script(_path: &str) -> bool {
 }
 
 fn gh_path() -> Option<String> {
-    if let Some(override_path) = std::env::var_os(GH_PATH_OVERRIDE_ENV).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(override_path).to_string_lossy().to_string());
-    }
-
-    static GH_PATH: OnceLock<Option<String>> = OnceLock::new();
-    GH_PATH
-        .get_or_init(|| resolve_binary_with_login_shell("gh"))
-        .clone()
+    gh_path_with(std::env::var_os(GH_PATH_OVERRIDE_ENV), || {
+        resolve_binary_with_login_shell("gh")
+    })
 }
 
-fn gh_command() -> Result<std::process::Command, String> {
+fn gh_path_with(
+    override_path: Option<std::ffi::OsString>,
+    resolve: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    override_path
+        .filter(|p| !p.is_empty())
+        .map(|path| PathBuf::from(path).to_string_lossy().into_owned())
+        .or_else(resolve)
+}
+
+pub(crate) fn gh_command() -> Result<std::process::Command, String> {
     let gh = gh_path().ok_or_else(|| "gh CLI is not available".to_string())?;
     let powershell = cfg!(windows) && is_powershell_script(&gh);
     let mut command = runtime_command(if powershell { "pwsh" } else { gh.as_str() })
@@ -166,68 +172,44 @@ fn issue_state_with(
         .map(|value| value.trim().to_string())
 }
 
-fn create_issue_with_options<'a>(
-    adapter: &'a dyn GitHubAdapter,
-    repo: &'a str,
-    title: &'a str,
-    body: &'a str,
-    labels: &'a [String],
-) -> GitHubFuture<'a, Result<CreatedIssue, String>> {
-    Box::pin(async move {
-        let repo = repo.trim();
-        let title = title.trim();
-        let body = body.trim();
-        if repo.is_empty() {
-            return Err("repo is required".to_string());
-        }
-        if title.is_empty() {
-            return Err("title is required".to_string());
-        }
+pub(crate) async fn create_issue(
+    repo: &str,
+    issue: &issue_format::PreparedIssue,
+) -> Result<CreatedIssue, String> {
+    let repo = repo.trim();
+    if repo.is_empty() {
+        return Err("repo is required".to_string());
+    }
+    let body_file_path = write_issue_body_temp_file(issue.body())?;
+    let body_file_arg = body_file_path.to_string_lossy().to_string();
+    let mut args = vec![
+        "issue".to_string(),
+        "create".to_string(),
+        "--repo".to_string(),
+        repo.to_string(),
+        "--title".to_string(),
+        issue.title().to_string(),
+        "--body-file".to_string(),
+        body_file_arg,
+    ];
+    for label in issue.labels() {
+        args.push("--label".to_string());
+        args.push(label.to_string());
+    }
 
-        let body_file_path = write_issue_body_temp_file(body)?;
-        let body_file_arg = body_file_path.to_string_lossy().to_string();
-        let mut args = vec![
-            "issue".to_string(),
-            "create".to_string(),
-            "--repo".to_string(),
-            repo.to_string(),
-            "--title".to_string(),
-            title.to_string(),
-            "--body-file".to_string(),
-            body_file_arg,
-        ];
-        for label in labels
-            .iter()
-            .map(|label| label.trim())
-            .filter(|label| !label.is_empty())
-        {
-            args.push("--label".to_string());
-            args.push(label.to_string());
-        }
+    let url = adapter()
+        .run_async(
+            args,
+            Duration::from_secs(10),
+            format!("gh issue create timed out after 10s: {repo}"),
+        )
+        .await;
+    let _ = std::fs::remove_file(&body_file_path);
+    let url = url?.trim().to_string();
+    let number = parse_issue_number_from_url(&url)
+        .ok_or_else(|| format!("gh issue create returned unparseable url: {url}"))?;
 
-        let url = adapter
-            .run_async(
-                args,
-                Duration::from_secs(10),
-                format!("gh issue create timed out after 10s: {repo}"),
-            )
-            .await;
-        let _ = std::fs::remove_file(&body_file_path);
-        let url = url?.trim().to_string();
-        let number = parse_issue_number_from_url(&url)
-            .ok_or_else(|| format!("gh issue create returned unparseable url: {url}"))?;
-
-        Ok(CreatedIssue { number, url })
-    })
-}
-
-fn create_issue_with<'a>(
-    adapter: &'a dyn GitHubAdapter,
-    repo: &'a str,
-    title: &'a str,
-    body: &'a str,
-) -> GitHubFuture<'a, Result<CreatedIssue, String>> {
-    create_issue_with_options(adapter, repo, title, body, &[])
+    Ok(CreatedIssue { number, url })
 }
 
 fn write_issue_body_temp_file(body: &str) -> Result<PathBuf, String> {
@@ -268,19 +250,6 @@ pub struct CreatedIssue {
 
 pub fn issue_state(repo: &str, issue_number: i64) -> Result<String, String> {
     issue_state_with(adapter(), repo, issue_number)
-}
-
-pub async fn create_issue(repo: &str, title: &str, body: &str) -> Result<CreatedIssue, String> {
-    create_issue_with(adapter(), repo, title, body).await
-}
-
-pub async fn create_issue_with_labels(
-    repo: &str,
-    title: &str,
-    body: &str,
-    labels: &[String],
-) -> Result<CreatedIssue, String> {
-    create_issue_with_options(adapter(), repo, title, body, labels).await
 }
 
 fn parse_issue_number_from_url(url: &str) -> Option<i64> {
@@ -334,6 +303,15 @@ pub struct RepoRow {
 #[cfg(all(test, unix))]
 mod gh_command_tests {
     use super::*;
+
+    #[test]
+    fn gh_missing_then_installed_is_resolved_again() {
+        assert!(gh_path_with(None, || None).is_none());
+        assert_eq!(
+            gh_path_with(None, || Some("/fixture/gh".into())).as_deref(),
+            Some("/fixture/gh")
+        );
+    }
 
     #[test]
     fn relative_gh_override_spawns_by_absolute_path() {

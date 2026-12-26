@@ -8,7 +8,7 @@ import { useNow } from "../../lib/useNow";
 import {
 Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
-import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
+import { routineDisplay, formatClock } from "../dashboard/routineModel";
 import {
 autoPauseRule,
 buildProjectRows,
@@ -107,11 +107,11 @@ export function HomeRoutinesCard({ tr, isKo, className }: { tr: Tr; isKo: boolea
       ) : (
         <ul className="m-0 list-none border-t border-[var(--line-soft)] p-0">
           {rows.map((row) => {
-            const purpose = describeRoutinePurpose(row.routine, t);
+            const { title, description } = routineDisplay(row.routine, t);
             return (
               <Row as="li" key={row.key} density="sm" data-testid={`home-routine-${row.key}`}>
                 <Cap className="w-11 shrink-0 font-display tabular-nums">{formatClock(row.at)}</Cap>
-                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={row.routine.name}>{purpose}</span>
+                <span className="min-w-0 flex-1 truncate text-sm leading-5" title={description || title}>{title}</span>
                 <Chip tone={row.tone}>{row.chip}</Chip>
               </Row>
             );
@@ -134,6 +134,8 @@ function usageLabels(tr: Tr, rule: ReturnType<typeof autoPauseRule>): Partial<Us
     danger: hasPauseBelowLimit ? tr("자동 진행 멈춤 기준 이상", "At or past the auto-run pause") : tr("한도 소진 임박", "Critical limit"),
     notMeasured: tr("측정 안 됨", "Not measured"),
     unlimited: tr("무제한", "Unlimited"),
+    pace: (ahead) => ahead === 0 ? tr("페이스와 같음", "on pace")
+      : ahead > 0 ? tr(`페이스 ${ahead}%p 초과`, `${ahead}pp over pace`) : tr(`페이스 ${-ahead}%p 여유`, `${-ahead}pp under pace`),
     announce: (state, title, actual, percent) => state === "limit"
       ? tr(`${title}, 한도 도달. ${actual}.`, `${title}, limit reached. ${actual}.`)
       : state === "warn" ? tr(`${title}, ${percent}% 썼어요.`, `${title}, ${percent}% used.`) : tr(`${title}, ${actual} 썼어요.`, `${title}, ${actual} used.`),
@@ -225,7 +227,7 @@ export function HomeUsageCard({
               layout="limits"
               title={meter.title}
               locale={isKo ? "ko-KR" : "en-US"}
-              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", detail: usageDetail(row, meter.rule, tr) }))}
+              limits={meter.rows.map((row) => ({ group: row.group ?? undefined, label: row.label, used: row.pct, total: 100, unit: "%", pace: row.expectedPct, detail: usageDetail(row, meter.rule, tr) }))}
               {...meter.scale}
               labels={usageLabels(tr, meter.rule)}
             />

@@ -5,7 +5,7 @@ use super::{SharedData, adk_session, session_identity::SessionIdentity};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 fn identity<'a>(hash: &'a str, channel: &'a str) -> CanonicalSessionIdentity<'a> {
     CanonicalSessionIdentity {

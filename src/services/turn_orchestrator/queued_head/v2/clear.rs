@@ -1,16 +1,11 @@
-//! Explicit clear changes the V2 owner's durable snapshot and memory in the same actor turn.
-use super::super::{ClearMarker, NativeQueueClear, OriginalGroup};
+use super::super::{NativeQueueClear, OriginalGroup};
 use super::*;
 use crate::db::turns::TerminalOutcome;
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     ChannelMailboxState, ClearChannelResult, QueuePersistenceContext,
     clear_channel::{ActivePolicy, refused},
     pending_queue_item_to_intervention,
-    pending_queue_persistence::{
-        capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
-        remove_channel_pending_dispatch_marker,
-    },
+    pending_queue_persistence::refuse_dispatch_marker,
     release_active_turn_anchor,
 };
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -22,25 +17,31 @@ struct Cleared {
     inputs: Vec<PendingQueueItem>,
 }
 
-/// Legacy and unreadable files keep their existing replacement path. A parsed V2 file always
-/// clears through its owner, including the scratch state used when no mailbox is registered.
 pub(in crate::services::turn_orchestrator) fn clear_channel(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
     persistence: &QueuePersistenceContext,
     active: ActivePolicy,
 ) -> Option<ClearChannelResult> {
-    let (path, namespace) = actor::v2_queue(persistence, channel).ok()?;
+    let Ok((path, namespace)) = actor::v2_queue(persistence, channel) else {
+        return Some(refused("queue_read_only"));
+    };
+    if let Err(error) = refuse_dispatch_marker(&path) {
+        tracing::warn!(%error, "V2 clear refused");
+        return Some(refused("queue_read_only"));
+    }
     let slot = &mut state.queued_head.v2;
     let adoption = if slot.is_none() {
-        let raw = std::fs::read_to_string(&path).ok()?;
-        if !matches!(
-            super::super::compat::inspect(&raw),
-            Ok(super::super::compat::SnapshotRead::ReadOnlyV2(_))
-        ) {
-            return None;
+        match super::super::compat::read(&path) {
+            Ok(None) => return None,
+            Ok(Some(_)) => {
+                Owner::adopt(path.clone(), namespace.clone()).map(|owner| *slot = Some(owner))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "V2 clear refused");
+                return Some(refused("queue_read_only"));
+            }
         }
-        Owner::adopt(path.clone(), namespace.clone()).map(|owner| *slot = Some(owner))
     } else {
         Ok(())
     };
@@ -54,13 +55,6 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
         &state.active_absorbed_source_ids,
     );
     result.persistence.not_waiting = protected.clone();
-    if active == ActivePolicy::Release {
-        let pending = state
-            .pending_user_dispatch
-            .into_iter()
-            .chain(state.pending_user_dispatch_source_ids.iter().copied());
-        result.persistence.not_waiting.extend(pending);
-    }
     let keep = if active == ActivePolicy::Preserve {
         protected.as_slice()
     } else {
@@ -69,11 +63,13 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
     let clear =
         |slot: &mut Option<Owner>| slot.as_mut().ok_or("no V2 owner")?.clear_all(keep, active);
     let cleared = adoption.and_then(|()| clear(slot)).or_else(|error| {
-        tracing::warn!(%error, "V2 clear will readopt the queue and retry once");
-        let (path, namespace) = slot.take().map_or((path, namespace), |owner| {
-            (owner.path, owner.snapshot.namespace.unwrap_or_default())
-        });
-        *slot = Some(Owner::adopt(path, namespace)?);
+        if slot.as_ref().is_some_and(|owner| owner.pending.is_some()) {
+            return Err(error);
+        }
+        tracing::warn!(%error, "V2 clear will retry once");
+        if slot.is_none() {
+            *slot = Some(Owner::adopt(path, namespace)?);
+        }
         let discarded = clear(slot)?;
         result.persistence.retried.push("queue_publish");
         Ok::<Cleared, String>(discarded)
@@ -88,26 +84,6 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
             let mut removed: Vec<_> = (inputs.into_iter())
                 .map(|item| pending_queue_item_to_intervention(item, now, instant))
                 .collect();
-            let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
-            match load_channel_pending_dispatch_marker_checked(provider, token, channel) {
-                Ok(Some((marker, _))) => {
-                    discarded.extend(std::iter::once(marker.message_id));
-                    discarded.extend(marker.source_message_ids.iter().copied());
-                    removed.push(marker);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "clear could not read the dispatch marker");
-                    result.persistence.count_unknown = true;
-                }
-            }
-            for item in state.intervention_queue.drain(..) {
-                discarded.extend(std::iter::once(item.message_id));
-                discarded.extend(item.source_message_ids.iter().copied());
-                removed.push(item);
-            }
-            discarded.extend(state.pending_user_dispatch);
-            discarded.extend(state.pending_user_dispatch_source_ids.iter().copied());
             retained.retain(|id| !discarded.contains(id));
             discarded.extend(&retained);
             discarded.sort_unstable();
@@ -136,15 +112,6 @@ pub(in crate::services::turn_orchestrator) fn clear_channel(
             result.removed_inputs = removed;
             result.discarded_message_ids = discarded;
             result.retained_message_ids = retained;
-            state.begin_queue_clear(persistence);
-            let namespace =
-                crate::services::turn_orchestrator::remint_fence::namespace(persistence);
-            state.remint_fence.trust_queue(&namespace);
-            if result.persistence.attempt("marker_unlink", || {
-                remove_channel_pending_dispatch_marker(provider, token, channel)
-            }) {
-                state.remint_fence.trust_marker(&namespace);
-            }
         }
         Err(error) => {
             tracing::warn!(%error, "V2 clear could not commit; nothing was discarded");
@@ -255,7 +222,6 @@ impl Owner {
         {
             waiting.push(pending.original.clone());
         }
-        // An armed, protected input keeps all members and their exact attempt for late settlement.
         if active == ActivePolicy::Release {
             next.admission_binds = next.stored_binds();
         }
@@ -263,7 +229,6 @@ impl Owner {
         next.head_injection = head;
         next.retained_inputs.clear();
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
-        // A clear starts the next session fresh; an unsubmitted continuation is `close_dropped`'s.
         if let Some(intent) = next.effort_restart.as_mut()
             && intent.pending().is_none()
         {
@@ -298,19 +263,6 @@ impl Owner {
             inputs: [waiting, retained].concat(),
         })
     }
-}
-
-fn clear_marker(
-    provider: &ProviderKind,
-    token: &str,
-    channel: ChannelId,
-) -> Result<Option<(ClearMarker, PendingQueueItem)>, String> {
-    capture_clear_marker(provider, token, channel).map(|marker| {
-        marker.map(|(item, digest)| {
-            let identity = sources::identity(&item);
-            (ClearMarker { identity, digest }, item)
-        })
-    })
 }
 
 impl NativeQueueClear {
@@ -377,7 +329,7 @@ impl Owner {
                 _ => return Err("native clear cannot discard an unconfirmed retained input".into()),
             }
         }
-        let marker = clear_marker(&persistence.provider, &persistence.token_hash, channel)?;
+        refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
         Ok((
             NativeQueueClear {
                 originals: self
@@ -389,7 +341,7 @@ impl Owner {
                     .collect(),
                 reservation,
                 retained,
-                marker: marker.map(|(marker, _)| marker),
+                marker: None,
                 unattempted,
             },
             settled,
@@ -405,28 +357,23 @@ impl Owner {
         settled: &BTreeSet<String>,
     ) -> Result<(), String> {
         self.recover()?;
-        let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
+        refuse_dispatch_marker(&actor::v2_queue(persistence, channel)?.0)?;
+        if expected.marker.is_some() {
+            return Err("native clear queue proof unsupported".into());
+        }
         let mut proof = blake3::Hasher::new();
         serde_json::to_writer(&mut proof, expected).map_err(|error| error.to_string())?;
         for nonce in settled {
             serde_json::to_writer(&mut proof, nonce).map_err(|error| error.to_string())?;
         }
         let digest = proof.finalize().to_hex().to_string();
-        let marker_digest = expected
-            .marker
-            .as_ref()
-            .map(|marker| marker.digest.as_str());
         if let Some((prior, proof)) = &self.snapshot.native_clear
             && *prior == request
         {
             if proof != &digest {
                 return Err("native clear removal proof changed".into());
             }
-            return clear_exact_marker(provider, token, channel, marker_digest);
-        }
-        let (marker, marked) = clear_marker(provider, token, channel)?.unzip();
-        if marker != expected.marker {
-            return Err("native clear marker superseded before removal".into());
+            return Ok(());
         }
         let mut next = self.snapshot.clone();
         let at = origin::now_ms();
@@ -533,17 +480,10 @@ impl Owner {
         for item in &gone {
             next.closed.refuse_replay(item, at);
         }
-        if let Some(item) = marked {
-            let held = next.replay_evidence(at).held;
-            let identity = sources::identity(&item);
-            if !(identity.sources.iter()).all(|source| held.contains(&source.message_id)) {
-                next.closed.refuse_replay(&item, at);
-            }
-        }
         next.native_clear = Some((request, digest));
         self.commit(next)?;
         self.revoke_front();
         self.project_slots();
-        clear_exact_marker(provider, token, channel, marker_digest)
+        Ok(())
     }
 }

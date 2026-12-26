@@ -1,5 +1,3 @@
-//! Test-only entry points to the actor's private state, for tests outside this crate layer.
-
 use super::*;
 use crate::services::tui_o::shadow::{CapturedRecord, SourceId};
 use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
@@ -45,8 +43,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         &mut self.writer
     }
 
-    /// Shares a native anchor view of `source` analysed through `through`; the returned call settles
-    /// it `by` bytes further, under the same key when `by` repeats as a stopped native reader does.
     pub fn stalled_native_anchors_for_test(
         &mut self,
         source: &SourceId,
@@ -124,7 +120,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.waiting.incident.as_deref()
     }
 
-    /// Loads the restart projection into the actor's deriver, as the actor's start does.
     pub async fn refresh_for_test(&mut self, provider: ShadowProvider) -> Result<(), WriterAlarm> {
         let bindings = self.bindings.as_ref();
         super::super::restart_end::refresh(&mut self.writer, &mut self.deriver, bindings, provider)
@@ -134,7 +129,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         Ok(())
     }
 
-    /// Restores the actor's sources into its writer, deriver and owed queue.
     pub fn resume_sources_for_test(&mut self) -> Result<(), WriterAlarm> {
         self.deriver.track_owed_coords();
         self.sources
@@ -157,7 +151,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.progress()
     }
 
-    /// The debt term of the idle poll's skip decision.
     pub fn debt_waits_for_test(&mut self) -> bool {
         self.debt_waits()
     }
@@ -187,5 +180,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     pub fn collect_settled_for_test(&mut self) {
         self.collect_settled(self.utc_now().into(), true);
+    }
+}
+
+#[cfg(unix)]
+impl native_input::NativePort {
+    pub fn project_notice_for_test(
+        &self,
+        channel: u64,
+        record: &CapturedRecord,
+        origin: NoticeOrigin,
+    ) -> Result<Option<String>, String> {
+        let mut projection = super::super::input_notices::Projection::for_tests();
+        projection.native = Some(self.notice_lookup());
+        projection
+            .project(channel, ShadowProvider::Claude, record, Ok(origin))
+            .map(|piece| piece.map(|piece| piece.payload))
     }
 }

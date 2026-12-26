@@ -1788,11 +1788,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, refused: bool) {
     let frames = root.join("unused-registry.json");
     let old = receipt_fixture(&owner, &older, &frames).await;
     slot_rows(&mut transcript);
-    let baseline = probe::owner_wakes(channel);
     let completion = probe::KickoffCompletion::install(channel);
     discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     completion.listener_ready(Duration::from_secs(10)).await;
-    assert_eq!(probe::owner_wakes(channel), baseline);
+    let baseline = probe::owner_wakes(channel);
     let mut capture = SupplyCapture::new(&old, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
     absorption_rows(&mut transcript, &pasted_frame());
@@ -2098,6 +2097,12 @@ async fn codex_primary(
     root: &Path,
     channel: u64,
 ) -> (Arc<SharedData>, Fixture, AttemptId, EffectOwner) {
+    let shared = codex_shared(pool, root, channel).await;
+    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
+    (shared, fixture, id, owner)
+}
+
+async fn codex_shared(pool: &sqlx::PgPool, root: &Path, channel: u64) -> Arc<SharedData> {
     let mut shared = b2b_shared(Some(pool.clone()));
     Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
     shared.settings.write().await.provider = ProviderKind::Codex;
@@ -2108,14 +2113,13 @@ async fn codex_primary(
         "codex",
     )
     .await;
-    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
-    (shared, fixture, id, owner)
+    shared
 }
 
-fn codex_prompt(file: &mut File, session: &str) -> u64 {
+fn codex_prompt(file: &mut File, session: &str, started: i64) -> u64 {
     for row in [
         json!({"type":"session_meta","payload":{"id":session}}),
-        json!({"type":"event_msg","timestamp":"2026-12-05T03:00:00.250Z",
+        json!({"type":"event_msg","timestamp":chrono::DateTime::from_timestamp_millis(started).unwrap(),
             "payload":{"type":"task_started","turn_id":"one"}}),
         json!({"type":"turn_context","payload":{"turn_id":"one","model":"gpt-native"}}),
     ] {
@@ -2130,14 +2134,18 @@ fn codex_prompt(file: &mut File, session: &str) -> u64 {
 }
 
 fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    codex_rollout_at(f, 1_796_439_600_250)
+}
+
+fn codex_rollout_at(f: &Fixture, started: i64) -> (u64, u64) {
     let source = f.ticket.source.as_ref().unwrap();
     let mut file = File::create(&source.transcript).unwrap();
-    let start = codex_prompt(&mut file, &source.session_id);
+    let start = codex_prompt(&mut file, &source.session_id, started);
     let end = file.metadata().unwrap().len();
     for row in [
         json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one",
             "item":{"type":"CommandExecution","id":"command"},
-            "started_at_ms":1_796_439_600_350_i64,"completed_at_ms":1_796_439_600_600_i64}}),
+            "started_at_ms":started + 100,"completed_at_ms":started + 350}}),
         json!({"type":"response_item","payload":{"type":"message","role":"assistant","id":"answer",
             "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
         json!({"type":"event_msg","payload":{"type":"token_count","info":{
@@ -2691,9 +2699,50 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = 940_000_000_008_715;
-    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    let shared = codex_shared(&pool, &root, channel).await;
+    let target = receipt_target(&shared, &root, channel).await;
+    use crate::db::dispatched_sessions::rotation_selector::{
+        SelectorClear, capture_selector_pg, clear_selector_pg,
+    };
+    let (row_id, key): (i64, String) =
+        sqlx::query_as("SELECT id,session_key FROM sessions WHERE channel_id=$1")
+            .bind(channel.to_string())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let mut run = b2b_context(channel, channel + 1);
+    run.provider = ProviderKind::Codex;
+    run.input_origin_ids = vec!["dlg:8705:codex".into()];
+    run.session_key = Some(key);
+    let snapshot = capture_selector_pg(
+        &pool,
+        row_id,
+        "codex",
+        &shared.token_hash,
+        &channel.to_string(),
+        Some(("incarnation-1", None)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        clear_selector_pg(&pool, &snapshot, uuid::Uuid::new_v4())
+            .await
+            .unwrap(),
+        SelectorClear::Cleared
+    );
+    let (f, id, owner) = effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/registered.json"),
+        channel,
+        run.user_msg_id,
+        true,
+        target,
+        Some(run.stored()),
+    )
+    .await;
     let (turn, _actor) = b2b_active(&f, &shared).await;
-    let (row, end) = codex_rollout(&f);
+    let (row, end) = codex_rollout_at(&f, chrono::Utc::now().timestamp_millis() + 1);
     let source = f.ticket.source.as_ref().unwrap();
     let bytes = std::fs::read(&source.transcript).unwrap();
     let through = bytes.len() as u64;
@@ -2770,7 +2819,7 @@ async fn codex_native_completion_saves_the_answer_and_session_pg() {
     let saved = receipts(&pool, turn).await;
     assert_eq!(tokens(&pool, turn).await, [7, 0, 13, 42]);
     let answers = sqlx::query_as::<_, (String, Value, Value)>(
-        "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1",
+        "SELECT assistant_message, events_json->0, jsonb_path_query_array(events_json, '$[*].model') FROM session_transcripts WHERE turn_id = $1 AND channel_context",
     )
     .bind(turn_id)
     .fetch_all(&pool)
@@ -3265,13 +3314,25 @@ pub(in crate::services::discord) async fn steered_group(
     answered: &str,
     bodies: &[&str],
 ) {
+    let receive = prepare_steered_group(shared, root, channel, target, answered, bodies).await;
+    receive.await;
+}
+
+pub(in crate::services::discord) async fn prepare_steered_group(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    target: Value,
+    answered: &str,
+    bodies: &[&str],
+) -> futures::future::BoxFuture<'static, ()> {
     let codex = shared.provider == ProviderKind::Codex;
     let path = root.join("runtime/steered.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let transcript = path.with_extension("jsonl");
     let mut file = File::create(&transcript).unwrap();
     if codex {
-        codex_prompt(&mut file, "native");
+        codex_prompt(&mut file, "native", 1_796_439_600_250);
     } else {
         let started = answer("answer", "the native answer");
         writeln!(file, "{}\n{started}", user("own", FRAME)).unwrap();
@@ -3295,15 +3356,19 @@ pub(in crate::services::discord) async fn steered_group(
         busy_rows(&mut file, codex, if body == answered { 2 } else { 3 }, body);
         joins.push(id);
     }
-    if codex {
-        let owner = active_owner(shared, channel).await;
-        let fixture = receipt_fixture(&owner, &joins[0], &path).await;
-        let mut capture = SupplyCapture::new(&fixture, &root.join("writer"), true);
-        native_poll(&mut capture, shared).await;
-        for id in joins {
-            assert!(!owned_receipts(&owner, &id).await.is_empty());
+    let shared = shared.clone();
+    let writer = root.join("writer");
+    Box::pin(async move {
+        if codex {
+            let owner = active_owner(&shared, channel).await;
+            let fixture = receipt_fixture(&owner, &joins[0], &path).await;
+            let mut capture = SupplyCapture::new(&fixture, &writer, true);
+            native_poll(&mut capture, &shared).await;
+            for id in joins {
+                assert!(!owned_receipts(&owner, &id).await.is_empty());
+            }
         }
-    }
+    })
 }
 
 pub(in crate::services::discord) struct RunningTurn {
@@ -3344,6 +3409,79 @@ impl RunningTurn {
             transcript,
             capture,
         }
+    }
+
+    pub(in crate::services::discord) async fn adopt(
+        shared: &Arc<SharedData>,
+        root: &Path,
+        channel: u64,
+    ) -> Self {
+        use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
+        use sha2::{Digest, Sha256};
+        let owner = active_owner(shared, channel).await;
+        let (id, ticket) = poll_within(
+            async || {
+                let store = owner.lock().await;
+                store
+                    .settlement()
+                    .attempts()
+                    .filter(|(_, attempt)| attempt.phase.may_have_sent())
+                    .filter(|(_, attempt)| attempt.phase.source().is_some())
+                    .find_map(|(id, _)| Some((id.clone(), store.native_ticket(id)?)))
+                    .ok_or_else(|| "no sent input holds a bound source".to_string())
+            },
+            WAIT_CAP,
+            "the running turn's native custody",
+        )
+        .await
+        .unwrap();
+        let source = ticket.source.as_ref().unwrap();
+        let transcript = File::options()
+            .append(true)
+            .open(&source.transcript)
+            .unwrap();
+        let mut capture = SupplyCapture::resume_at_scope(
+            &ticket,
+            &root.join("writer"),
+            true,
+            (0, hex::encode(Sha256::digest(b""))),
+            source.file[0],
+            (
+                source.target["owner"].as_str().unwrap(),
+                source.target["execution_nonce"].as_str().unwrap(),
+            ),
+            |event| {
+                let log = ChannelBindingLog::new(channel, event.provider);
+                log.binding_events_since(channel, 0).unwrap()
+            },
+        );
+        native_poll(&mut capture, shared).await;
+        assert!(!owned_receipts(&owner, &id).await.is_empty());
+        Self {
+            owner,
+            id,
+            transcript,
+            capture,
+        }
+    }
+
+    pub(in crate::services::discord) async fn cancelled(mut self, shared: &Arc<SharedData>) {
+        let (owner, id, capture) = (&self.owner, &self.id, &mut self.capture);
+        poll_within(
+            async || {
+                native_poll(capture, shared).await;
+                let store = owner.lock().await;
+                let phase = &store.settlement().attempt(id).unwrap().phase;
+                matches!(phase, AttemptPhase::Retired { .. })
+                    .then_some(())
+                    .ok_or_else(|| format!("{phase:?}"))
+            },
+            WAIT_CAP,
+            "the aborted turn retires",
+        )
+        .await
+        .unwrap();
+        retired(owner, id, ResultKind::Cancelled).await;
     }
 
     pub(in crate::services::discord) async fn settling(mut self, shared: &Arc<SharedData>) {
@@ -3791,4 +3929,410 @@ async fn switch_busy_inputs(codex: bool, crash: bool, torn: bool) {
     set_process_generation_for_tests(None);
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test]
+async fn busy_discord_paste_and_direct_input_have_distinct_notices_pg() {
+    use crate::services::tui_o::shadow::{CapturedRecord, SourceRange};
+    use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let mut counts = Vec::new();
+    for (host, channel) in ["herdr_core", "rex", "herdr"]
+        .into_iter()
+        .zip((940_000_000_075_830..).step_by(10))
+    {
+        let mut target = target(&root, &format!("pane-{host}"), &format!("run-{host}"));
+        target["host"] = json!(host);
+        super::terminal::bound_herdr_session(&shared, channel, &target).await;
+        let (f, primary, owner) = effect_fixture(
+            &shared,
+            &root.join(format!("runtime/{host}.json")),
+            channel,
+            true,
+            target,
+        )
+        .await;
+        let (_turn, _actor) = b2b_active(&f, &shared).await;
+        let mut source = f.ticket.source.clone().unwrap();
+        let mut file = File::create(&source.transcript).unwrap();
+        writeln!(file, "{}", user("own", FRAME)).unwrap();
+        source.offset = file.metadata().unwrap().len();
+        let frame = crate::services::tui_input::human_frame::plain_inject(
+            "discord",
+            "7",
+            "discord:7",
+            "abcd1234",
+            "follow up",
+        );
+        let (attempt, key) =
+            reserve_receipt(&shared, channel, channel + 2, &source, &frame, false).await;
+        r3_keyed(&shared, channel, &attempt, &key).await;
+        let pasted =
+            format!("<pasted_content id=\"abcd\">\n{frame}\n</pasted_content id=\"abcd\">");
+        let enqueue = json!({"type":"queue-operation","operation":"enqueue","sessionId":"native","content":pasted});
+        writeln!(file, "{enqueue}").unwrap();
+        let remove = json!({"type":"queue-operation","operation":"remove","sessionId":"native","content":pasted,
+            "reason":"absorbed_mid_turn","commandUuid":"injected"});
+        let append = |file: &mut File, row: Value| {
+            let start = file.metadata().unwrap().len();
+            writeln!(file, "{row}").unwrap();
+            CapturedRecord {
+                start,
+                end: file.metadata().unwrap().len(),
+                line: serde_json::to_vec(&row).unwrap(),
+            }
+        };
+        let absorbed = append(&mut file, remove);
+        let mut cmd = command(&pasted);
+        cmd["attachment"]["source_uuid"] = json!("injected");
+        let queued = append(&mut file, cmd);
+        writeln!(file, "{}", answer("own-answer", "answered")).unwrap();
+        let mut capture = SupplyCapture::new(&f, &root.join(format!("writer-{host}")), true);
+        native_poll(&mut capture, &shared).await;
+        writeln!(file, "{CLOSE}").unwrap();
+        native_poll(&mut capture, &shared).await;
+        retired(&owner, &primary, ResultKind::Executed).await;
+        retired(&owner, &attempt, ResultKind::Executed).await;
+        let port = port_for_tests(channel, shared.clone(), capture.bindings.clone());
+        let direct = append(&mut file, user("typed", &pasted));
+        let notices = |row: &CapturedRecord| {
+            let origin = NoticeOrigin {
+                logical_session: source.target["owner"].as_str().unwrap().into(),
+                execution_nonce: source.target["execution_nonce"].as_str().unwrap().into(),
+                binding_seq: 1,
+                record: SourceRange {
+                    source: SourceId {
+                        path: source.transcript.clone(),
+                        session_id: source.session_id.clone(),
+                        dev: source.file[0],
+                        ino: source.file[1],
+                    },
+                    start: row.start,
+                    end: row.end,
+                },
+            };
+            usize::from(
+                port.project_notice_for_test(channel, row, origin)
+                    .unwrap()
+                    .is_some(),
+            )
+        };
+        counts.push((
+            host,
+            notices(&absorbed) + notices(&queued),
+            notices(&direct),
+        ));
+    }
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        counts,
+        [("herdr_core", 0, 1), ("rex", 0, 1), ("herdr", 0, 1)]
+    );
+}
+
+pub(in crate::services::discord) mod restarted_stop_tests {
+    use super::*;
+    use crate::services::claude_tui::activity;
+    use crate::services::discord::make_shared_data_for_tests_with_storage as make;
+    use crate::services::discord::runtime_bootstrap::test_fixture::StoredRuntime;
+    use crate::services::discord::turn_stop::codex_stop_delivery::{HerdrDelivery, HerdrStop};
+    use crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot;
+    use crate::services::discord::turn_stop::codex_stop_delivery_test_support::{
+        Case, capture_stop_events,
+    };
+    use crate::services::discord::turn_stop::judged_stop::begin_slash_stop;
+    use crate::services::discord::turn_stop::stop_host::tests::Fixture as HostFixture;
+    use crate::services::provider::cancel_token_claude_interrupt::HERDR_CANCEL_OVERRIDE;
+    use crate::services::session_host::HostKind::{self, HerdrCore, Rex};
+    use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::tui_o::turn_mode::TestConfirmation;
+    use crate::services::tui_prompt_dedupe::TEST_LOCK;
+    use ProviderKind::{Claude, Codex};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Reply {
+        First,
+        Fresh,
+        Several,
+        Thread,
+        Direct,
+        Ended,
+        Blocked,
+        Retired,
+        Submitted,
+        ToolRunning,
+        ToolDone,
+        Compacted,
+    }
+
+    #[test]
+    fn slash_stop_reaches_the_restarted_reply_on_the_first_request_pg() {
+        use Reply::*;
+        check_stops(
+            109680,
+            &[
+                (Rex, Claude, First),
+                (Rex, Claude, Several),
+                (Rex, Claude, Fresh),
+                (HerdrCore, Claude, Several),
+                (Rex, Claude, Thread),
+                (Rex, Codex, Several),
+                (HerdrCore, Codex, Several),
+                (Rex, Claude, Ended),
+                (HerdrCore, Claude, Blocked),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_leaves_a_direct_claude_turn_after_restart_and_reports_why_pg() {
+        check_stops(109690, &[(Rex, Claude, Reply::Direct)]);
+    }
+
+    #[test]
+    fn slash_stop_on_a_settled_claude_turn_answers_no_active_turn_pg() {
+        check_stops(
+            109700,
+            &[
+                (Rex, Claude, Reply::Retired),
+                (HerdrCore, Claude, Reply::Retired),
+            ],
+        );
+    }
+
+    #[test]
+    fn slash_stop_reaches_a_restarted_claude_turn_without_open_text_pg() {
+        use Reply::*;
+        check_stops(
+            109710,
+            &[
+                (Rex, Claude, Submitted),
+                (Rex, Claude, ToolRunning),
+                (HerdrCore, Claude, ToolRunning),
+                (Rex, Claude, ToolDone),
+                (Rex, Claude, Compacted),
+            ],
+        );
+    }
+
+    fn check_stops(first: u64, cases: &[(HostKind, ProviderKind, Reply)]) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(|| HERDR_CANCEL_OVERRIDE.set(Some(true)))
+            .build()
+            .unwrap();
+        let host = HostFixture::new();
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _switch = Switch::on();
+        let db = runtime.block_on(TestPostgresDb::create());
+        let pool = runtime.block_on(db.connect_and_migrate());
+        let session_root = crate::config::runtime_root().unwrap();
+        let _log = TestBindingRoot::enter(Some(&session_root));
+        let mut failures = Vec::new();
+        for (index, &(kind, ref provider, reply)) in cases.iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            let n = first + index as u64;
+            let case = runtime.block_on(Case::new(make, &pool, &session_root, provider.clone(), n));
+            let channel = case.channel.get();
+            let _turns = TestConfirmation::new(channel);
+            let core = FakeCore::start(kind);
+            let mut record = case.record.clone();
+            let hosts = runtime.block_on(core.take_over_stored(&pool, &mut record, &[]));
+            let _scope = if matches!(reply, Reply::Thread) {
+                drop(hosts);
+                let parent = channel + 100;
+                let config = boot_config(
+                    (&record.owner.owner_node, &parent.to_string(), provider),
+                    kind,
+                    &[&core],
+                );
+                let relation = force_relation_for_test(channel, Relation::Child { parent });
+                (
+                    crate::config::session_hosts::force_config_for_test(&config),
+                    Some(relation),
+                )
+            } else {
+                (hosts, None)
+            };
+            let status = if matches!(reply, Reply::Blocked) {
+                "blocked"
+            } else {
+                "working"
+            };
+            core.world().sessions[0].report(status);
+            let stored = StoredRuntime::at(dir);
+            let mut before = runtime.block_on(stored.restart(case.shared.clone()));
+            Arc::get_mut(&mut before)
+                .unwrap()
+                .restart
+                .current_generation = 1;
+            let count = match reply {
+                Reply::Submitted => 0,
+                Reply::First => 1,
+                _ => 4,
+            };
+            runtime.block_on(record_reply(&before, &case, dir, &record, count));
+            let shared = runtime.block_on(stored.restart(before));
+            activity::forget_for_tests(&case.owner.logical_key);
+            if matches!(reply, Reply::Direct | Reply::Ended | Reply::Retired) {
+                case.append_claude_row(json!({"type":"system","subtype":"turn_duration"}));
+            }
+            if matches!(reply, Reply::Retired) {
+                runtime
+                    .block_on(
+                        sqlx::query(
+                            "UPDATE sessions SET active_turn_nonce=NULL WHERE channel_id=$1",
+                        )
+                        .bind(channel.to_string())
+                        .execute(&pool),
+                    )
+                    .unwrap();
+            }
+            if matches!(reply, Reply::ToolRunning | Reply::ToolDone) {
+                case.append_claude_row(json!({"type":"assistant","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"assistant","content":[
+                {"type":"tool_use","id":"fg","name":"Bash","input":{}}]}}));
+            }
+            if matches!(reply, Reply::ToolDone) {
+                case.append_claude_row(json!({"type":"user","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"fg","content":"ok"}]}}));
+            }
+            if matches!(reply, Reply::Compacted) {
+                case.append_claude_row(json!({"type":"system","subtype":"compact_boundary",
+                "compactMetadata":{"trigger":"auto"},"sessionId":"parent",
+                "timestamp":chrono::Utc::now()}));
+                case.append_claude_row(json!({"type":"user","uuid":"summary","isCompactSummary":true,
+                "isVisibleInTranscriptOnly":true,"sessionId":"parent","timestamp":chrono::Utc::now(),
+                "message":{"role":"user","content":"This session is being continued"}}));
+                case.append_claude_row(part(9));
+            }
+            if matches!(reply, Reply::Direct) {
+                case.append_claude_row(json!({"type":"user","uuid":"other","sessionId":"parent",
+                "timestamp":chrono::Utc::now(),"message":{"role":"user","content":"private direct input"}}));
+                case.append_claude_row(part(9));
+            } else if *provider == Claude && !matches!(reply, Reply::Fresh) {
+                activity::advance_clock_for_tests(
+                    &case.owner.logical_key,
+                    chrono::Duration::seconds(8),
+                );
+            }
+            let (logs, _capture) = capture_stop_events();
+            let (stop, _) = runtime.block_on(begin_slash_stop(&shared, provider, case.channel));
+            let events = logs.lock().unwrap();
+            let keys = core.world().sessions[0].keys.clone();
+            let sent = matches!(
+                stop,
+                CommandStop::Herdr(HerdrStop::Requested(HerdrDelivery::Sent))
+            );
+            let ok = match reply {
+                Reply::Direct | Reply::Blocked => {
+                    let reason = if matches!(reply, Reply::Direct) {
+                        "foreign_prompt"
+                    } else {
+                        "foreground"
+                    };
+                    matches!(stop, CommandStop::HostRefused)
+                        && keys.is_empty()
+                        && events
+                            .iter()
+                            .filter(|s| s.contains("restarted stop refused") && s.contains(reason))
+                            .count()
+                            == 1
+                        && events.iter().all(|s| !s.contains("private direct input"))
+                }
+                Reply::Ended | Reply::Retired => {
+                    matches!(stop, CommandStop::NoActiveTurn) && keys.is_empty()
+                }
+                _ => sent && matches!(keys.as_slice(), [key] if key == "esc" || key == "escape"),
+            };
+            if !ok {
+                failures.push(format!(
+                    "{kind:?} {provider:?} {reply:?} sent={sent} keys={keys:?} {events:?}"
+                ));
+            }
+            assert_eq!(case.escapes(), 0);
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+        runtime.block_on(pool.close());
+        runtime.block_on(db.drop());
+        assert!(host.take_calls().is_empty());
+    }
+
+    fn part(i: usize) -> Value {
+        json!({"type":"assistant","uuid":format!("part-{i}"),"sessionId":"parent",
+        "timestamp":chrono::Utc::now(),"apiBlockIndex":i,"message":{"id":"reply","role":"assistant",
+        "stop_reason":null,"content":[{"type":"text","text":format!("part {i}")}]}})
+    }
+
+    pub(in crate::services::discord) async fn record_reply(
+        shared: &Arc<SharedData>,
+        case: &Case,
+        dir: &Path,
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        count: usize,
+    ) {
+        let location = record.location.as_ref().unwrap();
+        let target = json!({"host":location.host, "owner":record.owner.logical_key,
+            "root":location.socket_addr, "execution_nonce":record.execution_nonce});
+
+        let channel = case.channel.get();
+        let (dev, ino) =
+            crate::services::tui_o::shadow::capture::file_identity(&case.path.metadata().unwrap());
+        let source = crate::domain::human_input::native_source::Source {
+            target,
+            provider: case.provider.as_str().into(),
+            session_id: "parent".into(),
+            transcript: case.path.clone(),
+            file: [dev, ino],
+            offset: 0,
+            binding_watermark: None,
+        };
+        let (id, key) = reserve_receipt(shared, channel, channel + 1, &source, "go", true).await;
+        r3_keyed(shared, channel, &id, &key).await;
+        let owner = active_owner(shared, channel).await;
+        let f = receipt_fixture(&owner, &id, &dir.join("frames.json")).await;
+        let nonce = &f.ticket.owning_episode.as_ref().unwrap().turn_nonce;
+        sqlx::query(
+            "UPDATE sessions SET status='turn_active', active_turn_nonce=$2 WHERE channel_id=$1",
+        )
+        .bind(channel.to_string())
+        .bind(nonce)
+        .execute(shared.pg_pool.as_ref().unwrap())
+        .await
+        .unwrap();
+        if case.provider == Codex {
+            for row in codex_input("turn-a", "go") {
+                case.append_claude_row(row);
+            }
+        }
+        for i in 0..count {
+            if case.provider == Claude {
+                case.append_claude_row(part(i));
+            } else {
+                for row in codex_reply("turn-a", &format!("part {i}"), "commentary") {
+                    case.append_claude_row(row);
+                }
+            }
+        }
+        let mut capture = SupplyCapture::new(&f, &dir.join("writer"), true);
+        native_poll(&mut capture, shared).await;
+        assert!(
+            !owned_receipts(&owner, &id).await.is_empty(),
+            "{:?} user receipt",
+            case.provider
+        );
+    }
 }

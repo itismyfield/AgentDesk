@@ -14,7 +14,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 
 #[test]
 fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
-    let fx = Fixture::new();
+    let mut fx = Fixture::new();
     let policies = [
         TmuxCleanupPolicy::PreserveSession,
         TmuxCleanupPolicy::PreserveSessionForQueue,
@@ -36,16 +36,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             mark(&name, host);
                             let token = bound_token(provider, &name);
                             token.store_child_pid(fx.pid());
-                            let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                            let handle =
-                                crate::services::session_backend::SessionHandle::TestProcess {
-                                    pid: fx.pid(),
-                                    alive: alive.clone(),
-                                };
-                            crate::services::session_backend::insert_process_session(
-                                name.clone(),
-                                handle,
-                            );
                             take_requested_intents_for_test();
 
                             let recorded =
@@ -54,12 +44,11 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             let case = format!("{server:?} {host:?} {provider:?} {policy:?}");
                             assert!(!recorded, "{case}");
                             assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
-                            assert!(alive.load(Ordering::SeqCst), "{case}");
+                            assert!(fx.child_running(), "{case}");
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                             let intents = take_requested_intents_for_test();
                             assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
                             assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
-                            crate::services::session_backend::remove_process_session(&name);
                         }
                     }
                 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::db::dispatched_sessions::termination::clear_delivery_marker_pg;
 
 pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_marker_cleanup(
     shared: &Arc<SharedData>,
@@ -57,17 +58,7 @@ pub(in crate::services::discord) async fn mailbox_try_start_turn_with_terminal_m
 
     let started = claim().await;
     if started
-        && let Err(error) = sqlx::query(
-            "UPDATE sessions
-                SET active_turn_delivery_outbox_id = NULL
-              WHERE session_key = $1
-                AND thread_channel_id = $2
-                AND active_turn_delivery_outbox_id IS NOT NULL",
-        )
-        .bind(session_key)
-        .bind(&thread_channel_id)
-        .execute(&mut *tx)
-        .await
+        && let Err(error) = clear_delivery_marker_pg(&mut tx, session_key, &thread_channel_id).await
     {
         tracing::warn!(
             "[outbox] failed to clear terminal delivery marker after new turn start for channel {}: {}",
@@ -123,18 +114,7 @@ pub(super) async fn cleanup_terminal_delivery_marker_after_turn_start(
         return;
     }
 
-    if let Err(error) = sqlx::query(
-        "UPDATE sessions
-            SET active_turn_delivery_outbox_id = NULL
-          WHERE session_key = $1
-            AND thread_channel_id = $2
-            AND active_turn_delivery_outbox_id IS NOT NULL",
-    )
-    .bind(session_key)
-    .bind(&thread_channel_id)
-    .execute(&mut *tx)
-    .await
-    {
+    if let Err(error) = clear_delivery_marker_pg(&mut tx, session_key, &thread_channel_id).await {
         tracing::warn!(
             "[outbox] failed to clear terminal delivery marker after turn start for channel {}: {}",
             channel_id,
@@ -244,10 +224,15 @@ mod tests {
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
             &shared, &provider, channel_id,
         );
-        shared
-            .mailbox(channel_id)
-            .replace_queue(vec![queued_user_intervention(queued)], persistence.clone())
-            .await;
+        let mailbox = shared.mailbox(channel_id);
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel_id,
+            queued_user_intervention(queued),
+            &persistence,
+        )
+        .await
+        .unwrap();
 
         let started = mailbox_try_start_turn_with_terminal_marker_cleanup(
             &shared,
@@ -263,6 +248,21 @@ mod tests {
             !started,
             "text intake must not take the idle slot ahead of a queued inbound message"
         );
+        let originals = mailbox
+            .v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .unwrap()
+                    .snapshot
+                    .items
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>())
+            })
+            .await
+            .unwrap();
+        assert_eq!(originals, [queued.get()]);
+        assert!(mailbox.snapshot().await.cancel_token.is_none());
         assert!(
             shared.pg_pool.is_none(),
             "this test drives the no-pool branch of the production entry point"

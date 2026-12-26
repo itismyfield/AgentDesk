@@ -158,23 +158,6 @@ impl SharedData {
         Ok(self.active_recorded_mailbox(channel).await?.is_some())
     }
 
-    pub(super) async fn hydrate_pending_queue_from_disk(
-        &self,
-        channel_id: ChannelId,
-        persistence: crate::services::turn_orchestrator::QueuePersistenceContext,
-    ) -> Result<
-        super::HydratePendingQueueResult,
-        crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
-    > {
-        self.mailboxes
-            .with_current_mailbox(channel_id, |handle| async move {
-                handle
-                    .hydrate_pending_queue_from_disk_or_refused(persistence)
-                    .await
-            })
-            .await
-    }
-
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
         self.health_registry.upgrade()
     }
@@ -236,6 +219,7 @@ pub fn make_shared_data_for_tests_with_ports(
     router_ports: shared_state::RouterPorts,
     runtime_ports: shared_state::RuntimePorts,
 ) -> Arc<SharedData> {
+    super::runtime_store::allocate_process_generation_if_unset_for_tests();
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
     let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
@@ -267,7 +251,7 @@ pub fn make_shared_data_for_tests_with_ports(
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             input_grants: Default::default(),
             intake_worker_lifecycle: Default::default(),
-            current_generation: 0,
+            current_generation: super::runtime_store::process_generation(),
             restoring_inputs: Default::default(),
             restart_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconcile_done: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -287,9 +271,7 @@ pub fn make_shared_data_for_tests_with_ports(
             gateway_lease_diagnostics: Default::default(),
             gateway_handback_health: Arc::default(),
         },
-        dispatch: DispatchRoutingState {
-            intake_dedup: dashmap::DashMap::new(),
-        },
+        dispatch: DispatchRoutingState::default(),
         bot_connected: std::sync::atomic::AtomicBool::new(false),
         overrides: SessionOverrideState {
             model_overrides: dashmap::DashMap::new(),

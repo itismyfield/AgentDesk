@@ -3,7 +3,7 @@ use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
 use super::recovery_engine::herdr_server_replaced::{canonical_lookup, canonical_row};
@@ -393,7 +393,6 @@ pub struct ExpiryTarget<'a> {
     pub logical: Option<&'a str>,
     pub transition: &'a tokio::sync::OwnedMutexGuard<()>,
     pub current: Option<&'a Arc<CancelToken>>,
-    pub queued: Option<(MessageId, &'a [MessageId])>,
 }
 
 pub async fn expire_before_resume(
@@ -487,7 +486,6 @@ pub async fn expire_before_resume(
         provider: provider.clone(),
         channel,
         current: target.current.cloned(),
-        queued: target.queued.map(|(id, sources)| (id, Arc::from(sources))),
         #[cfg(unix)]
         cwds,
         #[cfg(unix)]
@@ -636,7 +634,6 @@ struct ExpiryTurn {
     provider: ProviderKind,
     channel: ChannelId,
     current: Option<Arc<CancelToken>>,
-    queued: Option<(MessageId, Arc<[MessageId]>)>,
     #[cfg(unix)]
     cwds: Vec<String>,
     #[cfg(unix)]
@@ -664,45 +661,31 @@ impl ExpiryTurn {
 
     async fn quiet(&self) -> bool {
         let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
-            return self.current.is_none() && self.queued.is_none();
+            return self.current.is_none();
         };
         let Ok(snapshot) = mailbox.try_snapshot().await else {
             return false;
         };
-        Self::quiet_input(&snapshot, self.current.as_ref(), self.queued.as_ref())
+        Self::quiet_input(&snapshot, self.current.as_ref())
     }
 
     fn quiet_input(
         snapshot: &super::ChannelMailboxSnapshot,
         current: Option<&Arc<CancelToken>>,
-        queued: Option<&(MessageId, Arc<[MessageId]>)>,
     ) -> bool {
-        let dispatch_matches = match queued {
-            Some((id, sources)) => {
-                current.is_none()
-                    && snapshot.pending_user_dispatch_lease_held_by_caller
-                    && snapshot.pending_user_dispatch == Some(*id)
-                    && snapshot.pending_user_dispatch_source_ids.as_slice() == sources.as_ref()
+        match (snapshot.cancel_token.as_ref(), current) {
+            (None, None) => {
+                snapshot.active_user_message_id.is_none()
+                    && snapshot.active_turn_nonce.is_none()
+                    && snapshot.active_request_owner.is_none()
+                    && snapshot.active_absorbed_source_ids.is_empty()
             }
-            None => {
-                snapshot.pending_user_dispatch.is_none()
-                    && snapshot.pending_user_dispatch_source_ids.is_empty()
+            (Some(owner), Some(current)) => {
+                Arc::ptr_eq(owner, current)
+                    && !crate::services::provider::cancel_requested(Some(current.as_ref()))
             }
-        };
-        dispatch_matches
-            && match (snapshot.cancel_token.as_ref(), current) {
-                (None, None) => {
-                    snapshot.active_user_message_id.is_none()
-                        && snapshot.active_turn_nonce.is_none()
-                        && snapshot.active_request_owner.is_none()
-                        && snapshot.active_absorbed_source_ids.is_empty()
-                }
-                (Some(owner), Some(current)) => {
-                    Arc::ptr_eq(owner, current)
-                        && !crate::services::provider::cancel_requested(Some(current.as_ref()))
-                }
-                _ => false,
-            }
+            _ => false,
+        }
     }
 
     async fn still_expired(&self) -> bool {
@@ -780,7 +763,7 @@ impl ExpiryTurn {
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
         use crate::services::discord::herdr_terminate::{self, ExecutionEnd, root_replaced};
-        use crate::services::herdr_launch::retire;
+        use crate::services::session_host::registry;
         let Some(row) = row else {
             return self.require_expired().await;
         };
@@ -855,7 +838,7 @@ impl ExpiryTurn {
             result?;
             return self.require_expired().await;
         }
-        let proof = crate::services::session_host::registry::prove(row)
+        let proof = registry::prove(row)
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
@@ -869,7 +852,7 @@ impl ExpiryTurn {
             {
                 return Err("expired_herdr_evidence_changed");
             }
-            let retired = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
+            let retired = registry::retire_proven(pool, row, record, &proof)
                 .await
                 .map_err(|_| "expired_herdr_retirement_changed")?;
             if retired.hold != crate::services::claude::herdr_turn::HoldRelease::Released {

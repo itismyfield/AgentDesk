@@ -1,5 +1,3 @@
-//! Unix-socket transport. Herdr answers one request per connection, so every call, the
-//! hello included, dials its own; nothing connects until a caller asks.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::io::BufReader;
@@ -10,8 +8,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::contract::{
-    HerdrOutcome, HerdrTransport, HerdrTransportError, ServerHello, ServerWitness, Witnessed,
-    WriteAdmission,
+    HERDR_IO_TIMEOUT, HerdrOutcome, HerdrTransport, HerdrTransportError, ServerHello,
+    ServerWitness, Witnessed, WriteAdmission,
 };
 use super::model::{HERDR_PROTOCOL, HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::observe::{self, RestoreUnverified};
@@ -19,11 +17,19 @@ use super::provenance::{self, ProcessStart};
 use super::wire::{self, HerdrFraming, LineJsonFraming, MAX_FRAME_BYTES};
 use crate::config::test_instance;
 
+pub(crate) fn socket_witness(socket: &Path) -> Witnessed {
+    let stream = UnixStream::connect(socket).map_err(|_| RestoreUnverified::NoPeer)?;
+    let (pid, start) = provenance::socket_peer(&stream)?;
+    Ok(ServerWitness {
+        socket: socket.to_owned(),
+        pid,
+        start: start.identity,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HerdrSocketConfig {
-    /// Per read or write on the socket.
     pub io_timeout: Duration,
-    /// Total budget for one read-only call, retries included.
     pub read_deadline: Duration,
     pub retry_backoff: Duration,
     pub max_frame_bytes: usize,
@@ -32,7 +38,7 @@ pub struct HerdrSocketConfig {
 impl Default for HerdrSocketConfig {
     fn default() -> Self {
         Self {
-            io_timeout: Duration::from_secs(2),
+            io_timeout: HERDR_IO_TIMEOUT,
             read_deadline: Duration::from_secs(5),
             retry_backoff: Duration::from_millis(200),
             max_frame_bytes: MAX_FRAME_BYTES,
@@ -40,11 +46,9 @@ impl Default for HerdrSocketConfig {
     }
 }
 
-/// Names the process that accepted a connection: its pid and start.
 pub type PeerReader =
     Box<dyn Fn(&UnixStream) -> Result<(u32, ProcessStart), RestoreUnverified> + Send + Sync>;
 
-/// One dialled connection and the server it reached, read before anything is written.
 struct Dialled {
     stream: UnixStream,
     connected_at: SystemTime,
@@ -56,7 +60,6 @@ pub struct HerdrSocketTransport<F: HerdrFraming = LineJsonFraming> {
     config: HerdrSocketConfig,
     framing: F,
     read_peer: PeerReader,
-    /// Held from a mutation's server check to its reply, so mutations go out one at a time.
     mutations: Mutex<()>,
     hellos: AtomicU64,
 }
@@ -67,7 +70,6 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
         Self::new(endpoint, config, framing)
     }
 
-    /// No I/O: every call dials its own connection.
     pub(crate) fn new(endpoint: &HerdrEndpoint, config: HerdrSocketConfig, framing: F) -> Self {
         Self {
             socket_path: endpoint.socket_path().to_path_buf(),
@@ -128,7 +130,6 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
         })
     }
 
-    /// Writes one request on `stream` and reads one reply; the stream is not reused.
     fn exchange(
         &self,
         stream: UnixStream,
@@ -226,7 +227,6 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
         wire::decode_reply(&reply).map_err(HerdrTransportError::AfterWrite)
     }
 
-    /// The peer's exec generation over a connection that carries no request.
     #[cfg(target_os = "macos")]
     pub(crate) fn peer_generation(&self) -> Result<provenance::PeerToken, RestoreUnverified> {
         let dialled = self.dial().map_err(|_| RestoreUnverified::NoPeer)?;
@@ -298,7 +298,6 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
         let dialled = self.dial().map_err(|_| RestoreUnverified::NoPeer)?;
         let (witness, started) = dialled.server?;
-        // A process that started after this connection was made is a reused pid: no ping.
         if started > dialled.connected_at {
             return Err(RestoreUnverified::ProcessChanged);
         }
@@ -315,7 +314,6 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
             RestoreUnverified::NoPeer
         })?;
         super::policy::diagnostics::server(&self.socket_path, &hello.version, hello.protocol);
-        // A readable pong of another protocol names an unsupported server, not a missing one.
         if hello.protocol != HERDR_PROTOCOL {
             tracing::warn!(socket = %self.socket_path.display(), version = %hello.version,
                 protocol = hello.protocol, "herdr server speaks another protocol");

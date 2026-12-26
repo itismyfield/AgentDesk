@@ -1,4 +1,3 @@
-//! The provenance rule against scripted pane readings and a fake OS.
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -7,7 +6,6 @@ use std::time::UNIX_EPOCH;
 use super::test_support::{CHILD, FakeOs, NONCE, PROVIDER, SHELL, at, context, env_naming};
 use super::*;
 
-/// A child the shell's own login startup runs before the launch command.
 const STARTUP: u32 = 40;
 
 fn witness(pid: u32) -> ServerWitness {
@@ -23,7 +21,6 @@ fn from(server: u32, pids: &[u32]) -> PaneProcesses {
     (Ok((Some(SHELL), foreground)), Ok(witness(server)))
 }
 
-/// Readings in order; the last one repeats. Counts every read.
 struct Pane {
     readings: RefCell<VecDeque<PaneProcesses>>,
     reads: Cell<usize>,
@@ -54,6 +51,7 @@ fn run(pane: &Pane, os: &FakeOs, window: Duration) -> Result<ExpectedExecution, 
     let server = witness(1);
     let request = ProbeRequest {
         external: false,
+        root_may_run_it: false,
         provider: "claude",
         nonce: NONCE,
         launched_at: UNIX_EPOCH + Duration::from_secs(1_000),
@@ -63,7 +61,6 @@ fn run(pane: &Pane, os: &FakeOs, window: Duration) -> Result<ExpectedExecution, 
     probe(&|| pane.read(), os, &request)
 }
 
-// The environment must name this execution's own context file, which must name it back.
 #[test]
 fn probe_refuses_a_context_of_another_nonce() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -83,7 +80,6 @@ fn probe_refuses_a_context_of_another_nonce() {
             "{path:?}: {result:?}"
         );
     }
-    // The own path whose file names another execution.
     std::fs::copy(&other, &own).unwrap();
     let os = FakeOs::launched(env_naming(&own));
     let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, PROVIDER_WINDOW);
@@ -154,8 +150,6 @@ fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
     }
 }
 
-// A pid reused between the readings has a new start; the pair is no longer the one checked.
-// A zero window is the input gate's single reading.
 #[test]
 fn probe_refuses_a_process_whose_start_changed_between_readings() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -165,13 +159,11 @@ fn probe_refuses_a_process_whose_start_changed_between_readings() {
         let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, Duration::ZERO);
         assert_eq!(result, Err(EvidenceGap::Replaced), "pid {pid}");
     }
-    // A start that changes at every reading ends the window as replaced.
     let starts: Vec<_> = (1_002..1_040).map(at).collect();
     let os = FakeOs::launched(environ.clone()).starting(PROVIDER, &starts);
     let window = Duration::from_millis(700);
     let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, window);
     assert_eq!(result, Err(EvidenceGap::Replaced));
-    // The shell or provider gone from the pane at the recheck.
     for last in [
         listed(&[CHILD]),
         (
@@ -185,8 +177,6 @@ fn probe_refuses_a_process_whose_start_changed_between_readings() {
     }
 }
 
-// A login-startup pipeline runs two children of the shell at once; the provider after it is
-// taken, and a pair that outlasts the window ends it as the same ambiguity.
 #[test]
 fn probe_waits_out_a_startup_pipeline_within_its_window() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -210,8 +200,6 @@ fn probe_waits_out_a_startup_pipeline_within_its_window() {
     assert!(pane.reads.get() > 1, "read {} times", pane.reads.get());
 }
 
-// Login startup runs root-shell children before the typed launch command: hidden environment,
-// no launch context, or exited between readings. The provider that follows is still taken.
 #[test]
 fn probe_reads_past_shell_startup_children_to_the_provider() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -233,7 +221,6 @@ fn probe_reads_past_shell_startup_children_to_the_provider() {
             "{case}"
         );
     }
-    // Exited before its start was read.
     let mut os = FakeOs::launched(environ);
     os.parents.insert(gone_early, SHELL);
     let pane = Pane::new(vec![
@@ -245,7 +232,6 @@ fn probe_reads_past_shell_startup_children_to_the_provider() {
     assert_eq!(result.map(|e| e.provider_process.pid), Ok(PROVIDER));
 }
 
-// The shell's child execs the provider in place: same pid and start, a new environment.
 #[test]
 fn probe_takes_the_provider_its_launch_command_execs_into() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -268,7 +254,6 @@ fn probe_takes_the_provider_its_launch_command_execs_into() {
     }
 }
 
-// Every reading must come from the server the launch was sent to.
 #[test]
 fn probe_refuses_readings_from_another_server() {
     let _root = crate::config::TestRuntimeRootGuard::new();

@@ -314,7 +314,7 @@ fn owner_input<T: 'static>(
             })
         }),
     );
-    runtime.block_on(ingress::ADOPTS.scope(true, async {
+    runtime.block_on(async {
         let (_, _http) =
             crate::services::discord::shared_state::test_rest::recording_mock(900, CHANNEL).await;
         shared
@@ -355,7 +355,6 @@ fn owner_input<T: 'static>(
                         logical: Some(&logical),
                         transition: &transition,
                         current: None,
-                        queued: None,
                     },
                     (&mut session, &mut memento, &mut reason),
                 )
@@ -405,7 +404,7 @@ fn owner_input<T: 'static>(
             held[0]["input"]["identity"]["primary"], expected.message_id,
             "the channel owner alone keeps the submitted input"
         );
-    }));
+    });
     drop(_launch);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().unwrap()
 }
@@ -532,16 +531,25 @@ fn expired_thirty_day_binding_on_replaced_server_delivers_first_input_once_pg() 
     assert_eq!(
         runtime
             .block_on(
-                crate::db::dispatched_sessions::rebind_session_provider_by_id_pg(
-                    &fx.pool,
-                    row.session_id(),
-                    fx.cwd.path().to_str().unwrap(),
-                    &old.session,
-                    Some(&provider)
+                sqlx::query(
+                    "UPDATE sessions
+                     SET cwd = $2,
+                         claude_session_id = $3,
+                         raw_provider_session_id = $3,
+                         claude_session_id_recorded_at = CASE
+                           WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
+                           ELSE COALESCE(claude_session_id_recorded_at, NOW())
+                         END
+                     WHERE id = $1",
                 )
+                .bind(row.session_id())
+                .bind(fx.cwd.path().to_str().unwrap())
+                .bind(&old.session)
+                .execute(&fx.pool),
             )
-            .unwrap(),
-        Some(1)
+            .unwrap()
+            .rows_affected(),
+        1
     );
     let source = fixture.source.clone();
     let fixture = owner_input(fixture, true, |fixture| &fixture.case, Some(source));

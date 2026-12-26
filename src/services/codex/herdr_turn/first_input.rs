@@ -10,10 +10,7 @@ mod submitted {
         pub(super) held: Option<super::input_hold::Own>,
     }
 }
-#[cfg(not(any(test, feature = "test-support")))]
 pub(super) use submitted::Submitted;
-#[cfg(any(test, feature = "test-support"))]
-pub use submitted::Submitted;
 
 pub(super) fn submit<T: CodexSeat>(
     turn: &CodexHerdrTurn<'_>,
@@ -240,6 +237,7 @@ pub(super) fn observe<T: CodexSeat>(
         source: source.path.clone(),
         file: Some((source.dev, source.ino)),
         offset,
+        prior_turn: None,
         submitted_at: None,
     };
     record_turn_start(turn.cancel.as_deref(), start)?;

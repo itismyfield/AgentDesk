@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::domain::provider::ProviderKind;
+use crate::services::codex_tui::execution_end::herdr as codex_end;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptPhase, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
-    ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation, SelectorResult,
+    AttemptPhase, Attribution, ChannelStore, ClearAck, ClearEpisode, ClearEvent, ClearFence,
+    ClearHostResult, ClearHostTarget, ClearProgress, ClearTargets, Control, SelectorExpectation,
+    SelectorResult,
 };
 use adk_discord::services::discord::{
     native_owners::ChannelOwner,
@@ -14,12 +16,13 @@ use adk_discord::services::discord::{
     shared_state::PortFuture,
     turn_finalizer::{
         TurnKey,
-        active_supply::{cancel_captured, canonical_host, recover_ended},
+        active_supply::{cancel_captured, canonical_host, recover_ended, settle_ended},
         cleanup::schedule_input_reaction,
         native_effects::NativeEffectPorts,
     },
 };
 use poise::serenity_prelude::ChannelId;
+use tracing::warn;
 
 pub(in super::super) trait Checkpoint: Send {
     fn checkpoint<'a>(&'a mut self, target: Option<(i64, Option<&'a str>)>) -> PortFuture<'a, ()>;
@@ -151,6 +154,16 @@ async fn settle_episode(
     Ok(())
 }
 
+fn targets_input(
+    episode: Option<&ClearEpisode>,
+    host: Option<&ClearHostTarget>,
+    attr: &Attribution,
+) -> bool {
+    let target = &attr.key.attempt.target;
+    episode.is_some_and(|ep| &ep.target == target)
+        || host.is_some_and(|h| h.execution.holds_target(&serde_json::json!(target)))
+}
+
 pub(super) async fn commit_verified_clear_host(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -159,7 +172,7 @@ pub(super) async fn commit_verified_clear_host(
     result: ClearHostResult,
     apply_memory: ApplyMemory,
 ) -> Result<(), String> {
-    let (discarded, superseded, deferred) = {
+    let (discarded, superseded, deferred, ended) = {
         let mut state = owner.lock().await;
         let clear = progress(&state, request)?;
         if clear.selector_result().is_none()
@@ -179,54 +192,69 @@ pub(super) async fn commit_verified_clear_host(
             .fence()
             .cancel_after_host()
             .then(|| clear.fence().clone());
-        if clear.host_result().is_none() {
-            ack(&mut state, ClearAck::Host(result)).await?;
-        }
-        (discarded, superseded, deferred)
+        let ended = if clear.host_result().is_none() {
+            ack(&mut state, ClearAck::Host(result.clone())).await?;
+            match result {
+                ClearHostResult::ExactEnd(host) if shared.provider == ProviderKind::Codex => {
+                    Some(host.execution)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        (discarded, superseded, deferred, ended)
     };
+    if let Some(execution) = ended
+        && let Err(error) = codex_end::record_clear(channel.get(), &execution)
+    {
+        warn!(channel_id = channel.get(), %error, "codex clear retirement evidence unavailable");
+    }
     if let Some(fence) = deferred {
         settle_episode(owner, &fence, true).await?;
     }
 
-    apply_memory(shared, channel, discarded, superseded).await?;
-
-    let mut state = owner.lock().await;
+    let state = owner.lock().await;
     let clear = progress(&state, request)?;
     let fence = clear.fence();
-    let joined = state.settlement().attempts().filter_map(|(id, attempt)| {
-        let attr = attempt.attribution.as_ref()?;
-        let target = &attr.key.attempt.target;
-        let ended = match clear.host_result() {
-            Some(ClearHostResult::Ended(episode)) => &episode.target == target,
-            Some(ClearHostResult::ExactEnd(host)) => {
-                host.execution.holds_target(&serde_json::json!(target))
-                    || fence
-                        .episode
-                        .as_ref()
-                        .is_some_and(|ep| &ep.target == target)
-            }
-            _ => false,
+    let mut followers = Vec::new();
+    let mut joined = Vec::new();
+    for (id, attempt) in state.settlement().attempts() {
+        let Some(attr) = attempt.attribution.as_ref() else {
+            continue;
         };
-        (ended
-            && !superseded
-            && (attempt.phase.unresolved() && attempt.phase.may_have_sent()
-                || clear.cancelled() && fence.episode.as_ref().is_some_and(|ep| &ep.attempt == id)))
-        .then_some(attr)
-    });
-    let queued = fence.queue.iter().flat_map(|queue| queue.sources(true));
-    let joined = joined
-        .flat_map(|attr| attr.members())
-        .flat_map(|member| &member.sources);
-    let mut seen = std::collections::BTreeSet::new();
-    for source in queued.chain(joined) {
-        if !fence
-            .episode
-            .as_ref()
-            .is_some_and(|ep| ep.episode.user_message_id == source.message_id)
+        if superseded || !targets_input(fence.episode.as_ref(), fence.host.as_ref(), attr) {
+            continue;
+        }
+        let cancel = matches!(
+            attempt.phase,
+            AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+        );
+        if attr.owning_episode.is_none() && (cancel || attempt.phase.outcome().is_some()) {
+            followers.push((id.clone(), cancel));
+        }
+        if attempt.phase.unresolved() && attempt.phase.may_have_sent()
+            || clear.cancelled() && fence.episode.as_ref().is_some_and(|ep| &ep.attempt == id)
         {
-            seen.insert((source.message_id, source.queued_generation));
+            joined.extend(attr.members().flat_map(|member| &member.sources));
         }
     }
+    let primary = fence.episode.as_ref().map(|ep| ep.episode.user_message_id);
+    let queued = fence.queue.iter().flat_map(|queue| queue.sources(true));
+    let seen: std::collections::BTreeSet<_> = queued
+        .chain(joined)
+        .filter(|source| Some(source.message_id) != primary)
+        .map(|source| (source.message_id, source.queued_generation))
+        .collect();
+    drop(state);
+    for (id, cancel) in followers {
+        if !settle_ended(shared, owner, &id, cancel).await? {
+            return Err("native clear follower settlement pending".into());
+        }
+    }
+    apply_memory(shared, channel, discarded, superseded).await?;
+    let mut state = owner.lock().await;
+    progress(&state, request)?;
     ack(&mut state, ClearAck::MemoryApplied).await?;
     drop(state);
     for (message, generation) in seen {
@@ -310,9 +338,6 @@ async fn settle(
             .try_snapshot()
             .await
             .map_err(|error| format!("{error:?}"))?;
-        if !current.intervention_queue.is_empty() {
-            return Err("native clear has an unadopted in-memory original".into());
-        }
         let lookup = canonical_host(shared, pool, channel).await;
         let selected = match &lookup {
             HostedLookup::Found(row) => match &row.record {
@@ -446,6 +471,10 @@ async fn settle(
             return Err("native clear requires Herdr termination permission".into());
         }
         drop(state);
+        #[cfg(test)]
+        if let Ok(Some(receipt)) = super::AFTER_CLEAR_CAPTURE.try_with(std::cell::Cell::take) {
+            receipt.await;
+        }
         let protected = episode.as_ref().map(|ep| &ep.attempt);
         if recover_ended(shared, channel, owner, Some((&lookup, protected)))
             .await?
@@ -461,9 +490,7 @@ async fn settle(
                 .filter_map(|(_, a)| {
                     let attr = a.attribution.as_ref()?;
                     (a.phase.awaits_native_clear()
-                        && episode
-                            .as_ref()
-                            .is_some_and(|ep| ep.target == attr.key.attempt.target))
+                        && targets_input(episode.as_ref(), host.as_ref(), attr))
                     .then(|| attr.original_group())
                 })
                 .collect();

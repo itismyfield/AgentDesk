@@ -209,6 +209,24 @@ describe("home routines and usage", () => {
     expect(autoPauseRule(null)).toBeNull();
   });
 
+  it("reads the reset time and pace of every measured limit at any usage", () => {
+    const fetched_at = 1_798_248_377;
+    const day = 86_400;
+    const bucket = (name: string, used: number, reset: number) => ({ name, limit: 100, used, remaining: 100 - used, reset });
+    const rows = buildUsageRows([{ provider: "claude", stale: false, fetched_at, buckets: [
+      bucket("7d", 25, 1_798_527_600),
+      bucket("7d Fable", 60, fetched_at + 3.5 * day),
+      bucket("7d Sonnet 5", 50, fetched_at + 3.5 * day),
+      bucket("5h", 0, fetched_at + 18_000),
+    ] }], true);
+    expect(rows.map((row) => [row.label, row.expectedPct, usageDetail(row, null, tr)])).toEqual([
+      ["7일", 54, "12/29 16:00 초기화"],
+      ["7일 Fable", 50, "12/29 22:26 초기화"],
+      ["7일 Sonnet 5", 50, "12/29 22:26 초기화"],
+      ["5시간", null, "아직 시작 전"],
+    ]);
+  });
+
   it("identifies each account when one provider has multiple usage profiles", () => {
     const bucket = { name: "5h", limit: 100, used: 35, remaining: 65, reset: 0 };
     const rows = buildUsageRows([

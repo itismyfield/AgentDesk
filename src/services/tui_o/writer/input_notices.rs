@@ -1,9 +1,3 @@
-//! Native input identity and provenance; the writer owns Claude terminal-input notices.
-
-// Test builds open it to the admission tests mounted in the discord-layer test host.
-#[cfg(not(any(test, feature = "test-support")))]
-pub(super) mod admission;
-#[cfg(any(test, feature = "test-support"))]
 pub mod admission;
 pub(super) mod evidence;
 pub(super) mod ownership;
@@ -23,18 +17,13 @@ use crate::services::tui_o::store::ledger::input_notices::RecordId;
 use crate::services::tui_prompt_dedupe;
 pub(crate) use crate::services::tui_prompt_dedupe::ClaudeWriterInput as NativeInput;
 
-// Entries deduplicate logs. Only an active ownership wait has a start time.
 pub(super) type NoticePending = HashMap<RecordId, (String, Option<tokio::time::Instant>)>;
 
-/// The writer derives Claude terminal-input notices only where the channel's transcript turns
-/// were confirmed; other channels keep their live owner.
 pub(crate) fn writer_owns(channel: u64, provider: ShadowProvider) -> bool {
     provider == ShadowProvider::Claude
         && crate::services::tui_o::turn_mode::transcript_turns(channel)
 }
 
-/// The live relay leaves a notice to the writer only once the writer's frozen legacy cohort is
-/// durable, so every input it still announced before that stays inside the cohort.
 pub fn writer_posts(channel: u64, provider: ShadowProvider) -> bool {
     writer_owns(channel, provider) && handed_over(channel)
 }
@@ -59,7 +48,6 @@ fn handed_over(channel: u64) -> bool {
     found
 }
 
-/// Discord input by its frame.
 pub(crate) fn discord_input(prompt: &str) -> bool {
     tui_prompt_dedupe::is_discord_relayed_user_prompt(prompt)
 }
@@ -69,7 +57,6 @@ pub(crate) fn native_input(row: &serde_json::Value) -> Option<NativeInput> {
 }
 
 impl NativeInput {
-    /// The notice of an input of the class the writer owns, headed by where it came from.
     pub(crate) fn notice(&self) -> Option<String> {
         if self.scheduled {
             input_notice::scheduled_input_notice_content(&self.prompt)
@@ -79,19 +66,18 @@ impl NativeInput {
     }
 }
 
-/// These native rows carry a type token. Other rows can skip the notice parse.
 fn may_be_input(line: &[u8]) -> bool {
     line.split(|&byte| byte == b'"')
         .any(|token| matches!(token, b"user" | b"queued_command" | b"absorbed_mid_turn"))
 }
 
-/// Only a row that may become a notice needs its binding origin, which reads the whole binding log.
 pub(crate) fn needs_origin(record: &CapturedRecord) -> bool {
     may_be_input(&record.line)
-        && serde_json::from_slice(&record.line)
-            .ok()
-            .and_then(|value| native_input(&value))
-            .is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
+        && serde_json::from_slice(&record.line).is_ok_and(|row| has_input_notice(&row))
+}
+
+pub fn has_input_notice(row: &serde_json::Value) -> bool {
+    native_input(row).is_some_and(|input| !discord_input(&input.prompt) && input.notice().is_some())
 }
 
 fn notice_owner(
@@ -190,7 +176,6 @@ impl Projection {
             native_key,
             kind: UnitKind::InputNotice,
         };
-        // Display splitting consumes boundary newlines, so identity seals the extracted bytes.
         let digest: [u8; 32] = Sha256::digest(prompt.as_bytes()).into();
         match self.seals.get(&unit_key) {
             Some(sealed) if sealed == &digest => return Ok(None),

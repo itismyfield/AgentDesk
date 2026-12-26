@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::discord::queue_io::input_owner::delay_notice::{DelayNotice, Request, Sender};
+use crate::services::discord::queue_io::input_owner::delay_notice::{
+    DelayNotice, Request, SendFailure, Sender,
+};
 use crate::services::discord::queue_io::input_owner::{held_watch, ingress::Hold};
 use crate::services::turn_orchestrator::RetryWaitCause;
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
@@ -7,7 +9,7 @@ use poise::serenity_prelude::MessageId;
 use std::pin::Pin;
 use std::sync::atomic::AtomicBool;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_changes() {
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
@@ -116,23 +118,21 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
                 !held_watch::armed(channel),
                 "a repeated hold leaves no probe behind"
             );
-            let first = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let first = reads.try_recv().ok();
             assert_eq!(first, Some(0), "the same hold keeps its first watch");
-            let spare = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let spare = reads.try_recv().ok();
             assert_eq!(
                 spare,
                 Some(4),
                 "the ended watch hands on to the newest probe"
             );
-            let ended = async {
-                while held_watch::has_watch(channel) {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            };
-            await_within(ended, WAIT_CAP).await;
+            assert!(!held_watch::has_watch(channel));
         }
         if index == 5 {
-            let next = await_within(reads.recv(), WAIT_CAP).await;
+            held_watch::advance_to_next_look(channel).await;
+            let next = reads.try_recv().ok();
             assert_eq!(
                 next,
                 Some(5),
@@ -263,11 +263,11 @@ async fn pending_retry_replaces_the_output_not_ready_probe_for_the_same_front() 
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_drive() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_272_798;
-    let now = || chrono::Utc::now().timestamp_millis().max(0) as u64;
+    let channel = 7_272_831;
+    test_clock::pin(channel, NOTICE_START);
     {
         let registry = ChannelMailboxRegistry::default();
         let mailbox = owner(&registry, channel, 1).await;
@@ -277,7 +277,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
             assert!(owner.grant_front(&front)?);
             let grant = owner.grant_number_of(&front).ok_or("no grant")?;
             let cause = RetryWaitCause::PendingUnstarted { nonce: "n".into() };
-            owner.enter_retry_wait_granted((&front, grant), cause, now() - 25_000)
+            owner.enter_retry_wait_granted((&front, grant), cause, NOTICE_START - 25_000)
         });
         assert!(entered.await.unwrap().is_some());
     }
@@ -286,7 +286,7 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         .join(format!("claude/input-owner-drive/{channel}.json"));
     let registry = ChannelMailboxRegistry::default();
     let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
-    let at = ("claude", channel, now());
+    let at = ("claude", channel, wall_ms(channel));
     let queue = (path, "input-owner".to_string());
     crate::services::discord::queue_io::input_owner::recovery::recover_owner(
         &mailbox, queue, None, at,
@@ -318,12 +318,9 @@ async fn a_restored_retry_wait_grants_nothing_until_its_armed_due_wakes_the_driv
         0,
         "re-adopted, still waiting"
     );
-    for _ in 0..750 {
-        if handed.load(Ordering::SeqCst) > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    await_within(passes.recv(), Duration::from_secs(15))
+        .await
+        .unwrap();
     assert_eq!(handed.load(Ordering::SeqCst), 1, "the armed due woke it");
 }
 
@@ -459,6 +456,15 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
     );
 }
 
+fn pass_signals() -> (Settled, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let (pass, passes) = tokio::sync::mpsc::unbounded_channel();
+    let settled: Settled = Arc::new(move || {
+        let _ = pass.send(());
+        Box::pin(async {})
+    });
+    (settled, passes)
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -487,15 +493,19 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let (settled, mut passes) = pass_signals();
     let drive = Arc::new(Drive {
         shutdown: None,
         notice: None,
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, answer),
-        settled: None,
+        settled: Some(settled),
     });
     wake(drive);
+    await_within(passes.recv(), WAIT_CAP)
+        .await
+        .expect("modal held");
     at(channel, NOTICE_START, 1_200_000).await;
     let after = snapshot(&mailbox).await;
     assert!(
@@ -506,14 +516,48 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
     assert!(after["readiness_holds"].is_null(), "untimed: {after}");
     assert_eq!(after["retained_inputs"], json!([]), "unretained: {after}");
     lost.store(true, Ordering::SeqCst);
-    at(channel, NOTICE_START, 1_810_000).await;
+    at(channel, NOTICE_START, 1_800_000).await;
+    await_within(async { while passes.recv().await.is_some() {} }, WAIT_CAP).await;
+    assert!(wall_ms(channel) <= NOTICE_START + 1_810_000);
     let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "{after}");
     let kept = &after["retained_inputs"][0];
     assert_eq!(kept["disposition"], "known_not_sent", "capped: {after}");
 }
 
-type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, String>> + Send>>;
+#[tokio::test(start_paused = true)]
+async fn a_front_behind_an_unreadable_screen_is_handed_on_again() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::with_isolated_config();
+    let registry = ChannelMailboxRegistry::default();
+    for (channel, screen) in [(7_272_841, Screen::Unknown), (7_272_851, Screen::Blocked)] {
+        let mailbox = await_within(owner(&registry, channel, 1), WAIT_CAP).await;
+        let attempts = AtomicUsize::new(0);
+        let (sent, mut sends) = tokio::sync::mpsc::unbounded_channel();
+        let answer = move |frame: &str| {
+            if attempts.fetch_add(1, Ordering::SeqCst) > 0 {
+                sent.send(frame.to_owned()).unwrap();
+                return Completion::Submitted;
+            }
+            held_watch::arm(channel, Box::new(move || screen));
+            Completion::Held(NoKey::new(Cause::ComposerUnread, "ScreenUnread"))
+        };
+        wake(Arc::new(Drive {
+            shutdown: None,
+            notice: None,
+            mailbox: mailbox.clone(),
+            channel,
+            handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
+            settled: None,
+        }));
+        let resent = await_within(sends.recv(), Duration::from_secs(10)).await;
+        assert_eq!(resent.as_deref(), Some("input 0"), "{screen:?}");
+        let after = await_within(settled(&mailbox), WAIT_CAP).await;
+        assert_eq!(after["items"], json!([]), "{after}");
+    }
+}
+
+type Answer = Pin<Box<dyn Future<Output = Result<Option<MessageId>, SendFailure>> + Send>>;
 
 fn recorded(
     answer: impl Fn(usize) -> Answer + Send + Sync + 'static,
@@ -539,7 +583,11 @@ fn recorded_with(
 }
 
 fn answered(answer: Result<Option<u64>, String>) -> Answer {
-    Box::pin(async move { answer.map(|id| id.map(MessageId::new)) })
+    Box::pin(async move {
+        answer
+            .map(|id| id.map(MessageId::new))
+            .map_err(|_| SendFailure::Other)
+    })
 }
 
 async fn waiting_drive(
@@ -796,25 +844,25 @@ async fn input_owner_retries_momentary_refusals_silently_and_delivers_once() {
             held.store(true, Ordering::SeqCst);
             Completion::Held(NoKey::new(cause, reason))
         };
+        let (settled, mut passes) = pass_signals();
         let drive = Arc::new(Drive {
             shutdown: None,
             notice: Some(notice),
             mailbox: mailbox.clone(),
             channel,
             handoff: handoff(mailbox.clone(), channel, |_| Box::pin(async {}), answer),
-            settled: None,
+            settled: Some(settled),
         });
         wake(drive.clone());
-        at(channel, NOTICE_START, 100).await;
+        await_within(passes.recv(), Duration::from_millis(100))
+            .await
+            .unwrap();
         assert!(refused.load(Ordering::SeqCst), "{reason}");
         assert!(submissions.try_recv().is_err());
         ready.store(true, Ordering::SeqCst);
         wake(drive);
-        assert_eq!(
-            await_within(submissions.recv(), WAIT_CAP).await.as_deref(),
-            Some("input 0"),
-            "{reason}"
-        );
+        await_within(passes.recv(), WAIT_CAP).await.unwrap();
+        assert_eq!(submissions.try_recv().as_deref(), Ok("input 0"), "{reason}");
         at(channel, NOTICE_START, 125_000).await;
         let after = snapshot(&mailbox).await;
         assert_eq!(after["items"], json!([]), "{reason}: {after}");
@@ -1187,15 +1235,18 @@ async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_d
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    let (settled, mut passes) = pass_signals();
     wake(Arc::new(Drive {
         shutdown: Some(shared.restart.grant_fence()),
         mailbox: mailbox.clone(),
         channel,
         handoff: handoff(mailbox.clone(), channel, before, answer),
-        settled: None,
+        settled: Some(settled),
         notice: None,
     }));
-    at(channel, NOTICE_START, 5_000).await;
+    await_within(passes.recv(), Duration::from_secs(5))
+        .await
+        .unwrap();
     let held = snapshot(&mailbox).await;
     assert!(!held["readiness_holds"].is_null(), "{held}");
 
@@ -1208,8 +1259,11 @@ async fn a_global_stop_outlasting_the_readiness_cap_keeps_the_front_and_resume_d
     assert_eq!(stopped["items"].as_array().map(Vec::len), Some(1));
 
     shared.restart.input_grants.set_stopped(false);
+    await_within(passes.recv(), Duration::from_secs(60))
+        .await
+        .unwrap();
     at(channel, NOTICE_START, 3_660_000).await;
-    let after = settled(&mailbox).await;
+    let after = snapshot(&mailbox).await;
     assert_eq!(after["items"], json!([]), "{after}");
     assert_eq!(after["retained_inputs"], json!([]), "{after}");
     assert_eq!(handed.load(Ordering::SeqCst), tried + 1);
@@ -1291,4 +1345,34 @@ async fn a_completed_input_gets_no_delay_notice_pg() {
         .collect();
     assert_eq!(told, [waiting]);
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn only_confirmed_missing_replaces_bound_busy_notice_4888() {
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_272_899;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let start = NOTICE_START;
+    let (notice, calls) = recorded(|n| match n {
+        0 => answered(Ok(Some(9889))),
+        1 => answered(Err("unconfirmed edit".into())),
+        2 => Box::pin(async { Err(SendFailure::ConfirmedMissing) }),
+        _ => answered(Ok(Some(9890))),
+    });
+    let (drive, mailbox) = waiting_drive(&registry, channel, start, notice).await;
+    wake(drive.clone());
+    at(channel, start, 120_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
+    assert_eq!(patches(&calls), [9889]);
+    at(channel, start, 135_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1")]);
+    assert_eq!(patches(&calls), [9889, 9889]);
+    at(channel, start, 155_100).await;
+    assert_eq!(posts(&calls), [format!("{start}:1"), format!("{start}:2")]);
+    assert_eq!(patches(&calls), [9889, 9889]);
+    at(channel, start, 300_000).await;
+    assert_eq!(posts(&calls), [format!("{start}:1"), format!("{start}:2")]);
+    let kept = snapshot(&mailbox).await;
+    assert_eq!(kept["hold_notices"][0]["message_id"], 9890);
 }

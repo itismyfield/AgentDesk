@@ -1,4 +1,3 @@
-//! A boot snapshot authorizes a local channel host; every raw effect still checks PG.
 use super::OwnershipGate;
 use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedRecord};
 use crate::services::tui_o::channel_policy::Candidate;
@@ -19,10 +18,7 @@ pub struct OwnerPermit {
     pub identity: OwnerIdentity,
     pub executor: String,
     pub generation: i64,
-    #[cfg(any(test, feature = "test-support"))]
     pub session_ref: SessionRef,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) session_ref: SessionRef,
     gate: Arc<OwnershipGate>,
 }
 
@@ -82,10 +78,7 @@ impl OwnerPermit {
 #[derive(Clone, Debug)]
 pub struct View {
     pub permit: Result<Arc<OwnerPermit>, String>,
-    #[cfg(any(test, feature = "test-support"))]
     pub candidate: Candidate,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
     pub(crate) remote_owner: Option<(String, bool)>,
@@ -170,7 +163,6 @@ impl ReadError {
     }
 }
 
-/// None denotes an unmanaged channel; errors must install a held view, never Legacy.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn read(
     pool: &PgPool,
@@ -285,7 +277,6 @@ pub async fn read_observation(
     read_observation_on(&mut conn, pool, provider, channel, local, legacy_present).await
 }
 
-/// An observation can use a reserved connection; fenced effects borrow from `runtime_pool`.
 pub async fn read_observation_on(
     conn: &mut PgConnection,
     runtime_pool: &PgPool,
@@ -295,7 +286,6 @@ pub async fn read_observation_on(
     legacy_present: impl FnOnce() -> Result<bool, String>,
 ) -> Result<Option<Arc<OwnerPermit>>, ReadError> {
     let identity = OwnerIdentity::new(provider, &channel.to_string());
-    // Read all authority rows from one snapshot without waiting for effect custody.
     let mut tx = conn
         .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .await
@@ -359,7 +349,7 @@ pub async fn read_observation_on(
         .bind(identity.provider()).bind(identity.raw_channel_id()).bind(local).bind(generation).fetch_optional(&mut *tx).await.map_err(ReadError::postgres)?;
     let session_ref = match binding {
         Some(binding) => {
-            validate_stored(provider, channel, local, &binding).map_err(|error| ReadError {
+            validate_local(provider, channel, local, &binding).map_err(|error| ReadError {
                 temporary: matches!(error, NativeRefFailure::Unavailable),
                 reason: format!("original native incarnation ref: {error:?}"),
                 remote_owner: None,
@@ -391,17 +381,18 @@ pub enum NativeRefFailure {
     Changed,
 }
 
-fn validate_stored(
-    provider: &str,
-    channel: u64,
-    local: &str,
-    binding: &Value,
-) -> Result<(), NativeRefFailure> {
+pub fn native_identity(binding: &Value) -> Result<(&str, &str), NativeRefFailure> {
     use crate::domain::host_observation::hosts_sessions;
-    match binding["host"].as_str() {
-        Some(host) if hosts_sessions(host) => validate_local(provider, channel, local, binding),
-        _ => Err(NativeRefFailure::Malformed),
+    if !binding["host"].as_str().is_some_and(hosts_sessions) {
+        return Err(NativeRefFailure::Malformed);
     }
+    let owner = binding["owner"]
+        .as_str()
+        .ok_or(NativeRefFailure::Malformed)?;
+    let nonce = binding["execution_nonce"]
+        .as_str()
+        .ok_or(NativeRefFailure::Malformed)?;
+    Ok((owner, nonce))
 }
 
 pub fn validate_local(
@@ -411,12 +402,7 @@ pub fn validate_local(
     binding: &Value,
 ) -> Result<(), NativeRefFailure> {
     use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
-    let owner = binding["owner"]
-        .as_str()
-        .ok_or(NativeRefFailure::Malformed)?;
-    let nonce = binding["execution_nonce"]
-        .as_str()
-        .ok_or(NativeRefFailure::Malformed)?;
+    let (owner, nonce) = native_identity(binding)?;
     if binding_context::observe_spawn_nonce_marker(owner) != SpawnNonceMarker::Known(nonce.into()) {
         return Err(
             if binding_context::observe_spawn_nonce_marker(owner) == SpawnNonceMarker::Unreadable {

@@ -1,6 +1,6 @@
-//! V2 is inspectable, but is never a writable legacy queue.
 use super::v2_types::SnapshotV2;
 use super::*;
+use std::path::Path;
 
 #[derive(Default)]
 pub struct V2HeldSources {
@@ -36,40 +36,19 @@ impl SnapshotV2 {
     }
 }
 
-pub enum SnapshotRead {
-    Legacy(Vec<PendingQueueItem>, Option<Box<SnapshotMeta>>),
-    ReadOnlyV2(Box<SnapshotV2>),
-}
-
-impl SnapshotRead {
-    /// Whether a V2 file still owes a pre-key source pin its history ACK.
+impl SnapshotV2 {
     #[cfg(unix)]
     pub(crate) fn v2_owes_source_ack(&self) -> bool {
-        matches!(self, Self::ReadOnlyV2(v2) if !v2.source_bindings.is_empty())
+        !self.source_bindings.is_empty()
     }
+
     #[cfg(unix)]
     pub(crate) fn v2_owes_delay_notice(&self) -> bool {
-        matches!(self, Self::ReadOnlyV2(v2) if !v2.hold_notices.is_empty())
-    }
-    /// Whether a V2 file holds input by [`SnapshotV2::holds_input`]; a legacy file never does here.
-    pub(crate) fn v2_holds_input(&self) -> bool {
-        matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
-    }
-    pub fn holds_input(&self) -> bool {
-        match self {
-            Self::Legacy(items, meta) => {
-                !items.is_empty()
-                    || meta
-                        .as_ref()
-                        .is_some_and(|meta| meta.head_injection.is_some())
-            }
-            Self::ReadOnlyV2(v2) => v2.holds_input(),
-        }
+        !self.hold_notices.is_empty()
     }
 }
 
 impl SnapshotV2 {
-    /// Whether this snapshot still owns input or an unsettled obligation for `message`.
     pub(crate) fn holds_source(&self, message: u64) -> bool {
         use super::v2_types::BindAt;
 
@@ -99,8 +78,6 @@ impl SnapshotV2 {
             })
     }
 
-    /// Whether the queue holds input, including a continuation awaiting ready/admission.
-    /// Settled binds and terminal identities are delivered history.
     pub fn holds_input(&self) -> bool {
         !self.items.is_empty()
             || self
@@ -126,92 +103,37 @@ impl SnapshotV2 {
         };
         self.admission_binds.iter().any(bound)
     }
-
-    pub(crate) fn held_input_summary(&self) -> String {
-        let retained = &self.retained_inputs;
-        let unsent_notices = retained
-            .iter()
-            .filter(|entry| !entry.notice.enqueued)
-            .count()
-            + self
-                .closed
-                .refusals()
-                .filter(|entry| !entry.notice.enqueued)
-                .count();
-        format!(
-            "queued={} head_attempt={} open_bind={} unsent_notices={unsent_notices} retained={} retained_owed={} effort_pending={} owed_drop_receipts={}",
-            self.items.len(),
-            self.head_injection.is_some(),
-            self.has_open_bind(),
-            retained.len(),
-            retained
-                .iter()
-                .filter(|entry| entry.owed_to_owner())
-                .count(),
-            self.effort_restart
-                .as_ref()
-                .is_some_and(|intent| intent.pending().is_some()),
-            self.owed_drop_receipts.len()
-        )
-    }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct ChannelQueueSnapshotV1 {
-    version: u32,
-    items: Vec<PendingQueueItem>,
-    #[serde(flatten)]
-    meta: SnapshotMeta,
-}
-
-pub fn snapshot_json(
-    items: Vec<PendingQueueItem>,
-    meta: Option<&SnapshotMeta>,
-) -> serde_json::Result<String> {
-    let Some(meta) = meta.cloned() else {
-        return serde_json::to_string_pretty(&items);
-    };
-    serde_json::to_string_pretty(&ChannelQueueSnapshotV1 {
-        version: 1,
-        items,
-        meta,
-    })
-}
-
-pub fn inspect(content: &str) -> Result<SnapshotRead, String> {
+pub fn inspect(content: &str) -> Result<SnapshotV2, String> {
     let value: serde_json::Value = serde_json::from_str(content).map_err(|e| e.to_string())?;
-    if value.is_array() {
-        return serde_json::from_value(value)
-            .map(|items| SnapshotRead::Legacy(items, None))
-            .map_err(|e| e.to_string());
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
+        return Err("unsupported queue snapshot version".into());
     }
-    if value.get("version").and_then(serde_json::Value::as_u64) == Some(2) {
-        return serde_json::from_value(value)
-            .map(SnapshotRead::ReadOnlyV2)
-            .map_err(|e| e.to_string());
-    }
-    let snapshot: ChannelQueueSnapshotV1 =
-        serde_json::from_str(content).map_err(|e| e.to_string())?;
-    if snapshot.version != 1 {
-        return Err(format!(
-            "unsupported queue snapshot version {}",
-            snapshot.version
-        ));
-    }
-    if let Some(head) = &snapshot.meta.head_injection {
-        let first = snapshot
-            .items
-            .first()
-            .ok_or("reserved snapshot has no head")?;
-        head.validate_original(first)?;
-    }
-    Ok(SnapshotRead::Legacy(
-        snapshot.items,
-        Some(Box::new(snapshot.meta)),
-    ))
+    serde_json::from_value(value).map_err(|e| e.to_string())
 }
+
+pub struct SnapshotRead(SnapshotV2);
+
+impl SnapshotRead {
+    pub fn into_items(self) -> Vec<PendingQueueItem> {
+        self.0.items
+    }
+}
+
+impl std::ops::Deref for SnapshotRead {
+    type Target = SnapshotV2;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
 pub(in crate::services::turn_orchestrator) fn read(
     path: &Path,
 ) -> Result<Option<SnapshotRead>, String> {
-    super::super::pending_queue_persistence::queue_store::read(path, inspect)
+    super::super::pending_queue_persistence::queue_store::refuse_dispatch_marker(path)?;
+    super::super::pending_queue_persistence::queue_store::read(path, |raw| {
+        inspect(raw).map(SnapshotRead)
+    })
 }

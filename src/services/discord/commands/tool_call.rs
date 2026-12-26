@@ -4,12 +4,26 @@ use std::path::PathBuf;
 use poise::CreateReply;
 
 use super::super::{Context, Error, check_auth};
+use crate::domain::provider::ProviderKind;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::provider::ProviderKind;
-use crate::services::tui_o::store::tool_card_switch::{self, Published, ToolCardSwitch as Display};
+use crate::services::tui_o::store::tool_card_switch::{
+    self, Level, Published, ToolCardSwitch as Display,
+};
 
 #[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
 pub(in crate::services::discord) enum ToolCallAction {
+    #[name = "detail"]
+    Detail,
+    #[name = "minimal"]
+    Minimal,
+    #[name = "off"]
+    Off,
+    #[name = "status"]
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, poise::ChoiceParameter)]
+pub(in crate::services::discord) enum ThinkingAction {
     #[name = "on"]
     On,
     #[name = "off"]
@@ -18,13 +32,11 @@ pub(in crate::services::discord) enum ToolCallAction {
     Status,
 }
 
-impl ToolCallAction {
-    fn enabled(self) -> Option<bool> {
-        match self {
-            Self::On => Some(true),
-            Self::Off => Some(false),
-            Self::Status => None,
-        }
+fn level_label(level: Level) -> &'static str {
+    match level {
+        Level::Detail => "detail",
+        Level::Minimal => "minimal",
+        Level::Off => "off",
     }
 }
 
@@ -48,7 +60,12 @@ fn status_text(
     value: &tool_card_switch::Value,
     kind: ProviderKind,
 ) -> String {
-    let enabled = tool_card_switch::effective(global, value);
+    let level = tool_card_switch::effective(global, value);
+    let status = match (label, level) {
+        ("생각 줄", Level::Off) => "끔",
+        ("생각 줄", _) => "켬",
+        _ => level_label(level),
+    };
     let basis = if !global {
         "설정 전체 차단"
     } else {
@@ -59,10 +76,7 @@ fn status_text(
         }
     };
     let provider = kind.display_name();
-    let mut text = format!(
-        "{label}: {} · 근거: {basis} · 채널: {provider}",
-        if enabled { "켬" } else { "끔" }
-    );
+    let mut text = format!("{label}: {} · 근거: {basis} · 채널: {provider}", status);
     if let Ok(Some(value)) = value {
         text.push_str(&format!(
             "\n마지막 변경: <@{}> · {}",
@@ -76,12 +90,11 @@ fn status_text(
 async fn run(
     ctx: &impl CommandContext,
     display: Display,
-    action: ToolCallAction,
+    enabled: Option<Level>,
 ) -> Result<(), Error> {
     if !ctx.authorized().await {
         return Ok(());
     }
-    let enabled = action.enabled();
     let label = match display {
         Display::Tool => "도구 카드",
         Display::Thinking => "생각 줄",
@@ -137,12 +150,13 @@ async fn run(
         }
     };
     let mut text = match (display, enabled) {
-        (Display::Tool, true) => "도구 카드: 켬. 다음 도구 묶음부터 적용돼요",
-        (Display::Tool, false) => "도구 카드: 끔. 지금 진행 중인 묶음은 카드로 마무리된 뒤 꺼져요",
-        (Display::Thinking, true) => "생각 줄: 켬. 완성된 생각 줄만 표시해요",
-        (Display::Thinking, false) => "생각 줄: 끔. 새 생각 줄은 표시하지 않아요",
-    }
-    .to_owned();
+        (Display::Tool, level) => format!(
+            "도구 카드: {}. 지금 진행 중인 묶음은 그대로 마무리하고 다음 묶음부터 적용돼요",
+            level_label(level)
+        ),
+        (Display::Thinking, Level::Off) => "생각 줄: 끔. 새 생각 줄은 표시하지 않아요".into(),
+        (Display::Thinking, _) => "생각 줄: 켬. 완성된 생각 줄만 표시해요".into(),
+    };
     if !ctx.global_enabled(display) {
         text.push_str("\n설정 전체 차단이 켜져 있어 현재 실효값은 끔이에요");
     }
@@ -219,21 +233,32 @@ impl CommandContext for DiscordContext<'_> {
     }
 }
 
-/// /tool-call on|off|status — 이 채널의 도구 호출 카드를 켜거나 끄거나 상태를 봅니다
+#[doc = "/tool-call detail|minimal|off|status — 도구 카드 수준 설정·조회. minimal은 REPL 내부 줄을 숨기고 같은 묶음 안의 개수만 표시합니다"]
 #[poise::command(slash_command, rename = "tool-call")]
 pub(in crate::services::discord) async fn cmd_tool_call(
     ctx: Context<'_>,
-    #[description = "on / off / status"] action: ToolCallAction,
+    #[description = "detail / minimal / off / status"] action: ToolCallAction,
 ) -> Result<(), Error> {
-    run(&DiscordContext(ctx), Display::Tool, action).await
+    let level = match action {
+        ToolCallAction::Detail => Some(Level::Detail),
+        ToolCallAction::Minimal => Some(Level::Minimal),
+        ToolCallAction::Off => Some(Level::Off),
+        ToolCallAction::Status => None,
+    };
+    run(&DiscordContext(ctx), Display::Tool, level).await
 }
 
 #[poise::command(slash_command, rename = "thinking")]
 pub(in crate::services::discord) async fn cmd_thinking(
     ctx: Context<'_>,
-    #[description = "on / off / status"] action: ToolCallAction,
+    #[description = "on / off / status"] action: ThinkingAction,
 ) -> Result<(), Error> {
-    run(&DiscordContext(ctx), Display::Thinking, action).await
+    let level = match action {
+        ThinkingAction::On => Some(Level::Detail),
+        ThinkingAction::Off => Some(Level::Off),
+        ThinkingAction::Status => None,
+    };
+    run(&DiscordContext(ctx), Display::Thinking, level).await
 }
 
 #[cfg(test)]

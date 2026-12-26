@@ -52,6 +52,7 @@ MEASURING_CODE = (
     "scripts/rust_production.py",
     "scripts/rust_lex.py",
     "scripts/rust_cfg.py",
+    "scripts/rust_sql_inventory.py",
     "scripts/generate_inventory_docs.py",
 )
 NAME = re.compile(r"[0-9]+-[a-z0-9-]+\.toml")

@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use super::{
     DEFAULT_PROFILE_ID, ProviderAuthProfileDef, extra_account_login_supported, intern_provider,
 };
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub use crate::domain::provider_auth_profile::FallbackPolicy;
 

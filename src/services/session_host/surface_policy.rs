@@ -1,5 +1,3 @@
-//! Verified destination/parent evidence; raw request metadata cannot construct it.
-
 use poise::serenity_prelude::ChannelId;
 
 use crate::db::dispatched_sessions::hosted_execution::record::{HostedExecution, HostedState};
@@ -12,14 +10,10 @@ pub(crate) fn policy_channel(channel: u64) -> u64 {
     }
 }
 
-/// What the boot view holds for a thread: its checked parent, or a child it could not resolve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Relation {
     NotChild,
-    Child {
-        parent: u64,
-    },
-    /// A held or conflicting child: its parent is not known, so it reads as neither host.
+    Child { parent: u64 },
     Unresolved,
 }
 
@@ -36,7 +30,6 @@ pub fn known_thread_parent(thread: ChannelId) -> Option<u64> {
 
 static RELATION: std::sync::OnceLock<fn(u64) -> Relation> = std::sync::OnceLock::new();
 
-/// Installs the boot policy's read of a thread's relation.
 pub(crate) fn install_relation(read: fn(u64) -> Relation) {
     let _ = RELATION.set(read);
 }
@@ -57,7 +50,6 @@ thread_local! {
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
-/// This thread's relation of `channel` until dropped, for a judgement no boot view is built for.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedRelation(u64);
 
@@ -91,7 +83,6 @@ impl VerifiedSurface {
         self.destination == destination && self.parent == parent && kind == Some(self.kind)
     }
 
-    /// The parent channel whose policy the destination thread follows.
     pub(crate) fn parent(&self) -> u64 {
         self.parent
     }
@@ -108,7 +99,6 @@ impl VerifiedSurface {
         Self::from_discord(channel, kind)
     }
 
-    /// Only a channel Discord itself returned, of an actual thread kind, under a nonzero parent.
     pub(crate) fn from_discord(
         channel: &poise::serenity_prelude::GuildChannel,
         kind: RuntimeHandoffKind,

@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use super::live::{CardChanges, LatePort};
-use super::recovery::{finish_recorded, resumed_cards, unfinished};
+use super::recovery::{finish_live_recorded, resumed_cards, unfinished};
 use super::{Error, LiveReplay, Progress, Projection, TurnLease};
 use crate::services::agy_acp::relay::output::{RecordedPrompt, Segments};
 use crate::services::agy_acp::relay::{Controller, Header};
@@ -353,17 +353,8 @@ impl<P: LatePort, D: DeliveryLease, J: Projection> Watcher<P, D, J> {
             return Ok(true);
         }
         let plan = live.seal(segment, None, &[], None)?;
-        drop(live);
         let (port, delivery) = (&self.port, &self.delivery);
-        let settle = finish_recorded(
-            &self.root,
-            gate,
-            epoch,
-            &plan,
-            port,
-            delivery,
-            &self.projection,
-        );
+        let settle = finish_live_recorded(live, &plan, port, delivery, &self.projection);
         Ok(settle.await?)
     }
 }

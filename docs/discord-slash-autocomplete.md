@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | `/resume` | `session_id` | 기존 autocomplete: 현재 채널 worktree 계보의 Claude 세션, 표시 제목·시각·worktree / 값 UUID. 현재·live-bound·SDK 세션 제외. 비Claude는 기존 catalog API가 없어 수동 입력 예외([당시 session_resume L414](https://github.com/itismyfield/AgentDesk/blob/7c218b2538cd669e8964ed1a249da31d505d9b21/src/services/session_resume.rs#L414)); 새 provider catalog는 이 조각 범위 밖 | `commands/session.rs:14`, `commands/session/autocomplete.rs:10` | #7678-1 |
 | `/resume` | `cwd` | autocomplete: 현재 채널에 열린 작업 경로. 임의 경로 직접 입력도 유지; 경로가 없으면 빈 결과. session_id 선택 시 transcript 위치 자동 탐색은 기존 기능 | `commands/session.rs:21` | #7678-1 |
-| `/status` | 없음 | 대상 인자 없음 | `commands/diagnostics/mod.rs:30` | #7678-1 |
+| `/status` | `all` | 선택 불리언. true이면 볼 수 있는 채널 전체의 상태를 표시하고, 생략하거나 false이면 현재 채널의 상태를 표시한다. | `commands/diagnostics/mod.rs` (`cmd_status`) | #11394 |
 | `/clear` | 없음 | 대상 인자 없음, 소유 레인 착지 뒤 | `commands/control.rs:529` | #6486 |
 | `/stop` | 없음 | 대상 인자 없음, 소유 레인 착지 뒤 | `commands/control.rs:387` | #6486 |
 | `/cancel-queued` | `message_id` | 선택 문자열. 현재 actor가 가진 취소 가능한 대기·보관 입력을 autocomplete로 표시하며, 생략하면 실행 중 턴과 전달 중 head를 남기고 비운다 | `commands/control.rs:703` | #7678-2 |
@@ -19,7 +19,7 @@
 | `/node` | 없음 | 이미 실행 후 노드 이름·instance ID 선택 UI 제공 | `commands/node.rs:292`, `commands/node.rs:169` | #7678-1 |
 | `/sidecar` | 없음 | 대상 인자 없음 | `commands/sidecar.rs:10` | #7678-1 |
 | `/fast` | 없음 | 토글, 대상 인자 없음 | `commands/fast_mode.rs:40` | #7678-1 |
-| `/tool-call` | `action` | Claude·Codex TUI 및 Antigravity ACP 도구 카드: on / off / status | `commands/tool_call.rs` (`cmd_tool_call`) | #7678-1, #9630 |
+| `/tool-call` | `action` | Claude·Codex TUI 및 Antigravity ACP 도구 카드: detail / minimal / off / status (minimal: REPL 내부 호출 줄 숨김, REPL에 표시되는 수는 같은 묶음 안의 개수) | `commands/tool_call.rs` (`cmd_tool_call`) | #7678-1, #9630 |
 | `/thinking` | `action` | 생각 줄(Claude·Codex·agy): on / off / status. 켜면 완성된 줄만 표시 | `commands/tool_call.rs` (`cmd_thinking`) | #9630 |
 | `/effort` | `level` | autocomplete: 채널의 provider·모델이 지금 지원하는 effort 값 중 입력 prefix로 시작하는 값(Codex는 모델별, Claude ultra는 capability 확인 시, Antigravity는 agy가 세션을 열 때 알려 온 모델별 단계). 직접 입력도 같은 검증을 지나며 미지원 값은 설정 변화 없이 거절 | `commands/tui_passthrough.rs` (`cmd_effort`) | #8109, #10907 |
 | `/compact` | 없음 | 대상 인자 없음 | `commands/tui_passthrough.rs:317` | #7678-1 |

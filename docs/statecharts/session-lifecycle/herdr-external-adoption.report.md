@@ -20,6 +20,24 @@ The chart is drawn by hand from the model. The TLC table is measured.
 | Restart | `Restart`, `Restore` | `src/services/discord/runtime_bootstrap/owner_execution.rs:151`, `src/services/session_host/adopted.rs:88` | Bound rows restore the registry; the output permit also needs the server, process and conversation proof |
 | External exit | `Exit`, `ReplaceServer`, then `Close`, `Retire` | `src/services/discord/runtime_bootstrap/owner_cleanup.rs:125`, `src/services/discord/external_adopt.rs:646` | The permit proof names the end or the moved conversation; remaining output is drained, then the row retires without a close call |
 
+## Session cores (#7583)
+
+An external Claude session on Herdr Core (hc) or rex goes through the same actions and the same transactions. One transition differs, and the constant `ServerOwnsPane` selects it.
+
+| Action | Herdr (`TRUE`) | hc, rex (`FALSE`) |
+|---|---|---|
+| `ReplaceServer` | The server owns the pane, so a new server ends it | The terminal can outlive its server, so the pane stays live |
+| `Check`, `Admit` | Same server and same process | Same process and conversation; the server is only required not to change during one read |
+
+hc keeps its terminals when only the core restarts (`docs/design/i8834-official-protocol-relay.design.md:614`). This is not measured on rex; a restart that does end the terminal is `ReplaceServer` followed by `Exit`.
+
+| Transition | Code for hc and rex |
+|---|---|
+| None -> Bound | `find_external` in `src/services/session_host/herdr/external_probe.rs`, `external_execution` in `src/services/session_host/registry.rs` |
+| Bound -> Connected, Restart | `adopted_pane` in `src/services/session_host/registry.rs`, for the first connection and for the boot |
+| Connected input | `CoreExecution::admitted` in `src/services/session_host/registry.rs`, inside the same held row and owner |
+| Terminate | `CoreExecution::closable` in `src/services/session_host/registry.rs` refuses an adopted session |
+
 ## Entry points that must refuse an adopted session
 
 | Entry | Code |
@@ -58,10 +76,25 @@ Weak fairness covers output, restore and settlement. Strong fairness covers clos
 | cfg | what is removed | broken, as expected |
 |---|---|---|
 | HerdrExternalAdoption.cfg | nothing | - |
+| HerdrExternalAdoptionCore.cfg | nothing; the terminal outlives its server | - |
 | HerdrExternalAdoptionNoClaimLock.cfg | locks around the adoption check | SingleBinding, PostedAtMostOnce |
 | HerdrExternalAdoptionNoFence.cfg | waiting for in-flight input before closing | NoWriteAfterClosing, RetiredDrained |
 | HerdrExternalAdoptionNoOwnership.cfg | ownership check in cleanup | NeverTerminated |
 | HerdrExternalAdoptionNoRetiredCheck.cfg | retired check before launch | NoRelaunch |
 
-TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`: 5 of 5 configurations matched, 15.9 s with three jobs.
+TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`: 6 of 6 configurations matched, 18.9 s with three jobs.
 The model does not cover message content, parent and child duplicates, or several nodes; `adopted_parent_child_output_exactly_once` in `src/server/routes/dispatched_sessions_tests.rs` covers the duplicates.
+
+## Resume in a new thread (#11414)
+
+`BindSpec` starts before registration. `Register` creates the first durable row. `Observe` samples the original writer, another writer, absence, missing history or an unreadable probe. `TryResume` reads that observation for each attempt. A failure leaves the same conversation registered. Only a managed execution can submit a queued message. `ClearConversation` requests release when the original process changes conversation. `Reboot` preserves the requested release and the answer in progress.
+
+The bound covers two queued messages, one active answer, and arbitrary restarts. `cursor` counts submitted messages, `units` settled answers and `posts` successful posts. Failed delivery counts as settled. The model assumes eventual service and fair settling and release. Message contents, host protocols and OS reads are outside the model.
+
+| Config | Expected result | Observed |
+|---|---|---|
+| HerdrExternalAdoptionBind | All invariants and ReleaseSurvivesRestart hold | Pass |
+| HerdrExternalAdoptionBindBusy | Removing the turn fence violates ReleasedQuiet | ReleasedQuiet |
+| HerdrExternalAdoptionBindReopen | Accepting old thread input violates NoOldThread | NoOldThread |
+
+The changed-model run checked all nine configurations, including six for existing live pane adoption. All nine matched the expected results.

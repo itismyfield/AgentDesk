@@ -1,6 +1,3 @@
-//! A bind attaches its source at offset 0; old sources drain until proven stopped.
-//! Historical or sessionless missing sources park while their cursor and spool remain retained.
-
 use std::collections::{HashMap, HashSet};
 use std::{
     sync::{Arc, mpsc},
@@ -31,18 +28,13 @@ use crate::services::tui_o::store::rotation::{
 use crate::services::tui_o::store::spool::{Cursor, SpoolFrame, source_key};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
-/// A proven old source whose length holds this long after its successor's first record is retired.
 pub const RETIRE_QUIET: Duration = Duration::from_secs(10);
-/// An old source still growing this long after its rotation alarms; both stay read.
 pub const OLD_GROWTH_ALARM: Duration = Duration::from_secs(600);
-/// A retired source is watched this long; growth un-retires it.
 pub const RETIRED_WATCH: Duration = Duration::from_secs(24 * 60 * 60);
-/// Herdr records no Codex end, so its replaced drained source retires after this shorter silence.
 pub const HERDR_UNPROVEN_SILENCE: Duration = Duration::from_secs(60 * 60);
 pub const MAX_READERS: usize = 3;
 const DORMANT_QUIET: Duration = Duration::from_secs(30);
 const DORMANT_POLL: Duration = Duration::from_secs(60);
-/// A parent consumed past this is not scanned, so a fork of it waits for the operator.
 pub const LINEAGE_SCAN_CAP_BYTES: u64 = 256 << 20;
 const PENDING_BIND_ALARM_SECS: i64 = 60;
 
@@ -78,7 +70,6 @@ use fork_lineage::Lineage;
 pub use owe::Owe;
 use owe::Reader;
 
-/// How a record names a native key: as the unit itself or as an announcement of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Seen {
     Sealed,
@@ -95,9 +86,6 @@ struct Validation {
 }
 
 pub struct Sources<B> {
-    #[cfg(any(test, feature = "test-support"))]
-    pub replayed: super::ReplaySummary,
-    #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) replayed: super::ReplaySummary,
     native: Option<owe::NativeSources>,
     replay_projection: u8,
@@ -110,29 +98,21 @@ pub struct Sources<B> {
     view_tail: u64,
     spool_expiry: Option<SystemTime>,
     rotation: Rotation,
-    /// Every attached source, in bind order.
     readers: Vec<Reader>,
     suspension: super::suspension::Suspension,
-    /// Parent identities by spool key, kept at the parent's durable cursor.
     lineage: HashMap<String, Lineage>,
-    /// Undecided sources that have shown at least one inherited row.
     prefix_seen: HashSet<String>,
-    /// Retained Pending bytes to derive once after an explicit hot refinement; resume replays them normally.
     refined: Vec<SourceId>,
-    /// Codex Pending sources judged by spool key, with the length then; a refusal holds `u64::MAX`.
     #[cfg(unix)]
     codex_fresh_tried: HashMap<String, u64>,
-    /// Boundary decisions and alarms made while deriving, flushed before delivery.
     dirty: bool,
     raised: Vec<WriterAlarm>,
     readers_alarmed: bool,
     replacement_complete: bool,
     pending_alarmed: Option<u64>,
-    /// Set while the binding log cannot be read, so the outage alarms once.
     log_alarmed: bool,
     names: Names,
     pub(super) refreshed: Vec<(SourceId, SourceId)>,
-    /// Clear ends published for this channel, and whether they must be matched again.
     clear_notice: watch::Receiver<u64>,
     clear_due: bool,
     codex_end_due: bool,
@@ -161,7 +141,6 @@ fn halt(detail: impl Into<String>) -> WriterAlarm {
     }
 }
 
-/// Native keys a record would seal or announce; `None` when it cannot be read as units.
 fn record_keys(
     provider: ShadowProvider,
     value: &serde_json::Value,
@@ -178,8 +157,6 @@ fn record_keys(
     Some(keys)
 }
 
-/// The session a provider record moves its pane to, when the provider sends that record only on
-/// leaving the session the pane ran; no other record shows an old source stopped being written.
 fn proving_session(event: &BindingEvent) -> Option<&str> {
     let BindingRecord::Bound {
         new,
@@ -215,7 +192,6 @@ pub fn bound_source_for_test(event: &BindingEvent) -> Option<&SourceId> {
     bound_source(event)
 }
 
-/// The last event binding a source `attached` accepts; the binding checkpoint starts there.
 pub fn binding_baseline(
     events: &[BindingEvent],
     attached: impl Fn(&SourceId) -> bool,
@@ -369,8 +345,6 @@ impl<B: BindingEvents> Sources<B> {
         Ok(Some(checkpoint))
     }
 
-    /// Applies binding events past the checkpoint in seq order, stopping at an unresolved bind that
-    /// no later hook superseded.
     pub fn follow<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -440,7 +414,6 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// Reads binding events past `after`; a failed read alarms once per outage and applies nothing.
     fn read_log<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -461,8 +434,6 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// Without a checkpoint, the last bind of a source attached at the switch is where O starts;
-    /// a log naming none has no baseline, and nothing is captured until one is seeded.
     fn seed<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -524,7 +495,6 @@ impl<B: BindingEvents> Sources<B> {
         for source in old.into_iter().chain(parent_hint).chain([new]) {
             self.guard_selected_reference(writer.store(), source)?;
         }
-        // A source an earlier event of this batch attached is the stored name of its file now.
         let old = old
             .map(|source| self.bind_old(writer.store(), source))
             .transpose()?;
@@ -556,7 +526,6 @@ impl<B: BindingEvents> Sources<B> {
             let attached = |source: &SourceId| store.cursor(source).is_some();
             let unread = past_bind::unread_before(log.as_deref().ok(), event.seq, &new, attached);
             let boundary = past_bind::first_boundary(cause, parent.is_some(), unread);
-            // An Unknown bind of its execution's first fresh Codex source is owed as a Startup is.
             #[cfg(unix)]
             let boundary = if cause == BindingCause::Unknown
                 && parent.is_none()
@@ -603,7 +572,6 @@ impl<B: BindingEvents> Sources<B> {
                 .insert(key.clone(), refined.after.clone());
         }
         self.rotation.successors.remove(&key);
-        // A source bound again leaves its old rotation, so a next one measures its own quiet.
         if let Some(r) = self.readers.iter_mut().find(|r| r.source == new) {
             (r.rotated_at, r.quiet, r.drain_to, r.growth_alarmed) = (None, None, None, false);
         }
@@ -692,14 +660,11 @@ impl<B: BindingEvents> Sources<B> {
         self.wake_proven(writer, proved)
     }
 
-    /// A predecessor a prelaunch init settled: unread, bound at least once and only at or below the
-    /// init's own floor, which later checkpoints never raise, and not `new`'s file.
     fn prelaunch_predecessor(&self, store: &ChannelStore, old: &SourceId, new: &SourceId) -> bool {
         let Some(floor) = store.init().binding_floor(None) else {
             return false;
         };
         let log = self.bindings.binding_events_since(self.channel, 0);
-        // A source the log never bound was never settled below the floor: its cursor stays owed.
         let only_settled = log.is_ok_and(|events| {
             let binds = events.iter().filter(|e| bound_source(e) == Some(old));
             let mut binds = binds.peekable();
@@ -708,7 +673,6 @@ impl<B: BindingEvents> Sources<B> {
         old != new && !same_file(old, new) && store.cursor(old).is_none() && only_settled
     }
 
-    /// A parked predecessor may use only the alias its applied prefix already confirmed.
     fn bind_old(
         &mut self,
         store: &ChannelStore,
@@ -760,8 +724,6 @@ impl<B: BindingEvents> Sources<B> {
         }
     }
 
-    /// An old source the full spool refuses while it holds a successor, with an announced unit
-    /// keeping GC off: its sealing record may sit behind the barrier, so no step frees the spool.
     pub(super) fn stalled(&self, deriver: &UnitDeriver) -> Option<SourceId> {
         if !deriver.has_unsealed() {
             return None;
@@ -779,7 +741,6 @@ impl<B: BindingEvents> Sources<B> {
             .map(|old| old.source.clone())
     }
 
-    /// A source still undecided once its file is read to the end has shown no new row.
     fn pend_at_end(&mut self, key: &str, end: u64) {
         let undecided = self.rotation.links.get(key);
         if undecided.is_some_and(|link| link.boundary == Boundary::Undecided) {
@@ -837,7 +798,6 @@ impl<B: BindingEvents> Sources<B> {
 }
 #[cfg(any(test, feature = "test-support"))]
 pub mod probe {
-    //! Reads a live reader's rotation start, which no store row or alarm shows.
     use super::{Instant, SourceId, Sources};
 
     pub(crate) fn rotated_at<B>(

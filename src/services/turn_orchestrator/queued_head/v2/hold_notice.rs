@@ -1,30 +1,21 @@
-//! Delay notices of a person's pre-key held original: posted at 30 s, edited at 2 min. A claim
-//! commits its retry time; only that request's own answer ends the stage.
 use super::*;
 use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 use sha2::{Digest, Sha256};
 
-/// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
-/// A cold session's first input after a restart posts no notice before this: a launch that
-/// proves ready within it tells nothing.
 pub(crate) const COLD_GRACE_MS: u64 = 60_000;
-/// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
 const RETRY_STEP_MS: u64 = 5_000;
 const RETRY_CAP_MS: u64 = 60_000;
 const DELIVERED_STAGE: u8 = HOLD_NOTICE_MS.len() as u8 + 1;
 const DELIVERED_TRY_CAP: u32 = 12;
 
-/// One claimed notice request; its nonce is fixed by the original, its episode and the stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HoldNoticeRequest {
     pub(crate) member: RefusedMember,
     pub(crate) started_at_ms: u64,
     pub stage: u8,
-    /// The message the first stage posted; a later stage edits it.
     pub edit: Option<u64>,
-    /// The Discord message the notice replies to; `None` posts without a reference.
     pub reply_to: Option<u64>,
     pub cause: String,
     pub delivered: bool,
@@ -33,6 +24,7 @@ pub struct HoldNoticeRequest {
 pub enum HoldNoticeAnswer {
     Sent(Option<u64>),
     Completed,
+    ConfirmedMissing,
 }
 
 impl HoldNoticeRequest {
@@ -47,19 +39,16 @@ impl HoldNoticeRequest {
     }
 }
 
-/// When `stage` (0-based) falls due after the start; a cold session's first one waits the grace.
 fn stage_at(stage: usize, grace: u64) -> Option<u64> {
     Some((*HOLD_NOTICE_MS.get(stage)?).max(grace))
 }
 
-/// The last stage whose time has come `elapsed` after the start.
 fn owed(elapsed: u64, grace: u64) -> u8 {
     (0..HOLD_NOTICE_MS.len())
         .filter(|stage| stage_at(*stage, grace).is_some_and(|at| elapsed >= at))
         .count() as u8
 }
 
-/// The retry after the `tries`-th repeat of a claimed request.
 fn backoff(tries: u8) -> u64 {
     let doubled = RETRY_STEP_MS.saturating_mul(1u64 << u32::from(tries.min(16)));
     doubled.min(RETRY_CAP_MS).max(CLAIM_RETRY_MS)
@@ -81,8 +70,6 @@ impl Owner {
         }
     }
 
-    /// The original whose episode the notices time: the attempted head's, else the queue front's,
-    /// while the staged policy governs it and a person wrote it.
     fn notice_target(&self) -> Option<Target> {
         let snapshot = &self.snapshot;
         let original = self.notice_original()?;
@@ -109,7 +96,6 @@ impl Owner {
             return None;
         }
         let hold = snapshot.readiness_hold(original);
-        // A regrant that found no stored hold restarts the grant's clock, not the notice's.
         let member = refused::refused_member(original);
         let active = hold
             .map(|hold| hold.started_at_ms)
@@ -139,8 +125,6 @@ impl Owner {
             .min()
     }
 
-    /// When the held original's next notice falls due: its open request's retry, else its next
-    /// unclaimed stage (already past once a finished stage left a later one unclaimed).
     fn front_notice_due(&self) -> Option<u64> {
         let target = self.notice_target()?;
         let notice = self.snapshot.hold_notice(&target.member);
@@ -200,8 +184,6 @@ impl Owner {
         Ok(Some(request))
     }
 
-    /// Claims the notice request due at `now`, in one commit: a due retry of the open request, or
-    /// the latest stage whose time came. `None` when nothing is due; a clock gone back skips.
     pub fn claim_hold_notice(&mut self, now: u64) -> Result<Option<HoldNoticeRequest>, String> {
         if let Some(request) = self.claim_delivered_notice(now)? {
             return Ok(Some(request));
@@ -268,12 +250,25 @@ impl Owner {
         let notice = &mut next.hold_notices[at];
         if notice.started_at_ms != Some(request.started_at_ms)
             || notice.pending != Some(request.stage)
+            || notice.message_id != request.edit
         {
             return Ok(false);
         }
         match answer {
             HoldNoticeAnswer::Completed => notice.stage = HOLD_NOTICE_MS.len() as u8,
             HoldNoticeAnswer::Sent(posted) => notice.message_id = posted.or(notice.message_id),
+            HoldNoticeAnswer::ConfirmedMissing => {
+                if request.edit.is_none() {
+                    return Ok(false);
+                }
+                if notice.delivered || request.stage == DELIVERED_STAGE {
+                    next.hold_notices.remove(at);
+                } else {
+                    notice.message_id = None;
+                }
+                self.commit(next)?;
+                return Ok(true);
+            }
         }
         if std::mem::take(&mut notice.episode_ended) {
             notice.started_at_ms = None;

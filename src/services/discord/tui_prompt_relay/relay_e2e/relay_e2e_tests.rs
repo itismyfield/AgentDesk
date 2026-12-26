@@ -15,7 +15,91 @@ pub(in crate::services::discord) mod mock_support {
     use super::discord_mock::{CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
     use poise::serenity_prelude as serenity;
     use serenity::{ChannelId, MessageId, UserId};
+    use std::collections::HashMap;
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, LazyLock, Mutex};
+    use tokio::sync::Notify;
+
+    use std::sync::atomic::AtomicUsize;
+    static CHANNEL_HANGS: LazyLock<Mutex<HashMap<u64, Arc<ChannelHangState>>>> =
+        LazyLock::new(Default::default);
+
+    #[derive(Default)]
+    pub(crate) struct ChannelHangState {
+        remaining: AtomicUsize,
+        pub(crate) entered: Notify,
+        pub(crate) release: Notify,
+        reactions: Mutex<Vec<u64>>,
+    }
+
+    impl ChannelHangState {
+        pub(crate) fn reaction_count(&self, message: u64) -> usize {
+            self.reactions
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|id| **id == message)
+                .count()
+        }
+    }
+
+    pub(crate) struct ChannelReadHang(u64, pub(crate) Arc<ChannelHangState>);
+
+    pub(crate) fn hang_channel_reads(channel: u64, count: usize) -> ChannelReadHang {
+        let state = Arc::new(ChannelHangState {
+            remaining: AtomicUsize::new(count),
+            ..Default::default()
+        });
+        assert!(
+            CHANNEL_HANGS
+                .lock()
+                .unwrap()
+                .insert(channel, state.clone())
+                .is_none()
+        );
+        ChannelReadHang(channel, state)
+    }
+
+    impl Drop for ChannelReadHang {
+        fn drop(&mut self) {
+            CHANNEL_HANGS.lock().unwrap().remove(&self.0);
+            self.1.release.notify_waiters();
+        }
+    }
+
+    pub(crate) async fn wait_gateway_fixture(method: &axum::http::Method, path: &str) {
+        let Some(rest) = path.strip_prefix("/api/v10/channels/") else {
+            return;
+        };
+        let (id, tail) = rest.split_once('/').unwrap_or((rest, ""));
+        let Ok(channel) = id.parse::<u64>() else {
+            return;
+        };
+        let state = CHANNEL_HANGS.lock().unwrap().get(&channel).cloned();
+        if let Some(state) = state {
+            if *method == axum::http::Method::PUT
+                && let Some((id, _)) = tail
+                    .strip_prefix("messages/")
+                    .and_then(|tail| tail.split_once("/reactions/"))
+                && let Ok(message) = id.parse::<u64>()
+            {
+                state.reactions.lock().unwrap().push(message);
+            }
+            if *method == axum::http::Method::GET
+                && tail.is_empty()
+                && state
+                    .remaining
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        count.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                state.entered.notify_one();
+                state.release.notified().await;
+            }
+        }
+    }
+
     impl DiscordMockState {
         pub(crate) fn written_texts(&self) -> Vec<String> {
             let posts = self.channel_posts.lock().expect("channel posts").clone();
@@ -335,7 +419,9 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let hosting = (!unbound).then(|| {
-            crate::services::provider_hosting::ForcedHosting::non_terminal(provider.as_str())
+            crate::services::provider_hosting::ForcedHosting::install(
+                &crate::config::Config::default(),
+            )
         });
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
         Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
@@ -479,13 +565,38 @@ impl RelayE2eHarness {
         mailbox_snapshot(&self.shared, self.channel_id).await
     }
 
+    pub(super) async fn queue_items(&self) -> Vec<orchestrator::Intervention> {
+        let mailbox = self.shared.mailbox(self.channel_id);
+        let items = mailbox
+            .v2_request(|slot| {
+                Ok(slot
+                    .as_ref()
+                    .map_or_else(Vec::new, |owner| owner.snapshot.items.clone()))
+            })
+            .await
+            .expect("queue owner responds");
+        let (now, at) = (std::time::SystemTime::now(), std::time::Instant::now());
+        items
+            .into_iter()
+            .map(|item| orchestrator::pending_queue_item_to_intervention(item, now, at))
+            .collect()
+    }
+
     pub(super) fn durable_queue(&self) -> Vec<orchestrator::Intervention> {
-        orchestrator::load_channel_pending_queue_for_tests(
+        let Some(snapshot) = orchestrator::read_channel_queue(
             &self.data.provider,
             &self.shared.token_hash,
             self.channel_id,
         )
-        .0
+        .expect("V2 test queue") else {
+            return Vec::new();
+        };
+        let (now, at) = (std::time::SystemTime::now(), std::time::Instant::now());
+        snapshot
+            .into_items()
+            .into_iter()
+            .map(|item| orchestrator::pending_queue_item_to_intervention(item, now, at))
+            .collect()
     }
 
     pub(super) fn checkpoint(&self) -> Option<u64> {

@@ -2,9 +2,20 @@ use sqlx::PgPool;
 
 use crate::db::dispatched_session_canonical_identity::SessionIdentityConflictKind;
 use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
-pub use crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_lookup;
+use crate::db::dispatched_sessions::hosted_execution::derive;
 pub(super) use crate::db::dispatched_sessions::hosted_execution::derive::merge_lookups;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
+
+pub async fn derive_hosted_lookup(
+    pool: &PgPool,
+    hashes: &[String],
+    provider: &ProviderKind,
+    channel_id: u64,
+    tmux_name: &str,
+) -> HostedLookup {
+    let hostname = crate::services::platform::session_host_label();
+    derive::derive_hosted_lookup(pool, hashes, provider, channel_id, &hostname, tmux_name).await
+}
 
 pub(super) async fn derive_channel_session_key(
     pool: &PgPool,
@@ -63,6 +74,3 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod ke_session_tests;
-
-#[cfg(test)]
-mod ke_tests;

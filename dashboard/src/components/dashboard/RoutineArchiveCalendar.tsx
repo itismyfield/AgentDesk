@@ -5,7 +5,8 @@ import { Button } from "../../kit/free/button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { SectionCard, StatusDot, toneText, type DotTone } from "../common/KitPrimitives";
 import type { TFunction } from "./model";
-import { compactResultText, runStatusLabel, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
+import { RoutineSkipReason } from "./RoutineSkipReason";
+import { compactResultText, routineDisplay, runInputQueued, runSummaryLabel, runStatusTone, summarizeRoutineRunResult, type RoutineTone } from "./routineModel";
 
 type Period = "month" | "week";
 type Day = RoutineRunArchive["days"][number];
@@ -65,19 +66,20 @@ function useArchive(from: string, to: string, date: string | null, reloadKey: nu
 
 const tones: Record<RoutineTone, DotTone> = { info: "info", success: "ok", warn: "warn", neutral: "neutral", danger: "err" };
 
-function RunRow({ run, t, time, onOpen }: {
+function RunRow({ run, routine, t, time, onOpen }: {
   run: Run;
+  routine?: RoutineRecord;
   t: TFunction;
   time: Intl.DateTimeFormat;
   onOpen?: ArchiveProps["onOpen"];
 }) {
   const [expanded, setExpanded] = useState(false);
   const status = run.status === "error" ? "failed" : run.status;
-  const label = runStatusLabel(status, t)?.replace(/^(최근|Last|前回|最近)\s?/, "");
+  const label = runSummaryLabel(run, t);
   const result = summarizeRoutineRunResult(run.result_json);
-  const summary = result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
-  const error = compactResultText(run.error ?? "");
-  const name = run.name || run.routine_id;
+  const summary = run.status === "skipped" || runInputQueued(run) ? null : result.summary ?? result.assistantPreview ?? result.notes[0]?.value ?? result.rawPreview;
+  const error = run.status === "skipped" ? "" : compactResultText(run.error ?? "");
+  const { title, description } = routineDisplay(routine, t);
   const tone = tones[runStatusTone(status)];
 
   return (
@@ -85,9 +87,12 @@ function RunRow({ run, t, time, onOpen }: {
       <button type="button" disabled={!onOpen} onClick={(e) => onOpen?.(run.routine_id, e.currentTarget)}
         className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-[var(--r-sm)] border-0 bg-transparent p-0 text-left enabled:hover:underline focus-visible:outline-2 focus-visible:outline-[var(--accent)] min-[900px]:min-h-8">
         <time className="shrink-0 text-xs text-[var(--fg-muted)] tabular-nums" dateTime={run.started_at}>{time.format(Date.parse(run.started_at))}</time>
-        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
+        <span className="min-w-0 flex-1 font-medium">{title}
+          {description && <span className="block text-xs font-normal text-[var(--fg-muted)]">{description}</span>}
+        </span>
         <span className="inline-flex shrink-0 items-center gap-1.5 text-xs" style={{ color: toneText(tone) }}><StatusDot tone={tone} />{label}</span>
       </button>
+      <RoutineSkipReason run={run} routine={routine} t={t} />
       {error && <span className="whitespace-pre-wrap text-[var(--err)]">{error}</span>}
       {summary && summary !== error && (
         <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}
@@ -106,7 +111,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
   const [selected, setSelected] = useState<string | null>(null);
   const { from, to, previous, next } = range(selected ?? anchor, period);
   const { days, runs, state } = useArchive(from, to, selected, reloadKey);
-  const routineIds = new Set(routines.map((r) => r.id));
+  const byId = new Map(routines.map(r => [r.id, r]));
   const selectedDay = days?.find((day) => day.date === selected);
   const active = days?.filter((day) => day.total > 0).length;
   const navigate = (key: string) => {
@@ -155,7 +160,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
       </div>
       {listError && <p role="alert" className="m-0 text-[13px] text-[var(--fg-muted)]">{m("루틴 목록을 새로 읽지 못했어요.", "Could not refresh routines.", "ルーチンを更新できませんでした。", "无法刷新例程。")}</p>}
       <div className="grid min-w-0 grid-cols-1 items-start gap-3 @[52rem]/archive:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <SectionCard title={`${title} · KST`} testId="routine-archive-calendar">
+        <SectionCard title={title} testId="routine-archive-calendar">
           {days && (
             <p className="m-0 flex flex-wrap items-center gap-x-4 gap-y-1 px-3 pb-3 text-xs leading-5 text-[var(--fg-dim)] tabular-nums sm:px-4">
               <span>{m("활동 일수", "Active days", "稼働日数", "活跃天数")} {active}</span>
@@ -225,7 +230,7 @@ export function RoutineArchiveCalendar({ t, localeTag, today, weekdays, routines
                   <p className="m-0 px-3 py-4 text-[13px] sm:px-4">{m("이날은 실행 기록이 없어요.", "No runs on this day.", "この日の実行履歴はありません。", "当天没有运行记录。")}</p>
                 ) : (
                   <ul className="m-0 list-none divide-y divide-[var(--line-soft)] p-0">
-                    {runs.map((run) => <RunRow key={run.id} run={run} time={time} t={t} onOpen={routineIds.has(run.routine_id) ? onOpen : undefined} />)}
+                    {runs.map((run) => <RunRow key={run.id} run={run} routine={byId.get(run.routine_id)} time={time} t={t} onOpen={byId.has(run.routine_id) ? onOpen : undefined} />)}
                   </ul>
                 )}
               </>

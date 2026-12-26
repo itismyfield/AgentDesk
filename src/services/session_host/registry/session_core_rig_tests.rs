@@ -58,13 +58,16 @@ enum Event {
 pub struct CoreSession {
     pub name: String,
     pub key: String,
+    pub block_label: Value,
     pub argv: Value,
     pub cwd: Value,
     pub env: Value,
     pub labels: Value,
     pub live: bool,
+    pub destroyed: bool,
     pub ended_in_open_block: bool,
     pub status: Option<&'static str>,
+    pub window: Option<(&'static str, String)>,
     pub turn: u64,
     pub typed: Vec<String>,
     pub keys: Vec<String>,
@@ -75,6 +78,7 @@ pub struct CoreSession {
 }
 
 type Program = Box<dyn FnMut(&mut CoreSession) + Send>;
+type KeyProgram = Box<dyn FnMut(&mut CoreSession, &str) + Send>;
 
 #[derive(Default)]
 pub struct World {
@@ -84,15 +88,35 @@ pub struct World {
     pub down: bool,
     pub restarts: usize,
     pub starting: usize,
+    pub after_status: Option<fn(&mut World)>,
+    pub status_unavailable: bool,
     pub missed_status: Option<&'static str>,
     pub calls: Vec<String>,
     pub pid: Option<u32>,
+    pub foreground: Option<u32>,
+    pub unreported: Option<usize>,
+    pub beside: bool,
+    pub refuse_destroy: bool,
+    pub unseen: usize,
     pub on_create: Option<Program>,
     pub on_input: Option<Program>,
+    pub on_key: Option<KeyProgram>,
 }
 
 impl CoreSession {
+    pub fn ask(&mut self, kind: &'static str, msg: &str) {
+        self.report("blocked");
+        self.window = Some((kind, msg.to_owned()));
+    }
+
+    fn reported(&self) -> Option<Value> {
+        let state = self.status?;
+        let (kind, msg) = self.window.as_ref().map(|(kind, msg)| (kind, msg)).unzip();
+        Some(json!({"app": "tui", "state": state, "kind": kind, "msg": msg}))
+    }
+
     pub fn report(&mut self, state: &'static str) {
+        self.window = None;
         self.events.push(Event::Status(state));
         if self.status.replace(state) == Some("working") && state != "working" {
             self.turn += 1;
@@ -125,13 +149,16 @@ impl World {
         let mut session = CoreSession {
             name: text(name),
             key: text(key),
+            block_label: Value::Null,
             argv: spec.get("argv").unwrap_or(&spec["command"]).clone(),
             cwd: spec["cwd"].clone(),
             env: spec["env"].clone(),
             labels: spec["labels"].clone(),
             live: true,
+            destroyed: false,
             ended_in_open_block: false,
             status: None,
+            window: None,
             turn: 0,
             typed: Vec::new(),
             keys: Vec::new(),
@@ -162,6 +189,8 @@ impl World {
             self.sessions[session].keys.push(key.clone());
             if key == "enter" {
                 self.enter(session);
+            } else if let Some(take) = &mut self.on_key {
+                take(&mut self.sessions[session], &key);
             }
         }
     }
@@ -170,15 +199,23 @@ impl World {
         self.pid.map_or(4_000 + session as u64, u64::from)
     }
 
+    fn foreground(&self, session: usize, cwd: &Value) -> Value {
+        if self.unreported == Some(session) {
+            return Value::Null;
+        }
+        let pid = self.foreground.map_or_else(|| self.pid(session), u64::from);
+        json!({"pid": pid, "name": "tui", "cwd": cwd})
+    }
+
     fn record(&self, index: usize) -> Value {
         let session = &self.sessions[index];
         json!({
             "address": format!("t{index}"), "name": session.name, "labels": session.labels,
             "argv": session.argv, "cwd": session.cwd, "pid": self.pid(index),
             "state": if session.live { "live" } else { "finished" },
-            "status": session.status.map(|state| json!({"app": "tui", "state": state})),
+            "status": session.reported(),
             "reported": session.status.is_some(), "turn": session.turn,
-            "foreground": {"pid": self.pid(index), "name": "tui", "cwd": session.cwd},
+            "foreground": self.foreground(index, &session.cwd),
         })
     }
 
@@ -196,7 +233,10 @@ impl World {
         match method {
             "terminal.run" => {
                 let name = params["name"].as_str().unwrap_or_default();
-                if self.sessions.iter().any(|it| it.live && it.name == name) {
+                if !name.is_ascii() {
+                    return Err("invalid_params");
+                }
+                if !name.is_empty() && self.sessions.iter().any(|it| it.live && it.name == name) {
                     return Err("name_taken");
                 }
                 let index = self.open(&params["name"], &params["labels"]["adk_op"], params);
@@ -207,7 +247,7 @@ impl World {
                 let named = (0..self.sessions.len())
                     .filter(|index| self.sessions[*index].live)
                     .map(|index| self.record(index))
-                    .filter(|record| &record["labels"]["adk_op"] == wanted);
+                    .filter(|record| wanted.is_null() || &record["labels"]["adk_op"] == wanted);
                 Ok(json!({"terminals": named.collect::<Vec<_>>(), "machines": []}))
             }
             "terminal.get" => found.map(|index| self.record(index)).ok_or("not_found"),
@@ -256,6 +296,17 @@ impl World {
         }
     }
 
+    pub fn rex_sessions(&self) -> Vec<Value> {
+        self.sessions
+            .iter()
+            .enumerate()
+            .filter(|(_, session)| !session.destroyed)
+            .map(|(index, session)| {
+                json!({"session_id": format!("session:{index}"), "label": session.name})
+            })
+            .collect()
+    }
+
     fn rex(&mut self, args: &[&str], input: &Value) -> Result<Value, (i32, &'static str)> {
         const GONE: (i32, &str) = (3, "not_found");
         let gone_session = (3, "session_not_found");
@@ -263,7 +314,11 @@ impl World {
             let index: usize = value.strip_prefix(prefix)?.parse().ok()?;
             (index < self.sessions.len()).then_some(index)
         };
-        let session = |value: &str| numbered("session:", value).ok_or(gone_session);
+        let session = |value: &str| {
+            let index = numbered("session:", value).ok_or(gone_session)?;
+            let kept = !self.sessions[index].destroyed;
+            kept.then_some(index).ok_or(gone_session)
+        };
         let block = |value: &str| {
             let index = numbered("block:", value).ok_or(GONE)?;
             self.sessions[index].live.then_some(index).ok_or(GONE)
@@ -288,8 +343,9 @@ impl World {
                 let earlier = self.sessions.iter().position(|it| it.key == *key);
                 let index = earlier.unwrap_or_else(|| self.open(&input["label"], key, options));
                 if earlier.is_none() {
-                    self.sessions[index].labels =
-                        input["initial_windows"][0]["window_label"].clone();
+                    let initial = &input["initial_windows"][0];
+                    self.sessions[index].labels = initial["window_label"].clone();
+                    self.sessions[index].block_label = initial["layout"]["block"]["label"].clone();
                     let closes = json!({"on_completion": true, "quick_exit_threshold_ms": 0});
                     let session = &mut self.sessions[index];
                     if !session.live && options["exit"] != closes {
@@ -299,26 +355,46 @@ impl World {
                 let session = json!({"session_id": format!("session:{index}")});
                 Ok(json!({"session": session, "initial_windows": window(index)}))
             }
-            "session.list" => {
-                let sessions = self.sessions.iter().enumerate().filter(|(_, it)| it.live);
-                let sessions = sessions.map(|(index, it)| {
-                    json!({"session_id": format!("session:{index}"), "label": it.name})
-                });
-                Ok(json!({"sessions": sessions.collect::<Vec<_>>()}))
-            }
+            "session.list" => Ok(json!({"sessions": self.rex_sessions()})),
             "session.view" => {
                 let index = session(field("session_id"))?;
                 let label = self.sessions[index].labels.as_str().unwrap_or("Window 0");
                 let layout = json!({"rect": [0, 0, 1, 1], "block_id": format!("block:{index}")});
+                if !self.sessions[index].live {
+                    return Ok(json!({"windows": []}));
+                }
                 Ok(json!({"windows": [{"window_id": "window:0", "label": label,
-                    "layers": [{"kind": "tiled", "layout": layout}]}]}))
+                "layers": [{"kind": "tiled", "layout": layout, "blocks": [{
+                    "block_id":layout["block_id"], "label": self.sessions[index].block_label
+                }]}]}]}))
+            }
+            "session.list_blocks" => {
+                let index = session(field("session_id"))?;
+                let (id, it) = (format!("block:{index}"), &self.sessions[index]);
+                let own = it
+                    .live
+                    .then(|| json!({"block_id": id, "label": it.block_label}));
+                let other = self.beside.then(|| json!({"block_id": "block:beside"}));
+                let blocks: Vec<_> = own.into_iter().chain(other).collect();
+                Ok(json!({"blocks": blocks}))
+            }
+            "block.close" => {
+                let index = block(field("block_id"))?;
+                if index != session(field("session_id"))? {
+                    return Err(GONE);
+                }
+                self.sessions[index].end(None);
+                Ok(Value::Null)
             }
             "session.destroy" => {
+                self.beside = false;
                 let index = session(field("session_id"))?;
-                if !std::mem::replace(&mut self.sessions[index].live, false) {
-                    return Err(gone_session);
+                if self.refuse_destroy {
+                    return Err((3, "conflict"));
                 }
-                self.sessions[index].events.push(Event::Destroyed);
+                let session = &mut self.sessions[index];
+                (session.live, session.destroyed) = (false, true);
+                session.events.push(Event::Destroyed);
                 Ok(Value::Null)
             }
             "block.event" if input["event"]["type"] == "paste" => {
@@ -331,17 +407,28 @@ impl World {
             }
             "com.superlogical.terminal.process" => {
                 let index = block(field("block_id"))?;
+                if let Some(left) = self.unseen.checked_sub(1) {
+                    self.unseen = left;
+                    return Err(GONE);
+                }
                 if self.sessions[index].ended_in_open_block {
                     let exit = json!({"exit_code": 1, "error": "exit status 1"});
                     return Ok(json!({"last_exit": exit}));
                 }
-                let process = json!({"pid": self.pid(index), "cwd": self.sessions[index].cwd});
-                Ok(json!({"child": process, "foreground": process}))
+                let cwd = &self.sessions[index].cwd;
+                Ok(json!({"child": {"pid": self.pid(index), "cwd": cwd},
+                    "foreground": self.foreground(index, cwd)}))
             }
             "com.superlogical.terminal.program_status" => {
                 let index = block(field("block_id"))?;
-                let root = self.sessions[index].status;
-                let root = root.map(|state| json!({"id": "", "record": {"state": state}}));
+                if self.status_unavailable {
+                    return Err((4, "unavailable"));
+                }
+                let root = self.sessions[index].reported();
+                if let Some(after) = self.after_status.take() {
+                    after(self);
+                }
+                let root = root.map(|record| json!({"id": "", "record": record}));
                 if let Some(missed) = self.missed_status.take() {
                     self.sessions[index].status = Some(missed);
                 }
@@ -527,6 +614,14 @@ impl FakeCore {
 
     pub fn socket(&self) -> PathBuf {
         self.dir.path().join("core.sock")
+    }
+
+    pub fn open_outside(&self, name: &str) -> String {
+        let index = self.world().open(&json!(name), &Value::Null, &Value::Null);
+        match self.kind {
+            HostKind::Rex => format!("session:{index}|block:{index}"),
+            _ => format!("t{index}"),
+        }
     }
 
     pub fn reachable(&self, yes: bool) {

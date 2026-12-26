@@ -25,9 +25,9 @@ mod pool_return;
 mod pool_return_pg_tests;
 pub use advisory_lock::PooledAdvisoryLock;
 pub use advisory_lock::{AdvisoryLockLease, LeaseSession};
-pub use agent_sync::sync_agents_from_config_pg;
+pub use agent_sync::{sync_agents_from_config_pg, upsert_agent_from_config_pg};
 use pool_return::{RETURN_CLEANUP_BUDGET, with_return_cleanup};
-pub(crate) mod shared_config;
+pub mod shared_config;
 
 static POSTGRES_MIGRATOR: Migrator = sqlx::migrate!("../../migrations/postgres");
 const DEFAULT_PG_ACQUIRE_TIMEOUT_SECS: u64 = 10;
@@ -65,6 +65,9 @@ struct PoolConnectSettings {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PgConnectFailureKind {
+    Authentication,
+    MissingDatabase,
+    ConnectionRefused,
     PoolTimedOut,
     SchemaAhead,
     Other,
@@ -92,9 +95,18 @@ impl PgConnectFailure {
     }
 
     pub fn from_sqlx(context: &str, error: sqlx::Error) -> Self {
+        use PgConnectFailureKind::*;
         let kind = match &error {
-            sqlx::Error::PoolTimedOut => PgConnectFailureKind::PoolTimedOut,
-            _ => PgConnectFailureKind::Other,
+            sqlx::Error::Database(db) => match db.code().as_deref() {
+                Some("28P01" | "28000") => Authentication,
+                Some("3D000") => MissingDatabase,
+                _ => Other,
+            },
+            sqlx::Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                ConnectionRefused
+            }
+            sqlx::Error::PoolTimedOut => PoolTimedOut,
+            _ => Other,
         };
         Self {
             kind,

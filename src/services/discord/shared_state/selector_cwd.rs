@@ -1,4 +1,4 @@
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 

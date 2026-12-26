@@ -2,12 +2,9 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::discord::queue_io::transport::IntakeDeps;
-use crate::services::discord::shared_state::{
-    PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts,
-};
-use crate::services::provider::ProviderKind;
+use crate::services::discord::shared_state::{PortFuture, PromoteBlockedFuture, RouterPorts};
 
 pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
@@ -20,10 +17,6 @@ pub(in crate::services::discord) const ROUTER_PORTS: RouterPorts = RouterPorts {
     #[cfg(unix)]
     owner_wake: super::message_handler::owner_wake,
     promote_readiness_blocked,
-    admit_and_finish_queued,
-    watch_queued_parent: |shared, http, provider, source| {
-        super::intake_dispatch::boot_custody::watch_source((shared, http), provider, source, None, true);
-    },
     owned_original: super::input_payload::owned_original,
     #[cfg(unix)]
     attach_restarted_herdr_source: |pool, row, channel, reader| {
@@ -50,57 +43,6 @@ fn promote_readiness_blocked<'a>(
 ) -> PromoteBlockedFuture<'a> {
     Box::pin(super::hosted_tui_promote_readiness_blocked(
         shared, provider, channel,
-    ))
-}
-
-fn admit_and_finish_queued<'a>(
-    deps: &'a IntakeDeps<'a>,
-    admission: QueuedAdmission<'a>,
-    after_admission: PortFuture<'a, ()>,
-) -> PortFuture<'a, QueuedRun> {
-    use super::QueuedAdmissionDisposition as Disposition;
-    let representative = admission.intervention.message_id.get();
-    let sources = admission.intervention.source_message_ids.iter();
-    let sources = sources.map(|id| id.get()).collect();
-    let run = async move {
-        let QueuedAdmission {
-            provider,
-            channel_id,
-            intervention,
-            request_owner,
-            request_owner_name,
-            defer_watcher_resume,
-            wait_for_completion,
-            dispatch_lease,
-        } = admission;
-        let admitted = match super::admit_queued_intake(
-            deps,
-            provider,
-            channel_id,
-            intervention,
-            request_owner,
-            request_owner_name,
-            defer_watcher_resume,
-            wait_for_completion,
-            dispatch_lease,
-        )
-        .await
-        {
-            Disposition::Admitted(admitted) => admitted,
-            Disposition::Deferred
-            | Disposition::RejectedNonPortableAttachment
-            | Disposition::RejectedWriterStartup
-            | Disposition::ConsumedToHold
-            | Disposition::ClosedDecision => return QueuedRun::NotAdmitted,
-            Disposition::RejectedRestore => return QueuedRun::RejectedRestore,
-        };
-        after_admission.await;
-        QueuedRun::Finished(super::finish_admitted_queued_intake(deps, admitted).await)
-    };
-    Box::pin(crate::logging::intake_stage::merged(
-        representative,
-        sources,
-        Box::pin(run),
     ))
 }
 

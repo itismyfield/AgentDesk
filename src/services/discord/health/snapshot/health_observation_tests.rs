@@ -236,12 +236,12 @@ fn health_detail_reports_persisted_queue_holds_input() {
         (true, Some(base.to_string()), Value::Bool(false)),
         (true, None, Value::Bool(false)),
         (true, Some("{".to_string()), Value::Null),
-        (true, Some(legacy_item.to_string()), Value::Bool(true)),
+        (true, Some(legacy_item.to_string()), Value::Null),
         (false, Some(waiting.to_string()), Value::Bool(true)),
         (false, Some(base.to_string()), Value::Bool(false)),
         (false, Some(cleared_bind.to_string()), Value::Bool(false)),
-        (false, Some("[]".to_string()), Value::Bool(false)),
-        (false, Some(legacy_item.to_string()), Value::Bool(true)),
+        (false, Some("[]".to_string()), Value::Null),
+        (false, Some(legacy_item.to_string()), Value::Null),
         (false, Some("{".to_string()), Value::Null),
     ];
 
@@ -430,14 +430,14 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
     let queued = parked.block_on(async {
         nameless_turn(&claude, parked_channel).await;
         let intervention = ChannelMailboxRegistry::queued_for_test(source);
-        let enqueued = discord::mailbox_enqueue_intervention(
-            &claude,
-            &ProviderKind::Claude,
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &claude.mailbox(parked_channel),
             parked_channel,
             intervention,
+            &claude.queue_persistence_context(&ProviderKind::Claude),
         )
-        .await;
-        assert!(enqueued.enqueued);
+        .await
+        .unwrap();
         claude
             .mailbox_peek(parked_channel)
             .unwrap()
@@ -475,7 +475,7 @@ fn health_snapshot_timeout_preserves_park_and_episode() {
         "health must not cancel the stalled turn"
     );
     assert_eq!(
-        after.intervention_queue.len(),
+        after.queue_depth(),
         1,
         "health must not drain the stalled queue"
     );
@@ -513,50 +513,6 @@ fn health_snapshot_recorded_acp_turn_is_not_an_orphan_token() {
         |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
     assert_eq!(state(control), "orphan_pending_token");
     assert_eq!(state(recorded), "active_foreground_stream");
-}
-
-#[test]
-fn health_reports_a_queue_of_only_capped_inputs_as_parked_not_blocked() {
-    use crate::services::discord::busy_followup_retry_store as retry;
-    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
-    use poise::serenity_prelude::{MessageId, UserId};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let main = main_runtime();
-    let registry = HealthRegistry::new();
-    let agy = main.block_on(provider(&registry, "antigravity"));
-    let (parked, waiting) = (channel(10_196_000_000, 1), channel(10_196_000_000, 2));
-    let provider = ProviderKind::Antigravity;
-    let json = main.block_on(async {
-        for target in [parked, waiting] {
-            let message = MessageId::new(target.get() + 10);
-            let item = Intervention {
-                author_id: UserId::new(7),
-                author_is_bot: false,
-                message_id: message,
-                queued_generation: agy.restart.current_generation,
-                source_message_ids: vec![message],
-                source_message_queued_generations: Vec::new(),
-                source_text_segments: Vec::new(),
-                text: "queued".into(),
-                mode: InterventionMode::Soft,
-                created_at: Instant::now(),
-                reply_context: None,
-                has_reply_boundary: false,
-                merge_consecutive: false,
-                pending_uploads: Vec::new(),
-            };
-            let queued = discord::mailbox_enqueue_intervention(&agy, &provider, target, item).await;
-            assert!(queued.enqueued);
-        }
-        for _ in 0..retry::MAX_BUSY_RETRY_COUNT {
-            retry::record_busy_retry(&provider, parked.get(), parked.get() + 10, 0).unwrap();
-        }
-        detail(&registry).await.0
-    });
-    let state =
-        |channel| mailbox(&json, "antigravity", channel).unwrap()["relay_stall_state"].clone();
-    assert_eq!(state(parked), "queue_parked");
-    assert_eq!(state(waiting), "queue_blocked");
 }
 
 fn planned_attempt(
@@ -614,7 +570,7 @@ async fn a_restarted_runtime_counts_its_stored_turn_until_it_settles() {
         };
         for (event, turns) in [(plan, 1), (settle, 0)] {
             store_event(&shared, running, event).await;
-            shared = stored.restart(shared);
+            shared = stored.restart(shared).await;
             let registry = HealthRegistry::new();
             registry
                 .register(provider.as_str().to_string(), shared.clone())
@@ -671,7 +627,7 @@ async fn a_global_stop_reaches_a_restarted_native_turn_beside_an_unreadable_chan
     let (_, plan) = planned_attempt(&previous.provider, &previous, unreadable);
     store_event(&previous, unreadable, plan).await;
     crate::db::global_stop::stop(&pool, None).await.unwrap();
-    let restarted = stored.restart(previous);
+    let restarted = stored.restart(previous).await;
     let namespace = format!("{}~{}", restarted.provider.as_str(), restarted.token_hash);
     let lost = root
         .path()

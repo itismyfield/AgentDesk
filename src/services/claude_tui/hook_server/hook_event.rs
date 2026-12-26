@@ -1,6 +1,10 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
+use tokio::sync::watch;
 
 use super::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::{
@@ -46,5 +50,225 @@ pub(super) fn original_context(headers: &axum::http::HeaderMap) -> Option<Bindin
     match envelope.context {
         CapturedContext::Captured(context) => Some(*context),
         CapturedContext::Absent(_) => None,
+    }
+}
+
+const KEPT_CALLS: usize = 64;
+
+pub static CHOICE_REQUESTS: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::Sender::new(0));
+static EXECUTIONS: LazyLock<Mutex<HashMap<String, Execution>>> = LazyLock::new(Default::default);
+
+#[derive(Clone, PartialEq)]
+pub enum ChoiceRequest {
+    Permission(String, String),
+    Question {
+        title: String,
+        options: Vec<(String, String)>,
+    },
+}
+
+impl ChoiceRequest {
+    fn read(tool: &str, input: &Value) -> Option<Self> {
+        if tool != "AskUserQuestion" {
+            let fields = input.as_object()?;
+            let target = match tool {
+                "Bash" => fields.get("command"),
+                "Edit" | "Write" | "Read" => fields.get("file_path"),
+                "WebFetch" => fields.get("url"),
+                _ if tool.starts_with("mcp__") && fields.len() == 1 => fields.values().next(),
+                _ => None,
+            }?;
+            return Some(Self::Permission(tool.into(), target.as_str()?.into()));
+        }
+        let [question] = input["questions"].as_array()?.as_slice() else {
+            return None;
+        };
+        let options = question["options"].as_array()?;
+        if question["multiSelect"] == true || !(1..=9).contains(&options.len()) {
+            return None;
+        }
+        let option = |it: &Value| {
+            Some((
+                it["label"].as_str()?.into(),
+                it["description"].as_str().unwrap_or_default().into(),
+            ))
+        };
+        Some(Self::Question {
+            title: question["question"].as_str()?.into(),
+            options: options.iter().map(option).collect::<Option<_>>()?,
+        })
+    }
+}
+
+struct Tool {
+    agent: Option<String>,
+    agent_type: String,
+    input: u64,
+    detail: ChoiceRequest,
+}
+
+impl Tool {
+    fn same(&self, other: &Self) -> bool {
+        self.agent == other.agent && self.input == other.input && self.detail == other.detail
+    }
+}
+
+#[derive(Default)]
+struct Execution {
+    prompt: Value,
+    calls: Vec<(String, Tool)>,
+    asked: Vec<(u64, Option<String>, Tool)>,
+    answers: Vec<(u64, String, Option<String>, Value)>,
+    overflow: HashSet<Option<String>>,
+}
+
+impl Execution {
+    fn retire(&mut self, agent: Option<&str>) -> bool {
+        self.calls.retain(|(_, t)| t.agent.as_deref() != agent);
+        self.asked.retain(|(_, _, t)| t.agent.as_deref() != agent);
+        self.answers
+            .retain(|(_, _, owner, _)| owner.as_deref() != agent);
+        self.overflow.remove(&agent.map(str::to_owned));
+        let empty = self.calls.is_empty() && self.asked.is_empty() && self.answers.is_empty();
+        empty && self.overflow.is_empty()
+    }
+}
+
+fn executions() -> std::sync::MutexGuard<'static, HashMap<String, Execution>> {
+    EXECUTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn keep<T>(items: &mut Vec<T>, item: T) -> Option<T> {
+    let lost = (items.len() == KEPT_CALLS).then(|| items.remove(0));
+    items.push(item);
+    lost
+}
+
+pub fn note_choice_hook(nonce: &str, kind: &HookEventKind, payload: &Value) {
+    use std::hash::BuildHasher;
+    static INPUTS: LazyLock<std::hash::RandomState> = LazyLock::new(std::hash::RandomState::new);
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let agent = payload["agent_id"].as_str();
+    if !payload["agent_id"].is_null() && agent.is_none_or(str::is_empty) {
+        return;
+    }
+    let root = agent.is_none();
+    let mut executions = executions();
+    if (*kind == HookEventKind::Stop && root) || (*kind == HookEventKind::SubagentStop && !root) {
+        if executions.get_mut(nonce).is_some_and(|e| e.retire(agent)) {
+            executions.remove(nonce);
+        }
+        CHOICE_REQUESTS.send_modify(|version| *version += 1);
+        return;
+    }
+    let Some(name) = payload["tool_name"].as_str() else {
+        return;
+    };
+    let input = &payload["tool_input"];
+    let tool = || {
+        Some(Tool {
+            detail: ChoiceRequest::read(name, input)?,
+            input: INPUTS.hash_one((name, input)),
+            agent: agent.map(str::to_owned),
+            agent_type: payload["agent_type"].as_str().unwrap_or("").into(),
+        })
+    };
+    let execution = executions.entry(nonce.to_owned()).or_default();
+    if root
+        && matches!(
+            kind,
+            HookEventKind::PreToolUse | HookEventKind::PermissionRequest
+        )
+        && execution.prompt != payload["prompt_id"]
+    {
+        execution.retire(None);
+        execution.prompt = payload["prompt_id"].clone();
+    }
+    let id = payload["tool_use_id"].as_str().filter(|id| !id.is_empty());
+    match (kind, id) {
+        (HookEventKind::PreToolUse, Some(id)) => {
+            let Some(tool) = tool() else { return };
+            execution
+                .calls
+                .retain(|(known, call)| known != id || call.agent.as_deref() != agent);
+            let lost = keep(&mut execution.calls, (id.to_owned(), tool));
+            execution.overflow.extend(lost.map(|(_, t)| t.agent));
+        }
+        (HookEventKind::PermissionRequest, _) => {
+            let Some(tool) = tool() else { return };
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let lost = keep(&mut execution.asked, (seq, id.map(str::to_owned), tool));
+            execution.overflow.extend(lost.map(|(_, _, t)| t.agent));
+        }
+        (HookEventKind::PostToolUse | HookEventKind::PostToolUseFailure, Some(id)) => {
+            let same =
+                |(known, call): &(String, Tool)| known == id && call.agent.as_deref() == agent;
+            let Some(at) = execution.calls.iter().position(same) else {
+                return;
+            };
+            let (id, call) = execution.calls.remove(at);
+            let unique = !execution.calls.iter().any(|(_, other)| call.same(other));
+            let matches_call = |(_, expected, asked): &(u64, Option<String>, Tool)| {
+                asked.same(&call) && expected.as_ref().map_or(unique, |known| known == &id)
+            };
+            let mut matched = execution.asked.iter().filter(|t| matches_call(t));
+            let seq = matched.next().map(|t| t.0);
+            let seq = seq.filter(|_| matched.next().is_none());
+            execution.asked.retain(|t| !matches_call(t));
+            let answer = match &call.detail {
+                ChoiceRequest::Question { title, .. } if name == "AskUserQuestion" => {
+                    payload["tool_response"]["answers"][title].clone()
+                }
+                ChoiceRequest::Permission(tool, _) if name == tool => Value::Null,
+                _ => return,
+            };
+            if let Some(seq) = seq {
+                let _ = keep(&mut execution.answers, (seq, id, call.agent, answer));
+            }
+        }
+        _ => return,
+    }
+    drop(executions);
+    CHOICE_REQUESTS.send_modify(|version| *version += 1);
+}
+
+pub fn choice_request(
+    nonce: &str,
+    shown: impl Fn(&ChoiceRequest) -> bool,
+) -> Option<(u64, String, ChoiceRequest, Option<String>)> {
+    let executions = executions();
+    let Execution { asked, calls, .. } = executions.get(nonce).filter(|e| e.overflow.is_empty())?;
+    let mut requests = asked.iter().filter(|(_, _, t)| shown(&t.detail));
+    let mut matching = calls.iter().filter(|(_, t)| shown(&t.detail));
+    let (seq, expected, asked) = requests.next()?;
+    let (id, call) = matching.next()?;
+    let name = if asked.agent_type.is_empty() {
+        &call.agent_type
+    } else {
+        &asked.agent_type
+    };
+    let agent = asked.agent.as_ref().map(|_| name.clone());
+    (asked.same(call)
+        && expected.as_ref().is_none_or(|expected| expected == id)
+        && requests.next().is_none()
+        && matching.next().is_none()
+        && calls.iter().filter(|(known, _)| known == id).count() == 1)
+        .then(|| (*seq, id.clone(), asked.detail.clone(), agent))
+}
+
+pub fn choice_answer(nonce: &str, seq: u64, id: &str) -> Option<Value> {
+    executions()
+        .get(nonce)?
+        .answers
+        .iter()
+        .find_map(|(known, call, _, answer)| (*known == seq && call == id).then(|| answer.clone()))
+}
+
+pub fn settle_choice_request(nonce: &str, seq: u64, id: &str) {
+    if let Some(Execution { asked, calls, .. }) = executions().get_mut(nonce) {
+        if let Some(at) = asked.iter().position(|(known, ..)| *known == seq) {
+            let (_, _, request) = asked.remove(at);
+            calls.retain(|(known, call)| known != id || !request.same(call));
+        }
     }
 }

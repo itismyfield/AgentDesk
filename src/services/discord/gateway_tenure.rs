@@ -3,8 +3,8 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 const LOG_TARGET: &str = "agentdesk::services::discord::catch_up::tenure_gate";
 
@@ -81,16 +81,6 @@ fn gate_lost(tenure: &Tenure, provider: &ProviderKind) -> bool {
             .current()
             .epoch()
             .is_none()
-}
-
-pub(in crate::services::discord) fn retry_may_take(
-    shared: &SharedData,
-    provider: &ProviderKind,
-) -> bool {
-    match cell(shared).as_ref() {
-        None => true,
-        Some(tenure) => !gate_lost(tenure, provider) && tenure.settled,
-    }
 }
 
 pub fn credited_reference(

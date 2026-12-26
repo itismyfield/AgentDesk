@@ -13,7 +13,7 @@ pub(super) mod routine_incident;
 #[path = "outbox_actionable_delivery/routine_incident_pg_tests.rs"]
 mod routine_incident_pg_tests;
 #[path = "outbox_actionable_delivery/routing_notice.rs"]
-mod routing_notice;
+pub(super) mod routing_notice;
 #[path = "outbox_actionable_delivery/session_notice.rs"]
 mod session_notice;
 
@@ -149,26 +149,10 @@ pub(super) async fn deliver(
         .as_deref()
         .is_some_and(|reason| reason.starts_with("remote_agent."))
     {
-        match adk_runtime::services::remote_agent_mailbox::destination(
-            pg_pool,
-            row.id,
-            &row.content,
-        )
-        .await
-        {
-            Ok(Some(owner)) => {
-                return routing_notice::deliver_owned(registry, pg_pool, row, owner)
-                    .await
-                    .into();
-            }
-            Ok(None) => (),
-            Err(error) => {
-                return DeliveryAttempt::BeforePost(
-                    "503 Service Unavailable".into(),
-                    error.to_string(),
-                );
-            }
-        }
+        return routing_notice::deliver_owned(registry, pg_pool, row)
+            .await
+            .unwrap_or_else(|(status, reason)| (status.into(), reason))
+            .into();
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
@@ -211,9 +195,8 @@ pub(super) async fn deliver(
         DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
     let (status, error) = attempt.response();
     if row.source == "headless_turn" && status == "409 Conflict" {
-        if let Err(error) = sqlx::query("UPDATE message_outbox SET status='held',error=$2,claim_owner=NULL,claimed_at=NULL WHERE id=$1 AND status='processing' AND claim_owner=$3 AND claimed_at=$4")
-            .bind(row.id).bind(format!("output origin withheld: {error}")).bind(&row.claim_owner).bind(row.claimed_at)
-            .execute(pg_pool).await {
+        let withheld = format!("output origin withheld: {error}");
+        if let Err(error) = crate::db::message_outbox::hold(pg_pool, row.lease(), &withheld).await {
             return DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string());
         }
     }

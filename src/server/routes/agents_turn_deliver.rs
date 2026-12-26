@@ -18,11 +18,11 @@ use crate::services::discord::health::{
     preflight_human_input,
 };
 use crate::services::imsg_reply;
-use crate::services::session_forwarding::AuditCaller;
+use crate::services::session_forwarding::{self as forwarding, AuditCaller};
 
 pub(super) mod agy_input;
 mod audit;
-mod card;
+pub(super) mod card;
 mod origin_admission;
 
 const MAX_SOURCE_LEN: usize = 64;
@@ -31,13 +31,9 @@ const MAX_SOURCE_LEN: usize = 64;
 struct DeliverTurnInputBody {
     text: String,
     author_discord_user_id: String,
-    #[serde(default)]
     channel_id: Option<String>,
-    #[serde(default)]
     provider: Option<String>,
-    #[serde(default)]
     source: Option<String>,
-    #[serde(default)]
     origin_id: Option<String>,
 }
 
@@ -133,32 +129,42 @@ pub async fn deliver_turn_input(
     headers: axum::http::HeaderMap,
     raw: Bytes,
 ) -> RouteResponse {
-    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(&raw) else {
+    deliver(caller, &state, &id, headers, &raw, None).await
+}
+
+async fn deliver(
+    caller: HumanInputCaller,
+    state: &AppState,
+    id: &str,
+    headers: axum::http::HeaderMap,
+    raw: &[u8],
+    approval: Option<&mut card::Approval<'_>>,
+) -> RouteResponse {
+    let Ok(body) = serde_json::from_slice::<DeliverTurnInputBody>(raw) else {
         return bad_request("invalid_body");
     };
     let notice = super::imessage_input_notice::notice_line(body.source.as_deref(), &body.text);
+    let not_echoed = |channel, reason: &str| {
+        super::imessage_input_notice::not_echoed(notice.as_deref(), channel, "deliver", reason)
+    };
     let text = body.text.trim();
     if text.is_empty() {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", "text_required");
+        not_echoed(0, "text_required");
         return bad_request("text_required");
     }
     let Some(author_id) = parse_author_id(&body.author_discord_user_id) else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "invalid_author_id",
-        );
+        not_echoed(0, "invalid_author_id");
         return bad_request("invalid_author_id");
     };
     let source = non_empty(body.source).unwrap_or_else(|| "external".to_string());
+    let handoff = source == "handoff";
     if source.len() > MAX_SOURCE_LEN {
         return bad_request("source_too_long");
     }
     let obligations_enabled = imsg_reply::enabled_for_source(admission_enabled(), &source);
     let raw_origin = body.origin_id;
     if let Err(error) = validate_public_origin(raw_origin.as_deref()) {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", error);
+        not_echoed(0, error);
         return bad_request(error);
     }
     let origin_id = if obligations_enabled {
@@ -169,19 +175,14 @@ pub async fn deliver_turn_input(
         non_empty(raw_origin.clone())
     };
     if obligations_enabled && origin_id.is_none() {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "origin_id_required",
-        );
+        not_echoed(0, "origin_id_required");
         return bad_request("origin_id_required");
     }
     if origin_id
         .as_ref()
         .is_some_and(|origin| origin.len() > MAX_ORIGIN_ID_LEN)
     {
-        super::imessage_input_notice::not_echoed(notice.as_deref(), 0, "deliver", "invalid_origin");
+        not_echoed(0, "invalid_origin");
         return bad_request("origin_id_too_long");
     }
     let human_input = json!({"human_input": {
@@ -194,20 +195,23 @@ pub async fn deliver_turn_input(
     }
 
     let Some(pool) = state.pg_pool_ref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            0,
-            "deliver",
-            "pool_unavailable",
-        );
+        not_echoed(0, "pool_unavailable");
         return failure(StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable");
     };
-    let card_parent = if source == "a2ui_card" {
-        let Ok(payload) = serde_json::from_slice(&raw) else {
+    if handoff
+        && (caller != HumanInputCaller::CompletedHandoff
+            || state.config.discord.owner_id != Some(author_id))
+    {
+        return failure(StatusCode::FORBIDDEN, "invalid_handoff");
+    }
+    let card_parent = if let Some(approved) = &approval {
+        Some(approved.parent)
+    } else if source == "a2ui_card" || handoff {
+        let context = forwarding::ForwardCallerContext::from(state);
+        let Ok(payload) = serde_json::from_slice(raw) else {
             return bad_request("invalid_body");
         };
-        let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
-        match card::route(&context, pool, &headers, &id, &payload).await {
+        match card::route(&context, pool, Some(&headers), id, &payload).await {
             Ok(parent) => Some(parent),
             Err(response) => return response,
         }
@@ -219,7 +223,7 @@ pub async fn deliver_turn_input(
     let target = match resolve_agent_turn_target(
         pool,
         state.health_registry.as_deref(),
-        &id,
+        id,
         provider_override.as_deref(),
         channel_override.as_deref(),
     )
@@ -227,12 +231,7 @@ pub async fn deliver_turn_input(
     {
         Ok(target) => target,
         Err(response) => {
-            super::imessage_input_notice::not_echoed(
-                notice.as_deref(),
-                0,
-                "deliver",
-                "invalid_target",
-            );
+            not_echoed(0, "invalid_target");
             return response;
         }
     };
@@ -252,12 +251,7 @@ pub async fn deliver_turn_input(
     };
     let thread = &target.thread;
     let Some(registry) = state.health_registry.as_deref() else {
-        super::imessage_input_notice::not_echoed(
-            notice.as_deref(),
-            channel_id,
-            "deliver",
-            "runtime_unavailable",
-        );
+        not_echoed(channel_id, "runtime_unavailable");
         return failure(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable");
     };
 
@@ -274,15 +268,19 @@ pub async fn deliver_turn_input(
         channel_name_hint,
     };
     imsg_reply::audit_receipts::flush_originless(pool).await;
-    let caller = AuditCaller::direct(caller == HumanInputCaller::ServerToken, &headers);
+    let caller = AuditCaller::direct(
+        caller == HumanInputCaller::ServerToken && !handoff,
+        &headers,
+    );
     let audit = audit::DeliveryAudit::new(pool, registry, &target, caller);
     if let Some((gate, origin)) = agy {
         return agy_input::deliver(
             &audit,
             gate,
             request,
-            (&id, origin, notice.as_deref()),
+            (id, origin, notice.as_deref()),
             obligations_enabled,
+            approval,
         )
         .await;
     }
@@ -290,7 +288,7 @@ pub async fn deliver_turn_input(
         let provider = request.provider.clone();
         let input = imsg_reply::AdmissionInput {
             origin_id,
-            agent_id: &id,
+            agent_id: id,
             provider: provider.as_str(),
             channel_id,
             author_id,
@@ -299,7 +297,7 @@ pub async fn deliver_turn_input(
         };
         let reply =
             obligations_enabled.then(|| imsg_reply::ReplyObligation::new(pool.clone(), origin_id));
-        origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply).await
+        origin_admission::deliver(&audit, &input, request, notice.as_deref(), reply, approval).await
     } else {
         let identity = format!("request:{}", uuid::Uuid::new_v4());
         let (result, entry) = audit
@@ -334,7 +332,7 @@ async fn preflight_delivery(
     }
 }
 
-pub(super) async fn deliver_without_origin(
+async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,
@@ -347,6 +345,33 @@ pub(super) async fn deliver_without_origin(
     } else {
         observed_delivery(registry, request, None).await
     }
+}
+
+pub(super) fn resume_status(
+    (status, Json(reply)): RouteResponse,
+    channel: &Value,
+) -> (&'static str, Option<String>) {
+    match reply["resume_status"].as_str() {
+        Some("delivered") => return ("delivered", None),
+        Some("failed") => return ("failed", None),
+        _ => {}
+    }
+    let error = reply["code"].as_str().or(reply["error"].as_str());
+    let destination = reply["ok"] == true && reply.get("channel_id") == Some(channel);
+    let delivery = reply["delivery"].as_str();
+    let accepted = matches!(delivery, Some("queued" | "started" | "injected"));
+    if status == StatusCode::OK && accepted && destination {
+        return ("delivered", None);
+    }
+    let uncertain = matches!(
+        error,
+        Some("session_forward_invalid_response" | "admission_settlement_failed")
+    );
+    if status.is_success() || uncertain || reply["may_have_delivered"] == true {
+        return ("unconfirmed", None);
+    }
+    let code = error.filter(|v| v.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'));
+    ("failed", code.map(str::to_owned))
 }
 
 fn delivery_response(
@@ -608,9 +633,10 @@ mod tests {
 
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::discord::health::{
-            hold_busy_channel, queue_texts, register_inject_runtime, start_without_gateway,
-            test_support::gateway_ready_for_tests,
+            HerdrReadyChannel, hold_busy_channel, queue_texts, register_inject_runtime,
+            start_without_gateway, test_support::gateway_ready_for_tests,
         };
+        use crate::services::discord::host_defer_gate::tests::map_channel;
         use crate::services::provider::ProviderKind;
 
         let _root = crate::config::TestRuntimeRootGuard::new();
@@ -632,8 +658,10 @@ mod tests {
         }
         let _gateway = gateway_ready_for_tests(&runtimes[0], &[agents[0].1]).await;
         start_without_gateway(agents[0].1);
+        map_channel(&runtimes[0], agents[0].1.into(), agents[0].0).await;
         let _deferred = hold_busy_channel(&runtimes[1], agents[1].1).await;
         let _queued = hold_busy_channel(&runtimes[2], agents[2].1).await;
+        let _herdr = HerdrReadyChannel::claude_many(&agents.map(|(_, channel)| channel));
         let token_hash = &runtimes[0].token_hash;
         let session_key =
             build_namespaced_session_key(token_hash, &ProviderKind::Claude, "audit-started");
@@ -713,8 +741,8 @@ mod tests {
             observed,
             [
                 ("started".into(), None, 0),
-                ("queued".into(), Some("turn_active".into()), 1),
-                ("queued".into(), Some("turn_active".into()), 1),
+                ("queued".into(), Some("accepted".into()), 1),
+                ("queued".into(), Some("accepted".into()), 1),
             ]
         );
 

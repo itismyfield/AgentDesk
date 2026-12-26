@@ -57,8 +57,8 @@ pub(crate) fn install_boot_snapshots(
     if config.agy_acp.enabled
         && crate::services::tui_o::channel_policy::boot().is_some_and(|boot| boot.agy_home())
     {
+        use crate::domain::provider::ProviderKind;
         use crate::services::channel_roles::config_projection::binding_provider;
-        use crate::services::provider::ProviderKind;
         use crate::services::turn_host::recorded_endpoint;
 
         let mut missing = std::collections::BTreeSet::new();
@@ -189,11 +189,14 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     if let Some(pool) = pool {
         crate::services::turn_summary_line::quota::restore_profile_quotas_on_startup(pool).await;
     }
-    if crate::services::mcp_config::sync_codex_mcp_servers(config).is_err() {
-        tracing::warn!("  [mcp] Failed to sync Codex MCP servers");
-    }
-    if crate::services::mcp_config::sync_antigravity_mcp_servers(config).is_err() {
-        tracing::warn!("  [mcp] Failed to sync Antigravity MCP servers");
+    for sync in [
+        crate::services::mcp_config::sync_codex_mcp_servers,
+        crate::services::mcp_config::sync_claude_mcp_servers,
+        crate::services::mcp_config::sync_antigravity_mcp_servers,
+    ] {
+        if let Err(error) = sync(config) {
+            tracing::warn!(%error, "  [mcp] Failed to sync MCP servers");
+        }
     }
     adk_runtime::services::remote_agent_mailbox::install(config, mailbox_work, pool.is_some());
     crate::cli::dcserver::decision_boot::initialize_staged()

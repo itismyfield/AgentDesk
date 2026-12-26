@@ -537,7 +537,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/card -H 'Content-Type: application/json' -d '{\"channel_id\":\"42\",\"card\":{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"report\",\"catalogId\":\"https://openui.com/catalogs/channels\",\"components\":[{\"component\":\"Header\",\"id\":\"root\",\"text\":\"Summary\"}]}}}'",
-    "description": "Publish a Discord card in an enabled channel or thread",
+    "description": "Publish a Discord card in an agent-bound channel or its thread",
     "error_example": {
       "request": {
         "body": {
@@ -703,7 +703,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/discord/send-to-agent -H 'Content-Type: application/json' -d '{\"role_id\":\"project-agentdesk\",\"message\":\"deploy done\"}'",
-    "description": "Send a Discord message by agent role_id",
+    "description": "Send a Discord message by agent role_id using command/notify mode and its separate posting permissions. This path does not set an agent-to-agent reply contract; use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) for ordinary messages.",
     "error_example": {
       "request": {
         "body": {
@@ -793,7 +793,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents -H 'Content-Type: application/json' -d '{\"id\":\"pm-planner\",\"name\":\"PM Planner\"}'",
-    "description": "Create an agent record. An existing ID returns 409 already_exists without updating the record. Use PATCH /api/agents/{id} for changes.",
+    "description": "Create an agent definition in agentdesk.yaml and its agents row together. If the config cannot be written, the request fails and neither changes. An existing ID returns 409 already_exists without updating it. Use PATCH /api/agents/{id} for changes.",
     "error_example": {
       "request": {
         "body": {
@@ -901,7 +901,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X PATCH http://localhost:8791/api/agents/project-agentdesk -H 'Content-Type: application/json' -d '{\"name\":\"AgentDesk\"}'",
-    "description": "Explicitly update supplied agent metadata and prompt content. Does not create a missing agent.",
+    "description": "Explicitly update supplied agent metadata and prompt content. Name, name_ko, provider, avatar and channels are saved to agentdesk.yaml, so they survive a restart; if the config cannot be written, the metadata change fails and the agents row stays as it was. Changing the provider moves the agent's only channel to that provider and clears the channel's model and reasoning effort; an agent with several channels keeps them. An unknown provider returns 400. Changing any of these on an agent missing from agentdesk.yaml returns 404. Does not create a missing agent.",
     "error_example": {
       "request": {
         "body": {
@@ -971,7 +971,7 @@
   },
   {
     "category": "agents",
-    "description": "Delete agent",
+    "description": "Delete an agent's definition in agentdesk.yaml and its agents row together, so it does not come back after a restart. If the config cannot be written, the request fails and neither changes.",
     "example": {
       "request": {
         "path": {
@@ -1211,6 +1211,92 @@
   },
   {
     "category": "admin",
+    "description": "Report which terminal engines answer and which one is preselected",
+    "example": {
+      "request": {},
+      "response": {
+        "engines": [
+          {
+            "engine": "hc",
+            "note": "Public terminal engine",
+            "usability": {
+              "state": "usable"
+            },
+            "install": {
+              "kind": "run",
+              "value": "curl -fsSL https://releases.herdr.dev/core/install.sh | sh"
+            }
+          }
+        ],
+        "selected": "hc",
+        "step": "chosen"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/onboarding/engines",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Run the official install command of one terminal engine",
+    "example": {
+      "request": {
+        "body": {
+          "engine": "hc"
+        }
+      },
+      "response": {
+        "error": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "path": "/api/onboarding/install-engine",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Check the configured AnchorMind connection",
+    "example": {
+      "request": {},
+      "response": {
+        "connected": false,
+        "error": null,
+        "first_message": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/onboarding/memory",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
+    "description": "Connect AnchorMind, hand its install to an agent, or keep file memory",
+    "example": {
+      "request": {
+        "body": {
+          "choice": "skip"
+        }
+      },
+      "response": {
+        "connected": false,
+        "error": null,
+        "first_message": null
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "path": "/api/onboarding/memory",
+    "subcategory": "onboarding"
+  },
+  {
+    "category": "admin",
     "description": "Generate onboarding prompt",
     "example": {
       "request": {
@@ -1321,7 +1407,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/message -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"message\":\"hello\",\"channel_kind\":\"cc\",\"prefix\":true,\"expect_reply\":true}'",
-    "description": "Send a trigger-capable agent handoff via the command bot",
+    "description": "Recommended endpoint for ordinary, trigger-capable agent-to-agent messages via the command bot. Use agentdesk send-to-agent without --start-turn in both reply modes: --expect-reply true (reply required) or --expect-reply false (no reply required). The CLI generates a delivery ID unless supplied; reuse it only for a retry of the same send.",
     "error_example": {
       "request": {
         "body": {
@@ -1417,7 +1503,7 @@
         "type": "boolean"
       },
       "semantic_event_id": {
-        "description": "Event within correlation_id. While the server retains the reservation, reusing the pair for the same post returns its receipt; changing that plan for the same destination returns 409.",
+        "description": "Event within correlation_id. While the server retains the reservation, reusing the pair for the same post returns its receipt; changing that plan for the same destination returns 409. Reuse the pair only to retry the same send; use a new event ID for a new send.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -1428,7 +1514,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/adk-dashboard/handoff -H 'Content-Type: application/json' -d '{\"from_agent_id\":\"project-agentdesk\",\"prompt\":\"리뷰 반영해줘\",\"channel_kind\":\"cc\",\"expect_reply\":true}'",
-    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use /message for human-readable notifications and /handoff for execution intent.",
+    "description": "#3556 — agent-to-agent turn-trigger handoff. Reserves a headless turn on the target's cc/cdx mailbox instead of posting a command-bot message, so the receiving agent is authoritatively woken. Returns 409 when a turn is already active for that mailbox (a semantic the message-only /message path does not have). Use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) for ordinary agent-to-agent messages, even if a reply is required. Reserve --start-turn (/handoff) for an explicit new-turn work handoff.",
     "error_example": {
       "request": {
         "body": {
@@ -1855,6 +1941,13 @@
   },
   {
     "category": "ops",
+    "description": "Notify the channel owner of a card press or completed handoff. Send kind (a2ui_card or handoff) and id (origin ID). The owner reads the approved input from the shared database. HTTP 204 does not confirm delivery.",
+    "method": "POST",
+    "path": "/api/internal/approved-input",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
     "description": "Identity and session-forwarding protocol probe. Accepts loopback or configured Bearer proof, and direct Tailscale-range peers when no server token is configured. The sender checks the advertised node identity; this route does not expose runner administration.",
     "method": "GET",
     "path": "/api/internal/node-probe",
@@ -1885,7 +1978,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents/sample-advisor/turn/start -H 'Content-Type: application/json' -d '{\"channel_id\":\"123456789012345678\",\"new_session\":true,\"prompt\":\"Summarize today\\u0027s pending tasks.\",\"origin_id\":\"daily-2026-12-20\",\"source\":\"wake-watch\"}'",
-    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting.",
+    "description": "Start a turn on the agent's primary channel, another bound channel or an allowed thread under a bound parent. A busy target accepts input through the same owner, steering or mailbox path as a person. HTTP 200 returns the actual channel_id as a string and a turn_id. Status started means direct execution, accepted means durable owner admission, injected means the running turn took the input, and queued means the mailbox took it for later delivery or, with new_session, that the prompt is kept until the running turn ends. Reuse the same origin_id on retries to avoid a second input or reset. HTTP 400 indicates invalid prompt, provider, origin_id or metadata. HTTP 403 covers unauthorized targets, archived or locked threads and agent mismatches. HTTP 422 covers a provider mismatch or separate routine execution on a thread. Busy targets do not cause HTTP 409. Configuration conflicts, pending or rejected owner admission and imessage_deliver_required can still return 409. HTTP 503 covers unverified thread parents, unavailable execution, uncertain custody, queue failure or an unconfirmed clear. A failed clear prevents this input from starting. For ordinary agent-to-agent messages, use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) instead.",
     "error_example": {
       "request": {
         "body": {
@@ -1987,7 +2080,7 @@
   },
   {
     "category": "agents",
-    "description": "Deliver a human's external message (for example an iMessage reply). On a Claude or Codex TUI channel this node's input owner holds, the owner takes the input and the answer is delivery=queued reason=accepted. Elsewhere, an idle mailbox starts a turn owned by the author (delivery=started), and anything else queues on the channel mailbox with the reason the start was refused (delivery=queued; reason turn_active, background_turn, external_turn_active, turn_activity_unknown or session_transition). external_turn_active means a TUI-direct, adopted or monitor turn holds the channel without the mailbox, or a confirmed turn-mode channel's transcript shows a direct turn running; no start is attempted and the input runs after that turn. turn_activity_unknown means a confirmed turn-mode channel's transcript reads as neither idle nor busy; nothing starts and the queue waits until it reads idle. An input queued earlier runs first: while the queue holds anything, a new input waits behind it instead of starting. delivery=injected means the input joined the running Antigravity turn, and delivery=unconfirmed with reason inject_unconfirmed and a detail means that join could not be confirmed (nothing is queued). inject_veto and detail are omitted when unset. Only the bot's owner_user_id or allowed_user_ids may deliver; allow_all_users is not honored here. The author is honored only from a caller the server authenticated: a non-browser process on this host (a loopback peer whose Origin, if sent, is this server's loopback address, with Sec-Fetch-Site absent, same-origin or none, and no Forwarded or X-Forwarded-For header) or a holder of the server auth_token as Bearer. Any other caller gets 403 caller_not_allowed before the path or body is read.",
+    "description": "Deliver a human's external message (for example an iMessage reply). On a Claude or Codex TUI channel this node's input owner holds, the owner takes the input and the answer is delivery=queued reason=accepted. Elsewhere, an idle mailbox starts a turn owned by the author (delivery=started), and anything else queues on the channel mailbox with the reason the start was refused (delivery=queued; reason turn_active, background_turn, external_turn_active, turn_activity_unknown or session_transition). external_turn_active means a TUI-direct, adopted or monitor turn holds the channel without the mailbox, or a confirmed turn-mode channel's transcript shows a direct turn running; no start is attempted and the input runs after that turn. turn_activity_unknown means a confirmed turn-mode channel's transcript reads as neither idle nor busy; nothing starts and the queue waits until it reads idle. An input queued earlier runs first: while the queue holds anything, a new input waits behind it instead of starting. delivery=injected means the input joined the running Antigravity turn, and delivery=unconfirmed with reason inject_unconfirmed and a detail means that join could not be confirmed (nothing is queued). inject_veto and detail are omitted when unset. Only the bot's owner_user_id or allowed_user_ids may deliver; allow_all_users is not honored here. The author is honored only from a caller the server authenticated: a non-browser process on this host (a loopback peer whose Origin, if sent, is this server's loopback address, with Sec-Fetch-Site absent, same-origin or none, and no Forwarded or X-Forwarded-For header) or a holder of the server auth_token as Bearer. Any other caller gets 403 caller_not_allowed before the path or body is read. For ordinary agent-to-agent messages, use agentdesk send-to-agent without --start-turn (/api/agents/{id}/message) instead.",
     "error_example": {
       "request": {
         "body": {
@@ -2313,7 +2406,7 @@
   {
     "category": "integrations",
     "curl_example": "curl -X POST http://localhost:8791/api/github/issues/create -H 'Content-Type: application/json' -d '{\"repo\":\"ADK\",\"title\":\"Example\",\"background\":\"bg\",\"content\":[\"do thing\"],\"dod\":[\"it works\"]}'",
-    "description": "Create a GitHub issue with server-enforced issue markdown format. Successful creation returns HTTP 201 Created (not 200) with the issue payload. block_on records positive GitHub issue-number dependencies in the rendered `## 의존성` section. dry_run returns 200 OK with rendered_body, no side effects, and capabilities that show auto_dispatch is not supported by this public contract. Validation errors return HTTP 422.",
+    "description": "Create a GitHub issue using format 2. HTTP 201 returns the issue. block_on records positive, distinct issue numbers in the folded details. dry_run returns 200 with rendered_body, labels and capabilities including the unsupported auto_dispatch flag. Fix field and line errors (HTTP 422) before posting.",
     "dry_run_example": {
       "request": {
         "agent_id": "project-agentdesk",
@@ -2329,6 +2422,7 @@
         ],
         "dry_run": true,
         "repo": "ADK",
+        "summary": "Preview the issue before posting it.",
         "title": "Preview issue"
       },
       "response": {
@@ -2354,9 +2448,9 @@
           "repo": "itismyfield/AgentDesk",
           "url": null
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1,
-        "rendered_body": "## 배경\nCheck the generated markdown before creating anything.\n\n## 내용\n- render issue body\n\n## 의존성\n- #3718\n\n## DoD\n- [ ] response includes rendered_body",
+        "issue_format_version": 2,
+        "pmd_format_version": 2,
+        "rendered_body": "Preview the issue before posting it.\n\n## 왜 하나요\nCheck the generated markdown before creating anything.\n\n## 무엇이 달라지나요\n- render issue body\n\n## 완료 기준\n- [ ] response includes rendered_body\n\n<details>\n<summary>자세한 내용</summary>\n\n### 의존성\n```text\n- #3718\n```\n\n</details>",
         "unsupported_features": [],
         "validation_warnings": []
       },
@@ -2366,32 +2460,38 @@
     "example": {
       "request": {
         "agent_id": "adk-backend",
-        "background": "AgentDesk 내부에서 issue 포맷을 서버 API로 직접 생성해야 한다.",
+        "background": "등록하기 전에는 본문과 라벨을 확인하기 어렵다.",
         "content": [
-          "POST /api/github/issues/create 엔드포인트를 추가한다.",
-          "서버에서 issue 마크다운 포맷을 강제한다."
+          "미리보기에서 실제 발행할 글을 보여 준다."
         ],
         "dod": [
-          "성공 시 GitHub issue URL을 반환한다",
-          "DoD는 서버에서 - [ ] 체크리스트로 변환된다"
+          "미리보기에서 본문과 라벨을 확인할 수 있다.",
+          "미리보기를 해도 이슈와 공지가 생성되지 않는다."
+        ],
+        "dod_summaries": {
+          "2": "미리보기는 글을 게시하지 않는다."
+        },
+        "labels": [
+          "내 부탁"
         ],
         "repo": "ADK",
-        "title": "create-issue 스킬을 ADK API로 승격"
+        "title": "이슈를 등록하기 전에 본문을 확인할 수 있다"
       },
       "response": {
         "applied_labels": [
-          "agent:adk-backend"
+          "agent:adk-backend",
+          "내 부탁"
         ],
         "issue": {
           "number": 819,
           "repo": "itismyfield/AgentDesk",
           "url": "https://github.com/itismyfield/AgentDesk/issues/819"
         },
-        "issue_format_version": 1,
-        "pmd_format_version": 1
+        "issue_format_version": 2,
+        "pmd_format_version": 2
       },
       "scenario": "happy",
-      "status": 200
+      "status": 201
     },
     "method": "POST",
     "params": {
@@ -2402,34 +2502,40 @@
         "type": "string"
       },
       "background": {
-        "description": "Required `## 배경` body text",
+        "description": "Reason under `## 왜 하나요`",
         "location": "body",
         "required": true,
         "type": "string"
       },
       "block_on": {
-        "description": "Optional positive GitHub issue numbers rendered into `## 의존성`",
+        "description": "Positive issue numbers recorded in the folded details and response",
         "location": "body",
         "required": false,
         "type": "array[number]"
       },
       "content": {
-        "description": "Required bullet items for `## 내용`",
+        "description": "Changes under `## 무엇이 달라지나요`",
         "location": "body",
         "required": true,
         "type": "array[string]"
       },
       "dependencies": {
-        "description": "Optional dependency references rendered into `## 의존성`",
+        "description": "Dependency references shown only in folded details",
         "location": "body",
         "required": false,
         "type": "array[number|string|object]"
       },
       "dod": {
-        "description": "Required DoD checklist items (1-10 entries, emitted as `- [ ]`)",
+        "description": "1–10 original criteria. Supply dod_summaries for long, multiline or technical items.",
         "location": "body",
         "required": true,
         "type": "array[string]"
+      },
+      "dod_summaries": {
+        "description": "Public text by one-based position, up to 94 Unicode characters. Each changed original is folded and used for acceptance.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "dry_run": {
         "default": false,
@@ -2439,7 +2545,13 @@
         "type": "boolean"
       },
       "hints": {
-        "description": "Optional kickoff hints rendered into `## 착수 힌트` with a warning banner",
+        "description": "Code locations, notes and investigation in folded details",
+        "location": "body",
+        "required": false,
+        "type": "array[string]"
+      },
+      "labels": {
+        "description": "Existing labels, combined with agent_id. Use a single agent label.",
         "location": "body",
         "required": false,
         "type": "array[string]"
@@ -2451,13 +2563,19 @@
         "type": "string"
       },
       "risks": {
-        "description": "Optional risk bullets rendered into `## 리스크`",
+        "description": "Risks in folded details",
         "location": "body",
         "required": false,
         "type": "array[string]"
       },
+      "summary": {
+        "description": "One-line summary. Defaults to the title.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "title": {
-        "description": "Issue title",
+        "description": "One sentence describing the user-visible change, without category prefixes",
         "location": "body",
         "required": true,
         "type": "string"
@@ -2607,7 +2725,7 @@
     "description": "Patch live overrides for editable whitelisted config keys. YAML-backed keys are re-seeded on restart.",
     "example": {
       "request": {
-        "requested_timeout_min": 5
+        "context_compact_percent_codex": 90
       },
       "response": {
         "ok": true,
@@ -3403,7 +3521,7 @@
   },
   {
     "category": "routines",
-    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run.",
+    "description": "List durable routines with optional agent/status filters. Each routine includes its configured `post_prompt` and carries `last_run`: its newest run in the `/api/routines/{id}/runs` record shape, or null before the first run. The display name, saved description, Korean script_description fallback, is_test flag and schedule_timezone are separate from execution inputs.",
     "example": {
       "request": {
         "query": {
@@ -3413,7 +3531,9 @@
       "response": {
         "routines": [
           {
+            "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
             "id": "routine-1",
+            "is_test": false,
             "last_run": {
               "finished_at": "2026-10-31T03:00:04Z",
               "id": "run-1",
@@ -3421,7 +3541,11 @@
               "started_at": "2026-10-31T03:00:00Z",
               "status": "succeeded"
             },
+            "name": "오늘 요약",
             "post_prompt": true,
+            "schedule": "0 12 * * *",
+            "schedule_timezone": "Asia/Seoul",
+            "script_description": "오늘 소식을 요약해요.",
             "script_ref": "daily-summary.js",
             "status": "enabled"
           }
@@ -3605,82 +3729,15 @@
   },
   {
     "category": "routines",
-    "description": "Search recent routine runs by `routine_runs.result_json` text with optional agent, status, time-window, and limit filters.",
-    "example": {
-      "request": {
-        "query": {
-          "agent_id": "codex",
-          "limit": 20,
-          "q": "checkpoint",
-          "status": "succeeded"
-        }
-      },
-      "response": {
-        "filters": {
-          "agent_id": "codex",
-          "limit": 20,
-          "q": "checkpoint",
-          "since": null,
-          "status": "succeeded"
-        },
-        "runs": [
-          {
-            "id": "run-1",
-            "result_json": {
-              "summary": "checkpoint ok"
-            },
-            "routine_id": "routine-1",
-            "script_ref": "agent-checkpoint-review.js",
-            "status": "succeeded"
-          }
-        ]
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "GET",
-    "params": {
-      "agent_id": {
-        "description": "Filter matches to one attached agent",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "limit": {
-        "description": "Maximum rows to return, clamped to 1..100",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "q": {
-        "description": "Search text matched against routine_runs.result_json",
-        "location": "query",
-        "required": true,
-        "type": "string"
-      },
-      "since": {
-        "description": "Optional RFC3339 lower bound for routine_runs.created_at",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      },
-      "status": {
-        "description": "Filter by running, succeeded, failed, skipped, paused, or interrupted",
-        "location": "query",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/routines/runs/search"
-  },
-  {
-    "category": "routines",
-    "description": "Attach a QuickJS routine. A command runner returns 422. Agent actions start one turn in the primary channel or a new thread. With hook:true, the 201 response includes hook.path once and uses Cache-Control: no-store.",
+    "description": "Attach a QuickJS routine or schedule a prompt without a script. A command runner returns 422. Agent actions use the agent channel for the selected provider, or a new thread under it. With hook:true, a script routine returns hook.path once with Cache-Control: no-store. Prompt request examples: `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my notes\",\"next_due_at\":\"2027-01-15T09:00:00+09:00\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Remind me to stretch\",\"schedule\":\"@every 2h\",\"one_shot\":true}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Summarize my notes\",\"schedule\":\"30 9 * * 1-5\"}`, `{\"agent_id\":\"example-agent\",\"prompt\":\"Review my checklist\",\"schedule\":\"@every 10m\",\"provider\":\"antigravity\",\"execution_mode\":\"thread\"}`.",
     "example": {
       "request": {
         "body": {
           "agent_id": "codex",
-          "name": "Daily Summary",
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
           "script_ref": "daily-summary.js"
         }
       },
@@ -3689,15 +3746,21 @@
           "status": "skipped"
         },
         "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
           "effective_execution_mode": "thread",
           "execution_compatibility": "legacy_fresh",
           "execution_mode": null,
           "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
           "post_prompt": true,
           "runner": {
             "kind": "quickjs",
             "script_ref": "daily-summary.js"
           },
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요.",
           "script_ref": "daily-summary.js",
           "status": "enabled"
         }
@@ -3708,7 +3771,7 @@
     "method": "POST",
     "params": {
       "agent_id": {
-        "description": "Optional attached agent id",
+        "description": "Attached agent id; required with prompt or provider",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3719,6 +3782,12 @@
         "required": false,
         "type": "object"
       },
+      "description": {
+        "description": "Single line of plain text. Empty, omitted or null uses the script default.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
+      },
       "discord_thread_id": {
         "description": "Optional Discord log thread id, not the input target for agent actions",
         "location": "body",
@@ -3726,7 +3795,7 @@
         "type": "string"
       },
       "execution_mode": {
-        "description": "thread, channel, or script; an omitted mode uses a new thread for agent actions. headless returns 422",
+        "description": "thread, channel, or script; omitted uses channel for prompt and a new thread for scripted agent actions. headless returns 422; script cannot accompany prompt",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3743,8 +3812,14 @@
         "required": false,
         "type": "boolean"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "Human-readable routine name",
+        "description": "Initial name used by ctx.routine.name and built-in instructions. Defaults to the script stem or a short first line of the supplied prompt.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3756,7 +3831,7 @@
         "type": "string"
       },
       "one_shot": {
-        "description": "End after one run. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
+        "description": "End after one run. Always true for prompt without schedule. Set it for a one-time reminder with next_due_at and no schedule: stopping it then removes it, while a recurring routine is only paused. Requires agent_id and execution_mode channel or thread",
         "location": "body",
         "required": false,
         "type": "boolean"
@@ -3766,6 +3841,18 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "prompt": {
+        "description": "Nonblank agent input (8 KiB UTF-8 maximum); requires agent_id and schedule or next_due_at. Without schedule it always runs once. Do not supply script_ref, runner, check_input, wake_on_check, hook, or script mode. No shell command execution",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "provider": {
+        "description": "Choose an attached agent's provider channel instead of its primary channel. A missing requested channel returns 422",
+        "location": "body",
+        "required": false,
+        "type": "string"
       },
       "requester_channel_id": {
         "description": "Channel of agent_id the request came from. The server records the person whose turn is running there as the requester; without such a turn the requester stays unknown",
@@ -3786,9 +3873,9 @@
         "type": "string"
       },
       "script_ref": {
-        "description": "Script path relative to a configured routine directory",
+        "description": "Script path relative to a configured routine directory; required unless prompt is provided",
         "location": "body",
-        "required": true,
+        "required": false,
         "type": "string"
       },
       "wake_on_check": {
@@ -3803,6 +3890,29 @@
   {
     "category": "routines",
     "description": "Patch routine metadata, schedule, checkpoint, execution definition, or attached agent. Definition changes apply from the next claim; an in-flight run keeps its claim-time run_spec.",
+    "example": {
+      "request": {
+        "body": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요."
+        },
+        "path": {
+          "id": "routine-1"
+        }
+      },
+      "response": {
+        "routine": {
+          "description": "매일 낮 12시에 오늘 올라온 소식을 요약해요.",
+          "id": "routine-1",
+          "is_test": false,
+          "name": "오늘 요약",
+          "schedule": "0 12 * * *",
+          "schedule_timezone": "Asia/Seoul",
+          "script_description": "오늘 소식을 요약해요."
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
     "method": "PATCH",
     "params": {
       "agent_id": {
@@ -3816,6 +3926,12 @@
         "location": "body",
         "required": false,
         "type": "object|null"
+      },
+      "description": {
+        "description": "Single line of plain text. Empty or null uses the script default. Omit to leave unchanged.",
+        "location": "body",
+        "required": false,
+        "type": "string|null"
       },
       "discord_thread_id": {
         "description": "Discord log thread id or null to clear it; agent input target is controlled by execution_mode",
@@ -3835,8 +3951,14 @@
         "required": true,
         "type": "string"
       },
+      "is_test": {
+        "description": "Group this routine with tests in the dashboard. Does not disable execution.",
+        "location": "body",
+        "required": false,
+        "type": "boolean"
+      },
       "name": {
-        "description": "New routine name",
+        "description": "Change the display name only. Blank, null or multiline names return 422.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3860,7 +3982,7 @@
         "type": "object"
       },
       "schedule": {
-        "description": "Set @every duration or 5-field cron, or pass null to clear it",
+        "description": "Set @every duration or 5-field cron, or pass null to clear it. Clearing it also clears next_due_at unless the same request sets one; a prompt routine then runs once at that time, or never on its own without it",
         "location": "body",
         "required": false,
         "type": "string|null"
@@ -4173,6 +4295,50 @@
       }
     },
     "path": "/api/channels/{id}/clear"
+  },
+  {
+    "category": "queue",
+    "description": "Set one channel override on the Full server. Send exactly one of model or effort as a string. Use default to remove that override. The channel binding selects the provider, including a thread's parent binding. Only the target channel changes. Discord validation and the same session policy apply, including automatic effort reset for a model change. A running turn is never interrupted. HTTP 200 reports applied, deferred (saved for a later turn or launch), or unchanged. A refusal returns 409 and an unconfirmed save or application returns 500. The notice explains timing or failure. Use this route with agentdesk api POST or the dashboard.",
+    "example": {
+      "request": {
+        "body": {
+          "effort": "ultra"
+        },
+        "path": {
+          "id": "1311000000000000002"
+        }
+      },
+      "response": {
+        "channel_id": "1311000000000000002",
+        "notice": "effort 설정을 저장했습니다: `ultra`. 다음 Claude TUI 기동부터 적용합니다.",
+        "outcome": "deferred",
+        "provider": "claude"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "POST",
+    "params": {
+      "effort": {
+        "description": "Supported effort level or default. Mutually exclusive with model.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
+      "id": {
+        "description": "Discord channel or thread ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "model": {
+        "description": "Model selector or default. Mutually exclusive with effort.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      }
+    },
+    "path": "/api/channels/{id}/settings"
   },
   {
     "category": "ops",
@@ -5054,7 +5220,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X POST http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' -d '{\"node\": \"node-b\", \"pane_id\": \"w1:p2\", \"parent_channel_id\": \"100000000000000001\"}'",
-    "description": "Bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "With pid, register the calling local CLI’s Claude or Codex conversation in a new thread. The optional parent_channel_id accepts a name or number. The reply includes thread_id, url and a notice about resuming without permission prompts after the original process exits. Without pid, bind one Claude or Codex pane that was started outside AgentDesk to an unused Discord thread, on this node or the node named in `node`. Claude is found on Herdr, hc and rex, Codex on Herdr. AgentDesk never restarts or ends the pane. `connected` is false while the binding is stored but the first connection is still pending. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "body": {
@@ -5083,6 +5249,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",
@@ -5100,7 +5267,7 @@
     "method": "POST",
     "params": {
       "endpoint": {
-        "description": "Herdr endpoint key; needed when the node has several",
+        "description": "Herdr, hc or rex endpoint key; needed when the node has several Herdr endpoints",
         "location": "body",
         "required": false,
         "type": "string"
@@ -5118,16 +5285,22 @@
         "type": "string"
       },
       "pane_id": {
-        "description": "Herdr pane id; exactly one of pane_id and session_id",
+        "description": "Herdr pane id, hc terminal address or rex `session|block`; exactly one of pane_id and session_id",
         "location": "body",
         "required": false,
         "type": "string"
       },
       "parent_channel_id": {
-        "description": "Channel in which a new thread is created; exactly one of parent_channel_id and thread_id",
+        "description": "Parent name or id for pid, inferred from the workspace if omitted. For pane adoption supply this id or thread_id",
         "location": "body",
         "required": false,
         "type": "string"
+      },
+      "pid": {
+        "description": "Local CLI process id for registration. Excludes node, endpoint, pane_id, session_id and thread_id",
+        "location": "body",
+        "required": false,
+        "type": "integer"
       },
       "session_id": {
         "description": "Provider session id that exactly one live pane runs",
@@ -5148,7 +5321,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl http://localhost:8791/api/sessions/adopt-external -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "List adopted sessions of every node, bound and released. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "List registered conversations under bindings with thread_id, bind_state (registered, managed, released) and release_requested. Pane connections remain under adoptions. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "example": {
       "request": {},
       "response": {
@@ -5156,6 +5329,7 @@
           {
             "endpoint": "default",
             "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+            "host": "herdr",
             "node": "node-b",
             "pane_id": "w1:p2",
             "parent_channel_id": "100000000000000001",
@@ -5178,7 +5352,7 @@
   {
     "category": "dispatches",
     "curl_example": "curl -X DELETE http://localhost:8791/api/sessions/adopt-external/100000000000000002 -H \"Authorization: Bearer $ADK_AUTH_TOKEN\"",
-    "description": "Release an adopted session on its owner node after its accepted input and output settle; the process keeps running and the thread is never reused. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
+    "description": "For a registered conversation, persist release_requested even during an answer. Use a numeric thread id or self?pid=... from the local CLI. The reply reports the current state. Once the answer settles the window stays open and the old thread cannot submit more messages. For pane adoption, release on the owner node after its input and output settle. `force_offline=true` settles the database only, for a node that cannot answer. Loopback peers without Origin only, with the ServerAdmin Bearer when server.auth_token is set; the request is refused before any probe otherwise.",
     "error_example": {
       "request": {
         "path": {
@@ -5203,6 +5377,7 @@
         "adoption": {
           "endpoint": "default",
           "execution_nonce": "aaaaaaaaaaaaaaaaaaaaaaaaaaaa0001",
+          "host": "herdr",
           "node": "node-b",
           "pane_id": "w1:p2",
           "parent_channel_id": "100000000000000001",
@@ -5224,8 +5399,14 @@
         "required": false,
         "type": "boolean"
       },
+      "pid": {
+        "description": "Local CLI process id. Required only for self. Incompatible with force_offline",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
       "thread_id": {
-        "description": "Adopted Discord thread id",
+        "description": "Discord thread id or self",
         "location": "path",
         "required": true,
         "type": "string"
@@ -7353,21 +7534,6 @@
   },
   {
     "category": "queue",
-    "description": "Registered tools of one workspace: argv, lane providers, resource, measures, failure classes, price, batch size and params, plus the shared resource limits. Every tool has params: each declared key maps to permitted JSON values; an empty list accepts any value.",
-    "method": "GET",
-    "params": {
-      "id": {
-        "description": "Workspace id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/workspaces/{id}/tools",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
     "description": "List projects, newest first, with owner, umbrella issue, `counts`, `stage_counts` and `sources.github`. `counts.waiting` overlaps the other counts. Archived projects appear only with `status=archived`. 400 `invalid_query` or `invalid_cursor`. Carries an ETag.",
     "method": "GET",
     "path": "/api/projects",
@@ -7428,7 +7594,7 @@
   },
   {
     "category": "queue",
-    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Carries an ETag.",
+    "description": "Read one project as in the list, plus `description` and `board`: `$todo`, the current stages, stages only older items use, and `$done`. `paid_cap_usd` is set only by a decision. 404 `project_not_found`. Detail-only `controls` reports the latest event_seq, related sessions, unsettled, unknown and external runs, edit_denied and graph_denied reasons, can_start, can_resume and stop_modes. For each task it lists dependencies, the sole predecessor whose release would make it ready (ready_after), waiting reason, run state and retry eligibility. Carries an ETag.",
     "method": "GET",
     "params": {
       "id": {
@@ -7446,6 +7612,18 @@
     "description": "Change project fields under `expected_revision`; unknown and engine-owned fields are refused. A new `decision_agent` is checked as on creation. 409 `project_revision_conflict` carries the stored revision; owner, repo and umbrella refusals are those of creation. 409 `project_stopping` while a stop is in progress. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "expected_revision": {
         "description": "Project revision the caller read.",
         "location": "body",
@@ -7608,7 +7786,7 @@
   },
   {
     "category": "queue",
-    "description": "Add one item; no revision is needed. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Add one item without a revision. It can name predecessors while other items have live sessions. An item without acceptance or priority stays `draft`. 422 `dependency_in_other_project` carries the request that resolves it. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
       "acceptance": {
@@ -7674,7 +7852,7 @@
   },
   {
     "category": "queue",
-    "description": "Change item fields under `expected_revision`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
+    "description": "Change item fields under `expected_revision`. During live sessions only items without a pinned pipeline revision can change `depends_on`. Cycles return 422 `dependency_cycle`. A started item keeps its pinned body and criteria until repin. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "PATCH",
     "params": {
       "expected_revision": {
@@ -7826,6 +8004,12 @@
         "location": "body",
         "required": true,
         "type": "string"
+      },
+      "expected": {
+        "description": "Item revision, control_epoch and pipeline_revision. With these preconditions, reopen prepares a failed task only on a settled, stopped project. Resume is separate.",
+        "location": "body",
+        "required": false,
+        "type": "object"
       },
       "id": {
         "description": "Project id.",
@@ -7992,6 +8176,24 @@
     "description": "Stop a project. Reserved runs settle as `not_started`; the project is `stopped` once no run is open and the sessions of its threads are closed. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",
@@ -8019,6 +8221,24 @@
     "description": "Resume a stopped project under a new control epoch. Writes need a user session or a registered `X-Agent-Id`; refusals name themselves in `context.reason`.",
     "method": "POST",
     "params": {
+      "expected_control_epoch": {
+        "description": "Control epoch seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_pipeline_revision": {
+        "description": "Pipeline revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
+      "expected_revision": {
+        "description": "Project revision seen by the caller. A mismatch returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "integer"
+      },
       "id": {
         "description": "Project id.",
         "location": "path",
@@ -8066,27 +8286,6 @@
       }
     },
     "path": "/api/projects/{id}/stages/{stage}/owner",
-    "subcategory": "projects"
-  },
-  {
-    "category": "queue",
-    "description": "Stages the server would have started while another owner holds them, oldest first, 200 per page.",
-    "method": "GET",
-    "params": {
-      "after": {
-        "description": "Last event seq already read.",
-        "location": "query",
-        "required": false,
-        "type": "integer"
-      },
-      "id": {
-        "description": "Project id.",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/projects/{id}/shadow",
     "subcategory": "projects"
   },
   {

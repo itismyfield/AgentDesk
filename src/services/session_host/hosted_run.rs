@@ -7,10 +7,11 @@ use super::HerdrMutation;
 use super::herdr_gate::HerdrTarget;
 use super::model::{
     HostError, HostKey, HostLiveness, HostMutation, HostStatusObservation, InterruptOutcome,
-    LiveSetting, Osc7501State, SettingApplied, SettingRequest, SubmitAck,
+    LiveSetting, Osc7501State, SettingApplied, SettingError, SettingRequest, SubmitAck,
 };
 use super::registry::{CoreExecution, Execution, execution_host};
 use crate::db::dispatched_sessions::hosted_execution::HostedExecution;
+use crate::domain::provider::ProviderKind;
 use crate::services::claude_tui::host_input::{
     self, EMPTY_COMPOSER_KEYS, HostedPane, InputRefusal, InputRun, StopCause, past_completion,
 };
@@ -20,17 +21,20 @@ use crate::services::claude_tui::input::compact::{self, Outcome};
 use crate::services::claude_tui::session::atomic_replace_preserving_permissions;
 use crate::services::claude_tui::{composer_lock, hook_bundle::statusline, readiness};
 use crate::services::codex_tui::signal::CodexPane;
-use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 
 pub trait HostedRun: CodexPane {
     fn nonce(&self) -> &str;
     fn rests(&self) -> bool;
-    fn ended(&self) -> bool;
-    fn pin_cancel(&self) -> bool {
-        true
+    fn working(&self) -> bool {
+        false
     }
-    fn drop_pin(&self) {}
+    fn ended(&self) -> bool;
+    fn cancel_wait(&self) -> Duration {
+        super::herdr_gate::HERDR_MUTATION_WAIT
+    }
+    fn pin_cancel(&self, wait: Duration) -> bool;
+    fn drop_pin(&self);
     fn interrupt(&self) -> Result<HostMutation, HostError>;
     fn enter(&self, command: &str) -> InputRun;
     #[cfg(unix)]
@@ -57,8 +61,8 @@ impl HostedRun for HerdrTarget {
         matches!(self.provider_absent(), Ok(true))
     }
 
-    fn pin_cancel(&self) -> bool {
-        self.pin(HerdrMutation::Cancel).is_ok()
+    fn pin_cancel(&self, wait: Duration) -> bool {
+        self.pin(HerdrMutation::Cancel(wait)).is_ok()
     }
 
     fn drop_pin(&self) {
@@ -157,14 +161,31 @@ impl HostedRun for CoreExecution {
     }
 
     fn rests(&self) -> bool {
-        match self.host().observe_status(self.session()) {
-            HostStatusObservation::Reported(now) => now.rests(),
-            seen => seen == HostStatusObservation::Silent,
-        }
+        self.rests()
+    }
+
+    fn working(&self) -> bool {
+        matches!(self.host().observe_status(self.session()),
+            HostStatusObservation::Reported(now) if now.state == Osc7501State::Working)
     }
 
     fn ended(&self) -> bool {
         self.gone()
+    }
+
+    fn cancel_wait(&self) -> Duration {
+        super::herdr_gate::CORE_MUTATION_WAIT
+    }
+
+    fn pin_cancel(&self, wait: Duration) -> bool {
+        let mut pinned = self.cancel_pin.lock();
+        *pinned = None;
+        *pinned = self.permit(HerdrMutation::Cancel(wait)).ok();
+        pinned.is_some()
+    }
+
+    fn drop_pin(&self) {
+        self.cancel_pin.lock().take();
     }
 
     fn interrupt(&self) -> Result<HostMutation, HostError> {
@@ -241,7 +262,7 @@ pub fn apply_setting<G>(
     pane: &dyn HostedRun,
     request: &SettingRequest<'_>,
     acquire_idle: impl Fn() -> Option<G>,
-) -> Result<SettingApplied, String> {
+) -> Result<SettingApplied, SettingError> {
     let logical = request.logical_key;
     let (mut applied, sent_at, was, shared) = wait(request.timeout, || {
         ready_pane(pane, logical)?;
@@ -263,7 +284,7 @@ pub fn apply_setting<G>(
                 }
             };
             if let Err(reason) = (request.current)() {
-                return Ok(Err(reason));
+                return Ok(Err(SettingError::NotSent(reason)));
             }
             ready_pane(pane, logical)?;
             let applied = SettingApplied {
@@ -274,7 +295,14 @@ pub fn apply_setting<G>(
             };
             let shared = shared_settings(pane.nonce());
             let sent_at = seconds(SystemTime::now())?;
-            let sent = command.map_or(Ok(()), |command| pane.enter(&command).into_legacy());
+            let sent = command.map_or(Ok(()), |command| {
+                let run = pane.enter(&command);
+                let why = match run.unsent() {
+                    true => SettingError::NotSent,
+                    false => SettingError::Unconfirmed,
+                };
+                run.into_legacy().map_err(why)
+            });
             Ok(sent.map(|()| (applied, sent_at, was, shared)))
         })
         .ok_or(BUSY)?
@@ -292,7 +320,8 @@ pub fn apply_setting<G>(
             Some(seen) if *seen == written => Ok(report),
             seen => Err(format!("{at} 불일치: `{seen:?}`")),
         }
-    })?;
+    })
+    .map_err(SettingError::Unconfirmed)?;
     let model = report["model"]["id"].as_str().unwrap_or_default();
     let path: &[&str] = match applied.setting {
         LiveSetting::Effort(_) => &["modelSettings", model, "effortLevel"],

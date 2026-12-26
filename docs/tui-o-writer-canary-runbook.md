@@ -153,7 +153,7 @@ log. If either fails, stop the expansion; neither may be skipped.
 
 Confirm as in §3. For historical adoption the channel's `init` lists `delivery_start` at the
 verified EOF for each pinned transcript. Fresh and verified resume paths use their own boundary. Unpinned history is not covered by these entries: a later bind to an
-unpinned source holds it Pending (`src/services/tui_o/writer/past_bind.rs:9–40`). Replace these
+unpinned source holds it Pending (`src/services/tui_o/writer/past_bind.rs`). Replace these
 manual checks with the automated check once it lands.
 
 ## 4. Emergency stop

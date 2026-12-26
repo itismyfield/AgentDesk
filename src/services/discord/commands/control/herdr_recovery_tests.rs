@@ -36,7 +36,6 @@ async fn early_hourglass_herdr_recovery_discard_removes_hourglass() {
                 channel_id: channel,
                 user_msg_id: message,
                 source_message_ids: vec![],
-                busy_followup_retry_user_msg_id: message,
                 request_owner: poise::serenity_prelude::UserId::new(7),
                 request_owner_name: "author".into(),
                 user_text: "waiting for the owner".into(),
@@ -240,7 +239,7 @@ mod retired_selector {
                 },
                 committed_at: now,
             };
-            let log = p5::log_path(channel).unwrap().unwrap();
+            let log = p5::log_path(channel).unwrap();
             std::fs::create_dir_all(log.parent().unwrap()).unwrap();
             std::fs::write(log, format!("{}\n", serde_json::to_string(&event).unwrap())).unwrap();
             host

@@ -4,10 +4,9 @@ export interface RLBucket {
   id: string;
   label: string;
   utilization: number | null;
-  projectedUtilization: number | null;
+  expectedUtilization: number | null;
   resetAtMs: number | null;
   level: RateLimitLevel;
-  projectedLevel: RateLimitLevel | null;
 }
 
 export interface RLProvider {
@@ -39,12 +38,6 @@ export interface RawRLProvider {
 
 interface TransformRLOptions {
   nowMs?: number;
-}
-
-interface ProjectRateLimitBucketInput {
-  label: string;
-  utilization: number | null;
-  resetAtMs: number | null;
 }
 
 const RL_HIDDEN_PROVIDERS = new Set(["github"]);
@@ -92,7 +85,7 @@ function normalizeBucketUtilization(bucket: RawRLBucket): number | null {
 }
 
 export function parseRateLimitWindowMs(label: string): number | null {
-  const match = label.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([mhd])$/);
+  const match = label.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*([mhd])\b/);
   if (!match) return null;
   const value = Number(match[1]);
   if (!Number.isFinite(value) || value <= 0) return null;
@@ -108,23 +101,15 @@ export function parseRateLimitWindowMs(label: string): number | null {
   }
 }
 
-export function projectRateLimitBucketAtReset(
-  bucket: ProjectRateLimitBucketInput,
+export function expectedRateLimitPct(
+  bucket: Pick<RLBucket, "label" | "resetAtMs">,
   nowMs = Date.now(),
 ): number | null {
-  const { label, utilization, resetAtMs } = bucket;
-  if (utilization === null || resetAtMs === null) return null;
-  const windowMs = parseRateLimitWindowMs(label);
-  if (windowMs === null) return null;
-
-  const remainingMs = resetAtMs - nowMs;
-  if (remainingMs <= 0) return utilization;
-
-  const elapsedMs = windowMs - remainingMs;
+  const windowMs = parseRateLimitWindowMs(bucket.label);
+  if (windowMs === null || bucket.resetAtMs === null) return null;
+  const elapsedMs = windowMs - (bucket.resetAtMs - nowMs);
   if (elapsedMs < RATE_LIMIT_MIN_ELAPSED_MS) return null;
-
-  const projected = utilization * (windowMs / elapsedMs);
-  return Number.isFinite(projected) ? Math.round(clampPct(projected)) : null;
+  return Math.min(100, Math.round((elapsedMs / windowMs) * 100));
 }
 
 function startOfLocalDayMs(date: Date): number {
@@ -221,19 +206,13 @@ export function transformRLProviders(
         .map((b) => {
           const utilization = normalizeBucketUtilization(b);
           const resetAtMs = b.reset !== null && b.reset > 0 ? b.reset * 1000 : null;
-          const projectedUtilization = projectRateLimitBucketAtReset(
-            { label: b.name, utilization, resetAtMs },
-            nowMs,
-          );
           return {
             id: b.name,
             label: b.name,
             utilization,
-            projectedUtilization,
+            expectedUtilization: expectedRateLimitPct({ label: b.name, resetAtMs }, nowMs),
             resetAtMs,
             level: classifyRateLimitLevel(utilization),
-            projectedLevel:
-              projectedUtilization === null ? null : classifyRateLimitLevel(projectedUtilization),
           };
         });
       if (rp.unsupported && buckets.length === 0) {

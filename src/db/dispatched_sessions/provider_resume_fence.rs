@@ -17,6 +17,7 @@ use crate::db::dispatched_session_canonical_identity::{
 pub struct ResumeFence {
     pub session_row_id: i64,
     pub token: Uuid,
+    pub set_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,7 +38,7 @@ pub fn new_payload() -> Value {
     })
 }
 
-fn decode(session_row_id: i64, raw: Option<Value>) -> Result<Option<ResumeFence>, String> {
+pub fn decode(session_row_id: i64, raw: Option<Value>) -> Result<Option<ResumeFence>, String> {
     raw.map(|raw| {
         let payload: Payload = serde_json::from_value(raw)
             .map_err(|error| format!("decode provider resume fence: {error}"))?;
@@ -47,6 +48,7 @@ fn decode(session_row_id: i64, raw: Option<Value>) -> Result<Option<ResumeFence>
         Ok(ResumeFence {
             session_row_id,
             token: payload.token,
+            set_at: payload.set_at,
         })
     })
     .transpose()
@@ -210,6 +212,7 @@ pub async fn load_for_owner_pg(
     decode(session_row_id, raw)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn load_by_resolved_key_pg(
     pool: &PgPool,
     resolved_key: &str,

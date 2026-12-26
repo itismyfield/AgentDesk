@@ -350,12 +350,21 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
     let pool = db.connect_and_migrate().await;
     let mut state = state(root.path());
     state.pg_pool = Some(pool.clone());
-    for id in ["legacy.agent", "요리사", "../legacy"] {
-        sqlx::query("INSERT INTO agents (id, name, provider) VALUES ($1, 'Legacy', 'claude')")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+    let ids = ["legacy.agent", "요리사", "../legacy"];
+    let mut config = Config::default();
+    config.agents = serde_json::from_value(json!(
+        ids.map(|id| json!({"id": id, "name": "Legacy", "provider": "claude"}))
+    ))
+    .unwrap();
+    crate::config::save_to_path(
+        &crate::runtime_layout::config_file_path(root.path()),
+        &config,
+    )
+    .unwrap();
+    crate::db::postgres::sync_agents_from_config_pg(&pool, &config.agents)
+        .await
+        .unwrap();
+    for id in ids {
         let (status, Json(agent)) = agents_crud::get_agent(State(state.clone()), Path(id.into()))
             .await
             .unwrap();
@@ -609,7 +618,7 @@ pub(super) fn run_decision_http_contract() {
 }
 
 #[cfg(unix)]
-mod desktop_handoff {
+pub(super) mod desktop_handoff {
     use super::super::desktop_handoff::tests::fixture::Fake;
     use super::*;
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -668,13 +677,23 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         let mut state = state(root);
         let mut config = (*state.config).clone();
         config.server.auth_token = Some("desktop-handoff-fixture".into());
-        config.server.host = "0.0.0.0".into();
-        config.server.allow_insecure_nonloopback_bind = true;
-        config.cluster.api_base_url = Some(link_base.into());
         config.discord.owner_id = Some(200);
         state.config = Arc::new(config);
         state.pg_pool = pool;
         state.health_registry = registry;
+        with_driver(root, state, link_base, capture)
+    }
+
+    fn with_driver(
+        root: &std::path::Path,
+        mut state: AppState,
+        link_base: &str,
+        capture: Fake,
+    ) -> Router {
+        let config = Arc::make_mut(&mut state.config);
+        config.server.host = "0.0.0.0".into();
+        config.server.allow_insecure_nonloopback_bind = true;
+        config.cluster.api_base_url = Some(link_base.into());
         let driver = root.join("fake-cua");
         std::fs::write(&driver, FAKE_DRIVER).unwrap();
         std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -881,6 +900,8 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             let script_ref = loader.load_script(root, &path).unwrap();
             let routine = store
                 .attach_routine(NewRoutine {
+                    description: None,
+                    is_test: false,
                     agent_id: Some("handoff-agent".into()),
                     fallback_agent_id: None,
                     max_retries: None,
@@ -909,7 +930,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         }
 
         async fn tick(&self) -> crate::services::routines::runtime::RoutineRunOutcome {
-            let (count, mut results) = crate::services::routines::run_due_tick(
+            let (count, mut results) = crate::services::routines::test_support::run_due_tick(
                 &self.store,
                 &self.loader,
                 None,
@@ -1258,6 +1279,18 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
         fx.dispose().await;
     }
 
+    pub(in crate::server::routes) async fn complete_remote(
+        state: AppState,
+        channel: u64,
+        expected: &str,
+    ) {
+        let root = tempfile::tempdir().unwrap();
+        let app = with_driver(root.path(), state, SERVING, Fake::default());
+        let create = json!({"agent_id":"agent","channel_id":channel.to_string(),"provider":"claude",
+            "pid":41,"window_id":93,"resume_prompt":"continue"});
+        complete(&app, create, &[], expected).await;
+    }
+
     async fn create_link(app: &Router) -> axum::response::Response {
         let create = json!({
             "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
@@ -1272,6 +1305,95 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
             create,
         )
         .await
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn handoff_codex_local_completion_queues_exactly_one_input_pg() {
+        use crate::services::discord::health::{
+            hold_busy_channel, queue_texts, register_inject_runtime_for_provider,
+        };
+        use crate::services::provider::ProviderKind;
+
+        let _isolation = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = 1_016_005_u64;
+        let destination = channel.to_string();
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            None,
+            Some(&destination),
+        )
+        .await;
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime_for_provider(
+            &registry,
+            &[channel],
+            Some(pool.clone()),
+            ProviderKind::Codex,
+        )
+        .await;
+        let busy = hold_busy_channel(&runtime, channel).await;
+        let app = handoff_app(
+            root.path(),
+            Some(pool.clone()),
+            Some(registry),
+            SERVING,
+            Fake::default(),
+        );
+        let create = json!({"agent_id":"handoff-agent","channel_id":destination,"provider":"codex","pid":41,"window_id":93,"resume_prompt":"continue exact channel"});
+        complete(&app, create, &[("authorization", BEARER)], "delivered").await;
+        let messages = queue_texts(&runtime, channel).await;
+        assert_eq!(
+            messages.as_slice(),
+            [
+                "[도움 요청 · 완료] 화면을 다시 확인하고 이어서 진행해 주세요.\ncontinue exact channel"
+            ]
+        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM imsg_reply_obligations WHERE channel_id=$1 AND origin_id LIKE 'handoff:%' AND source='external' AND admission='admitted'").bind(destination).fetch_one(&pool).await.unwrap();
+        assert_eq!(rows, 1);
+        drop(busy);
+        drop(app);
+        drop(runtime);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn complete(app: &Router, create: Value, headers: &[(&str, &str)], expected: &str) {
+        let created = send(app, "POST", "/api/handoffs", LOCAL, headers, create).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let body = json_body(created).await;
+        let id = body["url"].as_str().unwrap().rsplit('/').next().unwrap();
+        let path = format!("/api/handoff/{id}");
+        let screen = send(
+            app,
+            "GET",
+            &format!("{path}/screen"),
+            TAILNET,
+            &[],
+            Value::Null,
+        )
+        .await;
+        assert_eq!(screen.status(), StatusCode::OK);
+        let cookie = screen.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let done = format!("{path}/done");
+        let viewer = [("cookie", cookie)];
+        let submit = || send(app, "POST", &done, TAILNET, &viewer, json!({}));
+        let (left, right) = tokio::join!(submit(), submit());
+        let (accepted, refused) = if left.status() == StatusCode::OK {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        assert_eq!(refused.status(), StatusCode::GONE);
+        assert_eq!(json_body(accepted).await["resume_status"], expected);
     }
 
     async fn issue(app: &Router) -> String {
@@ -1522,7 +1644,7 @@ print(json.dumps({"ok": True, "effect": "unverifiable" if tool in ("click", "dra
                 resumed["resume_status"].as_str(),
                 resumed["resume_error"].as_str()
             ),
-            (Some("failed"), Some("runtime_unavailable"))
+            (Some("failed"), Some("invalid_target"))
         );
         assert_eq!(active().await, 0);
         let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
@@ -1910,6 +2032,9 @@ mod dashboard_response_types {
         bindings.response::<crate::services::onboarding::OnboardingDraftResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftSavedResponse>();
         bindings.response::<crate::services::onboarding::OnboardingDraftDeletedResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEnginesResponse>();
+        bindings.response::<crate::services::onboarding::engine::OnboardingEngineInstallResponse>();
+        bindings.response::<crate::services::onboarding::memory::OnboardingMemoryResponse>();
         bindings.response::<crate::receipt::ReceiptData>();
         bindings.response::<crate::receipt::TokenAnalyticsData>();
         bindings.response::<super::super::provider_auth_profiles::ProviderAuthProfilesResponse>();
@@ -1929,13 +2054,11 @@ mod dashboard_response_types {
         bindings.response::<campaigns::CampaignWriteResponse>();
         bindings.response::<campaigns::CampaignDeleteResponse>();
         bindings.response::<super::super::dispatched_sessions::SessionReconcileResponse>();
-        bindings.response::<super::super::projects::WorkspaceToolsResponse<'static>>();
         bindings.visit::<crate::db::projects::runs::ItemView>();
         bindings.response::<super::super::projects::ProjectWorkspacesResponse>();
         bindings.response::<super::super::projects::ProjectListResponse>();
         bindings.response::<super::super::projects::ProjectResponse>();
         bindings.response::<super::super::projects::ProjectStopResponse>();
-        bindings.response::<super::super::projects::ProjectEventsResponse>();
         bindings.response::<super::super::projects::items::ProjectItemListResponse>();
         bindings.response::<super::super::projects::items::ProjectItemResponse>();
         bindings.response::<super::super::projects::items::ProjectItemMoveResponse>();

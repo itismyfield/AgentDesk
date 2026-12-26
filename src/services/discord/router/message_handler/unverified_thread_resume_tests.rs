@@ -454,7 +454,6 @@ fn restore_and_expiry_keep_colliding_channels_and_bindings_separate_pg() {
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )

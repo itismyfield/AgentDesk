@@ -1,5 +1,3 @@
-//! Current binding targets use Bound order; Resolved only fills its original Pending.
-
 use super::{BindingEvent, BindingRecord, BindingTarget, Logged, SourceId};
 
 pub(super) enum Current {
@@ -47,7 +45,6 @@ pub(super) enum BoundTarget<'a> {
     Waiting,
 }
 
-/// Raw rows decide whether a Pending was dropped; named rows supply the stored target.
 pub(super) fn bound_target<'a>(
     raw: &[BindingEvent],
     event: &'a BindingEvent,

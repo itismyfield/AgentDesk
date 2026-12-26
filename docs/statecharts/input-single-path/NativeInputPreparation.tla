@@ -519,15 +519,13 @@ HostedIdleEventuallySettles ==
 HQ == review.hq
 HQBare == Mode \in {"HostedQueueCurrentBareBefore","HostedQueueCurrentBareFixed"}
 HQCurrent == HQBare \/ Mode \in {"HostedQueueCurrentBefore","HostedQueueCurrentFixed", "HostedQueueDurableBefore","HostedQueueDurableFixed"}
-HQLegacy == Mode \in {"HostedQueueLegacyBefore","HostedQueueLegacyFixed", "HostedQueueLegacyForeignBefore","HostedQueueLegacyForeignFixed"}
-HQNormal == HQBare \/ Mode \in {"HostedQueueCurrentBefore","HostedQueueCurrentFixed", "HostedQueuePopAllBefore","HostedQueuePopAllFixed", "HostedQueueLegacyBefore","HostedQueueLegacyFixed", "HostedQueueDurableBefore","HostedQueueDurableFixed"}
+HQNormal == HQBare \/ Mode \in {"HostedQueueCurrentBefore","HostedQueueCurrentFixed", "HostedQueuePopAllBefore","HostedQueuePopAllFixed", "HostedQueueDurableBefore","HostedQueueDurableFixed"}
 HQRetainWrong == Mode \in {"HostedQueueCurrentBefore","HostedQueueCurrentBareBefore","HostedQueuePopAllBefore"}
-HQDropWrong == Mode \in {"HostedQueueLegacyBefore","HostedQueueLegacyForeignBefore"}
 HQMembershipOff == Mode \in {"HostedQueueWaitingBefore","HostedQueueRemovedBefore"}
 HQRemove == /\ HQ.pc = 0
             /\ review' = [review EXCEPT !.hq.pc = 1,
                  !.hq.stage["A"] = IF HQCurrent THEN "Attached" ELSE "Removed",
-                 !.hq.fifo = IF HQRetainWrong \/ (HQLegacy /\ ~HQDropWrong) THEN <<"A">> ELSE <<>>]
+                 !.hq.fifo = IF HQRetainWrong THEN <<"A">> ELSE <<>>]
             /\ UNCHANGED BaseVars
 HQCommand == /\ HQ.pc = 1
              /\ review' = [review EXCEPT !.hq.pc = 2,
@@ -562,20 +560,9 @@ HQHead(i) == /\ HQ.cleanup[i] /\ HQ.heads[i] = 0
              /\ review' = [review EXCEPT !.hq.heads[i] = @ + 1]
              /\ UNCHANGED BaseVars
 HQEnqueueB == /\ HQ.pc = 3 /\ (HQBare \/ HQ.heads["A"] = 1)
-              /\ review' = [review EXCEPT !.hq.pc = 4, !.hq.stage["B"] = "Waiting",
+              /\ review' = [review EXCEPT !.hq.pc = 5, !.hq.stage["B"] = "Waiting",
                    !.hq.fifo = Append(@,"B"), !.hq.injections["B"] = @ + 1]
               /\ UNCHANGED BaseVars
-\* Bare dequeue has no ticket field. Selection below uses only the preserved FIFO.
-HQLateDequeue == /\ HQ.pc = 4
-                 /\ LET taken == IF Len(HQ.fifo) > 0 THEN Head(HQ.fifo) ELSE "None"
-                    IN review' = [review EXCEPT !.hq.pc = 5,
-                         !.hq.fifo = IF HQLegacy /\ Len(@) > 0 THEN Tail(@) ELSE @,
-                         !.hq.stage = IF HQLegacy /\ taken # "None" /\ @[taken] = "Waiting"
-                                      THEN [@ EXCEPT ![taken] = "Taken"] ELSE @,
-                         !.hq.lastActual = IF HQLegacy THEN "A" ELSE "None",
-                         !.hq.lastTaken = IF HQLegacy THEN taken ELSE "None",
-                         !.hq.wrongDequeue = @ \/ (HQLegacy /\ taken # "A")]
-                 /\ UNCHANGED BaseVars
 HQDequeueB == /\ HQ.pc = 5
               /\ LET taken == IF Len(HQ.fifo) > 0 THEN Head(HQ.fifo) ELSE "None"
                  IN review' = [review EXCEPT !.hq.pc = 6,
@@ -595,12 +582,12 @@ HQUser == /\ HQ.pc = 6
 HQCloserB == /\ HQ.pc = 7
              /\ review' = [review EXCEPT !.hq.pc = 8, !.hq.closed["B"] = HQNormal]
              /\ UNCHANGED BaseVars
-HQNext == HQRemove \/ HQCommand \/ HQCloserA \/ HQEnqueueB \/ HQLateDequeue \/ HQDequeueB \/ HQUser \/ HQCloserB \/ HQRepair
+HQNext == HQRemove \/ HQCommand \/ HQCloserA \/ HQEnqueueB \/ HQDequeueB \/ HQUser \/ HQCloserB \/ HQRepair
           \/ (\E i \in {"A","B"}: HQReceipt(i) \/ HQDurable(i) \/ HQResult(i) \/ HQCleanup(i) \/ HQHead(i))
 HostedQueueSpec == Init /\ role = "Primary" /\ review.available /\ review.ticketExecution = "N1"
                    /\ [][HQNext]_vars
                    /\ WF_vars(HQRemove) /\ WF_vars(HQCommand) /\ WF_vars(HQCloserA) /\ WF_vars(HQEnqueueB)
-                   /\ WF_vars(HQLateDequeue) /\ WF_vars(HQDequeueB) /\ WF_vars(HQUser) /\ WF_vars(HQCloserB) /\ WF_vars(HQRepair)
+                   /\ WF_vars(HQDequeueB) /\ WF_vars(HQUser) /\ WF_vars(HQCloserB) /\ WF_vars(HQRepair)
                    /\ (\A i \in {"A","B"}: WF_vars(HQReceipt(i)) /\ WF_vars(HQDurable(i)) /\ WF_vars(HQResult(i)) /\ WF_vars(HQCleanup(i)) /\ WF_vars(HQHead(i)))
 HostedQueueExactDequeue == ~HQ.wrongDequeue
 HostedQueueAuthentic == \A i \in {"A","B"}: HQ.visible[i] => HQ.member[i] /\ HQ.actual[i] = i

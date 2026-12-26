@@ -434,21 +434,26 @@ async fn state(node: &Node) -> Option<herdr::HostedState> {
 }
 
 #[test]
-fn never_started_b_pending_is_closed_once_then_original_delivered_once() {
-    let name = "never_started_b_pending_is_closed_once_then_original_delivered_once";
+fn a_late_herdr_start_is_waited_for_and_retired_only_once_it_is_dead() {
+    let name = "a_late_herdr_start_is_waited_for_and_retired_only_once_it_is_dead";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
         recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
+        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
+        assert!(!execution_closing(herdr::EXECUTION), "it still starts");
+        assert_eq!(kept(node, claim).await, (true, true));
+        rig.restore_shell();
+        for _ in 0..2 {
+            recover(&node.shared, channel(), claim).await;
+            assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));
+        }
         assert!(execution_closing(herdr::EXECUTION), "its nonce stays shut");
         assert_eq!(kept(node, claim).await, (true, false));
-        recover(&node.shared, channel(), claim).await;
-        assert_eq!(closes(rig), 1, "closed once");
     });
 }
 
 fn log_start(logical: &str) -> std::path::PathBuf {
     events::set_test_root(crate::config::runtime_root().as_deref());
-    let path = events::log_path(CHANNEL).unwrap().unwrap();
+    let path = events::log_path(CHANNEL).unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (at, session) = (chrono::Utc::now(), SESSION.to_string());
     let event = events::BindingEvent {
@@ -480,6 +485,7 @@ fn log_start(logical: &str) -> std::path::PathBuf {
 fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
     let name = "start_log_racing_after_fence_row_check_is_ordered_by_source_authority";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
+        rig.restore_shell();
         let logged = log_start(node.key.rsplit_once(':').unwrap().1);
         recover(&node.shared, channel(), claim).await;
         assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
@@ -490,66 +496,79 @@ fn start_log_racing_after_fence_row_check_is_ordered_by_source_authority() {
             Box::pin(async { assert!(execution_closing(herdr::EXECUTION)) })
         }));
         recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
+        assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));
     });
 }
 
-fn never_started_on(kind: session_host::HostKind, name: &str) {
+fn late_start_on(kind: session_host::HostKind, name: &str) {
     use session_host::registry::session_core_rig_tests::FakeCore;
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
         let core = FakeCore::start(kind);
         let mut record = rig.record_as((&node.shared.token_hash, &node.key), Pending, "claude");
         let _hosts = core.take_over_stored(&node.pool, &mut record, &[]).await;
-        let live = || core.world().sessions[0].live;
+        let host = core.host();
+        let handle = &record.location.as_ref().unwrap().pane_id;
+        for _ in 0..2 {
+            recover(&node.shared, channel(), claim).await;
+            assert_eq!(host.sessions().unwrap(), std::slice::from_ref(handle));
+            assert_eq!(state(node).await, Some(Pending));
+            assert_eq!(kept(node, claim).await, (true, true));
+        }
+        core.world().sessions[0].end(Some(0));
         let logged = log_start(&record.owner.logical_key);
         recover(&node.shared, channel(), claim).await;
-        assert_eq!((live(), state(node).await), (true, Some(Pending)));
+        assert_eq!(state(node).await, Some(Pending));
+        assert_eq!(kept(node, claim).await, (true, true));
+        if kind == session_host::HostKind::Rex {
+            assert!(!core.world().rex_sessions().is_empty());
+        }
         std::fs::remove_file(logged).unwrap();
         events::forget_channel_for_tests(CHANNEL);
         for _ in 0..2 {
             recover(&node.shared, channel(), claim).await;
-            assert_eq!((live(), state(node).await), (false, Some(Retired)));
+            assert_eq!(state(node).await, Some(Retired));
+            if kind == session_host::HostKind::Rex {
+                assert!(core.world().rex_sessions().is_empty());
+            }
+            assert!(!rig.pane_gone());
+            assert_eq!(kept(node, claim).await, (true, false));
         }
-        let ends = ["terminal.kill", "session.destroy"];
-        let calls = core.world().calls.clone();
-        let ended = calls.iter().filter(|call| ends.contains(&call.as_str()));
-        assert_eq!((ended.count(), closes(rig)), (1, 0), "{calls:?}");
-        assert_eq!(kept(node, claim).await, (true, false));
     });
 }
 
 #[test]
-fn a_never_started_hc_session_is_ended_once_by_hc() {
-    let name = "a_never_started_hc_session_is_ended_once_by_hc";
-    never_started_on(session_host::HostKind::HerdrCore, name);
+fn a_late_hc_start_is_waited_for_and_retired_only_once_it_is_dead() {
+    let name = "a_late_hc_start_is_waited_for_and_retired_only_once_it_is_dead";
+    late_start_on(session_host::HostKind::HerdrCore, name);
 }
 
 #[test]
-fn a_never_started_rex_session_is_ended_once_by_rex() {
-    let name = "a_never_started_rex_session_is_ended_once_by_rex";
-    never_started_on(session_host::HostKind::Rex, name);
+fn a_late_rex_start_is_waited_for_and_retired_only_once_it_is_dead() {
+    let name = "a_late_rex_start_is_waited_for_and_retired_only_once_it_is_dead";
+    late_start_on(session_host::HostKind::Rex, name);
 }
 
 #[test]
-fn auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retire() {
-    let name = "auto_terminate_crash_between_close_and_retire_recovers_by_read_end_then_retire";
+fn a_crash_before_a_dead_start_is_retired_leaves_it_to_the_next_look() {
+    let name = "a_crash_before_a_dead_start_is_retired_leaves_it_to_the_next_look";
     with_waited(name, Stored::NeverAttached, async |rig, node, claim| {
+        rig.restore_shell();
         probe_after_close(Box::new(|| {
-            Box::pin(async { panic!("stopped between the close and the retire") })
+            Box::pin(async { panic!("stopped before the retire") })
         }));
         let stopped = std::panic::AssertUnwindSafe(recover(&node.shared, channel(), claim));
         assert!(stopped.catch_unwind().await.is_err());
-        assert_eq!((closes(rig), state(node).await), (1, Some(Pending)));
+        assert_eq!((closes(rig), state(node).await), (0, Some(Pending)));
         assert_eq!(kept(node, claim).await, (true, true));
         recover(&node.shared, channel(), claim).await;
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
+        assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));
         assert_eq!(kept(node, claim).await, (true, false));
     });
 }
 
 #[test]
-fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original() {
-    let name = "start_idle_closes_the_never_started_pending_before_the_launch_takes_the_original";
+fn start_idle_retires_the_dead_pending_before_the_launch_takes_the_original() {
+    let name = "start_idle_retires_the_dead_pending_before_the_launch_takes_the_original";
     let path = format!("never_started_tests::{name}");
     with_node(&path, Stored::NeverAttached, async |rig, node| {
         waited(node).await;
@@ -568,10 +587,11 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             Err("NotSent(\"fixture_stop\")".to_string())
         });
         let _launch = install_root_recovery_launch(channel(), stop);
+        rig.restore_shell();
         let front = grant(node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
         assert_eq!(started.unwrap_err().as_str(), "NotSent(\"fixture_stop\")");
-        assert_eq!((closes(rig), state(node).await), (1, Some(Retired)));
+        assert_eq!((closes(rig), state(node).await), (0, Some(Retired)));
         let original = (
             front.0.clone(),
             front.1.message_id,
@@ -584,7 +604,7 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
             assert_original_and_ticket_kept(owner, &front);
             Ok(owner.snapshot.retry_wait().is_none())
         });
-        assert!(read.await.unwrap(), "the wait ended with the close");
+        assert!(read.await.unwrap(), "the wait ended with the dead start");
     });
 }
 

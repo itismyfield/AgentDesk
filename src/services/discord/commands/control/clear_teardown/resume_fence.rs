@@ -7,8 +7,8 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::provider_resume_fence;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
-use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) async fn set_channel(
     http: &Arc<serenity::Http>,

@@ -4,7 +4,7 @@ pub(super) mod runs;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -34,9 +34,9 @@ use crate::db::decisions::inbox::SNAPSHOT;
 use crate::db::projects::board::{self, ProjectCard, ProjectFilter};
 use crate::db::projects::{
     self, Cause, Project, ProjectError, ProjectInput, ProjectStatus, StopMode, conflict, control,
-    evals, events, invalid, missing, pipelines,
+    evals, invalid, missing, pipelines,
 };
-use crate::domain::pipeline::{Catalog, Owner, Tool};
+use crate::domain::pipeline::Owner;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::single_flight::KeyedLocks;
 use crate::services::routines::discord_port::RoutineBotHttpPort;
@@ -151,7 +151,7 @@ impl Scope {
     async fn card(&self, id: &str) -> AppResult<ProjectCard> {
         let mut tx = self.snapshot().await?;
         let card = board::project(&mut tx, id, self.sync_minutes()).await;
-        let card = card.map_err(database_unavailable)?;
+        let card = card.map_err(error)?;
         card.ok_or_else(|| error(missing("project", id)))
     }
 
@@ -180,28 +180,10 @@ impl Scope {
     }
 
     async fn check(&self, workspace: &str, source: &Value) -> AppResult<()> {
-        let tools = &self.workspace(workspace)?.tools;
-        let definition = pipelines::parse(source).map_err(error)?;
-        let mut threads = BTreeSet::new();
-        for by in definition.roles.values().flatten() {
-            let Some(agent) = &by.agent else {
-                continue;
-            };
-            let choice = ProviderChoice {
-                provider: Some(by.provider.clone()),
-                ..ProviderChoice::default()
-            };
-            let channels = self.channels(agent).await?;
-            if channels.is_some_and(|channels| channels.route(agent, &choice).is_ok()) {
-                threads.insert((agent.clone(), by.provider.clone()));
-            }
-        }
-        let threads = &threads;
-        let problems = definition.check(&Catalog { tools, threads });
-        match problems.is_empty() {
-            true => Ok(()),
-            false => Err(error(pipelines::refused(problems))),
-        }
+        let workspace = self.workspace(workspace)?;
+        crate::services::project_engine::rules::check(&self.pool, workspace, source)
+            .await
+            .map_err(error)
     }
 
     async fn asks(&self, workspace: &str, agent: Option<&str>) -> AppResult<()> {
@@ -277,12 +259,6 @@ pub struct ProjectStopResponse {
     cancel: Vec<uuid::Uuid>,
 }
 
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ProjectEventsResponse {
-    events: Vec<events::Event>,
-}
-
 pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response> {
     let counts = board::workspace_counts(&scope.pool).await;
     let mut counts = counts.map_err(database_unavailable)?;
@@ -310,22 +286,6 @@ pub async fn workspaces(scope: Scope, headers: HeaderMap) -> AppResult<Response>
         });
     }
     revalidated(&headers, ProjectWorkspacesResponse { workspaces: listed })
-}
-
-#[derive(Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct WorkspaceToolsResponse<'a> {
-    tools: &'a BTreeMap<String, Tool>,
-    resources: &'a BTreeMap<String, u32>,
-}
-
-pub async fn tools(scope: Scope, Path(id): Path<String>) -> AppResult<axum::response::Response> {
-    use axum::response::IntoResponse;
-    Ok(Json(WorkspaceToolsResponse {
-        tools: &scope.workspace(&id)?.tools,
-        resources: &scope.config.projects.resources,
-    })
-    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -520,6 +480,9 @@ fn explained(reason: &str) -> AppResult<&str> {
 pub struct Stop {
     mode: StopMode,
     reason: String,
+    expected_control_epoch: Option<i64>,
+    expected_pipeline_revision: Option<i64>,
+    expected_revision: Option<i64>,
 }
 
 pub async fn stop(
@@ -529,9 +492,15 @@ pub async fn stop(
     body: Body<Stop>,
 ) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
-    let reason = explained(&body.reason)?;
+    explained(&body.reason)?;
+    let command = control::Command {
+        reason: body.reason,
+        expected_control_epoch: body.expected_control_epoch,
+        expected_pipeline_revision: body.expected_pipeline_revision,
+        expected_revision: body.expected_revision,
+    };
     let workspaces = &scope.config.workspaces;
-    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, reason).await;
+    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, command).await;
     let (_, cancel) = stopped.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectStopResponse { project, cancel }))
@@ -547,11 +516,11 @@ pub async fn resume(
     scope: Scope,
     Author(actor): Author,
     Path(id): Path<String>,
-    body: Body<Reason>,
+    body: Body<control::Command>,
 ) -> AppResult<Json<ProjectResponse>> {
     let body = strict_body(body)?;
-    let reason = explained(&body.reason)?;
-    let resumed = control::resume(&scope.pool, &id, &actor, reason).await;
+    explained(&body.reason)?;
+    let resumed = control::resume(&scope.pool, &id, &actor, body).await;
     resumed.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectResponse { project }))
@@ -582,19 +551,4 @@ pub async fn own(
     owned.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectResponse { project }))
-}
-
-#[derive(Deserialize)]
-pub struct After {
-    #[serde(default)]
-    after: i64,
-}
-
-pub async fn shadow(
-    scope: Scope,
-    Path(id): Path<String>,
-    Query(query): Query<After>,
-) -> AppResult<Json<ProjectEventsResponse>> {
-    let listed = events::list(&scope.pool, &id, Some("would_start"), query.after).await;
-    json_result(listed.map(|events| ProjectEventsResponse { events }))
 }

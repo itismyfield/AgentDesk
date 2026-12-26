@@ -34,7 +34,7 @@ async function render(overrides: Partial<Args> = {}) {
       { provider: "codex", token: "\ttest-command-2\n", botInfo: null },
     ],
     completionReady: true, confirmRerunOverwrite: false, customDesc: "", customDescEn: "",
-    customName: "", customNameEn: "", hasExistingSetup: false, notifyToken: " test-notify ",
+    customName: "", customNameEn: "", engine: "rex", hasExistingSetup: false, notifyToken: " test-notify ",
     onComplete: vi.fn(), ownerId: "", primaryProvider: "claude", selectedGuild: "test-guild",
     selectedTemplate: null, setAgents: noop, setCommandBotInfo: noop,
     setChannelAssignments: noop, setCheckingProviders: noop, setProviderBots: noop,
@@ -82,6 +82,7 @@ it("uses the same normalized tokens for validation, channel lookup and completio
     .toEqual(["test-command", "test-command-2", "test-utility", "test-notify"]);
   expect(payloads("/api/onboarding/channels")).toEqual([{ token: "test-utility" }]);
   expect(payloads("/api/onboarding/complete")[0]).toMatchObject({
+    engine: "rex",
     token: "test-command", provider_token_2: "test-command-2", provider_provider_2: "codex",
     command_token: "test-utility", notify_token: "test-notify",
   });

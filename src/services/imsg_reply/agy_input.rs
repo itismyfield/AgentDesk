@@ -3,7 +3,7 @@ use std::{future::Future, num::NonZeroU64, path::PathBuf};
 use sqlx::PgPool;
 
 use crate::db::imsg_reply::Obligation;
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 use crate::services::tui_o::store::agy_spool::ImessageSource;
 
 use super::{AdmissionInput, ReplyObligation, admission};
@@ -184,20 +184,6 @@ pub async fn bound_row(
     crate::db::imsg_reply::read_agy_binding(pool, channel, message, episode.as_deref()).await
 }
 
-pub fn restore_queued(
-    row: &Obligation,
-    provider: &ProviderKind,
-    channel: u64,
-    message: u64,
-    author: u64,
-    text: &str,
-) -> Option<ClaimedInput> {
-    (row.queued_message_id.as_deref() == Some(message.to_string().as_str())
-        && row.episode_key.is_none())
-    .then(|| restore_bound(row, provider, (channel, message), author, text))
-    .flatten()
-}
-
 pub fn restore_bound(
     row: &Obligation,
     provider: &ProviderKind,
@@ -207,7 +193,7 @@ pub fn restore_bound(
 ) -> Option<ClaimedInput> {
     let selection = ready(provider, channel, split_hash(&row.request_hash).0?)?;
     let card = ImessageSource::from_card(&row.origin_id).filter(|_| row.source == "external");
-    let input = AdmissionInput {
+    let mut input = AdmissionInput {
         origin_id: &row.origin_id,
         agent_id: &row.agent_id,
         provider: provider.as_str(),
@@ -220,6 +206,12 @@ pub fn restore_bound(
         },
         text,
     };
+    if row.source == "external"
+        && row.origin_id.starts_with("handoff:")
+        && row.request_hash != request_hash(&input, selection.logical_channel)
+    {
+        input.source = "handoff";
+    }
     if row.person_id != i64::try_from(author).ok()?
         || row.channel_id != channel.to_string()
         || !matches!(row.admission.as_str(), "admitting" | "admitted" | "unknown")

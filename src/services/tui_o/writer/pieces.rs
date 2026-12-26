@@ -1,6 +1,3 @@
-//! What the writer owes for each spooled record: the A0 identity, seal and split rules, with the
-//! split text kept so it can be posted.
-
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -57,17 +54,9 @@ pub struct ImageAttachment {
 pub enum Derived {
     Piece(PieceWork),
     Image(PieceWork, Arc<ImageAttachment>),
-    SkipResumeChrome {
-        at: u64,
-    },
-    Excluded {
-        unit_key: UnitKey,
-        reason: String,
-    },
-    /// A record the identity rules cannot place; the channel stops rather than skip it.
-    Blocked {
-        reason: String,
-    },
+    SkipResumeChrome { at: u64 },
+    Excluded { unit_key: UnitKey, reason: String },
+    Blocked { reason: String },
 }
 
 type OwedCoordKey = (UnitKey, Option<u32>);
@@ -148,7 +137,6 @@ impl UnitDeriver {
         }
     }
 
-    /// Delivery actors opt in; identity and fork-boundary scratch derivation stays unchanged.
     pub fn with_tool_cards(mut self, inputs: ToolCardInputs) -> Self {
         self.cards = Some(ToolCardRun::new(inputs));
         self
@@ -267,7 +255,6 @@ impl UnitDeriver {
         derived
     }
 
-    /// Names the transcript the next records come from; turn summaries stay per transcript.
     pub(crate) fn enter_source(&mut self, source: &SourceId) {
         if self.source.as_ref() != Some(source) {
             self.source = Some(source.clone());
@@ -464,7 +451,6 @@ impl UnitDeriver {
         derived
     }
 
-    /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.
     pub fn derive(&mut self, record: &CapturedRecord) -> Vec<Derived> {
         self.derive_with_version(record, IDENTITY_VERSION)
     }
@@ -612,7 +598,7 @@ impl UnitDeriver {
                         continue;
                     }
                     if let Some(cards) = &mut self.cards {
-                        out.extend(cards.close());
+                        out.extend(cards.close_turn());
                     }
                     if let Some(summary) = &mut self.summary {
                         match boundary {
@@ -721,18 +707,15 @@ impl UnitDeriver {
         )
     }
 
-    /// Whether a unit with this native key was already derived or announced here.
     pub fn knows(&self, native_key: &str, kind: UnitKind) -> bool {
         self.seals.knows(&self.unit_key(native_key.into(), kind))
     }
 
-    /// Whether a unit with this native key was already derived here.
     pub fn sealed(&self, native_key: &str, kind: UnitKind) -> bool {
         self.seals
             .is_sealed(&self.unit_key(native_key.into(), kind))
     }
 
-    /// An announced unit whose sealing record is still to come keeps its spool from GC.
     pub fn has_unsealed(&self) -> bool {
         !self.seals.unsealed().is_empty()
     }
@@ -835,7 +818,6 @@ impl UnitDeriver {
                 reason: "native tool key contains reserved card separator".into(),
             }];
         }
-        // Keep the pre-repair seal for repeated native keys across the spool version boundary.
         let planned =
             match plan_with_version(&content, identity_version.min(THINKING_LABEL_VERSION)) {
                 Ok(planned) => planned,
@@ -844,7 +826,6 @@ impl UnitDeriver {
         match self.seals.seal(&unit_key, &planned) {
             SealOutcome::First => {}
             SealOutcome::Repeat => return Vec::new(),
-            // A later result for the same call keeps the first seal.
             SealOutcome::Conflict if unit_key.kind == UnitKind::ToolResult => return Vec::new(),
             SealOutcome::Conflict => {
                 let reason = format!("sealed unit {} reappeared changed", unit_key.native_key);
@@ -857,7 +838,6 @@ impl UnitDeriver {
             .filter(|_| normal)
             .map(|summary| summary.first(&unit_key))
             .unwrap_or_default();
-        // Card actors record membership now; identity-only derivation keeps panel dispositions.
         if unit_key.kind == UnitKind::Tool {
             if let (Some(cards), Some(meta)) = (&mut self.cards, meta) {
                 out.extend(cards.tool(unit_key, meta));
@@ -867,7 +847,6 @@ impl UnitDeriver {
             out.push(Derived::Excluded { unit_key, reason });
             return out;
         }
-        // Keep the native identity and original seal above for replay and fork comparisons.
         if unit_key.kind == UnitKind::ToolResult {
             let reason = TOOL_RESULT_INTERNAL.into();
             let id = unit_key.native_key.clone();

@@ -5,9 +5,8 @@ use std::sync::OnceLock;
 
 use anyhow::{Result, ensure};
 
-use super::Config;
+use super::{Config, channel_effective_tui_request, tui_binding_ids};
 use crate::domain::host_observation::HostKind;
-use crate::services::provider_hosting::{channel_effective_tui_request, tui_binding_ids};
 
 const CHANNELS_KEY: &str = "session_hosts.herdr.channels";
 const DEFAULT_KEY: &str = "session_hosts.herdr.default_endpoint";
@@ -15,7 +14,6 @@ const TMUX_KEY: &str = "session_hosts.tmux_channels";
 
 pub mod approval_store;
 pub(crate) mod boot;
-mod idle_cleanup;
 pub mod migration;
 pub(crate) mod projection;
 mod user_default;
@@ -31,7 +29,6 @@ pub use boot::{
     HerdrSection, SessionHostsConfig, core_endpoint, has_herdr_endpoint, herdr_endpoint,
     local_cores, local_node, with_boot,
 };
-pub use idle_cleanup::{IdleCleanupThreshold, idle_cleanup_threshold};
 
 fn normalized(config: &Config) -> Result<Config> {
     test_instance_validation::validate_session_hosts(config).map_err(anyhow::Error::msg)?;
@@ -62,18 +59,45 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 
 pub fn configure_onboarding_core(
     config: &mut Config,
-    provider: &str,
-    installed_core: impl FnOnce() -> Option<(HostKind, PathBuf)>,
-) -> Option<()> {
-    if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
+    choice: Option<&str>,
+    probe: impl FnOnce(HostKind, &[ChannelEndpoint]) -> Option<PathBuf>,
+) -> Result<(), String> {
+    let Some(choice) = choice else {
+        return Ok(());
+    };
+    let kind = HostKind::from_label(choice).ok_or("unknown terminal engine")?;
+    let effective = normalized(config).map_err(|e| e.to_string())?;
+    let assigned = configured_assignments(&effective.session_hosts).map_err(|e| e.to_string())?;
+    let cores = BootSessionHosts::from_config(config)
+        .map_err(|e| e.to_string())?
+        .local_cores();
+    let socket_path = probe(kind, &cores).ok_or_else(|| {
+        format!(
+            "{} is unavailable. Run agentdesk doctor and select a working engine.",
+            kind.label()
+        )
+    })?;
+    if assigned
+        .default
+        .as_ref()
+        .is_some_and(|default| default.host == kind && default.socket_path == socket_path)
     {
-        return Some(());
+        return Ok(());
     }
-    let assigned = configured_assignments(&normalized(config).ok()?.session_hosts).ok()?;
-    if assigned.default.is_some() {
-        return Some(());
+    if let Some(old) = assigned.default.as_ref() {
+        let kept = assigned.unassigned_tui_channels(&effective).into_iter();
+        let kept = kept.map(|id| (id.to_string(), old.key.clone()));
+        let hosts = &mut config.session_hosts;
+        let (channels, default) = match old.host {
+            HostKind::Herdr => (&mut hosts.herdr.channels, &mut hosts.herdr.default_endpoint),
+            host => hosts
+                .core_mut(host)
+                .map(|core| (&mut core.channels, &mut core.default_endpoint))
+                .ok_or("invalid previous host")?,
+        };
+        channels.extend(kept);
+        *default = None;
     }
-    let (kind, socket_path) = installed_core()?;
     let env = std::env::var("AGENTDESK_INSTANCE_ID").ok();
     let node = [config.cluster.instance_id.as_deref(), env.as_deref()]
         .into_iter()
@@ -82,7 +106,10 @@ pub fn configure_onboarding_core(
         .find(|id| !id.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let core = config.session_hosts.core_mut(kind)?;
+    let core = config
+        .session_hosts
+        .core_mut(kind)
+        .ok_or("invalid terminal engine")?;
     let key = core
         .endpoints
         .iter()
@@ -94,7 +121,12 @@ pub fn configure_onboarding_core(
     });
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
-    Some(())
+    Ok(())
+}
+
+pub fn onboarding_default(config: &Config) -> Option<&'static str> {
+    let assigned = configured_assignments(&config.session_hosts).ok()?;
+    Some(assigned.default?.host.label())
 }
 
 fn validate_effective(config: &Config) -> Result<HostAssignments> {

@@ -41,13 +41,18 @@ pub(super) enum StartIntent {
     Fallback(Previous),
 }
 
-pub(super) type ClearedSince<'a> = &'a dyn Fn(DateTime<Utc>) -> Result<bool, String>;
+fn cleared_since(turn: &CodexHerdrTurn<'_>, at: DateTime<Utc>) -> Result<bool, String> {
+    use crate::db::dispatched_sessions::hosted_execution::resume_plan::cleared_since_pg;
+
+    super::runtime()?
+        .block_on(cleared_since_pg(turn.pool, &turn.owner, at))
+        .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))
+}
 
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
     moved: Option<EffortResume>,
     effort: impl FnOnce() -> Result<Option<EffortResume>, String>,
-    cleared_since: ClearedSince<'_>,
     provider_root: &Path,
 ) -> Result<StartIntent, String> {
     if moved.is_none()
@@ -60,14 +65,25 @@ pub(super) fn resume_of(
         );
         let resumed = match ended {
             Ok(resumed) => Some(resumed),
-            Err(_) => handed_on(turn, Some(operation), cleared_since)?,
+            Err(_) => handed_on(turn, Some(operation))?,
         };
         return Ok(resumed.map_or_else(
-            || fresh_after(turn, provider_root),
+            || after_retirement(turn, provider_root, None),
             |(id, boundary)| StartIntent::Resume(id, boundary),
         ));
     }
     if let Some(intent) = moved.map_or_else(effort, |moved| Ok(Some(moved)))? {
+        if let Some(at) = intent.original {
+            let source = crate::services::tui_o::shadow::binding_reader::source_id_for(
+                &intent.native_session,
+                &at.path,
+            )
+            .map_err(|e| e.to_string())?;
+            let store =
+                OStore::existing(Path::new(&turn.owner.runtime_root)).ok_or("no O store")?;
+            let start = ResumeStart::capture(intent.operation, turn.channel_id, &source, &store)?;
+            return Ok(StartIntent::Resume(intent.native_session, start));
+        }
         let retired = retired_predecessor(turn).ok();
         if retired.is_some_and(|record| record.execution_nonce == intent.retired_nonce) {
             let (session, start) =
@@ -93,8 +109,8 @@ pub(super) fn resume_of(
             return Err("codex resume: the row is not the execution the restart ended".into());
         }
     }
-    Ok(handed_on(turn, None, cleared_since)?.map_or_else(
-        || fresh_after(turn, provider_root),
+    Ok(handed_on(turn, None)?.map_or_else(
+        || after_retirement(turn, provider_root, turn.session_id),
         |(id, boundary)| StartIntent::Resume(id, boundary),
     ))
 }
@@ -112,7 +128,6 @@ fn unused_start(turn: &CodexHerdrTurn<'_>) -> Option<(BindingContext, ResumeStar
 fn handed_on(
     turn: &CodexHerdrTurn<'_>,
     operation: Option<String>,
-    cleared_since: ClearedSince<'_>,
 ) -> Result<Option<(String, ResumeStart)>, String> {
     let Some((context, start)) = unused_start(turn) else {
         return Ok(None);
@@ -123,8 +138,7 @@ fn handed_on(
     if context.launch_mode != "resume"
         || context.tmux_session != turn.owner.logical_key
         || context.channel_id != Some(turn.channel_id)
-        || cleared_since(context.created_at)
-            .map_err(|error| format!("codex resume: clear boundary unreadable: {error}"))?
+        || cleared_since(turn, context.created_at)?
     {
         return Ok(None);
     }
@@ -142,8 +156,33 @@ fn handed_on(
     Ok(captured.map(|start| (source.session_id, start)))
 }
 
-fn fresh_after(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> StartIntent {
+fn after_retirement(
+    turn: &CodexHerdrTurn<'_>,
+    provider_root: &Path,
+    selected: Option<&str>,
+) -> StartIntent {
+    use crate::services::tui_input::human_frame::history::v2::transcript_evidence::inspect_auto_clear;
+
     let candidate = previous(turn, provider_root);
+    if let Some(prior) = &candidate
+        && selected == Some(prior.source.session_id.as_str())
+        && prior.present
+        && matches!(
+            inspect_auto_clear(&prior.source.path, std::time::SystemTime::now()),
+            Ok(Some((_, _, false)))
+        )
+        && matches!(cleared_since(turn, prior.created_at), Ok(false))
+        && let Ok(ended) = retired_predecessor(turn)
+        && let Ok((id, start)) = capture(
+            turn.channel_id,
+            Ok(ended),
+            format!("idle:{}", ended.execution_nonce),
+        )
+        && id == prior.source.session_id
+        && start.validate(&prior.source).is_ok()
+    {
+        return StartIntent::Resume(id, start);
+    }
     tracing::info!(
         channel = turn.channel_id,
         verified_previous = candidate.is_some(),
@@ -210,6 +249,7 @@ pub fn moved_conversation(
         }
     };
     Ok(Some(EffortResume {
+        original: None,
         operation,
         native_session,
         retired_nonce: nonce.clone(),
@@ -257,6 +297,7 @@ pub fn capture(
 }
 
 pub(super) struct Previous {
+    created_at: DateTime<Utc>,
     source: SourceId,
     present: bool,
 }
@@ -344,5 +385,9 @@ fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous>
         }
         Err(_) => return None,
     };
-    Some(Previous { source, present })
+    Some(Previous {
+        created_at: context.created_at,
+        source,
+        present,
+    })
 }

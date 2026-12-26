@@ -323,13 +323,15 @@ features:
     - human
 - feature_id: routines
   title: 루틴
-  visible_contract: 예약된 루틴이 지정 시각·대상에 한 번 실행되고 결과가 보인다.
+  visible_contract: 한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다. 한 번 실행된 결과와 건너뛴 까닭을 볼 수 있다.
   verification: '독립 instance receipt 지정 E2E: routines; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/routines/execution_mode_pg_tests.rs::routine_display_edits_preserve_due_input_and_screen_wait_pg
+  - src/server/routes/routines/execution_mode_http_tests.rs::routine_display_patch_survives_router_reload_pg
   - src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
   - src/services/routines/discord_log.rs::run_outcome_message_includes_result_summary_preview
@@ -668,7 +670,7 @@ host_parity:
     verdict: 같음
     owner: '활성 채널 턴의 계약. 걸린 턴은 별도 행. 자식 host 판정 #8118, 사람 입력 보존 실기 #8120'
     evidence: '`src/services/discord/commands/stop.rs:84,98`, `src/services/discord/commands/control.rs`의 `cmd_stop`·`run_stop`, `src/server/routes/domains/runtime.rs:123`.
-      부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
+      부팅 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`'
   - feature_id: cancel-stop
     scope: '`/stop` 걸린 턴 해제'
     tmux: 취소된 토큰이 남으면 동일 실행의 종료를 검증한 뒤 해당 lease를 정산하고 대기 입력을 시작
@@ -766,7 +768,7 @@ host_parity:
     herdr: hosted row·exact target으로 복원하거나 교체 세대 회복. child 상속·정확한 출력 복원 별도
     verdict: 다름
     owner: '#8118, #7583 및 #8120 E-8/E-9/E-19/E-63의 실제 세대·입력·출력 증거'
-    evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:189,210`,
+    evidence: '`src/services/discord/runtime_bootstrap/owner_execution.rs:70,147`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`,
       `src/services/discord/herdr_terminate/root_replaced.rs:69,267,342`'
   - feature_id: reset-clear
     scope: Herdr 서버 재시작 뒤 빈 셸 잔류
@@ -855,7 +857,7 @@ host_parity:
     verdict: 다름
     owner: '#8118 O/H, #7583 host 판정. 임의 child 삭제 권한 추가 없음'
     evidence: '`src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`,
-      `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
+      `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs`의 `restore_queued_work`'
   - feature_id: dm
     scope: DM 대화 퇴역·채널 알림 분리
     tmux: DM 대화 진입 없음. 소유자 멘션은 채널 발신
@@ -958,14 +960,13 @@ host_parity:
     evidence: '`src/services/discord/commands/diagnostics/reports.rs:523,752`,
       `src/server/routes/domains/runtime.rs:106,108,145`. clear/stop/boot 후 목록은 같은 store/state 사용'
   - feature_id: null
-    scope: API `/agents/{id}/turn`·diag·세션 `/output`·`agentdesk diag`
+    scope: API `/agents/{id}/turn`·diag·세션 `/output`
     tmux: 최근 화면과 상태·메타데이터 제공
     herdr: '`/output`은 현재 hosted locator의 관측만 반환한다. raw tmux 출력 API는 퇴역했다.'
     verdict: 다름
     owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
     evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs`의 `agent_diag`,
-      `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs`의 `cmd_diag`,
-      `src/cli/run.rs:311`. watch-agent-turn이 이 API를 소비'
+      `src/services/agents/turn.rs`의 `load_agent_turn_status_pg`, `src/services/dispatched_sessions/output.rs:90,179,219`. watch-agent-turn이 이 API를 소비'
   - feature_id: null
     scope: watch-agent-turn
     tmux: 실제 상태·최근 터미널 출력 관찰
@@ -999,7 +1000,7 @@ host_parity:
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs`)'
   - feature_id: null
     scope: 일반 사용자 명령
-    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call`, `/sidecar`, `/allowall` 공통 handler·정책'
+    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call` (detail/minimal/off/status), `/sidecar`, `/allowall` 공통 handler·정책'
     herdr: 같은 handler·정책. 별도 agent dispatch·host 실행 효과는 해당 기능 행에서 판정
     verdict: 같음
     owner: '명령 정책, #8120 실기'

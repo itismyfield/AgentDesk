@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
-use poise::serenity_prelude::{self as serenity, ChannelId, UserId};
+use poise::serenity_prelude::{self as serenity, ChannelId};
 
 #[cfg(unix)]
 use crate::db::dispatched_sessions::hosted_execution::HostedObservation;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
-use crate::services::cluster::intake_turn::{IntakeExecution, IntakeRequest};
+use crate::services::cluster::intake_turn::IntakeRequest;
 #[cfg(unix)]
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 #[cfg(unix)]
@@ -19,11 +19,10 @@ use crate::services::session_host::HerdrExecutionReader;
 #[cfg(unix)]
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 
-use crate::services::discord::queue_io::transport::IntakeDeps;
-use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{DispatchLease, Intervention};
+use crate::domain::provider::ProviderKind;
+use crate::services::turn_orchestrator::Intervention;
 
-use super::super::{Error, SharedData};
+use super::super::SharedData;
 
 pub type PromoteBlockedFuture<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
@@ -52,26 +51,6 @@ type AttachRestartedHerdrSource = for<'a> fn(
     &'a (dyn HerdrExecutionReader + Sync),
 ) -> PortFuture<'a, HerdrSourceAttach>;
 
-type QueuedParentWatch =
-    fn(&Arc<SharedData>, &Arc<serenity::Http>, ProviderKind, (ChannelId, serenity::MessageId));
-
-pub struct QueuedAdmission<'a> {
-    pub provider: ProviderKind,
-    pub channel_id: ChannelId,
-    pub intervention: &'a Intervention,
-    pub request_owner: UserId,
-    pub request_owner_name: String,
-    pub defer_watcher_resume: bool,
-    pub wait_for_completion: bool,
-    pub dispatch_lease: Option<Arc<DispatchLease>>,
-}
-
-pub enum QueuedRun {
-    NotAdmitted,
-    RejectedRestore,
-    Finished(Result<IntakeExecution, Error>),
-}
-
 #[derive(Clone, Copy)]
 pub struct RouterPorts {
     #[cfg(unix)]
@@ -80,12 +59,6 @@ pub struct RouterPorts {
     pub owner_wake: fn(&Arc<SharedData>, ChannelId),
     pub promote_readiness_blocked:
         for<'a> fn(&'a Arc<SharedData>, &'a ProviderKind, ChannelId) -> PromoteBlockedFuture<'a>,
-    pub admit_and_finish_queued: for<'a> fn(
-        &'a IntakeDeps<'a>,
-        QueuedAdmission<'a>,
-        PortFuture<'a, ()>,
-    ) -> PortFuture<'a, QueuedRun>,
-    pub watch_queued_parent: QueuedParentWatch,
     pub owned_original: fn(&IntakeRequest, bool, PendingUploads, bool) -> Intervention,
     #[cfg(unix)]
     pub attach_restarted_herdr_source: AttachRestartedHerdrSource,

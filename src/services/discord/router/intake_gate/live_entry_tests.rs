@@ -17,7 +17,10 @@ use serde_json::{Value, json};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{Data, mailbox_snapshot, router, session_runtime as route};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+use crate::services::turn_orchestrator::{
+    Intervention, InterventionMode, pending_queue_item_to_intervention,
+    queued_head::{v2::Fault, v2_types::SnapshotV2},
+};
 
 #[derive(Clone, Default)]
 struct Trace(Arc<Mutex<Vec<u8>>>);
@@ -201,6 +204,28 @@ impl Transport {
     }
 }
 
+async fn wait_started<T>(started: &std::cell::RefCell<Vec<T>>, expected: usize) {
+    crate::test_support::wait::poll_within(
+        async || {
+            let seen = started.borrow().len();
+            (seen >= expected)
+                .then_some(())
+                .ok_or_else(|| format!("{seen} of {expected} inputs started"))
+        },
+        crate::test_support::wait::WAIT_CAP,
+        "accepted input start",
+    )
+    .await
+    .unwrap();
+}
+
+async fn nothing_waits(data: &Data, channel: serenity::ChannelId) -> bool {
+    mailbox_snapshot(&data.shared, channel)
+        .await
+        .v2_queue
+        .is_none_or(|(count, _)| count == 0)
+}
+
 async fn verify_channel_reads(
     transport: &Transport,
     data: &Data,
@@ -229,7 +254,6 @@ async fn verify_channel_reads(
         for (stage, result) in [
             ("auth", "rejected"),
             ("policy_http_thread_guard_target", "read"),
-            ("policy_http_target", "cached"),
         ] {
             let key = format!("msg_id={id} stage={stage} ");
             let result = format!("result={result}");
@@ -350,9 +374,7 @@ async fn verify_channel_policy_fallbacks(
         let obs = observe_intake_channel(http, id).await;
         assert_eq!(obs.effective_channel_id(), parent, "thread kind {kind}");
         for (provider, accepted) in [(&data.provider, true), (&ProviderKind::Codex, false)] {
-            let policy = obs
-                .validate_or_read(http, provider, &settings, Some(false))
-                .await;
+            let policy = obs.validate(provider, &settings, Some(false));
             assert_eq!(policy.is_ok(), accepted);
         }
         assert_eq!(binding(http, &data.provider, &obs).await, Owned);
@@ -387,7 +409,6 @@ async fn verify_channel_policy_fallbacks(
 }
 
 struct Outcome {
-    held: bool,
     original: Value,
     after: Value,
     queued: Vec<Intervention>,
@@ -435,8 +456,17 @@ async fn live_fixture(
 }
 
 async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
-    let (message, shared) = live_fixture(branch, root).await;
+    let (message, mut shared) = live_fixture(branch, root).await;
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, _| {};
     let channel = message.channel_id;
+    let mailbox = shared.mailbox(channel);
+    let persistence = shared.queue_persistence_context(&ProviderKind::Claude);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let (queue_path, _) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     let message_id = message.id;
     shared
         .core
@@ -457,7 +487,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
                 author_id: serenity::UserId::new(message.author.id.get() + 1),
                 author_is_bot: false,
                 message_id: older,
-                queued_generation: 0,
+                queued_generation: crate::services::discord::runtime_store::process_generation(),
                 source_message_ids: vec![older],
                 source_message_queued_generations: Vec::new(),
                 source_text_segments: Vec::new(),
@@ -476,21 +506,8 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
                 backlog,
             )
             .await;
-            for id in [older, message_id] {
-                for _ in
-                    0..crate::services::discord::busy_followup_retry_store::MAX_BUSY_RETRY_COUNT
-                {
-                    crate::services::discord::busy_followup_retry_store::record_busy_retry(
-                        &ProviderKind::Claude,
-                        channel.get(),
-                        id.get(),
-                        channel.get() + 8,
-                    )
-                    .unwrap();
-                }
-            }
             assert!(
-                crate::services::discord::mailbox_has_pending_soft_queue(
+                crate::services::discord::mailbox_ops::mailbox_has_pending_soft_queue(
                     &shared,
                     &ProviderKind::Claude,
                     channel
@@ -554,43 +571,68 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let event = serenity::FullEvent::Message {
         new_message: message,
     };
-    crate::services::turn_orchestrator::test_support::fail_queue_saves(channel, 1);
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            owner.fault = Fault::Before;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let task_data = data.clone();
     let task_ctx = ctx.clone();
     let mut called = tokio::spawn(async move {
-        let result = router::handle_event(&task_ctx, &event, &task_data).await;
-        (result, event)
+        let _ = router::handle_event(&task_ctx, &event, &task_data).await;
+        event
     });
     let completed = tokio::time::timeout(Duration::from_secs(10), &mut called).await;
     if completed.is_err() {
         called.abort();
         let _ = called.await;
     }
-    let (result, event) = completed
+    let event = completed
         .expect("fixture: native FullEvent completed; timeout is not a live-gate mutant kill")
         .expect("fixture: native handler task remained healthy");
     let serenity::FullEvent::Message { new_message } = event else {
         unreachable!()
     };
     let after = serde_json::to_value(&new_message).unwrap();
-    let snapshot = mailbox_snapshot(&shared, channel).await;
-    let queued = snapshot.intervention_queue;
-    let (durable, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        channel,
-    );
+    let (now, instant) = (std::time::SystemTime::now(), Instant::now());
+    let queued = mailbox
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|item| pending_queue_item_to_intervention(item, now, instant))
+        .collect();
+    let read_durable = || {
+        let snapshot: SnapshotV2 = match std::fs::read(&queue_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("{error}"),
+        };
+        snapshot
+            .items
+            .into_iter()
+            .map(|item| pending_queue_item_to_intervention(item, now, instant))
+            .collect::<Vec<_>>()
+    };
+    let durable = read_durable();
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            assert!(owner.fault == Fault::Before);
+            owner.fault = Fault::None;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
     if matches!(branch, Branch::IdleBacklog) {
         assert_eq!(transport.channel_reads(channel), 1, "live restore");
     }
     let http = transport.calls.lock().unwrap().clone();
     let logs = String::from_utf8(trace.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(
-        crate::services::turn_orchestrator::test_support::queue_save_faults(channel, false),
-        0,
-        "{branch:?}: the real queue save consumed the injected failure"
-    );
     let mut later = new_message.clone();
     later.id = serenity::MessageId::new(message_id.get() + 1);
     if matches!(branch, Branch::AllowedBot) {
@@ -605,11 +647,7 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
             .expect("later input and its duplicate succeed");
     }
     let followup_checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
-    let (saved, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        channel,
-    );
+    let saved = read_durable();
     assert!(
         saved.iter().all(
             |row| !row.source_message_ids.contains(&message_id) && row.message_id != message_id
@@ -623,7 +661,6 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
     let _ = (&mut transport.http).await;
     let _ = (&mut transport.gateway).await;
     Outcome {
-        held: result.is_err(),
         original,
         after,
         queued,
@@ -772,7 +809,6 @@ fn verify_save_failure(
             "{branch:?}: failed save must not log queued: {}",
             outcome.logs
         );
-        assert!(!outcome.held, "a failed save does not retain the input");
         let kept = |rows: &[Intervention]| rows.iter().all(|row| row.text == "older backlog");
         assert!(
             kept(&outcome.queued) && kept(&outcome.durable),
@@ -818,6 +854,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             shared.register_restart_recovery([(other, RestartWork::History)]);
             let transport = Transport::start().await;
             assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+            shared.http.cached_bot_token.set("test-token".into()).unwrap();
             let data = Arc::new(Data { shared: shared.clone(), token: "test-token".into(), provider: ProviderKind::Claude });
             let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let seen = delivered.clone();
@@ -830,7 +867,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
             let url = "https://cdn.discordapp.com/attachments/9284/1/one.txt";
             let first = message.id;
             let second = serenity::MessageId::new(first.get()+1);
-            for id in [first, second] {
+            for (started, id) in [first, second].into_iter().enumerate() {
                 if id == second {
                     message.content = "with one file".into();
                     message.id = id;
@@ -841,6 +878,7 @@ fn unrelated_recovery_allows_timed_live_intake_with_and_without_one_upload() {
                 }
                 let event = serenity::FullEvent::Message { new_message: message.clone() };
                 Box::pin(router::handle_event(&transport.ctx,&event,&data)).await.unwrap();
+                wait_started(&delivered, started + 1).await;
                 assert!(!shared.restart.reconcile_done.load(Ordering::Acquire));
                 assert!(shared.channel_restart_recovery_pending(other));
             }
@@ -922,7 +960,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .unwrap()
         .unwrap();
     assert!(
-        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false)),
+        matches!(entries.try_get(&key), TryResult::Present(stamp) if *stamp == (first, false, None)),
         "an unfinished mailbox probe must not pin its DashMap shard"
     );
     let right = promote();
@@ -943,7 +981,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
 
     let changed = serenity::MessageId::new(parent.get() + 2);
     let changed_key = format!("mid:{changed}");
-    entries.insert(changed_key.clone(), (first, false));
+    entries.insert(changed_key.clone(), (first, false, None));
     let (ready_probe, waiting) = oneshot::channel();
     let (release_probe, wait_for_change) = oneshot::channel();
     let changed_shared = shared.clone();
@@ -966,8 +1004,8 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         .await
         .unwrap()
         .unwrap();
-    let new_stamp = (Instant::now(), false);
-    assert_ne!(new_stamp, (first, false));
+    let new_stamp = (Instant::now(), false, None);
+    assert_ne!(new_stamp, (first, false, None));
     entries.insert(changed_key.clone(), new_stamp);
     release_probe.send(()).unwrap();
     assert_eq!(
@@ -1014,7 +1052,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         author_id: author,
         author_is_bot: false,
         message_id: head,
-        queued_generation: 0,
+        queued_generation: crate::services::discord::runtime_store::process_generation(),
         source_message_ids: vec![head, merged],
         source_message_queued_generations: Vec::new(),
         source_text_segments: Vec::new(),
@@ -1038,7 +1076,7 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
         Instant::now(),
     );
     for original in [active, merged, injected] {
-        entries.insert(format!("mid:{original}"), (first, false));
+        entries.insert(format!("mid:{original}"), (first, false, None));
         assert_eq!(
             admit_message_id(
                 entries,
@@ -1067,6 +1105,33 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     drop(inject_gate);
     shared.mailboxes.remove_fixture_for_test(parent);
     drop(root);
+}
+
+#[tokio::test]
+async fn a_thread_message_runs_when_its_parent_queue_cannot_be_read() {
+    use super::gate::{Arrival, admit_message_id, parent_owns_message};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let provider = &shared.provider;
+    let parent = serenity::ChannelId::new(940_632_889_000_000);
+    let message = serenity::MessageId::new(parent.get() + 1);
+    let queue = crate::services::turn_orchestrator::pending_queue_file_path(
+        provider,
+        &shared.token_hash,
+        parent,
+    )
+    .unwrap();
+    std::fs::create_dir_all(queue.parent().unwrap()).unwrap();
+    std::fs::write(&queue, "[]").unwrap();
+
+    let entries = &shared.dispatch.intake_dedup;
+    let now = Instant::now();
+    let in_parent = std::future::ready(false);
+    let first = admit_message_id(entries, provider, message, None, now, in_parent).await;
+    let in_thread = parent_owns_message(&shared, Some(parent), message);
+    let second = admit_message_id(entries, provider, message, Some(parent), now, in_thread).await;
+    assert_eq!([first, second], [Arrival::First, Arrival::Promoted]);
 }
 
 #[test]
@@ -1103,6 +1168,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
                 assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+                shared.http.cached_bot_token.set("test-token".into()).unwrap();
                 transport.channels.lock().unwrap().insert(thread.get(), (StatusCode::OK, json!({
                     "id": thread.to_string(), "type": 11, "guild_id": "96326000999",
                     "name": "routine-thread-with-no-provider-suffix", "parent_id": parent.to_string(),
@@ -1123,6 +1189,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 first.author.bot = true;
                 first.content = "Run the scheduled briefing".into();
                 transport.send(&data, first.clone()).await;
+                wait_started(&observed, 1).await;
 
                 let mut answer = first.clone();
                 answer.id = serenity::MessageId::new(first.id.get() + 1);
@@ -1135,6 +1202,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 reply.message_reference = Some(serenity::MessageReference::from((thread, answer.id)));
                 reply.referenced_message = Some(answer.into());
                 transport.send(&data, reply.clone()).await;
+                wait_started(&observed, 2).await;
 
                 let mut stranger = first.clone();
                 stranger.id = serenity::MessageId::new(first.id.get() + 3);
@@ -1153,6 +1221,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 transport.send(&data, alert).await;
                 dispatch.id = serenity::MessageId::new(first.id.get() + 6);
                 transport.send(&data, dispatch.clone()).await;
+                wait_started(&observed, 3).await;
                 assert!(transport.channel_reads(parent) > 0);
                 let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
@@ -1169,6 +1238,7 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                     let mut output_reply = reply.clone();
                     output_reply.id = serenity::MessageId::new(first.id.get()+7);
                     transport.send(&data,output_reply.clone()).await;
+                    assert!(nothing_waits(&data, thread).await);
                     assert!(observed.borrow().iter().all(|(_,req)| req.user_msg_id != output_reply.id));
                 }
                 let rows = observed.borrow();
@@ -1233,11 +1303,77 @@ async fn agy_standby_live_gate_leaves_checkpoint_untouched() {
     assert!(super::gate::left_for_remote_writer(&data, channel.get()));
     transport.send(&data, message).await;
     assert!(!shared.last_message_ids.contains_key(&channel));
-    assert!(
-        mailbox_snapshot(&shared, channel)
-            .await
-            .intervention_queue
-            .is_empty()
-    );
+    assert!(nothing_waits(&data, channel).await);
     assert!(transport.notices.lock().unwrap().is_empty());
+}
+
+#[test]
+fn forwarded_inputs_reach_live_intake() {
+    use crate::services::discord::catch_up::classification_order_tests::forwarded_inputs;
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "forwarded_inputs_reach_live_intake",
+        &[branch],
+        |root, _, runtime| {
+            runtime.block_on(async {
+                let (message, shared) = live_fixture(branch, root).await;
+                let transport = Transport::start().await;
+                assert!(
+                    shared
+                        .http
+                        .cached_serenity_ctx
+                        .set(transport.ctx.clone())
+                        .is_ok()
+                );
+                shared
+                    .http
+                    .cached_bot_token
+                    .set("test-token".into())
+                    .unwrap();
+                let data = Data {
+                    shared,
+                    token: "test-token".into(),
+                    provider: ProviderKind::Claude,
+                };
+                let delivered = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let seen = delivered.clone();
+                let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                    seen.borrow_mut().push((
+                        submission.request.user_msg_id,
+                        submission.request.user_text.clone(),
+                        submission.preloaded_uploads.len(),
+                    ));
+                    Ok(router::IntakeExecution::Executed)
+                });
+                let messages = forwarded_inputs(message);
+                for (started, msg) in messages.iter().enumerate() {
+                    transport.send(&data, msg.clone()).await;
+                    wait_started(&delivered, started + 1).await;
+                }
+                let mut blocked = messages[0].clone();
+                blocked.id = serenity::MessageId::new(blocked.id.get() + 3);
+                blocked.message_snapshots[0].content =
+                    format!("<@{}>", transport.ctx.cache.current_user().id);
+                data.shared
+                    .settings
+                    .write()
+                    .await
+                    .require_mention_channel_ids
+                    .push(blocked.channel_id.get());
+                let channel = blocked.channel_id;
+                transport.send(&data, blocked).await;
+                assert!(nothing_waits(&data, channel).await);
+                let rows = delivered.borrow();
+                assert_eq!(rows.len(), 3);
+                for (row, msg) in rows.iter().zip(messages) {
+                    assert_eq!(row.0, msg.id);
+                    assert!(row.1.contains("전달한 글"));
+                }
+                assert!(rows[0].1.contains("> /clear\n> !stop <@9001>"));
+                assert!(rows[1].1.contains("사진"));
+                assert_eq!(rows[1].2, 1);
+                assert!(rows[2].1.contains("읽을 수 없"));
+            });
+        },
+    );
 }

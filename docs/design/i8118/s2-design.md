@@ -580,7 +580,7 @@ E1~E31 — 판정·입력·생성
 | E8 | turn_host.rs:200–252 | 바꿈. Q1 상태표와 Pending 보류 |
 | E9 | turn_host.rs:282–318 | 바꿈. 사전 eligibility·typed wait, first 소비 없음 |
 | E10 | turn_host.rs:412–463 | 바꿈. child plan·late first permit·복구 입장 구분 |
-| E11 | `host_decision.rs:187` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
+| E11 | `host_decision.rs` | 부모 정책과 저장된 실행을 ThreadLaunch로 판정한다. |
 | E12 | discord/host_defer_gate.rs,298,309 | 남김. 공통 판정을 소비 |
 | E13 | intake_turn/host_refusal.rs:19 | 바꿈(공통). 새 자식 사전 허용·보류 |
 | E14 | intake_turn.rs | 바꿈(공통). 최종 child 판정. giant에 새 본체 없음 |
@@ -622,7 +622,7 @@ E32~E64 — 동의·관계·명령
 | E45 | clear_teardown.rs:72–81,148 | 첫 커밋에서 바꿈. 저장 행 우선, 미확인 fallback 금지 |
 | E46 | clear_teardown.rs:126 | 남김. own canary 전용 |
 | E47 | clear_report.rs:147 | 바꿈(공통). 정확한 child consent 정산 |
-| E48 | execution_cleanup.rs:272 | 남김. 명령의 current/next 판정 소비 |
+| E48 | execution_cleanup.rs의 `normal_end`(삭제됨) | 남김. 명령의 current/next 판정 소비 |
 | E49 | provider_settings.rs:211 | 남김. Tmux에만 기존 relaunch |
 | E50 | control.rs:396 | 남김. 동일 명령 판정 소비 |
 | E51 | restart.rs:291 | 바꿈(공통). 빈 fresh child는 Herdr vacant 경로 — [w2-P1-7] vacant에서 `ingress::adopt` 뒤 seed. |
@@ -667,7 +667,7 @@ E65~E93 — 정리·복구·출력·배치
 | E85 | tui_o/writer/actor.rs:462–470 | 남김. boot gate 뒤 현재 실행, 미정산 출력 보호 — [w2-P1-8] 같음. |
 | E86 | writer/input_notices/admission.rs:131 | 남김. boot gate 뒤 current fence — [w2-P1-8] 같음. |
 | E87 | writer/rotation/readers.rs:806 | 남김/S4. Codex 전용 |
-| E88 | discord/queue_dispatch.rs:253 | 남김. own canary 자동 개입 |
+| E88 | discord/queue_dispatch.rs:253 (삭제됨, #9307) | 남김. own canary 자동 개입 |
 | E89 | herdr_launch.rs:550 | 바꿈. 자식 owner와 immutable child context로 Pending 설치 — [w2-P1-4] command 확정 미전송·불명 구분을 Pending 정산이 소비. |
 | E90 | launch_host.rs:619, model.rs:238 | 바꿈. parent-workspace TabCreate — [w2-P1-4] `create_checked` 결과 구분은 S2b에서 먼저 착지. |
 | E91 | herdr_launch/unplaced.rs:229,316 | 바꿈. tab marker·tab residue·기존 nonce 복구 |

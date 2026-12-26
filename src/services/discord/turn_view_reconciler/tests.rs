@@ -251,7 +251,7 @@ async fn native_direct_injection_stays_pending_until_join_and_never_shows_mailbo
 #[tokio::test]
 async fn native_return_requires_queue_custody_and_replaces_joined_even_after_restart() {
     use crate::services::turn_orchestrator::queued_head::{
-        root_test_support::human, v2::actor::InputLocation,
+        root_test_support::human, v2_types::InputLocation,
     };
     let _root = scoped_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
@@ -278,10 +278,14 @@ async fn native_return_requires_queue_custody_and_replaces_joined_even_after_res
         view.native_marker(&shared, channel, message, TurnViewState::Queued)
             .await;
         assert_eq!(view.ops().len(), before);
-        let enqueued = mailbox
-            .enqueue(human(message.get(), 1, "returned"), persistence)
-            .await;
-        assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &mailbox,
+            channel,
+            human(message.get(), 1, "returned"),
+            &persistence,
+        )
+        .await
+        .unwrap();
         assert!(mailbox.v2_input_location(message.get()).await == Ok(InputLocation::Queued));
         assert!(
             view.native_marker(&shared, channel, message, TurnViewState::Queued)
@@ -2171,7 +2175,11 @@ async fn confirm_queued_injection(shared: &SharedData, target: TurnViewTarget, l
 
 async fn finish_observed_injection(shared: &Arc<SharedData>, target: TurnViewTarget, error: &str) {
     let reconciler = &shared.turn_view_reconciler;
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
+    reconciler.clear_busy_injected(
+        shared.clone(),
+        target.channel_id,
+        Some(('✅', true, "busy_inject_idle")),
+    );
     tokio::time::timeout(time::Duration::from_secs(2), async {
         while !reconciler
             .ops()
@@ -2221,7 +2229,11 @@ async fn reg_7832_unobserved_busy_injection_keeps_plus_without_hourglass() {
     confirm_queued_injection(&shared, target, "unobserved-injection").await;
     let reconciler = &shared.turn_view_reconciler;
     assert_eq!(reconciler.pending_injected_count(target.channel_id), 0);
-    reconciler.clear_busy_injected(shared.clone(), target.channel_id, false);
+    reconciler.clear_busy_injected(
+        shared.clone(),
+        target.channel_id,
+        Some(('✅', true, "busy_inject_idle")),
+    );
     tokio::task::yield_now().await;
     assert_eq!(
         snapshot_reactions(reconciler, target),

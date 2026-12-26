@@ -1,6 +1,8 @@
 mod enqueue_loss;
 mod intake_dispatch;
 mod intake_gate;
+#[cfg(unix)]
+pub(super) use intake_gate::busy_inject::acp_steer::offer_seat;
 mod intake_queue_transaction;
 pub(in crate::services::discord) mod message_handler;
 mod ports;
@@ -24,16 +26,15 @@ pub(super) use intake_dispatch::prepare_catch_up_uploads;
 #[cfg(test)]
 pub(in crate::services::discord) use intake_dispatch::replay_admission;
 pub(crate) use intake_dispatch::{
-    IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, SourceDisposition,
-    admit_queued_intake, admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake,
-    dispatch_text_intake, finish_admitted_queued_intake, finish_admitted_text_intake,
-    finish_nonlocal_attachment_admission, live_checkpoint_waits, resolve_attachment_admission,
-    start_owner_front,
+    IntakeOrigin, IntakeSubmission, SourceDisposition, admit_text_intake,
+    dispatch_live_text_intake, dispatch_skill_intake, finish_admitted_text_intake,
+    finish_nonlocal_attachment_admission, resolve_attachment_admission, start_owner_front,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use intake_gate::busy_inject::test_support as busy_inject_support;
 pub(super) use intake_gate::{
-    TurnBotIds, TurnMessageRejection, handle_event, turn_message_rejection,
+    TurnBotIds, TurnMessageRejection, build_reply_context, forwarded_message, handle_event,
+    is_forwarded, should_skip_for_missing_required_mention, turn_message_rejection,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use message_handler::set_hosted_tui_promote_busy_for_tests;

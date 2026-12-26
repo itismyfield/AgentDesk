@@ -80,8 +80,8 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 ```
 
 1. Extract only the verified archive. Keep its `dashboard/dist` and bundled runtime files together; use the extracted directory as `AGENTDESK_ROOT_DIR` or install its contents under the chosen runtime root.
-2. Run `agentdesk init` using the extracted binary (`agentdesk.exe init` on Windows). The default root is `~/.adk/release` or `%USERPROFILE%\.adk\release` unless `AGENTDESK_ROOT_DIR` is set.
-3. Start `agentdesk dcserver` directly, or register the generated service path with `systemd --user` on Linux or `nssm` / `sc.exe` on Windows.
+2. Run `agentdesk onboarding` using the extracted binary (`agentdesk.exe onboarding` on Windows). The default root is `~/.adk/release` or `%USERPROFILE%\.adk\release` unless `AGENTDESK_ROOT_DIR` is set.
+3. Follow `agentdesk guide onboarding` for [private JSON input](docs/onboarding.md), optional service registration and the first reply check. Run `agentdesk dcserver` directly for a foreground server.
 4. Verify the host runtime with `agentdesk doctor`. To let doctor restart the service, use `agentdesk doctor --fix --allow-restart`.
 
 Installing the native binary does not configure an interactive session host. For a managed Claude or Codex terminal on Unix, see [Hosted Terminal Sessions](#hosted-terminal-sessions). A turn that requires a managed terminal does not switch to a headless provider CLI when its host is unavailable.
@@ -98,11 +98,12 @@ cargo build --release --bin agentdesk
 # Verify the dashboard with the same command CI uses (Node >=22)
 ./scripts/verify-dashboard.sh
 
-# Initialize
-./target/release/agentdesk init
+# Inspect setup, then supply the required JSON using the guide
+./target/release/agentdesk guide onboarding
+./target/release/agentdesk onboarding
 ```
 
-On Windows: run the same Git and Cargo commands, use `bash ./scripts/verify-dashboard.sh` from Git Bash, then run `.\target\release\agentdesk.exe init` in PowerShell.
+On Windows: run the same Git and Cargo commands, use `bash ./scripts/verify-dashboard.sh` from Git Bash, then run `.\target\release\agentdesk.exe onboarding` in PowerShell.
 
 #### Shared rustc Cache with `sccache`
 
@@ -176,6 +177,8 @@ If your skills live outside the default roots, pass one or more `--skills-root <
 
 ## Onboarding
 
+For setup without the dashboard, start with `agentdesk guide onboarding`. Use `agentdesk onboarding` to inspect progress and [provide private JSON](docs/onboarding.md) through stdin or a 0600 file. Re-run it after an interruption. Once the service responds, use `agentdesk discord read <CHANNEL_ID>` to check the first reply.
+
 On macOS the installer opens the local dashboard for onboarding after the new server is ready. The default address is `http://127.0.0.1:8791`; it can differ for custom install roots. Keep it bound to loopback by default and follow the [authenticated remote dashboard guide](docs/operations/remote-dashboard-auth.md) for access from another machine. The onboarding wizard walks you through:
 
 ### Step 1: Discord Bot Setup
@@ -192,7 +195,7 @@ Create Discord bots in the [Discord Developer Portal](https://discord.com/develo
 After entering and validating each bot token, the wizard generates OAuth2 invite links with the correct permissions pre-configured — just click to invite each bot to your Discord server.
 
 ### Step 2: Provider Verification
-The wizard checks whether Claude Code or Codex CLI is installed and authenticated on your machine. If not, it provides installation and login instructions. Provider setup is **not required** to complete onboarding — you can configure it later.
+Both setup paths check the selected Claude, Codex or Antigravity CLI login, PostgreSQL and terminal engine before applying changes. Follow the installation or login instructions and rerun setup if a check fails.
 
 #### Claude TUI Hosting Security Note
 When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. Treat the configured working directory as the security boundary for that hosted process: use a dedicated worktree or workspace for each task, and do not point hosted sessions at broad home, credential, or operator directories.
@@ -270,7 +273,7 @@ AgentDesk can run multiple release instances against one PostgreSQL control plan
 ### Memory, MCP, and GitHub
 - **Memory** — `memory.backend` selects file-based memory or a Memento MCP server (`auto`, `file`, or `memento`). `/api/memory/recall` and `/remember` expose it over HTTP.
 - **MCP servers** — The top-level `mcp_servers:` registry is the runtime MCP catalog; `agentdesk config sync-mcp` syncs it to provider MCP settings.
-- **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create and close issues and summarize pull requests.
+- **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create issues.
 
 ### Web Dashboard
 A React dashboard served from the same binary. Its pages are Home, Agents, Projects, Routines, Stats, Audit, Settings, and Release notes, plus the onboarding wizard.
@@ -428,21 +431,21 @@ Every subcommand, nested subcommand, flag, and positional argument is generated
 from the clap definitions in `src/cli/args.rs`: see
 [docs/generated/cli-reference.md](docs/generated/cli-reference.md) (regenerate
 with `python3 scripts/generate_cli_reference.py`; CI fails when it drifts).
-`agentdesk --help` and `agentdesk <command> --help` print the same information
+`agentdesk --help` and `agentdesk <command> --help` show public commands and their arguments
 at runtime.
 
 Frequently used entry points:
 
 ```
 agentdesk dcserver                               # Start Discord control plane
-agentdesk init                                   # Interactive setup wizard
+agentdesk onboarding                             # Inspect setup and required fields
 agentdesk doctor [--fix] [--profile quick|deep|security]
-agentdesk status                                 # Runtime health summary
+agentdesk dashboard                              # Open the dashboard or print its URL over SSH
 agentdesk herdr status                           # Herdr session host state
 agentdesk send --target channel:<ID> --content <TEXT>
 agentdesk decision ask --json-file <FILE>        # Store a decision request
 agentdesk api GET /api/health                    # Call any API endpoint
-agentdesk deploy                                 # Build workspace + promote to release
+scripts/deploy-release.sh                        # Approved release workflow
 ```
 
 `agentdesk send` posts to `/api/discord/send` on the local Full server. Use
@@ -460,10 +463,9 @@ server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn
 it posts to `/api/agents/{id}/handoff` instead, without an announcement.
 Both modes honor `--channel-kind` and `--no-prefix`.
 
-`agentdesk force-kill --session-key <KEY>` posts to
-`/api/sessions/{key}/force-kill` on the same server and preserves Herdr executions.
+To stop a session, use the dashboard or the authenticated `POST /api/sessions/{key}/force-kill` operation. Confirm the target first: the server enforces host-specific termination policy and may stop a verified Herdr execution.
 
-If the server is unreachable, all three commands print one error line to
+If the server is unreachable, `send` and `send-to-agent` print one error line to
 stderr and exit with status 1. None falls back to direct database or Discord access.
 
 Use the same HTTP API for agent records from the CLI:
@@ -483,7 +485,7 @@ or PostgreSQL. For managed workspace and channel setup, use
 
 ## API Overview
 
-Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [generated route inventory](docs/generated/route-inventory.md) maps routes to their implementation. Key groups:
+Use `/api/docs` on a running Full server or `agentdesk guide api` offline. The [generated route inventory](docs/generated/route-inventory.md) maps routes to their implementation. Key groups:
 
 | Group | Endpoints | Description |
 |-------|-----------|-------------|
@@ -493,9 +495,9 @@ Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [gener
 | `/api/routines` | Attach, pause, resume, run-now, runs, webhooks | Routines |
 | `/api/campaigns` | Work ledger, history, node updates and deploy-check evidence | Campaigns |
 | `/api/decisions` | Ask, read | Decision requests |
-| `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
+| `/api/cluster` | Nodes | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
-| `/api/github` | Repo sync, issue create, PR summary | GitHub integration |
+| `/api/github` | Repo sync, issue create | GitHub integration |
 | `/api/discord` | `/send`, `/send-to-agent`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
 | `/api/memory` | Recall, remember, forget | Agent memory |
 | `/api/health` | Public safe health summary | Service status |
@@ -538,14 +540,14 @@ The dashboard is a static React build served by the Full server. Execution-only 
 ### Design Principles
 1. **Single Binary** — One Rust binary; PostgreSQL is the only required external runtime dependency
 2. **Single Process Per Node** — Each node is one `agentdesk dcserver` process; multinode coordination is persisted in PostgreSQL rather than a sidecar coordinator
-3. **Single Database Control Plane** — PostgreSQL holds the shared state (agents, sessions, routines, campaigns, decision requests, kv_meta, worker nodes, resource locks, phase evidence). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers; SQLite compatibility files are migration inputs, not a live runtime backend.
+3. **Single Database Control Plane** — PostgreSQL holds the shared state (agents, sessions, routines, campaigns, decision requests, kv_meta, worker nodes). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers.
 4. **Sessions Outside the Server** — A managed TUI runs in its host, so restarting `dcserver` need not end the pane. Non-interactive CLI turns do not have this reattachment guarantee.
 5. **Self-Contained** — No Node.js, Python, or other runtimes needed at deploy time
 6. **No Policy VM** — Product behavior is Rust; the only embedded scripting is the routine runtime
 
 ## Limitations
 
-- **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk init`, but native runtime setup is still a manual path.
+- **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk onboarding`, but native runtime setup is still a manual path.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
 - **Recovery is tied to the original host** — A session name alone cannot identify a live Herdr pane. If the host or its process has been replaced, restarting `dcserver` does not bring that pane back.
@@ -561,7 +563,7 @@ AgentDesk/
 ├── src/                        # Rust source
 │   ├── main.rs                 # Entry point + CLI dispatch
 │   ├── config.rs               # YAML configuration
-│   ├── cli/                    # CLI commands (dcserver, init, client)
+│   ├── cli/                    # CLI commands (dcserver, onboarding, client)
 │   ├── db/                     # PostgreSQL schema helpers, migrations, typed queries
 │   ├── domain/                 # Provider catalog and shared domain types
 │   ├── github/                 # Issue sync

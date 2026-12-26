@@ -50,10 +50,7 @@ fn a_followup_is_typed_only_outside_an_approval_and_held_until_recorded() {
                 nonce,
             ),
             None,
-            (
-                &idle.rollout,
-                std::fs::metadata(&idle.rollout).unwrap().len(),
-            ),
+            capture_codex_start(nonce, &idle.rollout).unwrap(),
             &gate(&idle.row).unwrap(),
             (PROMPT, &plan_prompt_submit(PROMPT).unwrap()),
         );
@@ -340,7 +337,6 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
     assert!(prompt.chars().count() > 1000);
     let plan = plan_prompt_submit(&prompt).unwrap();
     let path = &idle.rollout;
-    let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
         (
             &idle.row.owner.logical_key,
@@ -348,7 +344,7 @@ fn bound_native_codex_writes_large_multiline_once_without_geometry_replay() {
             &idle.row.execution_nonce,
         ),
         None,
-        (path, at),
+        capture_codex_start(&idle.row.execution_nonce, path).unwrap(),
         &target,
         (&prompt, &plan),
     )
@@ -403,6 +399,7 @@ async fn attached_rollout_completes_without_reinterpreting_startup_screen() {
     let token = Arc::new(CancelToken::new());
     token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner: idle.row.owner.clone(),
         channel_id: idle.row.owner.channel_id.parse().unwrap(),
@@ -490,7 +487,6 @@ fn native_followup_enters_once_under_a_two_row_status_line() {
     let prompt = "[User: 시험봇 (ID: 1000000000000000001)] 도구로 `date` 명령을 한 번 실행한 뒤, 마지막 줄에 T3CHK-codex-61046 만 써줘.";
     let plan = plan_prompt_submit(prompt).unwrap();
     let path = &idle.rollout;
-    let at = std::fs::metadata(path).unwrap().len();
     let written = followup_write(
         (
             &idle.row.owner.logical_key,
@@ -498,7 +494,7 @@ fn native_followup_enters_once_under_a_two_row_status_line() {
             &idle.row.execution_nonce,
         ),
         None,
-        (path, at),
+        capture_codex_start(&idle.row.execution_nonce, path).unwrap(),
         &target,
         (prompt, &plan),
     );
@@ -658,6 +654,7 @@ async fn native_warm_owner_effect_is_single_use_and_does_not_seal_clear_evidence
     let token = Arc::new(CancelToken::new());
     token.prepare_herdr_interrupt(ProviderKind::Codex, &idle.row.owner);
     let turn = CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner,
         channel_id: channel,

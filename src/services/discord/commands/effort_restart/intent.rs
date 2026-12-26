@@ -3,11 +3,11 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::domain::host_observation::EffortResume;
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::SharedData;
 pub(in crate::services::discord) use crate::services::discord::queue_io::resume_intent::{
     record, record_herdr,
 };
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::effort_intent::EffortRestart;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
@@ -51,6 +51,7 @@ pub(in crate::services::discord) async fn herdr_resume(
     Ok(read(&mailbox).await?.and_then(|intent| {
         let retired_nonce = intent.cut.as_ref()?.herdr.clone()?;
         (!intent.cancelled).then(|| EffortResume {
+            original: None,
             required: intent.pending().is_some(),
             operation: intent.operation,
             native_session: intent.native_session,

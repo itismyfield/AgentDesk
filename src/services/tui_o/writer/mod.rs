@@ -1,6 +1,3 @@
-//! The O writer: posts transcript pieces under gateway ownership and a delivery lease, settles
-//! unclear results from history, and permits one durable retry after confirmed absence.
-
 pub mod activation;
 pub mod actor;
 pub mod adoption;
@@ -22,12 +19,11 @@ pub mod owed;
 pub mod physical_end;
 pub mod pieces;
 pub mod progress;
-pub mod reply_anchor;
-// Test builds open it to the replay tests mounted in the discord-layer test host.
 #[cfg(not(any(test, feature = "test-support")))]
 mod replay;
 #[cfg(any(test, feature = "test-support"))]
 pub mod replay;
+pub mod reply_anchor;
 pub mod restart_end;
 mod stale_backlog;
 pub use replay::ReplaySummary;
@@ -54,8 +50,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::services::tui_o::shadow::SourceId;
 
-/// Derived per channel from its boot ownership, never read from config; nothing is posted unless
-/// enabled.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WriterConfig {
@@ -63,13 +57,11 @@ pub struct WriterConfig {
     pub producer_absent: bool,
 }
 
-/// Reader policy selected explicitly by an engine caller; the default keeps FDs open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReaderConfig {
     pub dormant: bool,
 }
 
-/// Stable producer evidence; observation revisions and repeated publications are not identities.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProducerPresence {
     Absent,
@@ -83,7 +75,6 @@ pub struct ProducerObservation {
     pub incarnation: Option<String>,
 }
 
-/// A message as Discord returned it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeenMessage {
     pub id: u64,
@@ -94,19 +85,15 @@ pub struct SeenMessage {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PostOutcome {
     Created(SeenMessage),
-    /// 400, 403 or 404: the channel refuses the post and a retry changes nothing.
     Refused(u16),
-    /// The original execution cannot authorize a request; no request left.
     Withheld(String),
     NotSent(String, Option<chrono::DateTime<chrono::Utc>>),
-    /// 5xx, timeout or a transport failure: the message may exist.
     Uncertain(String),
 }
 
 pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
 
@@ -145,8 +132,6 @@ pub trait DiscordPort: Send + Sync + 'static {
     fn codex_subscription_check(&self) -> fn(&str) -> bool {
         |_| false
     }
-    /// The first poll runs under the ownership gate and starts the request; the future owns
-    /// everything it needs.
     fn post(
         &self,
         channel: u64,
@@ -169,7 +154,6 @@ pub trait DiscordPort: Send + Sync + 'static {
         }
     }
 
-    /// Sends with origin evidence and an optional reply reference.
     fn post_origin_reply(
         &self,
         channel: u64,
@@ -185,13 +169,11 @@ pub trait DiscordPort: Send + Sync + 'static {
         self.post_origin(channel, content, origin)
     }
 
-    /// Marks an input confirmed to have joined a running turn; a port without reactions skips it.
     fn mark_joined(&self, channel: u64, message: u64) -> impl Future<Output = ()> + Send + 'static {
         let _ = (channel, message);
         std::future::ready(())
     }
 
-    /// One writer unit's image under its caption; a port without uploads sends nothing.
     fn post_unit_attachment(
         &self,
         channel: u64,
@@ -208,14 +190,11 @@ pub trait DiscordPort: Send + Sync + 'static {
         ))
     }
 
-    /// Up to `confirm::HISTORY_PAGE` messages with ids above `after`, in any order.
     fn history_after(
         &self,
         channel: u64,
         after: u64,
     ) -> impl Future<Output = Result<Vec<SeenMessage>, String>> + Send;
-    /// One message by id: `Ok(None)` is a 404; a refusal, server or transport failure, or an
-    /// unreadable body is an error.
     fn message(
         &self,
         channel: u64,
@@ -223,11 +202,8 @@ pub trait DiscordPort: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Option<SeenMessage>, String>> + Send;
 }
 
-/// The channel's shared delivery lease, held from before admission until the result is recorded
-/// and the POST task has ended.
 pub trait DeliveryLease: Send + Sync {
     type Held: Send + 'static;
-    /// `None` when another holder has it; the piece waits and is never posted without it.
     fn try_acquire(&self, channel: u64, serial: u64) -> Option<Self::Held>;
     fn writer_unavailable(&self, _channel: u64) {}
 }
@@ -243,7 +219,6 @@ pub enum RetainedReaderReason {
 
 pub type RetainedReader = (String, RetainedReaderReason);
 
-/// Raised from the first occurrence; A1-5 routes these to health and the operator channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WriterAlarm {
     Blocked {
@@ -266,11 +241,9 @@ pub enum WriterAlarm {
         source: SourceId,
         detail: String,
     },
-    /// The writer host stopped before any store write, so Legacy keeps the channel's output.
     Released {
         detail: String,
     },
-    /// Adopted at Legacy's cursor: Legacy's undelivered records in `from..to` are posted by neither.
     Abandoned {
         source: SourceId,
         from: u64,
@@ -285,37 +258,31 @@ pub enum WriterAlarm {
     Unresolved {
         serial: u64,
         reason: String,
+        stalls_output: bool,
     },
     NotFound {
         serial: u64,
     },
-    /// Capture waits until delivered segments are collected; nothing is dropped.
     SpoolFull,
-    /// Ready or Prepared work has waited more than five minutes; this only reports the wait.
     WaitingTooLong {
         incident: String,
         ready: usize,
         prepared: Option<u64>,
     },
-    /// The binding log skipped a seq; the channel stops before applying anything past it.
     BindingGap {
         expected: u64,
         found: u64,
     },
-    /// The binding log could not be read; binds past `checkpoint` wait until it can.
     BindingLogUnavailable {
         checkpoint: Option<u64>,
         detail: String,
     },
-    /// A bind whose transcript file is still unnamed; later binds wait behind it.
     BindingPending {
         seq: u64,
     },
-    /// The source spools but posts nothing until its start is resolved.
     BoundaryPending {
         source: SourceId,
     },
-    /// An old source kept growing well after its successor was bound; both stay read.
     SourceStillGrowing {
         source: SourceId,
     },
@@ -324,17 +291,13 @@ pub enum WriterAlarm {
         open: usize,
         uncertain: usize,
     },
-    /// Replaced, fully read sources still hold enough readers to require retention attention.
     ReaderRetentionStalled {
         reading: usize,
         retained: usize,
         sources: Vec<RetainedReader>,
     },
-    /// A retired source grew; it is read again.
     RetiredSourceGrew {
         source: SourceId,
-        /// The job of an operator's transition cleanup its cursor records: a past cleanup of the
-        /// source, which need not be what retired it this time.
         cleanup_history: Option<String>,
     },
     CleanupRetired {
@@ -343,20 +306,15 @@ pub enum WriterAlarm {
         modified: std::time::SystemTime,
         age: std::time::Duration,
     },
-    /// The full spool refuses an old source's tail, its successor waits behind that tail, and an
-    /// announced unit keeps GC off; nothing can move, so the channel stops for an operator.
     RotationStalled {
         source: SourceId,
     },
-    /// The home keeps a channel it committed to O although its writer selection no longer names it.
     SelectionMissing,
-    /// The home keeps output ownership, but cannot start a writer without a configured binding.
     BindingMissing,
 }
 
 pub trait AlarmSink: Send + Sync {
     fn raise(&self, channel: u64, alarm: WriterAlarm);
-    /// No overdue work remains; a later overdue wait is a new incident.
     fn waiting_cleared(&self, _channel: u64) {}
     fn reconcile_reader_count(&self, _channel: u64, _count: usize) {}
     fn reconcile_retained_readers(
@@ -366,11 +324,8 @@ pub trait AlarmSink: Send + Sync {
         _retained: &[RetainedReader],
     ) {
     }
-    /// Pending boundaries of selected sources after a successful restore or capture.
     fn reconcile_boundary_pending(&self, _channel: u64, _count: usize) {}
-    /// Whether the host will start the halted writer again after a wait.
     fn resume_pending(&self, _channel: u64, _pending: bool) {}
-    /// The halt ended: a recovered writer is about to start in its place.
     fn halt_cleared(&self, _channel: u64) {}
     fn unresolved_cleared(&self, _channel: u64) {}
 }

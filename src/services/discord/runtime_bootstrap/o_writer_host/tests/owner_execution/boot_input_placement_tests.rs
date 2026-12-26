@@ -47,7 +47,7 @@ async fn placement_case(late: bool) {
             let channel = serenity::ChannelId::new(f.channel);
             let done = wakes::KickoffCompletion::install(channel);
             f.release.add_permits(1);
-            done.post_enqueue_snapshots(0, 1, CAP).await;
+            done.requests_processed(1, CAP).await;
             assert!(host::channel_accepts(f.channel));
 
             let generation = crate::services::discord::runtime_store::generation_path().unwrap();
@@ -58,15 +58,7 @@ async fn placement_case(late: bool) {
                 .reconcile_done
                 .store(true, Ordering::SeqCst);
             assert_eq!(
-                queue_io::input_owner::ingress::ADOPTS
-                    .scope(
-                        true,
-                        queue_io::input_owner::ingress::adopt(
-                            &f.shared,
-                            &ProviderKind::Claude,
-                            channel
-                        ),
-                    )
+                queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel)
                     .await,
                 Ok(true)
             );
@@ -143,18 +135,14 @@ async fn placement_case(late: bool) {
                 Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
             });
             assert_eq!(
-                queue_io::input_owner::ingress::ADOPTS
-                    .scope(
-                        true,
-                        queue_io::input_owner::ingress::intake(
-                            &f.shared,
-                            &ProviderKind::Claude,
-                            &f.request(),
-                            Vec::new(),
-                            queue_io::input_owner::ingress::IntakeSource::Live,
-                        ),
-                    )
-                    .await,
+                queue_io::input_owner::ingress::intake(
+                    &f.shared,
+                    &ProviderKind::Claude,
+                    &f.request(),
+                    Vec::new(),
+                    queue_io::input_owner::ingress::IntakeSource::Live,
+                )
+                .await,
                 Some(queue_io::input_owner::ingress::Intake::Accepted)
             );
             assert_eq!(

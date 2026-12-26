@@ -48,8 +48,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
     use crate::services::discord::admin_host_guard::tests::api_child;
     use crate::services::discord::health::test_support::{HeadlessHost, admit_child_thread};
     use crate::services::discord::{
-        OWNER_ADOPTS_FOR_TEST, input_mailbox_for_test, mailbox_finish_turn, mailbox_try_start_turn,
-        runtime_store,
+        input_mailbox_for_test, mailbox_finish_turn, mailbox_try_start_turn, runtime_store,
     };
     use crate::services::provider::CancelToken;
     use axum::Json;
@@ -109,7 +108,7 @@ async fn thread_worker_dispatch_and_recursion_guard_pg() {
         }))
         .unwrap();
         let handoff = Box::pin(agent_handoff(State(state), Path(to.into()), Json(body)));
-        let (status, Json(value)) = OWNER_ADOPTS_FOR_TEST.scope(true, handoff).await;
+        let (status, Json(value)) = handoff.await;
         (status.as_u16(), value)
     };
 

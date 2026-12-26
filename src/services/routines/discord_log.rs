@@ -8,11 +8,11 @@ use std::sync::Arc;
 use crate::domain::bot_role::UtilityBotRole;
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
-use super::execution_mode::run_attention_in_routine_thread;
+use super::execution_mode::{AttentionTarget, attention_target};
 use super::provider_choice::{AgentProviderChannels, routine_thread_route};
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
-use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
+use super::store::{RoutineRecord, RoutineStore};
 use super::text::compact;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -34,6 +34,7 @@ enum LogDedupe {
 
 struct RoutineLogSubject<'a> {
     store: Option<&'a RoutineStore>,
+    attention: AttentionTarget,
     routine_id: &'a str,
     routine_name: &'a str,
     agent_id: Option<&'a str>,
@@ -41,13 +42,21 @@ struct RoutineLogSubject<'a> {
 }
 
 impl<'a> RoutineLogSubject<'a> {
-    fn new(store: &'a RoutineStore, routine: &'a RoutineRecord) -> Self {
+    fn new(
+        store: &'a RoutineStore,
+        routine: &'a RoutineRecord,
+        attention: AttentionTarget,
+    ) -> Self {
+        let thread = attention == AttentionTarget::Thread;
         Self {
-            store: Some(store),
+            store: thread.then_some(store),
+            attention,
             routine_id: &routine.id,
             routine_name: &routine.name,
             agent_id: routine.agent_id.as_deref(),
-            thread_id: routine.discord_thread_id.as_deref(),
+            thread_id: thread
+                .then_some(routine.discord_thread_id.as_deref())
+                .flatten(),
         }
     }
 }
@@ -94,11 +103,14 @@ impl RoutineDiscordLogger {
     ) -> LogResult {
         let reason_code = event.reason_code();
         let routine = load_logged_routine(store, routine_id, reason_code).await?;
-        if !self.routine_attention_in_thread(store, &routine).await? {
+        let attention = self.routine_attention_target(store, &routine).await?;
+        if attention == AttentionTarget::None
+            || attention == AttentionTarget::Channel && event != RoutineLifecycleEvent::Paused
+        {
             return Ok(false);
         }
         self.log_to_routine_target(
-            RoutineLogSubject::new(store, &routine),
+            RoutineLogSubject::new(store, &routine, attention),
             reason_code,
             &format!("routine:{routine_id}:{reason_code}"),
             &routine_lifecycle_message(&routine, event),
@@ -122,54 +134,6 @@ impl RoutineDiscordLogger {
         status
     }
 
-    pub async fn log_recovery(
-        &self,
-        store: &RoutineStore,
-        recovered: &RecoveredRoutineRun,
-    ) -> RoutineDiscordLogStatus {
-        let status: RoutineDiscordLogStatus = self.post_recovery(store, recovered).await.into();
-        self.persist_run_log_status(store, &recovered.run_id, &status)
-            .await;
-        status
-    }
-
-    async fn post_recovery(
-        &self,
-        store: &RoutineStore,
-        recovered: &RecoveredRoutineRun,
-    ) -> LogResult {
-        if !run_attention_in_thread(store, &recovered.run_id).await? {
-            return Ok(false);
-        }
-        let thread_id = recovered.discord_thread_id.as_deref();
-        if thread_id.and_then(parse_channel_id).is_none() {
-            tracing::info!(
-                routine_id = %recovered.routine_id,
-                routine = %recovered.name,
-                run_id = %recovered.run_id,
-                "routine recovery has no discord thread; logging instead of posting"
-            );
-            return Ok(false);
-        }
-        self.log_to_routine_target(
-            RoutineLogSubject {
-                store: Some(store),
-                routine_id: &recovered.routine_id,
-                routine_name: &recovered.name,
-                agent_id: recovered.agent_id.as_deref(),
-                thread_id,
-            },
-            "routine_recovery_resumed",
-            &format!(
-                "routine:{}:run:{}:recovery",
-                recovered.routine_id, recovered.run_id
-            ),
-            &recovery_message(recovered),
-            LogDedupe::Standard,
-        )
-        .await
-    }
-
     pub async fn log_stale_paused(
         &self,
         store: &RoutineStore,
@@ -189,11 +153,14 @@ impl RoutineDiscordLogger {
         paused_for_secs: i64,
         dedupe_ttl_secs: i64,
     ) -> LogResult {
-        if !self.routine_attention_in_thread(store, routine).await? {
+        let attention = self.routine_attention_target(store, routine).await?;
+        if attention == AttentionTarget::None {
             return Ok(false);
         }
-        let subject = RoutineLogSubject::new(store, routine);
-        if subject.thread_id.and_then(parse_channel_id).is_none() {
+        let subject = RoutineLogSubject::new(store, routine, attention);
+        if attention == AttentionTarget::Thread
+            && subject.thread_id.and_then(parse_channel_id).is_none()
+        {
             tracing::warn!(
                 routine_id = %routine.id,
                 routine = %routine.name,
@@ -294,19 +261,34 @@ impl RoutineDiscordLogger {
                 }
             }
         }
-        self.resolve_primary_log_target(agent_id).await.map(Some)
+        self.resolve_primary_log_target(subject, agent_id)
+            .await
+            .map(Some)
     }
 
-    async fn resolve_primary_log_target(&self, agent_id: &str) -> Result<RoutineLogTarget, String> {
-        let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent_id)
-            .await
-            .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-            .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-        let primary_channel = bindings
-            .primary_channel()
-            .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
-        let channel_id = log_channel_id(agent_id, &primary_channel)?;
-        let provider = bindings.resolved_primary_provider_kind();
+    async fn resolve_primary_log_target(
+        &self,
+        subject: &RoutineLogSubject<'_>,
+        agent_id: &str,
+    ) -> Result<RoutineLogTarget, String> {
+        let (channel, provider) = if subject.attention == AttentionTarget::Channel {
+            let (_, route, _) = routine_thread_route(&self.pool, subject.routine_id, agent_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            (route.channel, Some(route.provider))
+        } else {
+            let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent_id)
+                .await
+                .map_err(|error| {
+                    format!("load agent bindings for routine log {agent_id}: {error}")
+                })?
+                .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
+            let primary_channel = bindings.primary_channel().ok_or_else(|| {
+                format!("agent {agent_id} has no primary channel for routine log")
+            })?;
+            (primary_channel, bindings.resolved_primary_provider_kind())
+        };
+        let channel_id = log_channel_id(agent_id, &channel)?;
         if provider.is_none() {
             tracing::warn!(
                 "agent {agent_id} has no primary provider for routine log; trying fallback bots"
@@ -441,9 +423,12 @@ async fn load_logged_routine(
         .ok_or_else(|| format!("routine {routine_id} not found while logging {logging}"))
 }
 
-async fn run_attention_in_thread(store: &RoutineStore, run_id: &str) -> LogResult {
+async fn run_attention_target(
+    store: &RoutineStore,
+    run_id: &str,
+) -> Result<AttentionTarget, String> {
     let mode = store.run_execution_mode(run_id).await;
-    mode.map(|mode| run_attention_in_routine_thread(mode.as_deref()))
+    mode.map(|mode| attention_target(mode.as_deref()))
         .map_err(|error| error.to_string())
 }
 
@@ -626,27 +611,6 @@ fn routine_lifecycle_message(routine: &RoutineRecord, event: RoutineLifecycleEve
     )
 }
 
-fn recovery_message(recovered: &RecoveredRoutineRun) -> String {
-    routine_log_block_message(
-        "루틴 재개",
-        vec![(
-            "기본",
-            vec![
-                field_line(
-                    "reason",
-                    "실행 임대가 만료되어 이전 실행을 중단 처리했습니다.",
-                ),
-                field_line("routine", &compact(&recovered.name, 80)),
-                field_line("run", short_id(&recovered.run_id)),
-                field_line(
-                    "script",
-                    &script_ref_for_message(&recovered.script_ref, 120),
-                ),
-            ],
-        )],
-    )
-}
-
 fn stale_paused_message(routine: &RoutineRecord, paused_for_secs: i64) -> String {
     presentation::attention_message(
         routine,
@@ -694,6 +658,8 @@ mod tests {
 
     fn stale_paused_routine_fixture() -> RoutineRecord {
         RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-abcdef123456".to_string(),
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
@@ -719,20 +685,6 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
-    }
-
-    #[test]
-    fn recovery_message_names_the_expired_execution_lease() {
-        let message = recovery_message(&RecoveredRoutineRun {
-            run_id: "run-1".into(),
-            routine_id: "routine-1".into(),
-            name: "watch".into(),
-            script_ref: "watch.sh".into(),
-            agent_id: None,
-            discord_thread_id: None,
-        });
-        assert!(message.contains("reason: 실행 임대가 만료되어 이전 실행을 중단 처리했습니다."));
-        assert!(!message.contains("재시작"));
     }
 
     #[test]
@@ -785,6 +737,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_error_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
@@ -835,6 +789,8 @@ mod tests {
     #[test]
     fn run_outcome_message_redacts_secret_but_keeps_diagnostic_class() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: None,
             fallback_agent_id: None,
@@ -895,6 +851,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_result_summary_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("monitoring".to_string()),
             fallback_agent_id: None,
@@ -941,6 +899,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_agent_attempt_metadata() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("codex".to_string()),
             fallback_agent_id: Some("claude".to_string()),
@@ -990,6 +950,8 @@ mod tests {
     #[test]
     fn run_outcome_message_includes_agent_response_preview() {
         let routine = RoutineRecord {
+            description: None,
+            is_test: false,
             id: "routine-123456789".to_string(),
             agent_id: Some("maker".to_string()),
             fallback_agent_id: None,
@@ -1252,6 +1214,7 @@ mod tests {
         let target = logger
             .resolve_routine_log_target(&RoutineLogSubject {
                 store: None,
+                attention: AttentionTarget::Thread,
                 routine_id: "routine-1",
                 routine_name: "Routine",
                 agent_id: Some("log-agent"),

@@ -133,9 +133,10 @@ impl Rig {
             inputs: &[],
             transcript: &transcript,
         };
-        let plan = Box::pin(produce_recorded(turn, &self.wire, &Delivery))
+        let (plan, live) = Box::pin(produce_recorded(turn, &self.wire, &Delivery))
             .await
             .unwrap();
+        drop(live);
         lease
             .settle_session(
                 &self.pool,

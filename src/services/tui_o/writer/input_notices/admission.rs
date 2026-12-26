@@ -1,5 +1,3 @@
-//! Final notice admission stays synchronous through prepare and the first POST poll.
-
 use super::super::pieces::PieceWork;
 use super::ownership::NoticeOwner;
 use super::{NoticeOrigin, notice_owner};
@@ -29,10 +27,7 @@ mod refusal {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use refusal::NoticeRefusal;
-#[cfg(any(test, feature = "test-support"))]
-pub use refusal::NoticeRefusal;
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
@@ -103,7 +98,6 @@ pub(crate) fn admit_notice<R>(
             "input notice provenance is incomplete or unresolved",
         ));
     }
-    // Every send, a retry of a debt the released build left included, passes the one floor.
     let floored = super::evidence::before_migration_floor(
         notices,
         &evidence.record,
@@ -322,7 +316,6 @@ fn cleared(
         {
             continue;
         }
-        // Clear captures the channel checkpoint, which can include another pane's latest row.
         if let Some(last) = events.iter().rev().find(|event| {
             event.seq <= end.binding_seq
                 && event.tmux_session == origin.logical_session

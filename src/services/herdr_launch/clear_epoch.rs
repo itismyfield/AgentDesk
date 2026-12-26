@@ -58,6 +58,22 @@ impl Epoch {
     }
 }
 
+pub(crate) fn admit_recorded<T>(channel: u64, action: impl FnOnce() -> T) -> std::io::Result<T> {
+    let cells = CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let related: Vec<_> = cells
+        .iter()
+        .filter(|((provider, _, id), _)| provider == "antigravity" && *id == channel)
+        .filter_map(|(_, cell)| cell.upgrade())
+        .collect();
+    let states: Vec<_> = related
+        .iter()
+        .map(|cell| cell.state.lock().unwrap_or_else(|e| e.into_inner()))
+        .collect();
+    (!states.iter().any(|state| state.clearing != 0))
+        .then(action)
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::WouldBlock))
+}
+
 pub struct ClearGuard(Arc<Cell>);
 
 pub fn begin_clear(provider: &str, token_hash: &str, channel: u64) -> ClearGuard {
@@ -118,10 +134,7 @@ mod scope {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use scope::Scope;
-#[cfg(any(test, feature = "test-support"))]
-pub use scope::Scope;
 
 impl Scope {
     fn register(key: Key) -> Result<Arc<Self>, String> {
@@ -193,10 +206,7 @@ mod effect_permit {
     pub struct EffectPermit(pub(super) Arc<Cell>);
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use effect_permit::EffectPermit;
-#[cfg(any(test, feature = "test-support"))]
-pub use effect_permit::EffectPermit;
 
 impl Checked {
     pub(crate) fn begin_effect(&self) -> Result<EffectPermit, String> {

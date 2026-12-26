@@ -28,7 +28,6 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
     owner.claim_turn(front.1.message_id, &front).unwrap();
     (front, owner.claim_number())
 }
-/// Reserves a claimed front before its first key.
 fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
     owner
         .reserve_claimed((front, *number), attempt(), payload(owner.followers()))
@@ -301,7 +300,7 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
         let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 300_000);
-        owner.keep_episode(&claimed.0, 300_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         owner.tick(600_999).unwrap();
         assert_eq!(
             (left(&owner), owner.deadline_due()),
@@ -327,6 +326,54 @@ fn a_staged_hold_retains_its_front_at_the_ten_minute_cap() {
             "told once"
         );
     }
+}
+
+fn start_refused_after_restart(dir: &tempfile::TempDir, channel: u64, until: u64) -> Owner {
+    let mut before = owner(dir, &[]);
+    let mut original = item(91, 7);
+    original.channel_id = Some(channel);
+    before.enqueue_fixture(&original).unwrap();
+    let front = before.front().unwrap();
+    before
+        .hold_readiness(&front, "idle_evidence_pending", 1_000)
+        .unwrap();
+    drop(before);
+
+    let mut owner = owner(dir, &[]);
+    owner.boot_tick(900_000).unwrap();
+    for now in (901_000..=until).step_by(10_000) {
+        let Some(front) = owner.front() else { break };
+        owner.grant_front(&front).unwrap();
+        owner.open_episode(&front, now);
+        owner.hold_refused_start(&front).unwrap();
+        owner.tick(now).unwrap();
+    }
+    owner
+}
+
+#[test]
+fn an_overdue_input_outlasts_the_writer_boot_after_a_restart_and_is_delivered() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_304;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let mut owner = start_refused_after_restart(&dir, channel, 911_000);
+    deliver(&mut owner, 912_000);
+    let after = &owner.snapshot;
+    assert_eq!((after.items.len(), after.retained_inputs.len()), (0, 0));
+}
+
+#[test]
+fn an_overdue_input_whose_start_stays_refused_after_a_restart_is_retained() {
+    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8_459_305;
+    let _switch = force_pre_key_hold_for_test(channel);
+    let dir = queue_dir();
+    let owner = start_refused_after_restart(&dir, channel, 1_502_000);
+    let after = &owner.snapshot;
+    assert_eq!((after.items.len(), after.retained_inputs.len()), (0, 1));
 }
 
 #[test]
@@ -394,7 +441,7 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
         assert_eq!(owner.snapshot.items.len(), 1, "{id}");
         let claimed = claim(&mut owner);
         owner.open_episode(&claimed.0, 1_201_000);
-        owner.keep_episode(&claimed.0, 1_201_000).unwrap();
+        owner.keep_pre_reserve_episode(&claimed.0).unwrap();
         assert_eq!(owner.deadline_due(), Some(1_801_000), "{id}: a fresh cap");
         let key = reserve(&mut owner, &claimed).unwrap();
         drop(owner.arm_bootstrap(&key, 1_201_000).unwrap());
@@ -408,8 +455,6 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     }
 }
 
-/// Every grant of a held front with no stored hold restarted the episode clock, so the
-/// in-flight 30 s post's answer was refused and each retry posted a new message.
 #[test]
 fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
@@ -462,12 +507,10 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     assert_eq!(edit.edit, Some(9_001));
 }
 
-/// Delivers the owner's front unit at `now` through its exact attempt.
 fn deliver(owner: &mut Owner, now: u64) {
     deliver_through(owner, now, Fault::None);
 }
 
-/// Delivers as `deliver`; under `fault` the settle's commit stays unconfirmed until a recovery.
 fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     let claimed = claim(owner);
     owner.open_episode(&claimed.0, now);
@@ -486,8 +529,6 @@ fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     }
 }
 
-/// A held original's 30 s post, answered before its episode ended (40 s) or after (32 s), keeps
-/// one message: the wait that starts again edits it at 2 min of its own start, never re-posts.
 #[test]
 fn a_later_episode_times_its_notice_from_its_own_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
@@ -496,7 +537,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     let _switch = force_pre_key_hold_for_test(channel);
     type EditedNotice = (u64, u8, Option<u64>);
     type ResumedEpisodeCase = (bool, u64, u64, &'static [EditedNotice]);
-    // (answered before the end, ended at, restarted at, the claims after the restart)
     let rows: [ResumedEpisodeCase; 2] = [
         (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
         (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
@@ -523,7 +563,7 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
         assert!(ended < restarted);
         owner.grant_front(&front).unwrap();
         owner.open_episode(&front, restarted);
-        owner.keep_episode(&front, restarted).unwrap();
+        owner.keep_pre_reserve_episode(&front).unwrap();
         if !answered {
             let late = owner
                 .finish_hold_notice(&posted, HoldNoticeAnswer::Sent(Some(9_003)))
@@ -540,8 +580,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     }
 }
 
-/// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
-/// a session that delivered here, or a first-time adoption, keeps 30 s.
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;

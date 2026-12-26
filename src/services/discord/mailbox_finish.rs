@@ -6,12 +6,12 @@ use std::sync::Arc;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::registry_purge::MailboxRefusal;
 use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, HydratePendingQueueResult,
-    TokenFinish,
+    ChannelMailboxHandle, ClearChannelResult, FinishTurnResult, TokenFinish,
 };
 
 use super::{
-    SharedData, apply_queue_exit_feedback, queue_persistence_context, turn_completion_events,
+    SharedData, apply_queue_exit_feedback, queue_io::clear_discarded_early,
+    queue_persistence_context, turn_completion_events,
 };
 
 pub fn unavailable_finish_turn_result() -> FinishTurnResult {
@@ -294,7 +294,7 @@ async fn settle_clear(
             return nothing;
         }
     };
-    super::queue_io::clear_discarded_early(shared, channel_id, &result.discarded_message_ids).await;
+    clear_discarded_early(shared, channel_id, &result.discarded_message_ids, true).await;
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if result.persistence.failed.contains(&"native_input") {
         return result;
@@ -303,40 +303,6 @@ async fn settle_clear(
         handle.recovery_done().mark_done();
     }
     result
-}
-
-pub async fn restitution<Fut>(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
-) -> HydratePendingQueueResult
-where
-    Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
-{
-    try_restitution(shared, channel_id, op)
-        .await
-        .unwrap_or_else(legacy_restitution_refusal)
-}
-
-pub async fn try_restitution<Fut>(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    op: impl FnOnce(ChannelMailboxHandle) -> Fut,
-) -> Result<HydratePendingQueueResult, MailboxRefusal>
-where
-    Fut: std::future::Future<Output = Result<HydratePendingQueueResult, MailboxRefusal>>,
-{
-    shared.mailboxes.with_current_mailbox(channel_id, op).await
-}
-
-pub fn legacy_restitution_refusal(refusal: MailboxRefusal) -> HydratePendingQueueResult {
-    match refusal {
-        MailboxRefusal::Closed => HydratePendingQueueResult {
-            persistence_error: Some("mailbox refused restitution after purge".to_string()),
-            ..Default::default()
-        },
-        MailboxRefusal::Unreachable => HydratePendingQueueResult::default(),
-    }
 }
 
 #[cfg(test)]

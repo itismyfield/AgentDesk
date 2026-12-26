@@ -149,7 +149,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E45 | /clear | `control.rs:654` → `control/clear_teardown.rs:72-73`(`end_herdr` `:148`) | `end_session` | `is_herdr` → `end_herdr`, 아니면 tmux | Pending·Retired·Hold에서 건너뜀 | **P2-1** | 〃 |
 | E46 | /clear | `discord/commands/control/clear_teardown.rs:146–157` | canary 분기 | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 코어 대상도 없는 canary의 이전 실행 정리만 허용 | — |
 | E47 | /clear | `discord/commands/control/clear_report.rs:169–233` | `settle_consents` | `herdr_consent::endpoint` | 자식 mailbox·디스크·marker·진행 중 입력 재확인 | C 판정 사용: E34. 실패 없이 지운 정확한 provider·자식·source·generation만 정산 | 모델 밖 |
-| E48 | /clear 경로 | `control/clear_teardown/execution_cleanup.rs:272` | `normal_end` | `host_decision_of` | E11 | B | S1 |
+| E48 | /clear 경로 | `control/clear_teardown/execution_cleanup.rs` | `normal_end`(삭제됨) | `host_decision_of` | E11 | B | S1 |
 | E49 | relaunch | `control.rs:245-246` → `discord/commands/config/provider_settings.rs:211` | `pending_relaunch` | `host_decision_of` | E11 | B | S1 `CmdRelaunch` |
 | E50 | relaunch | `control.rs:396` | `relaunch_on_fast_drift` | `host_decision_of == Tmux` | E11 | B | S1 `CmdRelaunch` |
 | E51 | /restart | `discord/commands/restart.rs:291`(tmux `:228`) | `restart_channel` | `host_decision`: Hold 거절, Herdr → `restart/herdr.rs` run, Tmux → reset | 실행 없음 → Tmux | A: 실행 없는 스레드의 /restart(E11 연결) | S1 `CmdRestart` |
@@ -189,7 +189,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E85 | writer | `tui_o/writer/actor.rs:462,469-470` | `run_publishing` | `runs_herdr` | 미판정 → unsettled 미전송 | D | 〃 |
 | E86 | writer | `tui_o/writer/input_notices/admission.rs:131` | `admit_notice` | `current_execution_cached` | 미판정 → fence 없음 | D | 〃 |
 | E87 | writer | `tui_o/writer/rotation/idle_reader.rs:124–145` | `aged_replacement_due` | Codex만 자기 boot로 무응답 기준 선택 | Claude는 별도 대화 경과 기준 | C 남김 근거: Codex 자식은 S4. 종료 증거나 대기 시간 변경 없음 | 모델 밖 |
-| E88 | queue | `discord/queue_dispatch.rs:262–268` | `cleared_canary_launch` | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 신원 미확정이고 clear 재실행이 열린 canary의 예외만 유지 | — |
+| E88 | queue | `discord/queue_dispatch.rs:262–268` (삭제됨, #9307) | `cleared_canary_launch` | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 신원 미확정이고 clear 재실행이 열린 canary의 예외만 유지 | — |
 | E89 | Herdr launch | `herdr_launch.rs:550` → `src/db/dispatched_sessions/hosted_execution.rs:419` | `install_pending_pg` | 판정 없음(plan endpoint) | 도달 안 함 | E: 자식 owner·부모 배치 근거 | S2 `Launch`(Pending) |
 | E90 | Herdr 배치 | `session_host/herdr/launch_host.rs:619`(`WorkspaceCreate`); `session_host/herdr/model.rs:238` | create | 채널별 workspace(tab 생성 요청 없음) | 도달 안 함 | A: 부모 workspace tab(Q4) | S2 `Create` |
 | E91 | Pending 복구 | `herdr_launch/unplaced.rs:229,316`(호출 `claude/herdr_turn/pending.rs:108`, `codex/herdr_turn.rs:312`) | `resolve_unplaced` | 받은 endpoint + workspace marker | 도달 안 함 | A: tab marker(Q4) | S2 `Resolve`(같은 프로세스), `MutS2TabNoMarker` |
@@ -229,7 +229,7 @@ Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거
 | `src/server/routes/agents_turn_deliver/origin_admission.rs:19` | 자기 | 남김 근거: E32 비스레드 전용 |
 | `discord/commands/config/effort.rs:187` | 자기 | 남김 근거: E59·60 현재 Codex Herdr 중 부모 경유 거절 |
 | `discord/commands/control/clear_teardown.rs:149` | 자기 | 남김 근거: E46 고정 canary |
-| `discord/queue_dispatch.rs:266` | 자기 | 남김 근거: E88 고정 canary |
+| `discord/queue_dispatch.rs:266` (삭제됨, #9307) | 자기 | 남김 근거: E88 고정 canary |
 | `discord/recovery_engine/herdr_reader.rs:350` | 자기 | 남김 근거: E73 부팅 Pending은 S2-B1 |
 | `discord/router/herdr_consent/return_input.rs:14` | 자기 | 남김 근거: 부모 binding rollback 금지 |
 | `discord/router/message_handler/headless_turn/persistent_thread_key.rs:35` | 부모·힌트 | 남김 근거: legacy 선택 억제만 한다. 실제 키는 `:29–62`의 부모 정책과 메타데이터 일치가 필요하다 |
@@ -259,7 +259,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
 | I3 | 부모 채널에 온 dispatch를 스레드로 돌림 | announce 봇 | `intake_turn.rs:624` → `intake_turn/adk_thread.rs`(이전 스레드 재사용·생성 경로 삭제됨) → `session_runtime.rs:407` | 부모에서 I1 뒤 `channel_id = route.target`(`intake_turn.rs:645`) | 동의·사전 판정은 **부모 ID**. 재사용은 `host_refusal.rs:67`. 최종 `intake_turn.rs`(스레드) | 예 | Herdr. 부모 ID 판정 문제는 Q15 |
 | I4 | 바쁜 pane에 붙이는 legacy live 입력 | 사람·봇 | `intake_gate.rs` → `intake_gate/busy_inject.rs:267,311` → `health/turn_deliver/inject.rs:492` | owner가 가지면 건너뜀(`busy_inject.rs`). `covers` false(부모 Herdr) | `inject.rs:440` → `host_defer_gate.rs:27,109` | 아니오 | Herdr 자식이면 owner 경로(#8114) |
 | I5 | 실행 중 턴에 owner busy 주입 | 사람 | `provider_dispatch/owner_input.rs:282,407,625` | owned_busy → `claude_tui` busy | `owner_input.rs:417,639` | 아니오 | Herdr 즉시 주입(#8114) |
-| I6 | 큐 drain·idle kickoff | 큐에 넣은 원 작성자 | `discord/queue_dispatch/kickoff.rs:371`(deferred `queue_io/backstop.rs:214`) → `gateway.rs` → `router/ports.rs:61` → `intake_dispatch/queued.rs:92,419` | 동의 `:236` → `:787,804` | `intake_turn.rs`(+ `nameless_gate.rs`, `host_defer_gate.rs`) | 예 | I1과 같음 |
+| I6 | 큐 drain·idle kickoff | 큐에 넣은 원 작성자 | `discord/queue_dispatch/kickoff.rs:371` (삭제됨, #9307) (deferred `queue_io/backstop.rs:214`) → `gateway.rs` → `router/ports.rs:61` (삭제됨, #9307) → `intake_dispatch/queued.rs:92` (삭제됨, #9307; 당시 92·419행) | 동의 `:236` → `:787,804` | `intake_turn.rs`(+ `nameless_gate.rs`, `host_defer_gate.rs`) | 예 | I1과 같음 |
 | I7 | 재시작 재생: 보류 큐 복원 | 원 작성자 | `discord/runtime_bootstrap/queued_recovery.rs:31,57,76` → `owner_input.rs:752` | mailbox 복원 → I6 또는 owner | I6과 같음 | 예 | Pending 자식이면 복구 전 보류(`Rejudge` 금지, Q5·Q12) |
 | I8 | 재시작 재생: 놓친 Discord 메시지 따라잡기 | 사람·봇 | `discord/catch_up.rs:445`(후보 `:218`) | mailbox → I6 | I6과 같음 | 예 | 〃 |
 | I9 | Herdr 동의 해제·부팅 동의 복구 | 원 작성자(트리거는 owner 명령 또는 부팅) | `discord/router/herdr_consent.rs:206,388`; `herdr_consent/startup.rs:91`; `herdr_consent/custody.rs:258` | I6 | I6과 같음 | 원칙상 예 | 자식 입력의 부모 proof(W2-3) |

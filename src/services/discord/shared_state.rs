@@ -6,7 +6,7 @@ pub mod health_ports;
 #[path = "router_ports.rs"]
 mod router_ports;
 pub mod selector_cwd;
-pub use router_ports::{PortFuture, PromoteBlockedFuture, QueuedAdmission, QueuedRun, RouterPorts};
+pub use router_ports::{PortFuture, PromoteBlockedFuture, RouterPorts};
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use poise::serenity_prelude as serenity;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 use super::grant_fence::{GrantFence, GrantGate, ShutdownChange};
 use super::{ModelPickerPendingState, SharedData};
@@ -79,8 +79,12 @@ pub struct SessionOverrideState {
     pub model_picker_pending: dashmap::DashMap<MessageId, ModelPickerPendingState>,
 }
 
+pub type IntakeStamp = (std::time::Instant, bool, Option<tokio::time::Instant>);
+
+#[derive(Default)]
 pub struct DispatchRoutingState {
-    pub intake_dedup: dashmap::DashMap<String, (std::time::Instant, bool)>,
+    pub intake_dedup: dashmap::DashMap<String, IntakeStamp>,
+    pub cold_intake: super::session_transition::SessionTransitionLocks,
 }
 
 pub fn fast_mode_reset_pending_key(
@@ -260,7 +264,6 @@ impl ShutdownReader {
 pub enum RestartWork {
     History,
     Queue,
-    Dispatch,
     Owner,
 }
 

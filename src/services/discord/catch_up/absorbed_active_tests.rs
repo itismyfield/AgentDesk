@@ -7,56 +7,40 @@ pub(super) async fn absorb_and_claim(
     absorbed: &[MessageId],
     primary: MessageId,
 ) -> String {
-    let _lease = merge_and_take(shared, provider, channel_id, absorbed, primary).await;
+    let mut intervention = queued_intervention(primary, 0);
+    intervention.source_message_ids = absorbed.iter().copied().chain([primary]).collect();
+    crate::services::discord::catch_up::seed_queue_for_tests(
+        shared,
+        provider,
+        channel_id,
+        intervention,
+    )
+    .await;
+    let handle = shared.mailbox(channel_id);
+    let front = handle
+        .v2_request(|slot| {
+            let owner = slot.as_mut().ok_or("no owner")?;
+            let front = owner.front().ok_or("no front")?;
+            assert!(owner.grant_front(&front)?);
+            owner
+                .claim_turn(front.1.message_id, &front)
+                .ok_or("front claim lost".into())
+        })
+        .await
+        .unwrap();
     let token = Arc::new(crate::services::provider::CancelToken::new());
-    let turn_nonce = token
-        .turn_nonce()
-        .expect("a live claim has a nonce")
-        .to_owned();
+    let turn_nonce = token.turn_nonce().expect("live claim nonce").to_owned();
+    let start = discord::queue_io::mailbox_try_start_turn_behind_queue;
     let owner = serenity::UserId::new(HUMAN_ID);
-    let started = discord::mailbox_try_start_turn(shared, channel_id, token, owner, primary);
-    assert!(started.await, "the merged head claims the turn");
+    assert!(start(shared, channel_id, token, owner, primary, Some(front)).await);
     turn_nonce
 }
 
-pub(super) async fn merge_and_take(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    absorbed: &[MessageId],
-    primary: MessageId,
-) -> Arc<crate::services::turn_orchestrator::DispatchLease> {
-    for (index, message_id) in absorbed.iter().chain([&primary]).enumerate() {
-        let mut intervention = queued_intervention(*message_id, index);
-        intervention.merge_consecutive = true;
-        let outcome =
-            discord::mailbox_enqueue_intervention(shared, provider, channel_id, intervention);
-        assert!(super::super::super::catch_up_enqueue_accepted(
-            &outcome.await
-        ));
-    }
-    let taken = discord::mailbox_take_next_soft_intervention(shared, provider, channel_id).await;
-    let (head, _, lease) = taken.into_intervention().expect("the merged head is taken");
-    let mut sources = absorbed.to_vec();
-    sources.push(primary);
-    assert_eq!(
-        (head.message_id, head.source_message_ids),
-        (primary, sources)
-    );
-    lease.expect("a dequeued head carries its dispatch lease")
-}
-
-const ABSORBED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::AbsorbedByActiveTurn);
+const ABSORBED: Option<EnqueueRefusalReason> = Some(EnqueueRefusalReason::ClaimedSinceObservation);
 
 async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evidence: bool) {
     let fx = Fixture::new().await;
     let channel_id = ChannelId::new(4_603_543);
-    let _failure = (!with_dispatch_evidence).then(|| {
-        crate::services::discord::inject_disposition::dispatched::fail_writes_for_tests(
-            &fx.provider,
-            channel_id,
-        )
-    });
     let (checkpoint, h, x, p) = (id(1, 600), id(2, 200), id(3, 150), id(4, 120));
     fx.seed_checkpoint(channel_id, checkpoint);
     let history = vec![
@@ -84,30 +68,38 @@ async fn t_f1a_undelivered_absorbing_turn_does_not_lose_h_case(with_dispatch_evi
         retry.checkpoint
     );
 
+    if with_dispatch_evidence {
+        let handle = fx.shared.mailbox(channel_id);
+        handle
+            .v2_arm_head_for_tests("absorbed-delivery")
+            .await
+            .unwrap();
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let key = owner.active_attempt()?;
+                owner.settle(&key, true, 1)
+            })
+            .await
+            .unwrap();
+    }
     discord::mailbox_finish_turn(&fx.shared, &fx.provider, channel_id).await;
     let second = StrictApi::new(&fx.shared).with_history(channel_id, history);
     fx.retry_sweep(&second, channel_id).await;
+    let accepted = accepted(&second);
+    assert!(
+        !accepted.contains(&h.get()) && !accepted.contains(&p.get()),
+        "no duplicate original"
+    );
+    let sources = crate::services::turn_orchestrator::v2_held_sources(
+        &fx.provider,
+        &fx.shared.token_hash,
+        channel_id,
+    );
     if with_dispatch_evidence {
-        assert_eq!(
-            accepted(&second)
-                .into_iter()
-                .filter(|id| *id == h.get())
-                .collect::<Vec<_>>(),
-            Vec::<u64>::new()
-        );
+        assert!(sources.delivered.contains(&h.get()) && sources.delivered.contains(&p.get()));
     } else {
-        assert!(
-            accepted(&second).contains(&h.get()),
-            "{:?}",
-            second.enqueue_log()
-        );
-    }
-    if with_dispatch_evidence {
-        assert!(!accepted(&second).contains(&p.get()));
-        assert!(
-            !completed_turn_ledger::settled_user_msg_ids(&fx.provider, channel_id.get())
-                .contains(&h.get())
-        );
+        assert!(sources.owed.contains(&h.get()) && sources.owed.contains(&p.get()));
     }
 }
 

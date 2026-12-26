@@ -1,9 +1,7 @@
-//! Transport contract and the pure reply → host-result adapter. No socket
-//! here: a transport is injected, and tests use a fake one.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use super::model::{
     ControlPlane, ExecutionState, HERDR_PROTOCOL, HerdrCall, HerdrErrorBody, HerdrObservation,
@@ -13,10 +11,9 @@ use super::observe::RestoreUnverified;
 use super::provenance::StartIdentity;
 use crate::services::session_host::model::{HostError, HostMutation};
 
-/// Upper bound on history lines one capture may request.
 pub(crate) const CAPTURE_MAX_LINES: u32 = 10_000;
+pub const HERDR_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Why no typed reply came back. `AfterWrite` means the server may have acted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HerdrTransportError {
     NotSent(String),
@@ -28,14 +25,8 @@ pub(crate) type FrameWrite<'a> = Box<dyn FnOnce() -> Result<(), HerdrTransportEr
 pub(crate) type WriteAdmission =
     dyn Fn(FrameWrite<'_>) -> Result<(), HerdrTransportError> + Send + Sync;
 
-/// One request per connection: Herdr answers one and closes, so the transport dials anew
-/// for each call, and every answer comes with the server that gave it.
 pub trait HerdrTransport: Send + Sync {
-    /// A read-only call and the server its connection reached, read on that connection so
-    /// no later reading relabels the reply. A mutation is refused unsent.
     fn call(&self, call: &HerdrCall) -> (HerdrOutcome, Witnessed);
-    /// Writes `call` only on a connection whose server is `expected`; a different or
-    /// unreadable server gets 0 bytes and `NotSent`.
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome;
     fn call_with_admission(
         &self,
@@ -50,19 +41,14 @@ pub trait HerdrTransport: Send + Sync {
         }
         self.call_with_witness(call, expected)
     }
-    /// A ping on its own connection. A transport that cannot name its peer never lets E7
-    /// read `Off`.
     fn hello(&self) -> Result<ServerHello, RestoreUnverified> {
         Err(RestoreUnverified::NoPeer)
     }
-    /// The server across a fresh connection that carries no request.
     fn server_witness(&self) -> Witnessed {
         Err(RestoreUnverified::NoPeer)
     }
 }
 
-/// The server behind one configured socket. Connections that reach the same socket, pid
-/// and start reach the same server; when or how often it was dialled is not part of it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ServerWitness {
     pub socket: PathBuf,
@@ -72,7 +58,6 @@ pub struct ServerWitness {
 
 #[cfg(any(test, feature = "test-support"))]
 impl ServerWitness {
-    /// A server for tests outside this module, which cannot build a start identity.
     pub fn for_test(pid: u32) -> Self {
         Self {
             socket: "/tmp/herdr-test.sock".into(),
@@ -85,11 +70,8 @@ impl ServerWitness {
     }
 }
 
-/// The server one connection reached, or why it could not be named.
 pub type Witnessed = Result<ServerWitness, RestoreUnverified>;
 
-/// What a ping on its own connection showed: that server, its wall-clock start, the
-/// version and protocol it reported and when the connection was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerHello {
     pub witness: ServerWitness,
@@ -145,7 +127,6 @@ fn same_pane(expected: &str, actual: &str) -> Result<(), Fault> {
     }
 }
 
-/// Only a complete, protocol-matching snapshot can say the pane is missing.
 pub(crate) fn snapshot_observation(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -174,7 +155,6 @@ pub(crate) fn snapshot_observation(
     }
 }
 
-/// A protocol-matching snapshot that also lists its workspaces; anything less is no answer.
 pub(crate) fn labeled_snapshot(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -191,7 +171,6 @@ pub(crate) fn labeled_snapshot(
     }
 }
 
-/// A root shell pid reads as Live; a null pid or any failure stays Unknown.
 pub(crate) fn with_process_info(
     observation: HerdrObservation,
     call: &HerdrCall,
@@ -210,7 +189,6 @@ pub(crate) fn with_process_info(
     }
 }
 
-/// `shell_pid` is the PTY root, like tmux `pane_pid`; never a foreground pid.
 pub(crate) fn execution_pid_result(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -253,7 +231,6 @@ pub(crate) fn window_title_result(
     }
 }
 
-/// `scroll_back` < 0 asks for that many unwrapped history lines, capped.
 pub(crate) fn capture_request(pane_id: &str, scroll_back: i32) -> HerdrRequest {
     let (source, lines) = if scroll_back < 0 {
         let lines = scroll_back.unsigned_abs().min(CAPTURE_MAX_LINES);
@@ -269,8 +246,6 @@ pub(crate) fn capture_request(pane_id: &str, scroll_back: i32) -> HerdrRequest {
     }
 }
 
-/// Herdr marks a bounded recent read `truncated` when older rows fell outside its window; the
-/// newest rows, at most the requested count, are still whole. Any other truncation is an error.
 pub(crate) fn capture_result(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -295,7 +270,6 @@ pub(crate) fn capture_result(
     }
 }
 
-/// Once bytes may have left, every non-`ok` answer is Indeterminate.
 pub(crate) fn mutation_result(
     call: &HerdrCall,
     outcome: HerdrOutcome,
@@ -320,7 +294,6 @@ pub(crate) fn mutation_result(
     }
 }
 
-/// A close ACK is not proof of physical exit; confirmation never grants a wider close.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CloseEffect {
     Acknowledged,
@@ -343,8 +316,6 @@ pub fn close_result(call: &HerdrCall, outcome: HerdrOutcome) -> CloseEffect {
     }
 }
 
-/// What a `workspace.create` left behind. Once the request may have reached the server
-/// only a typed root pane counts; anything else may still have made a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CreatedPane {
     Root(HerdrPane),
@@ -402,7 +373,6 @@ pub(crate) fn renamed_result(call: &HerdrCall, outcome: HerdrOutcome) -> Result<
     }
 }
 
-/// The pane's foreground processes; a reply without the list is not an empty list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ForegroundProcesses {
     Unreported,

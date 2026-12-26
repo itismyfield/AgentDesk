@@ -9,12 +9,9 @@ pub mod resume_intent;
 pub mod retained_notice;
 pub(in crate::services) use backstop::BackstopSlot;
 pub use backstop::QueueReleaseWatch;
-pub use backstop::spawn_turn_completion_idle_queue_listener;
 #[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    hook_tests as backstop_hooks_for_tests,
-};
+pub use backstop::hook_tests as backstop_hooks_for_tests;
+pub use backstop::spawn_turn_completion_idle_queue_listener;
 pub use backstop::{
     schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
 };
@@ -29,7 +26,6 @@ mod turn_admission;
 #[cfg(all(unix, any(test, feature = "test-support")))]
 pub mod v2_cold_fixture_test_support;
 pub mod waiting_inputs;
-use transport::QueueTransport;
 #[cfg(any(test, feature = "test-support"))]
 pub use turn_admission::mailbox_recovery_kickoff;
 pub use turn_admission::{
@@ -39,19 +35,6 @@ pub use turn_admission::{
 
 use crate::services::turn_orchestrator::QueuedCancelTarget;
 pub use input_owner::ingress::EnqueueCustody;
-use input_owner::ingress::commit_in_custody;
-
-tokio::task_local! {
-    static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "queue_io/idle_queue_kick_hook_test_support.rs"]
-mod idle_queue_kick_hook_tests;
-#[cfg(any(test, feature = "test-support"))]
-pub use idle_queue_kick_hook_tests::{
-    IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
-};
 
 #[cfg(unix)]
 async fn waiting_native_owner(
@@ -225,21 +208,26 @@ pub(in crate::services::discord) async fn clear_exited_early(
     }
     ids.sort_unstable();
     ids.dedup();
-    clear_discarded_early(shared, channel, &ids).await;
+    clear_discarded_early(shared, channel, &ids, false).await;
 }
 
-pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids: &[MessageId]) {
+pub async fn clear_discarded_early(
+    shared: &SharedData,
+    channel: ChannelId,
+    ids: &[MessageId],
+    explicit_clear: bool,
+) {
     #[cfg(unix)]
     Box::pin(input_owner::early_pending::clear_left(
         shared,
         channel,
         ids.iter().copied(),
-        false,
+        explicit_clear && shared.provider == ProviderKind::Antigravity,
         "queue_exit_accept_pending",
     ))
     .await;
     #[cfg(not(unix))]
-    let _ = (shared, channel, ids);
+    let _ = (shared, channel, ids, explicit_clear);
 }
 
 pub struct CancelledInput {
@@ -326,67 +314,7 @@ pub async fn mailbox_cancel_all_waiting(
                 events,
             )
         }
-        Ok(None) => {
-            let result = match mailbox
-                .discard_waiting_or_refused(queue_persistence_context(shared, provider, channel_id))
-                .await
-            {
-                Ok(result) => result,
-                Err(error) => {
-                    return CancelAllReport {
-                        error: Some(format!("mailbox: {error:?}")),
-                        count_unknown: true,
-                        ..Default::default()
-                    };
-                }
-            };
-            let mut ids = result.discarded_message_ids;
-            ids.sort_unstable();
-            ids.dedup();
-            let originals: Vec<_> = (ids.iter())
-                .map(|id| (*id, waiting_inputs::original(&result.removed_inputs, *id)))
-                .collect();
-            let queued = (originals.iter())
-                .map(|(id, original)| CancelledInput {
-                    author: original.as_ref().map_or(0, |i| i.author_id.get()),
-                    id: id.get(),
-                    text: original
-                        .as_ref()
-                        .map_or_else(|| "전달 직전 입력(본문 없음)".into(), |i| i.text.clone()),
-                })
-                .collect();
-            let unconfirmed_reservations = originals
-                .iter()
-                .filter(|(_, original)| original.is_none())
-                .map(|(id, _)| id.get())
-                .collect();
-            let events = (originals.into_iter())
-                .filter_map(|(_, original)| original)
-                .map(|intervention| QueueExitEvent {
-                    intervention,
-                    kind: QueueExitKind::Cancelled,
-                })
-                .collect();
-            let failed = &result.persistence.failed;
-            (
-                CancelAllReport {
-                    queued,
-                    kept: result
-                        .persistence
-                        .not_waiting
-                        .iter()
-                        .copied()
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .len(),
-                    error: (!failed.is_empty())
-                        .then(|| format!("저장 실패: {}", failed.join(", "))),
-                    count_unknown: result.persistence.count_unknown,
-                    unconfirmed_reservations,
-                    ..Default::default()
-                },
-                events,
-            )
-        }
+        Ok(None) => return CancelAllReport::default(),
         Err(error) => {
             return CancelAllReport {
                 error: Some(error),
@@ -408,136 +336,12 @@ pub async fn mailbox_cancel_all_waiting(
     report
 }
 
-pub async fn with_post_enqueue_idle_queue_kick_suppressed<F>(future: F) -> F::Output
-where
-    F: std::future::Future,
-{
-    SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK
-        .scope(true, future)
-        .await
-}
-
-fn post_enqueue_idle_queue_kick_suppressed() -> bool {
-    SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK
-        .try_with(|suppressed| *suppressed)
-        .unwrap_or(false)
-}
-
-fn race_loss_requeue_snapshot_has_active_holder(snapshot: &ChannelMailboxSnapshot) -> bool {
-    snapshot.cancel_token.is_some()
-        || snapshot.active_request_owner.is_some()
-        || snapshot.active_user_message_id.is_some()
-}
-
-fn race_loss_requeue_snapshot_has_idle_kickable_backlog(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    !race_loss_requeue_snapshot_has_active_holder(snapshot)
-        && idle_queue_snapshot_has_kickable_backlog(shared, provider, channel_id, snapshot)
-}
-
-pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-) {
-    super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        let Ok(transition_guard) = shared
-            .session_transition_locks
-            .lock(channel_id)
-            .try_lock_owned()
-        else {
-            kick_after_transition(
-                &shared,
-                &provider,
-                channel_id,
-                channel_id,
-                "race_loss_requeue_transition_busy",
-            );
-            return;
-        };
-
-        let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
-        if !race_loss_requeue_snapshot_has_idle_kickable_backlog(
-            &shared, &provider, channel_id, &snapshot,
-        ) {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                active_holder = race_loss_requeue_snapshot_has_active_holder(&snapshot),
-                queue_len = snapshot.intervention_queue.len(),
-                "Deferred drain: race-loss requeue post-enqueue recheck found no idle kickable backlog"
-            );
-            return;
-        }
-
-        drop(transition_guard);
-        kick_idle_queue_channel_if_context_available(
-            &shared,
-            &provider,
-            channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-    });
-}
-
 pub fn schedule_writer_ready_queue_kick(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
 ) {
-    super::task_supervisor::spawn_observed("writer_ready_queue_kick", async move {
-        #[cfg(unix)]
-        match input_owner::ingress::installed(&shared.mailbox(channel_id)).await {
-            Ok(true) => {
-                (shared.router_ports.owner_wake)(&shared, channel_id);
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(channel_id = channel_id.get(), %error, "writer-ready queue owner unavailable");
-                return;
-            }
-            Ok(false) => {}
-        }
-        schedule_post_enqueue_idle_queue_kick(shared, provider, channel_id);
-    });
-}
-
-pub fn schedule_post_enqueue_idle_queue_kick(
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-) {
-    if post_enqueue_idle_queue_kick_suppressed() {
-        tracing::debug!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            "Deferred drain: suppressed post-enqueue idle snapshot kick for race-loss requeue"
-        );
-        return;
-    }
-
-    super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
-        let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
-        if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            kick_idle_queue_channel_if_context_available(
-                &shared,
-                &provider,
-                channel_id,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        cancel_backstop_test_support::post_enqueue_snapshot_finished(
-            channel_id,
-            snapshot.intervention_queue.len(),
-        );
-    });
+    schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel_id, "writer_ready");
 }
 
 pub fn kick_after_transition(
@@ -554,76 +358,18 @@ pub fn kick_after_transition(
     let shared = Arc::clone(shared);
     let provider = provider.clone();
     super::task_supervisor::spawn_observed("queue_transition_released", async move {
-        let Some(transport) = QueueTransport::from_runtime(&shared) else {
-            shared.restart.queue_transition_waiters.remove(&key);
-            return;
-        };
         let transition = shared.session_transition_locks.lock(held);
         let guard = transition.lock_owned().await;
         shared.restart.queue_transition_waiters.remove(&key);
         drop(guard);
-        kick_with_transport(Some(transport), &shared, &provider, channel, reason).await;
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
     });
-}
-
-pub async fn kick_idle_queue_channel_if_context_available(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-) -> IdleQueueKickoffChannelOutcome {
-    kick_with_transport(
-        QueueTransport::from_runtime(shared),
-        shared,
-        provider,
-        channel_id,
-        reason,
-    )
-    .await
-}
-
-async fn kick_with_transport(
-    transport: Option<QueueTransport<'_>>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reason: &'static str,
-) -> IdleQueueKickoffChannelOutcome {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(outcome) = idle_queue_kick_hook_tests::idle_queue_kick_hook_outcome_for_tests(
-        shared.clone(),
-        provider.clone(),
-        channel_id,
-        reason,
-    )
-    .await
-    {
-        return outcome;
-    }
-
-    let Some(transport) = transport else {
-        tracing::debug!(
-            provider = provider.as_str(),
-            channel_id = channel_id.get(),
-            reason,
-            "Deferred drain: Discord REST credentials unavailable; preserving queued work"
-        );
-        return IdleQueueKickoffChannelOutcome::default();
-    };
-
-    let ts = chrono::Local::now().format("%H:%M:%S");
-    tracing::info!(
-        "  [{ts}] 🚀 Deferred drain: one-shot kick for channel {} ({reason})",
-        channel_id
-    );
-    let deps = transport.intake_deps(shared);
-    super::kickoff_idle_queue_channel(&deps, provider, channel_id).await
 }
 
 #[cfg(test)]
 #[path = "queue_io/ledger_settlement_tests.rs"]
 mod ledger_settlement_tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "queue_io/idle_queue_tests.rs"]
 mod presleep_tests;

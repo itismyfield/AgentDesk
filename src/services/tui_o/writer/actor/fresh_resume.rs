@@ -1,5 +1,3 @@
-//! Rescope only at a new proven root, with no work or reader obligation left in flight.
-
 use super::*;
 use crate::services::provider::ProviderRuntimeExt;
 pub(super) fn configured_writer_deriver<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -12,7 +10,6 @@ pub(super) fn configured_writer_deriver<P: DiscordPort, L: DeliveryLease, A: Ala
         .with_codex_quota_profile(profile, check)
 }
 
-/// Startup and incarnation rebuilds retain the same durable projection dispositions.
 pub(in crate::services::tui_o::writer) fn configured_deriver(
     channel: u64,
     provider: ShadowProvider,
@@ -22,7 +19,7 @@ pub(in crate::services::tui_o::writer) fn configured_deriver(
     let inputs = super::super::pieces::ToolCardInputs {
         known: ledger.non_card_tool_keys(),
         recorded_cards: ledger.card_tool_keys(),
-        switch: ToolCardSwitch::Tool.for_channel(channel),
+        switch: ToolCardSwitch::Tool.level_for_channel(channel),
     };
     let summary = super::super::pieces::SummaryInputs {
         turn_marks: ledger.summary_turn_marks(),

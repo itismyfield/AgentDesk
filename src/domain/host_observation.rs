@@ -15,6 +15,12 @@ impl HostKind {
             .find(|kind| kind.as_str() == value)
     }
 
+    pub fn from_label(value: &str) -> Option<Self> {
+        [Self::Herdr, Self::HerdrCore, Self::Rex]
+            .into_iter()
+            .find(|kind| kind.label() == value)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::HerdrCore => "hc",
@@ -25,10 +31,29 @@ impl HostKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffortResume {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<Box<OriginalSession>>,
     pub operation: String,
     pub native_session: String,
     pub retired_nonce: String,
     pub required: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessStamp {
+    pub pid: u32,
+    pub start: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OriginalSession {
+    pub process: ProcessStamp,
+    pub path: std::path::PathBuf,
+    pub cwd: std::path::PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<std::path::PathBuf>,
+    pub node: String,
 }
 
 pub fn hosts_sessions(persisted: &str) -> bool {

@@ -10,10 +10,7 @@ async fn cli_pg_put_get_set_round_trip_survives_startup_seed() {
     let mut config = crate::config::Config::default();
     config.runtime.rate_limit_danger_pct = Some(93);
     let service = SettingsService::new(Some(pool.clone()), Arc::new(config.clone()));
-    let cli_put = crate::cli::client::runtime_config_payload(json!({
-        "rateLimitDangerPct": 97
-    }))
-    .expect("normalize CLI PUT body");
+    let cli_put = json!({"rateLimitDangerPct": 97});
 
     service
         .put_runtime_config(cli_put)
@@ -26,8 +23,9 @@ async fn cli_pg_put_get_set_round_trip_survives_startup_seed() {
             .expect("GET runtime config after CLI PUT"),
     )
     .expect("serialize runtime config response");
-    let cli_round_trip = crate::cli::client::runtime_config_payload(cli_get)
-        .expect("preserve explicit keys in CLI GET-to-SET payload");
+    let mut cli_round_trip = cli_get["current"].clone();
+    cli_round_trip[crate::services::settings::RUNTIME_CONFIG_EXPLICIT_KEYS_META] =
+        cli_get["explicit_keys"].clone();
     service
         .put_runtime_config(cli_round_trip)
         .await

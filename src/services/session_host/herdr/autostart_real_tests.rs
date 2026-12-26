@@ -1,5 +1,3 @@
-//! `assess` against a real protocol-22 herdr in an isolated HOME under `/private/tmp`: it reports
-//! presence and eligibility, and never starts, stops or touches a server.
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,20 +10,16 @@ use super::*;
 #[path = "autostart/spawn_real_tests.rs"]
 mod spawn;
 
-/// A started server with the environment and arguments that address it again.
 type Server = (Child, Vec<(String, String)>, Vec<String>);
 
-/// One isolated HOME with the scratch herdr installed where the user would have it.
 pub struct Home {
     dir: tempfile::TempDir,
     pub home: PathBuf,
     pub bin: PathBuf,
     servers: Vec<Server>,
-    /// Other processes this test started (launchers, helpers); killed by pid on drop.
     pub others: Vec<Child>,
 }
 
-/// What an assessment or a refused start must leave as it was.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct State {
     config: Option<Vec<u8>>,
@@ -79,7 +73,6 @@ impl Home {
         command
     }
 
-    /// Starts `herdr <args> server` and waits until `listens` accepts; returns the server pid.
     pub fn serve(&mut self, env: &[(&str, &str)], args: &[&str], listens: &Path) -> u32 {
         let env: Vec<(String, String)> = env
             .iter()
@@ -93,7 +86,6 @@ impl Home {
         pid
     }
 
-    /// PATH comes before the known install dirs, so this HOME's copy is chosen.
     pub fn env(&self) -> Environment {
         Environment {
             home: Some(self.home.clone()),
@@ -106,8 +98,6 @@ impl Home {
         assess(&self.socket(), self.env()).await
     }
 
-    /// herdr processes whose HOME is this one. A scan error or a herdr whose environment cannot
-    /// be read fails the test instead of looking like no process.
     pub fn herdr_pids(&self) -> Vec<u32> {
         let home = format!("HOME={}", self.home.display());
         let processes = presence::PresenceOs::herdr_processes(&presence::HostOs)
@@ -147,7 +137,6 @@ impl Drop for Home {
             let _ = self.command(&env, &stop).status();
             settle(&mut child);
         }
-        // A server AgentDesk started here is not a child of this test; stop it by its socket.
         let _ = self
             .command(&[], &["server".into(), "stop".into()])
             .status();
@@ -214,7 +203,6 @@ async fn t7638_the_host_scan_finds_a_server_whose_socket_file_is_gone() {
     let mut home = Home::new(FALSE);
     let socket = home.socket();
     let pid = home.serve(&[], &["server"], &socket);
-    // The test's own server keeps running while its socket path is missing.
     std::fs::remove_file(&socket).unwrap();
     let report = home.assess().await;
     assert_eq!(

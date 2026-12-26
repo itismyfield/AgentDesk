@@ -1,6 +1,3 @@
-//! Which spooled records are owed. Live capture and spool resume share this one decision; only
-//! the collector that receives the derived work differs.
-
 #[cfg(unix)]
 use super::super::binding::{NativeBindings, OfferLog};
 use std::collections::VecDeque;
@@ -67,7 +64,6 @@ fn origin_record(source: &SourceId, record: &CapturedRecord, event: &BindingEven
     }
 }
 
-/// Receives every owed record with its stored source, even when derivation yields nothing.
 pub trait Owe {
     fn owe(&mut self, source: &SourceId, record: &CapturedRecord, derived: Vec<Derived>);
     fn finish_replay(
@@ -90,7 +86,6 @@ impl Owe for VecDeque<Derived> {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    /// Derives a record unless the source's boundary withholds it or its parent already has it.
     pub(super) fn owe(
         &mut self,
         deriver: &mut UnitDeriver,
@@ -220,7 +215,6 @@ impl<B: BindingEvents> Sources<B> {
             }),
             _ => false,
         };
-        // Root sources predate rotation links; their first exact binding is the attachment proof.
         let event = match self.rotation.link(source) {
             Some(link) => events.iter().find(|event| event.seq == link.seq),
             None => events.iter().find(|event| matches_source(event)),
@@ -238,8 +232,6 @@ impl<B: BindingEvents> Sources<B> {
         Ok(origin_record(source, record, event))
     }
 
-    /// Masks only identities consumed within the parent's publishing responsibility.
-    /// Root/adopted parents retain their existing from-zero policy.
     fn masked(&self, link: &SourceLink, record: &CapturedRecord) -> Result<bool, &'static str> {
         if link.hot_candidate.is_some() {
             let compare = || {
@@ -279,17 +271,13 @@ impl<B: BindingEvents> Sources<B> {
 pub(super) struct Reader {
     pub(super) source: SourceId,
     pub(super) key: String,
-    /// Retained only while reading or explicitly watching a retired descriptor.
     pub(super) capture: Option<SourceCapture>,
-    /// A batch the full spool refused; it is retried before the source is read again.
     pub(super) pending: Option<CaptureBatch>,
     pub(super) captured_any: bool,
-    /// Last length seen and since when it held after the successor's first record.
     pub(super) quiet: Option<(u64, Instant)>,
     pub(super) rotated_at: Option<Instant>,
     pub(super) growth_alarmed: bool,
     pub(super) retired_watch: Option<RetiredWatch>,
-    /// The old source's length at its rotation; its successor waits until it is read and spooled.
     pub(super) drain_to: Option<u64>,
     pub(super) dormant: Option<Instant>,
     pub(super) idle: Option<(Fingerprint, Instant)>,
@@ -475,7 +463,6 @@ impl NativeSources {
         !self.incomplete && !self.unsettled.contains(source)
     }
 
-    /// Ends a source's seed, so nothing is observed from it until the source is opened again.
     pub(super) fn end(&mut self, source: &SourceId) {
         #[cfg(unix)]
         if self.seeds.remove(source).is_some() || self.deferred.remove(source).is_some() {
@@ -486,7 +473,6 @@ impl NativeSources {
         self.measure();
     }
 
-    /// Reports seeds, their projected facts and anchors to the process memory samples.
     pub(super) fn measure(&self) {
         let (mut entries, mut bytes) = self.anchors.size();
         #[cfg(unix)]
@@ -506,7 +492,6 @@ impl NativeSources {
 
 #[cfg(unix)]
 impl NativeSources {
-    /// Runs and their anchors for the source as analysed, once no receipt is left to record.
     fn settle_anchors(
         &self,
         (channel, devices): (u64, &[u64]),
@@ -608,7 +593,6 @@ impl NativeSources {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    /// The reply anchors this channel's native sources settle, when native inputs are read.
     pub(crate) fn reply_anchors(&self) -> Option<super::super::reply_anchor::Anchors> {
         self.native.as_ref().map(|native| native.anchors.clone())
     }
@@ -646,7 +630,6 @@ impl<B: BindingEvents> Sources<B> {
         reopen_native(&mut self.native, self.channel, self.provider, cursor)
     }
 
-    /// Inputs reduced by every native seed of this channel, for the cost tests.
     #[cfg(all(any(test, feature = "test-support"), unix))]
     pub fn native_reductions(&self) -> usize {
         let seeds = self.native.iter().flat_map(|native| native.seeds.values());
@@ -712,7 +695,6 @@ impl<B: BindingEvents> Sources<B> {
 
     #[cfg(unix)]
     fn native_idle(&self, source: &SourceId) -> bool {
-        // The typed port rechecks the latest binding; Current is a resume-time history hint.
         self.native_seed(source)
             .and_then(|seed| seed.projection().ok())
             .filter(|seed| seed.idle())
@@ -872,7 +854,6 @@ impl<B: BindingEvents> Sources<B> {
                     }
                     (snapshot, capture.is_none())
                 }
-                // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
                 Ok(None) => {
                     if let Some(revisions) = known
                         && capture
@@ -1111,7 +1092,6 @@ impl<B: BindingEvents> Sources<B> {
                     offer_held = true;
                     break;
                 };
-                // A proof holds only while the capture still shows the tail it was read from.
                 let raw = raw
                     .as_ref()
                     .and_then(|(_, raw)| self.reuse_raw_witness(&source, raw));

@@ -13,9 +13,9 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{
     self, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
 };
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::herdr_terminate::root_replaced::{self, Recovery};
 use crate::services::discord::session_transition::SessionTransitionLease;
-use crate::services::provider::ProviderKind;
 
 pub(super) async fn clear(
     shared: &Arc<SharedData>,
@@ -241,14 +241,17 @@ async fn discard_waiting(
                 shared,
                 channel,
                 &cleared.discarded_message_ids,
+                false,
             )
             .await;
-            super::super::super::catch_up::retry_state::discard_cleared_backlog(
-                shared,
-                provider,
-                channel,
-                cleared.discarded_message_ids.iter().map(|id| id.get()),
-            );
+            if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
+                super::super::super::catch_up::retry_state::discard_cleared_backlog(
+                    shared,
+                    provider,
+                    channel,
+                    cleared.discarded_message_ids.iter().map(|id| id.get()),
+                );
+            }
             report.absorb(&cleared);
             tracing::info!(channel_id = channel.get(), discarded_ids = ?cleared.discarded_message_ids, failed = ?report.failed, "herdr_clear_waiting_discard");
         }

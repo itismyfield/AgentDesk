@@ -30,22 +30,28 @@ impl From<SessionPresence> for HostPresence {
     }
 }
 
-/// Keys the input executor may send; each host adapter owns its own key names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKey {
     Enter,
     Escape,
     CtrlS,
     CtrlU,
+    Digit(&'static str),
 }
 
 impl HostKey {
+    pub fn digit(number: usize) -> Option<Self> {
+        const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+        DIGITS.get(number.checked_sub(1)?).copied().map(Self::Digit)
+    }
+
     pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Enter => "enter",
             Self::Escape => "esc",
             Self::CtrlS => "ctrl+s",
             Self::CtrlU => "ctrl+u",
+            Self::Digit(digit) => digit,
         }
     }
 }
@@ -58,8 +64,6 @@ pub enum HostRefusal {
     Precondition(String),
 }
 
-/// Outcome of a mutating call. `Indeterminate` means some input may have been
-/// delivered; multi-step callers and socket hosts after a write produce it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostMutation {
     Confirmed,
@@ -72,12 +76,7 @@ pub enum HostError {
     Transport(String),
     Timeout,
     Unsupported(HostKind, &'static str),
-    /// Error body returned by a socket host; no exit status is invented.
-    Remote {
-        code: String,
-        message: String,
-    },
-    /// Reply that breaks the typed contract (wrong id, tag, target, truncation).
+    Remote { code: String, message: String },
     Protocol(String),
 }
 
@@ -109,12 +108,72 @@ impl Osc7501State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedKind {
+    Permission,
+    Question,
+    Auth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Osc7501Record {
     pub state: Osc7501State,
     pub turn: Option<u64>,
+    pub kind: Option<BlockedKind>,
+    window: Option<(u64, u64)>,
 }
 
+#[cfg(unix)]
+static WINDOWS: std::sync::LazyLock<std::hash::RandomState> =
+    std::sync::LazyLock::new(std::hash::RandomState::new);
+
 impl Osc7501Record {
+    #[cfg(unix)]
+    pub fn says(self, msg: &str) -> bool {
+        use std::hash::BuildHasher;
+        self.window
+            .is_some_and(|(_, message)| message == WINDOWS.hash_one(msg))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn root(record: &serde_json::Value, turn: Option<u64>) -> Option<Self> {
+        use std::hash::BuildHasher;
+        if record["id"].as_str().is_some_and(|id| !id.is_empty()) {
+            return None;
+        }
+        let state = Osc7501State::from_reported(record["state"].as_str()?)?;
+        let mut report = Self {
+            state,
+            turn,
+            kind: None,
+            window: None,
+        };
+        if state == Osc7501State::Blocked {
+            report.kind = match record["kind"].as_str() {
+                Some("permission") => Some(BlockedKind::Permission),
+                Some("question") => Some(BlockedKind::Question),
+                Some("auth") => Some(BlockedKind::Auth),
+                _ => None,
+            };
+            let text = |field: &str| record[field].as_str().unwrap_or_default();
+            report.window = Some((
+                WINDOWS.hash_one(text("title")),
+                WINDOWS.hash_one(text("msg")),
+            ));
+        }
+        Some(report)
+    }
+
+    pub(super) fn same_report(self, newer: Self) -> bool {
+        Self {
+            turn: newer.turn,
+            ..self
+        } == newer
+    }
+
+    pub fn older_than(self, turn: Option<u64>) -> bool {
+        self.turn.zip(turn).is_some_and(|(new, old)| new < old)
+    }
+
     pub fn rests(self) -> bool {
         !matches!(self.state, Osc7501State::Working | Osc7501State::Blocked)
     }
@@ -188,6 +247,20 @@ pub struct SettingApplied {
     pub note: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingError {
+    #[error("{0}")]
+    NotSent(String),
+    #[error("{0}")]
+    Unconfirmed(String),
+}
+
+impl From<String> for SettingError {
+    fn from(why: String) -> Self {
+        Self::NotSent(why)
+    }
+}
+
 pub struct CreateSpec<'a> {
     pub host_name: &'a str,
     pub cwd: &'a Path,
@@ -195,6 +268,15 @@ pub struct CreateSpec<'a> {
     pub env: &'a [(String, String)],
     pub idempotency_key: &'a str,
     pub labels: &'a [(&'a str, String)],
+}
+
+#[cfg(unix)]
+impl CreateSpec<'_> {
+    pub(super) fn window_name(&self) -> Option<String> {
+        let (_, id) = self.labels.iter().find(|(key, _)| *key == "adk_provider")?;
+        let provider = crate::domain::provider::ProviderKind::from_str(id)?;
+        Some(provider.display_name().into())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,8 +299,6 @@ pub enum TerminateOutcome {
     Indeterminate(String),
 }
 
-/// Where a session is hosted. It carries no execution or provider-source identity
-/// (nonce, generation, provider session); those stay with their own owners.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostedRuntimeLocator {
     pub execution_node: Option<String>,

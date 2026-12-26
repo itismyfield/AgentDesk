@@ -5,6 +5,7 @@ use crate::services::session_host;
 
 pub(super) fn owed(native: &str, retired_nonce: &str, required: bool) -> Option<EffortResume> {
     Some(EffortResume {
+        original: None,
         operation: "effort-operation".into(),
         native_session: native.into(),
         retired_nonce: retired_nonce.into(),
@@ -147,6 +148,7 @@ async fn an_effort_resume_launch_renders_the_exact_thread_with_the_saved_level()
         .unwrap();
     let working = root.path().display().to_string();
     let turn = crate::services::codex::herdr_turn::CodexHerdrTurn {
+        session_id: None,
         pool: &pool,
         owner,
         channel_id: 8_128_002,

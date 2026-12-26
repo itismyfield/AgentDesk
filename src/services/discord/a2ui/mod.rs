@@ -7,7 +7,7 @@ mod tests;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
-pub use render::{Control, DiscordMessage, OPENUI, RenderedSurface};
+pub use render::{Control, DiscordMessage, OPENUI, Phase, RenderedSurface};
 
 pub const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
@@ -172,7 +172,7 @@ impl Surface {
     }
 
     pub fn fallback(&self) -> Result<Vec<String>, SurfaceError> {
-        let rendered = render::message(self, |_, i| i.to_string(), false, false)?;
+        let rendered = render::message(self, |_, i| i.to_string(), false, Phase::Live)?;
         Ok(fallback::render_markdown(&rendered.message.components[0]))
     }
 
@@ -180,7 +180,7 @@ impl Surface {
         &self,
         token: &str,
         revision: i64,
-        closed: bool,
+        phase: Phase<'_>,
     ) -> Result<RenderedSurface, SurfaceError> {
         let id = |node: &Value, i| {
             let prefix = if node["component"] == "Modal" {
@@ -190,7 +190,7 @@ impl Surface {
             };
             format!("{prefix}:{token}:{revision}:{i}")
         };
-        render::message(self, id, true, closed)
+        render::message(self, id, true, phase)
     }
 
     pub fn activate(
@@ -208,7 +208,7 @@ impl Surface {
                 i.to_string()
             },
             true,
-            false,
+            Phase::Live,
         )?;
         let node = target.ok_or(SurfaceError("unknown control"))?;
         let control = &rendered.controls[&index.to_string()];
@@ -235,10 +235,18 @@ impl Surface {
 
     pub fn render(
         &self,
+        custom_id: impl FnMut(&str) -> String,
+    ) -> Result<RenderedSurface, SurfaceError> {
+        self.render_as(custom_id, Phase::Live)
+    }
+
+    pub fn render_as(
+        &self,
         mut custom_id: impl FnMut(&str) -> String,
+        phase: Phase<'_>,
     ) -> Result<RenderedSurface, SurfaceError> {
         let id = |node: &Value, _| custom_id(node["id"].as_str().expect("indexed component"));
-        render::message(self, id, true, false)
+        render::message(self, id, true, phase)
     }
 
     pub fn apply(&mut self, envelope: &Value) -> Result<(), SurfaceError> {

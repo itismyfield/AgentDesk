@@ -11,8 +11,11 @@ pub(in crate::services::discord) use super::custody_notice_delay::set_for_test a
 type Preflight = Box<dyn FnMut(&IntakeSubmission) -> futures::future::BoxFuture<'static, ()>>;
 type Local = Box<dyn FnMut(&IntakeSubmission) -> Result<IntakeExecution, Error>>;
 
+type TurnStart = (u64, u64, bool);
+
 thread_local! {
     static PREFLIGHT: std::cell::RefCell<Option<Preflight>> = const { std::cell::RefCell::new(None) };
+    static STARTED: std::cell::RefCell<Option<tokio::sync::mpsc::UnboundedSender<TurnStart>>> = const { std::cell::RefCell::new(None) };
     static FINAL: std::cell::RefCell<Option<Local>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -20,6 +23,7 @@ struct Hooks;
 impl Drop for Hooks {
     fn drop(&mut self) {
         PREFLIGHT.with(|slot| *slot.borrow_mut() = None);
+        STARTED.with(|slot| *slot.borrow_mut() = None);
         FINAL.with(|slot| *slot.borrow_mut() = None);
     }
 }
@@ -49,7 +53,32 @@ pub(super) async fn after_preflight(submission: &IntakeSubmission) {
     }
 }
 
+#[cfg(test)]
+pub(in crate::services::discord) fn observe_turn_starts()
+-> tokio::sync::mpsc::UnboundedReceiver<TurnStart> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    STARTED.with(|slot| assert!(slot.borrow_mut().replace(tx).is_none()));
+    rx
+}
+
+#[cfg(test)]
+pub(in crate::services::discord::router) fn dispatched(
+    channel: u64,
+    message: u64,
+    owned: bool,
+) -> bool {
+    STARTED.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|tx| {
+            tx.send((channel, message, owned)).unwrap();
+            true
+        })
+    })
+}
+
 pub(super) fn final_local(submission: &IntakeSubmission) -> Option<Result<IntakeExecution, Error>> {
+    if STARTED.with(|slot| slot.borrow().is_some()) {
+        return None;
+    }
     FINAL.with(|slot| {
         slot.borrow_mut()
             .as_mut()
@@ -146,15 +175,6 @@ pub(in crate::services::discord) fn override_boot_effect_for_tests(
     mut callback: impl FnMut(&IntakeRequest) -> Result<IntakeExecution, Error> + 'static,
 ) -> impl Drop {
     override_final_local_probe(move |submission| callback(&submission.request))
-}
-
-pub(in crate::services::discord) async fn dispatch_boot_gate_for_tests(
-    deps: &IntakeDeps<'_>,
-    request: IntakeRequest,
-    checkpoint: impl FnOnce() + Send,
-) -> Result<(), Error> {
-    let submission = live_submission(ProviderKind::Claude, request, Vec::new());
-    super::dispatch_o_hold_intake(deps, submission, Box::new(checkpoint)).await
 }
 
 pub(in crate::services::discord) async fn dispatch_boot_payload_for_tests(

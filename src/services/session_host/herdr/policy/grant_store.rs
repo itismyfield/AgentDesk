@@ -1,5 +1,3 @@
-//! Each grant is immutable, keyed by its complete endpoint and execution nonce.
-
 use super::{
     Unverified,
     durable::{self, Directory},
@@ -14,23 +12,13 @@ mod grant_restoration {
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
     pub struct GrantRestoration {
-        #[cfg(any(test, feature = "test-support"))]
-        pub by_endpoint:
-            HashMap<HerdrLaunchEndpoint, Result<Vec<LaunchAdmissionGrant>, Unverified>>,
-        #[cfg(not(any(test, feature = "test-support")))]
         pub(crate) by_endpoint:
             HashMap<HerdrLaunchEndpoint, Result<Vec<LaunchAdmissionGrant>, Unverified>>,
-        #[cfg(any(test, feature = "test-support"))]
-        pub unknown_failure: bool,
-        #[cfg(not(any(test, feature = "test-support")))]
         pub(crate) unknown_failure: bool,
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 pub(crate) use grant_restoration::GrantRestoration;
-#[cfg(any(test, feature = "test-support"))]
-pub use grant_restoration::GrantRestoration;
 
 impl GrantRestoration {
     #[cfg(any(test, feature = "test-support"))]
@@ -90,7 +78,6 @@ impl FileGrantStore {
                     let bytes = directory
                         .read(&key)?
                         .ok_or("grant disappeared")?;
-                    // A failed codec belongs to an endpoint only when its complete key agrees.
                     #[derive(serde::Deserialize)]
                     struct Owner {
                         endpoint: HerdrLaunchEndpoint,

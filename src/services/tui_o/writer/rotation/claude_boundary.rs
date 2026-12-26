@@ -1,5 +1,3 @@
-//! Content-proven Claude starts and the capture pass that re-evaluates retained Pending bytes.
-
 use super::fork_lineage::{Class, RowIds};
 use super::*;
 use crate::services::claude_tui::source_verify::FirstRecord;
@@ -46,7 +44,6 @@ impl<B: BindingEvents> Sources<B> {
         self.flush(writer)
     }
 
-    /// Runs even when every reader returned an empty batch or was held/dormant.
     pub(super) fn reevaluate_boundaries<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -315,8 +312,6 @@ impl<B: BindingEvents> Sources<B> {
         }))
     }
 
-    /// Spools each read source once. A successor waits while a predecessor is still short of its
-    /// rotation-time length, so that backlog is owed first whatever the reader order.
     pub fn capture<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -348,7 +343,6 @@ impl<B: BindingEvents> Sources<B> {
                 self.reevaluate_boundaries(writer, deriver, owed, true, |s| *s == source)?;
                 evaluated.insert(source);
             }
-            // A predecessor this read proves is owed before its successor is read.
             #[cfg(unix)]
             {
                 let source = self.readers[index].source.clone();
@@ -365,7 +359,6 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
-    /// A reading predecessor of this reader has not yet spooled through its rotation-time length.
     fn held(&self, index: usize) -> bool {
         let source = &self.readers[index].source;
         self.refined.contains(source)

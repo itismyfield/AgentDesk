@@ -1,4 +1,10 @@
 use crate::services::session_host::with_tmux_source_authority;
+#[cfg(unix)]
+use crate::services::session_host::{
+    model::{BlockedKind, HostLiveness, HostStatusObservation, Osc7501Record, Osc7501State},
+    registry::CoreExecution,
+    thread_host::{ReattachRoute, reattach_route},
+};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -86,6 +92,8 @@ pub struct Watch {
     grew_at: Instant,
     restart_version: u64,
     released: Option<operator_boundary::Boundary>,
+    #[cfg(unix)]
+    osc: Option<Arc<HostReading>>,
 }
 
 impl Default for Watch {
@@ -100,6 +108,8 @@ impl Default for Watch {
             grew_at: Instant::now(),
             restart_version: 0,
             released: None,
+            #[cfg(unix)]
+            osc: None,
         }
     }
 }
@@ -158,6 +168,8 @@ pub struct Stamp {
     pub revision: u64,
     activity: Option<crate::services::claude_tui::activity::Snapshot>,
     released: Option<operator_boundary::Boundary>,
+    #[cfg(unix)]
+    osc: Option<Arc<HostReading>>,
     pub source: Option<String>,
     notice: NoticeObservation,
     closed: Result<ClosedBoundary, NoBoundary>,
@@ -226,6 +238,12 @@ impl Reading {
         let (Some(stamp), Some(watch)) = (&self.stamp, &self.watch) else {
             return Some(publish());
         };
+        #[cfg(unix)]
+        if let Some(host) = &stamp.osc
+            && !host.current(stamp)
+        {
+            return None;
+        }
         if !stamp.notice.current() {
             return None;
         }
@@ -237,8 +255,14 @@ impl Reading {
                 .released
                 .as_ref()
                 .is_none_or(operator_boundary::Boundary::current);
+        #[cfg(unix)]
+        let current = current && (stamp.osc.is_none() || guard.osc == stamp.osc);
         if !current {
             return None;
+        }
+        #[cfg(unix)]
+        if let Some(host) = &stamp.osc {
+            choice_window::note(stamp.key.channel, host);
         }
         Some(publish())
     }
@@ -246,6 +270,13 @@ impl Reading {
 
 #[cfg(any(test, feature = "test-support"))]
 impl Reading {
+    #[cfg(unix)]
+    pub async fn supervised_for_tests(shared: &Arc<SharedData>, channel: ChannelId) -> Self {
+        let quiet = unbound::live::Quiet::new(None);
+        let tick = Some((&quiet, tokio::time::Instant::now()));
+        reading_now_supervised(shared, &ProviderKind::Claude, channel, tick).await
+    }
+
     pub fn unwatched_for_tests(
         observed: Observed,
         session: Option<&str>,
@@ -262,6 +293,8 @@ impl Reading {
             revision: 0,
             activity: None,
             released: None,
+            #[cfg(unix)]
+            osc: None,
             source: source.map(str::to_string),
             notice: NoticeObservation::legacy(observed.reason, session),
             closed: Err(NoBoundary::because("unread")),
@@ -290,6 +323,8 @@ impl Reading {
             revision: 0,
             activity: None,
             released: None,
+            #[cfg(unix)]
+            osc: None,
             source: None,
             notice: NoticeObservation::legacy(observed.reason, "overtaken"),
             closed: Err(NoBoundary::because("unread")),
@@ -317,6 +352,8 @@ fn at(guard: &Watch, answer: Observed) -> Answer {
         revision: guard.revision,
         activity: None,
         released: None,
+        #[cfg(unix)]
+        osc: None,
         source,
         notice: guard.notice.clone().observed(answer),
         closed: closed_boundary::closed_boundary(guard, answer),
@@ -447,9 +484,18 @@ async fn read_now(
         _ => return unstamped(observed(Activity::Unknown, "provider_unsupported")),
     };
     #[cfg(unix)]
-    let bound = match _quiet {
-        Some((quiet, now)) => quiet.admitted_herdr(shared, provider, channel, now).await,
-        None => admitted_session(shared, provider, channel).await,
+    let (bound, admitted) = match _quiet {
+        Some((quiet, now)) => {
+            let run = quiet.admitted_herdr(shared, provider, channel, now).await;
+            if run.is_none() {
+                choice_window::forget(channel.get(), &shared.token_hash, provider.as_str());
+            }
+            (
+                run.as_ref().map(|r| r.record.owner.logical_key.clone()),
+                run,
+            )
+        }
+        None => (admitted_session(shared, provider, channel).await, None),
     };
     #[cfg(not(unix))]
     let bound = admitted_session(shared, provider, channel).await;
@@ -500,6 +546,8 @@ async fn read_now(
         #[cfg(all(unix, any(test, feature = "test-support")))]
         crate::services::tui_o::shadow::capture::io_trace::take();
         let answer = judge(&held, &ports, shadow, channel.get(), target);
+        #[cfg(unix)]
+        let answer = HostReading::observe(&held, admitted, answer);
         #[cfg(all(unix, any(test, feature = "test-support")))]
         observation_hook_test_support::record_io(
             channel.get(),
@@ -511,6 +559,100 @@ async fn read_now(
     match judged.await {
         Ok((observed, stamp)) => Reading::bound(observed, stamp, Some(watch), Some(&label)),
         Err(_) => unstamped(observed(Activity::Unknown, "probe_failed")),
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct HostReading {
+    route: ReattachRoute,
+    nonce: String,
+    turn: Option<u64>,
+    owner: crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    status: Option<Osc7501Record>,
+    unread: bool,
+}
+
+#[cfg(unix)]
+impl HostReading {
+    fn current(&self, stamp: &Stamp) -> bool {
+        let key = &stamp.key;
+        reattach_route(key.channel).as_ref() == Some(&self.route)
+            && !matches!(&stamp.notice.identity, notice_identity::ExecutionIdentity::Nonce(n) if n != &self.nonce)
+            && crate::services::tui_prompt_dedupe::herdr_listing(&key.session)
+                .is_some_and(|(nonce, admitted)| admitted && nonce == self.nonce)
+            && !crate::services::session_host::execution_closing(&self.nonce)
+    }
+
+    fn observe(
+        watch: &Mutex<Watch>,
+        run: Option<unbound::herdr_bound::Admitted>,
+        mut answer: Answer,
+    ) -> Answer {
+        let Some(run) = run else {
+            return answer;
+        };
+        let mut unread = false;
+        let status = CoreExecution::of(&run.record).and_then(|core| {
+            match core.host().observe_status(core.session()) {
+                HostStatusObservation::Reported(status) => {
+                    let live = core.liveness();
+                    unread = live == HostLiveness::ProbeError;
+                    (live == HostLiveness::Live).then_some(status)
+                }
+                seen => {
+                    unread = matches!(seen, HostStatusObservation::Unavailable(_));
+                    None
+                }
+            }
+        });
+        let Some(stamp) = &mut answer.1 else {
+            return answer;
+        };
+        let nonce = run.record.execution_nonce;
+        let mut guard = lock(watch);
+        let last = guard
+            .osc
+            .as_ref()
+            .filter(|last| last.nonce == nonce)
+            .and_then(|last| last.turn);
+        let next = Arc::new(Self {
+            nonce,
+            route: run.route,
+            turn: status.and_then(|r| r.turn).or(last),
+            owner: run.record.owner,
+            status,
+            unread,
+        });
+        stamp.osc = Some(next.clone());
+        if guard.key.as_ref() != Some(&stamp.key)
+            || (guard.generation, guard.revision) != (stamp.generation, stamp.revision)
+            || status.is_some_and(|r| r.older_than(last))
+        {
+            return answer;
+        }
+        if guard.osc != stamp.osc {
+            guard.osc = Some(next);
+            guard.revision += 1;
+            stamp.revision = guard.revision;
+        }
+        if let Some(status) = status {
+            use Osc7501State::*;
+            answer.0 = match (status.state, status.kind) {
+                (Working, _) => observed(Activity::Busy, "osc_working"),
+                (Blocked, Some(BlockedKind::Permission)) => {
+                    observed(Activity::Busy, "osc_permission")
+                }
+                (Blocked, Some(BlockedKind::Question)) => observed(Activity::Busy, "osc_question"),
+                (Blocked, Some(BlockedKind::Auth)) => observed(Activity::Busy, "osc_auth"),
+                (Blocked, None) => observed(Activity::Busy, "osc_blocked"),
+                (Idle, _) => observed(Activity::Idle, "osc_idle"),
+                (Done, _) => observed(Activity::Idle, "osc_done"),
+                (Error, _) => observed(Activity::Idle, "osc_error"),
+            };
+            stamp.notice.reason = answer.0.reason;
+        }
+        answer
     }
 }
 
@@ -532,16 +674,13 @@ fn judge_with_policy(
     target: Target,
     strict: bool,
 ) -> Answer {
-    #[cfg(not(all(unix, any(test, feature = "test-support"))))]
-    let Target::Bound(session) = target;
-    #[cfg(all(unix, any(test, feature = "test-support")))]
     let session = match target {
         Target::Bound(session) => session,
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         Target::Unbound(Some(session)) if ports.session_present(&session) => {
             return (observed(Activity::Unknown, "watcher_unbound"), None);
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(all(unix, any(test, feature = "test-support")))]
         Target::Unbound(_) => {
             return (
                 observed(Activity::Unknown, "session_identity_unresolved"),
@@ -1022,6 +1161,8 @@ pub mod tests;
 #[path = "activity_notice_tests.rs"]
 mod notice_tests;
 
+#[cfg(unix)]
+pub mod choice_window;
 pub mod effect_reads;
 pub mod tail;
 #[cfg(unix)]
@@ -1047,7 +1188,7 @@ pub async fn admitted_session(
 ) -> Option<String> {
     unbound::herdr_bound::read_admitted(shared, provider, channel)
         .await
-        .map(|(name, _, _)| name)
+        .map(|(run, _)| run.record.owner.logical_key)
 }
 
 #[cfg(not(unix))]

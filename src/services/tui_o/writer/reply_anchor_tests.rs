@@ -12,7 +12,6 @@ const A: u64 = 9001;
 const B: u64 = 9002;
 const C: u64 = 9003;
 type Range = std::ops::Range<u64>;
-/// A case name, the piece prepared first from the two answers' ranges, and its expected reply.
 type Case = (
     &'static str,
     fn(&Fixture, Range, Range) -> Derived,
@@ -33,7 +32,6 @@ fn answer(id: &str) -> Value {
     json!({"type":"assistant","uuid":id,"apiBlockIndex":0,"message":{"id":id,"content":[{"type":"text","text":id}]}})
 }
 
-/// Appends rows and returns the byte range the last one occupies.
 fn append(f: &Fixture, rows: &[Value]) -> std::ops::Range<u64> {
     f.append(&rows[..rows.len() - 1]);
     let start = std::fs::metadata(&f.binding.source.path).unwrap().len();
@@ -41,7 +39,6 @@ fn append(f: &Fixture, rows: &[Value]) -> std::ops::Range<u64> {
     start..std::fs::metadata(&f.binding.source.path).unwrap().len()
 }
 
-/// The registrations as a restart reads them, each ticket naming its own Discord message.
 fn registrations(
     f: &Fixture,
     anchors: &[(&str, u64)],
@@ -71,7 +68,6 @@ fn settle(
     let hash = hex::encode(sha2::Sha256::digest(&bytes));
     let (_, projection) = Projection::reopen(f.binding.clone(), bytes.len() as u64, &hash).unwrap();
     let projection = projection.unwrap();
-    // As `offer_native`: every receipt is recorded, one per pass, before the runs settle.
     let mut registrations = registrations.to_vec();
     while let Some((namespace, ticket, row)) =
         projection.receipts(&registrations).first().map(|r| {
@@ -112,7 +108,6 @@ fn piece(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     })
 }
 
-/// The replies a binary without `Prepared.reply_to` rebuilds: from `ReplyTo` records only.
 fn older_replies(harness: &Harness) -> std::collections::BTreeMap<u64, u64> {
     let path = harness.port.ledger.lock().unwrap().clone().unwrap();
     let lines = std::fs::read_to_string(path).unwrap();
@@ -127,7 +122,6 @@ fn older_replies(harness: &Harness) -> std::collections::BTreeMap<u64, u64> {
         .collect()
 }
 
-/// The piece with its reply source replaced, as a retry or a notice carries it.
 fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
     let Derived::Piece(mut work) = item else {
         unreachable!("a piece")
@@ -136,7 +130,6 @@ fn fixed(item: Derived, reply: Option<ReplyRef>) -> Derived {
     Derived::Piece(work)
 }
 
-/// A tool card or turn tail line: the same coordinate under a tool unit.
 fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     let mut item = piece(f, key, range);
     if let Derived::Piece(work) = &mut item {
@@ -145,8 +138,6 @@ fn tool(f: &Fixture, key: &str, range: std::ops::Range<u64>) -> Derived {
     item
 }
 
-/// An input absorbed into a TUI-opened turn, in any absorption order: only its first answer replies
-/// to it, never earlier or blank text, a tool card or the tail line; one joined mark.
 #[tokio::test]
 async fn joined_input_gets_the_merged_answer_in_every_absorption_order() {
     for order in 0..3 {
@@ -224,8 +215,6 @@ async fn codex_answers_reply_to_the_opener_and_the_steered_message() {
     assert_eq!(*harness.port.joined.lock().unwrap(), [B]);
 }
 
-/// A `ReplyTo` an older writer left before its `Prepared` belongs to no piece: whichever piece
-/// prepares that serial keeps its own reply, also after a restart re-reads the ledger.
 #[tokio::test]
 async fn reply_to_left_before_its_prepared_is_no_other_pieces_reply() {
     let cases: [Case; 5] = [

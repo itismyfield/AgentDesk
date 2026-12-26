@@ -13,6 +13,7 @@ mod service_manager;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,6 +32,7 @@ mod optional_connector_checks;
 use crate::cli::dcserver;
 use crate::config;
 use crate::services::provider::{ProviderKind, ProviderRuntimeProbe};
+use optional_connector_checks::build_optional_connector_checks;
 use serde::Serialize;
 use serde_json::{Value, json};
 #[derive(Clone, Debug)]
@@ -191,22 +193,6 @@ impl Check {
             detail,
             Some(guidance.into()),
         )
-    }
-
-    fn icon(&self) -> &'static str {
-        match self.status {
-            CheckStatus::Pass => "✓",
-            CheckStatus::Warn => "!",
-            CheckStatus::Fail => "✗",
-        }
-    }
-
-    fn label(&self) -> &'static str {
-        match self.status {
-            CheckStatus::Pass => "PASS",
-            CheckStatus::Warn => "WARN",
-            CheckStatus::Fail => "FAIL",
-        }
     }
 
     fn with_path(mut self, path: impl Into<String>) -> Self {
@@ -506,16 +492,10 @@ fn health_detail_endpoint(base: &str) -> String {
 }
 
 fn highest_reason_severity(reasons: &[health::ClassifiedReason]) -> Severity {
-    let mut result = Severity::Info;
-    for reason in reasons {
-        result = match (result, reason.severity) {
-            (Severity::Critical, _) | (_, Severity::Critical) => Severity::Critical,
-            (Severity::Error, _) | (_, Severity::Error) => Severity::Error,
-            (Severity::Warning, _) | (_, Severity::Warning) => Severity::Warning,
-            _ => Severity::Info,
-        };
-    }
-    result
+    [Severity::Critical, Severity::Error, Severity::Warning]
+        .into_iter()
+        .find(|level| reasons.iter().any(|reason| reason.severity == *level))
+        .unwrap_or(Severity::Info)
 }
 
 fn highest_reason_fix_safety(reasons: &[health::ClassifiedReason]) -> FixSafety {
@@ -530,55 +510,88 @@ mod herdr_policy;
 use herdr_policy::build_core_checks;
 
 fn core_engine_checks(cfg: &config::Config) -> Vec<Check> {
-    use crate::services::session_host::registry::{CoreEngineUsability, core_engine_usability};
+    use crate::services::session_host::registry::{CoreEngineUsability, EngineInstall};
     let cores = config::session_hosts::BootSessionHosts::from_config(cfg)
         .map(|hosts| hosts.local_cores())
         .unwrap_or_default();
-    core_engine_usability(&cores)
+    crate::services::session_host::registry::onboarding_engines(&cores)
         .into_iter()
-        .map(|(kind, status)| {
-            let engine = kind.label();
+        .map(|found| {
+            let engine = found.engine;
+            let local = cores.iter().find(|core| core.host.label() == engine);
             let check = CheckTemplate::new(engine, CheckGroup::ProviderRuntime, engine);
-            match status {
-                CoreEngineUsability::Absent if cores.iter().any(|core| core.host == kind) => {
-                    check.fail("not installed", format!("Install {engine} on this node or change its session host configuration."))
-                }
+            match found.usability {
+                CoreEngineUsability::Absent if local.is_some() => check.fail(
+                    "not installed",
+                    match found.install {
+                        EngineInstall::Run(command) => command.to_owned(),
+                        EngineInstall::Open(page) => format!("open {page}"),
+                    },
+                ),
                 CoreEngineUsability::Absent => check.ok("not installed"),
                 CoreEngineUsability::Usable => check.ok("usable"),
                 CoreEngineUsability::Unanswered(error) => check.warn(
                     format!("installed but not responding: {error}"),
-                    "Check the existing engine and retry.",
+                    match (local, engine) {
+                        (Some(_), _) => "agentdesk doctor",
+                        (_, "hc") => "hc ls",
+                        _ => "rex --autostart=false ls",
+                    },
                 ),
             }
         })
         .collect()
 }
 
-fn build_all_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
-    let mut checks = build_core_checks(cfg, snapshot);
-    checks.extend(build_provider_checks(cfg, snapshot));
-    checks.extend(core_engine_checks(cfg));
-    checks.extend(optional_connector_checks::build_optional_connector_checks());
-    checks
+type CheckStage<T> = (&'static str, fn(&T) -> Vec<Check>);
+
+fn run_stages<T: Sync, const N: usize>(
+    options: &DoctorOptions,
+    interactive: bool,
+    emit: impl Fn(&str),
+    prepare: impl FnOnce() -> T,
+    stages: [CheckStage<T>; N],
+) -> Vec<Check> {
+    let announce = |target: &str| {
+        if interactive && !options.json {
+            emit(target);
+        }
+    };
+    if options.fix {
+        announce("safe fixes");
+    }
+    announce("server health");
+    let context = &prepare();
+    std::thread::scope(|scope| {
+        let running = stages.map(|(target, run)| {
+            announce(target);
+            scope.spawn(move || run(context))
+        });
+        running
+            .into_iter()
+            .flat_map(|s| s.join().expect("checks"))
+            .collect()
+    })
 }
 
-fn print_group(title: &str, checks: &[Check]) {
-    if checks.is_empty() {
+fn print_group(title: &str, group: CheckGroup, checks: &[Check]) {
+    let mut group_checks = checks
+        .iter()
+        .filter(|check| check.group == group)
+        .peekable();
+    if group_checks.peek().is_none() {
         return;
     }
     println!("{title}");
-    for check in checks {
-        println!(
-            "  {} [{}] {}: {}",
-            check.icon(),
-            check.label(),
-            check.name,
-            check.detail
-        );
-        if let Some(guidance) = &check.guidance {
-            if !guidance.trim().is_empty() {
-                println!("      → {}", guidance);
-            }
+    for check in group_checks {
+        let status = match check.status {
+            CheckStatus::Pass => "✓ [PASS]",
+            CheckStatus::Warn => "! [WARN]",
+            CheckStatus::Fail => "✗ [FAIL]",
+        };
+        println!("  {status} {}: {}", check.name, check.detail);
+        if let Some(guidance) = check.guidance.as_deref().filter(|s| !s.trim().is_empty()) {
+            println!("      → {guidance}");
         }
         if !check.next_steps.is_empty() {
             println!("      → try: {}", check.next_steps.join(" or "));
@@ -710,21 +723,12 @@ fn print_fix_actions(actions: &[FixAction]) {
 
     println!("Applying safe fixes");
     for action in actions {
-        let label = if action.skipped {
-            "SKIPPED"
-        } else if action.ok {
-            "APPLIED"
-        } else {
-            "FAILED"
+        let status = match (action.skipped, action.ok) {
+            (true, _) => "! [SKIPPED]",
+            (_, true) => "✓ [APPLIED]",
+            _ => "✗ [FAILED]",
         };
-        let icon = if action.skipped {
-            "!"
-        } else if action.ok {
-            "✓"
-        } else {
-            "✗"
-        };
-        println!("  {icon} [{label}] {}: {}", action.name, action.detail);
+        println!("  {status} {}: {}", action.name, action.detail);
         if let Some(reason) = &action.skipped_reason {
             println!("      → {}", reason);
         }
@@ -732,23 +736,41 @@ fn print_fix_actions(actions: &[FixAction]) {
     println!();
 }
 
-fn report_config() -> config::Config {
-    config::runtime_config()
-}
-
 pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, String> {
     config::test_instance::environment::refuse_service_management()?;
-    let cfg = report_config();
     let mut actions = Vec::new();
-    if options.fix {
-        actions = fix_apply::apply_safe_fixes(&cfg);
-        let pre_fix_snapshot = fetch_health_snapshot(&options);
-        actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
-        actions.extend(apply_stale_mailbox_fixes(&pre_fix_snapshot, &options));
-    }
-
-    let snapshot = fetch_health_snapshot(&options);
-    let mut checks = build_all_checks(&cfg, &snapshot);
+    let mut checks = run_stages::<(config::Config, HealthSnapshot, Option<Check>), _>(
+        &options,
+        std::io::stderr().is_terminal(),
+        |target| eprintln!("Checking {target}..."),
+        || {
+            let current_audit = (options.run_context == RunContext::ManualCli)
+                .then(herdr_policy::check_config_file);
+            let cfg = config::runtime_config();
+            if options.fix
+                && current_audit
+                    .as_ref()
+                    .is_none_or(|check| check.status != CheckStatus::Fail)
+            {
+                actions = fix_apply::apply_safe_fixes(&cfg);
+                let before = fetch_health_snapshot(&options);
+                actions.extend(apply_service_fix(&before, &options));
+                actions.extend(apply_stale_mailbox_fixes(&before, &options));
+            }
+            (cfg, fetch_health_snapshot(&options), current_audit)
+        },
+        [
+            (
+                "server, configuration, disk usage",
+                |(cfg, snapshot, audit)| build_core_checks(cfg, snapshot, audit.clone()),
+            ),
+            ("providers", |(cfg, health, _)| {
+                build_provider_checks(cfg, health)
+            }),
+            ("session engines", |(cfg, ..)| core_engine_checks(cfg)),
+            ("connectors", |_| build_optional_connector_checks()),
+        ],
+    );
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
     }
@@ -757,10 +779,13 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
 
 fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool {
     match profile {
-        DoctorProfile::Quick => matches!(
-            check.subsystem,
-            "server" | "health" | "provider_runtime" | "optional_connectors"
-        ),
+        DoctorProfile::Quick => {
+            check.id == "config_audit"
+                || matches!(
+                    check.subsystem,
+                    "server" | "health" | "provider_runtime" | "optional_connectors"
+                )
+        }
         DoctorProfile::Deep => true,
         DoctorProfile::Security => {
             matches!(
@@ -773,21 +798,16 @@ fn doctor_profile_includes_check(profile: DoctorProfile, check: &Check) -> bool 
 
 pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
     let json_output = options.json;
-    if options.fix {
-        if !json_output {
-            println!("AgentDesk Doctor v{}\n", env!("CARGO_PKG_VERSION"));
-        }
-    } else if !json_output {
+    if !json_output {
         println!("AgentDesk Doctor v{}\n", env!("CARGO_PKG_VERSION"));
     }
 
     let report = run_doctor_report(options)?;
+    let summary = &report.summary;
     if json_output {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&report)
-                .map_err(|e| format!("failed to serialize doctor report: {e}"))?
-        );
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("failed to serialize doctor report: {e}"))?;
+        println!("{json}");
     } else {
         if report.fix_requested {
             print_fix_actions(&report.fixes);
@@ -797,29 +817,18 @@ pub fn cmd_doctor(options: DoctorOptions) -> Result<(), String> {
             (CheckGroup::ProviderRuntime, "Provider Runtime"),
             (CheckGroup::OptionalConnectors, "Optional Connectors"),
         ] {
-            let group_checks: Vec<Check> = report
-                .checks
-                .iter()
-                .filter(|check| check.group == group)
-                .cloned()
-                .collect();
-            print_group(label, &group_checks);
+            print_group(label, group, &report.checks);
         }
 
         println!(
             "  {} passed, {} warned, {} failed out of {} checks",
-            report.summary.passed,
-            report.summary.warned,
-            report.summary.failed,
-            report.summary.total
+            summary.passed, summary.warned, summary.failed, summary.total
         );
     }
 
-    if report.summary.failed > 0 {
-        Err(format!(
-            "{} diagnostic check(s) failed",
-            report.summary.failed
-        ))
+    let failed = summary.failed;
+    if failed > 0 {
+        Err(format!("{failed} diagnostic check(s) failed"))
     } else {
         Ok(())
     }
@@ -835,6 +844,25 @@ mod profile_filter_tests {
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
+
+    #[test]
+    fn doctor_uses_shared_program_readiness() {
+        use crate::services::onboarding::dependencies::{ProgramState, program};
+        for (state, label) in [
+            (ProgramState::Ready, "ready"),
+            (ProgramState::Missing, "missing"),
+            (ProgramState::LoginRequired, "login_required"),
+        ] {
+            let mut row = program("gh").unwrap();
+            row.state = state;
+            let check = super::optional_connector_checks::program_check(row);
+            assert_eq!(check.evidence.unwrap()["state"], label);
+            assert_eq!(
+                check.status == super::CheckStatus::Pass,
+                state == ProgramState::Ready
+            );
+        }
+    }
 
     #[cfg(unix)]
     #[test]
@@ -866,11 +894,7 @@ mod profile_filter_tests {
             ),
         ] {
             let path = root.path().join(name);
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\nprintf . >> \"$0.calls\"\n{body}\n"),
-            )
-            .unwrap();
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             use_core_binary_for_test(path.clone(), path);
         }
@@ -885,12 +909,12 @@ mod profile_filter_tests {
             "installed but not responding: test server refused\n"
         );
         assert!(!rex.guidance.as_deref().unwrap().contains("install"));
-        for engine in ["hc", "rex"] {
-            assert_eq!(
-                std::fs::read_to_string(root.path().join(format!("{engine}.calls"))).unwrap(),
-                "."
-            );
-        }
+        assert!(
+            rex.guidance
+                .as_deref()
+                .unwrap()
+                .contains("rex --autostart=false ls")
+        );
     }
 
     #[cfg(unix)]
@@ -918,6 +942,10 @@ mod profile_filter_tests {
             for (engine, expected) in [("hc", hc), ("rex", rex)] {
                 let check = checks.iter().find(|check| check.id == engine).unwrap();
                 assert_eq!(check.status, expected, "{engine} on {node}");
+                if expected == Fail {
+                    let fix = check.guidance.as_deref().unwrap();
+                    assert!(fix.contains("curl -fsSL") || fix.contains("open https://"));
+                }
             }
         }
     }
@@ -977,6 +1005,58 @@ mod profile_filter_tests {
                 ],
             ]
         );
+    }
+
+    #[test]
+    fn interactive_doctor_names_each_stage_before_its_checks_finish() {
+        for (fix, json, interactive) in [
+            (false, false, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let options = DoctorOptions {
+                fix,
+                json,
+                allow_restart: false,
+                allow_remote: false,
+                profile: None,
+                run_context: RunContext::ManualCli,
+                artifact_path: None,
+            };
+            let output = std::sync::Mutex::new(String::new());
+            let visible = interactive && !json;
+            let checks = super::run_stages(
+                &options,
+                interactive,
+                |target| *output.lock().unwrap() += &format!("{target};"),
+                || {
+                    let seen = output.lock().unwrap();
+                    assert_eq!(seen.contains("server health"), visible);
+                    assert_eq!(seen.contains("fixes"), visible && fix);
+                    &output
+                },
+                [
+                    ("slow", |log: &&std::sync::Mutex<String>| {
+                        vec![Check::ok(
+                            "slow",
+                            CheckGroup::Core,
+                            "slow",
+                            log.lock().unwrap().clone(),
+                        )]
+                    }),
+                    ("next", |_| {
+                        vec![Check::ok("next", CheckGroup::Core, "next", "")]
+                    }),
+                ],
+            );
+            assert_eq!(
+                checks.iter().map(|c| c.id).collect::<Vec<_>>(),
+                ["slow", "next"]
+            );
+            assert_eq!(checks[0].detail.contains("slow"), visible);
+            assert_eq!(output.lock().unwrap().is_empty(), !visible);
+        }
     }
 
     #[cfg(not(unix))]

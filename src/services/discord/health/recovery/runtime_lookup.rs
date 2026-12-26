@@ -144,7 +144,7 @@ pub async fn provider_channel_mailbox_state(
     let provider = ProviderKind::from_str(provider_name)?;
     let channel = ChannelId::new(channel_id);
     let shared = shared_for_provider(registry, &provider, channel).await?;
-    Some(super::super::mailbox::peeked_provider_mailbox_state(&shared, channel_id).await)
+    Some(super::super::mailbox::peeked_provider_mailbox_state(&shared, &provider, channel_id).await)
 }
 
 pub async fn stop_runtime_turn_preserving_watcher(

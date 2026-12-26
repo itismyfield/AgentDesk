@@ -87,6 +87,7 @@ impl LiveTransport for AcpSink {
 pub(in crate::services::discord::router) fn acp_child(
     execution: uuid::Uuid,
     said_around_tools: &[&str],
+    received: &std::path::Path,
 ) -> tokio::process::Child {
     use std::process::Stdio;
 
@@ -121,6 +122,7 @@ pub(in crate::services::discord::router) fn acp_child(
     let script = r#"ack=
     person=
     while IFS= read -r line; do
+        printf '%s\n' "$line" >> "$4"
         case "$line" in
             *"bot update"*) ack="$2";;
             *"admitted person steering"*) person="$3";;
@@ -136,6 +138,7 @@ pub(in crate::services::discord::router) fn acp_child(
             &format!("{steered}\n"),
             &format!("{person_steered}\n"),
         ])
+        .arg(received)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true)
@@ -162,11 +165,13 @@ pub(in crate::services::discord::router) async fn steer_bot(
         token: String::new(),
         provider: ProviderKind::Antigravity,
     };
+    let mailbox = shared.mailbox(channel);
+    let queue = || mailbox.v2_request(|slot| slot.as_ref().map(|owner| owner.json()).transpose());
+    let before = queue().await.unwrap();
     for _ in 0..2 {
         assert!(offered(&ctx, &data, &input).await);
     }
-    let snapshot = shared.mailbox(channel).snapshot().await;
-    assert!(snapshot.intervention_queue.is_empty());
+    assert_eq!(queue().await.unwrap(), before);
     assert!(mock.written_texts().is_empty());
     settle(&ctx, &data, &input, BusyOffer::Held).await;
     assert!(mock.written_texts().iter().any(|text| text == "❓ 보낸 글이 전달됐는지 확인하지 못했습니다. 중복이면 무시하세요."));

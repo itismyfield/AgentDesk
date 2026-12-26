@@ -9,7 +9,7 @@ import { DEFAULT_SETTINGS } from "../types";
 
 // Shell essentials that gate the first frame; heavy session/stats payloads stream in parallel without blocking AppShell.
 export interface BootstrapData {
-  agents: Agent[];
+  agents: Agent[] | null;
   /** Present when supplied by a caller/mock; otherwise loaded in parallel via fetchBootstrapSessions. */
   sessions?: DispatchedSession[] | null;
   /** Present when supplied by a caller/mock; otherwise loaded in parallel via fetchBootstrapStats. */
@@ -30,7 +30,7 @@ function safe<T>(promise: Promise<T>, fallback: T): Promise<T> {
 
 export async function fetchDashboardBootstrap(): Promise<BootstrapData> {
   const [agents, settings] = await Promise.all([
-    api.getAgents(),
+    safe<Agent[] | null>(api.getAgents({ suppressErrorToast: true, maxRetries: 0 }), null),
     safe(api.getSettings(), DEFAULT_SETTINGS as Partial<CompanySettings>),
   ]);
   return {

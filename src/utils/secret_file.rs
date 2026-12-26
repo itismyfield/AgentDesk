@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 pub mod private_directory;
@@ -35,6 +36,20 @@ fn ensure_secret_parent(path: &Path) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     Ok(())
+}
+
+pub(crate) fn read_trimmed_token(path: &Path) -> Option<String> {
+    if !audit_or_harden_secret_file(path, "discord-bot-token") {
+        return None;
+    }
+    let token = std::fs::read_to_string(path).ok()?;
+    let trimmed = token.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        super::redact::register_known_secret(&trimmed);
+        Some(trimmed)
+    }
 }
 
 pub fn write_secret_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -81,7 +96,7 @@ fn write_secret_contents(mut file: fs::File, contents: &[u8]) -> io::Result<()> 
     file.sync_all()
 }
 
-pub(crate) fn replacement_target(path: &Path) -> io::Result<std::path::PathBuf> {
+pub(crate) fn replacement_target(path: &Path) -> io::Result<PathBuf> {
     match fs::canonicalize(path) {
         Ok(target) => Ok(target),
         Err(error)
@@ -96,17 +111,79 @@ pub(crate) fn replacement_target(path: &Path) -> io::Result<std::path::PathBuf> 
     }
 }
 
-pub(crate) fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
+pub fn replace_secret_file(path: &Path, contents: impl AsRef<str>) -> io::Result<()> {
     ensure_secret_parent(path)?;
-    let target = replacement_target(path)?;
+    publish_private(&replacement_target(path)?, contents.as_ref())
+}
+
+const CONFIG_LOCK_RETRY: Duration = Duration::from_millis(10);
+const CONFIG_LOCK_STALE: Duration = Duration::from_secs(10);
+
+pub(crate) struct ConfigLock(PathBuf);
+
+impl ConfigLock {
+    pub(crate) fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
+        let path = config.with_added_extension("lock");
+        let started = Instant::now();
+        loop {
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && started.elapsed() < wait =>
+                {
+                    let held = fs::metadata(&path).and_then(|lock| lock.modified());
+                    let held = held.ok().and_then(|since| since.elapsed().ok());
+                    if held.is_some_and(|held| held > CONFIG_LOCK_STALE) {
+                        let _ = fs::remove_dir(&path);
+                    }
+                    std::thread::sleep(CONFIG_LOCK_RETRY);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+pub(crate) fn update_private_config(
+    config: &Path,
+    wait: Duration,
+    mut edit: impl FnMut(&str) -> io::Result<Option<String>>,
+) -> io::Result<bool> {
+    let file = replacement_target(config)?;
+    let mut next = || match fs::read_to_string(&file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => edit(""),
+        raw => edit(&raw?),
+    };
+    if next()?.is_none() {
+        return Ok(false);
+    }
+    let _lock = ConfigLock::acquire(config, wait)?;
+    let _target_lock = config
+        .is_symlink()
+        .then(|| ConfigLock::acquire(&file, wait))
+        .transpose()?;
+    let Some(contents) = next()? else {
+        return Ok(false);
+    };
+    publish_private(&file, &contents)?;
+    Ok(true)
+}
+
+fn publish_private(target: &Path, contents: &str) -> io::Result<()> {
     #[cfg(unix)]
     let prepared = crate::domain::atomic_write::prepare_with_permissions(
-        &target,
-        contents.as_ref(),
+        target,
+        contents,
         fs::Permissions::from_mode(SECRET_FILE_MODE),
     );
     #[cfg(not(unix))]
-    let prepared = crate::domain::atomic_write::prepare(&target, contents.as_ref());
+    let prepared = crate::domain::atomic_write::prepare(target, contents);
     prepared
         .and_then(|prepared| prepared.publish())
         .map(drop)

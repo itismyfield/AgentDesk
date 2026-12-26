@@ -590,11 +590,11 @@ pub struct ApprovedTurn<'a> {
     pub transcript: &'a super::TranscriptSource,
 }
 
-pub async fn produce_recorded(
-    turn: ApprovedTurn<'_>,
+pub async fn produce_recorded<'a>(
+    turn: ApprovedTurn<'a>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
-) -> Result<Plan, ProduceFailure> {
+) -> Result<(Plan, LiveReplay<'a>), ProduceFailure> {
     let plan = turn.placement.launch.plan();
     if turn.placement.execution.driver != Driver::Acp
         || turn.placement.execution.recorded.as_ref() != Some(plan)
@@ -616,7 +616,7 @@ pub async fn produce_recorded(
     let channel = turn.lease.key.destination.get();
     let cancel = turn.cancel.clone();
     let failure = match launch_and_prompt(turn, port, delivery, &mut live).await {
-        Ok(plan) => return Ok(plan),
+        Ok(plan) => return Ok((plan, live)),
         Err(failure) => failure,
     };
     let cause = match &failure {
@@ -645,8 +645,10 @@ pub async fn produce_recorded(
         return Err(failure);
     }
     tracing::warn!(channel, ?failure, "agy recorded prompt failed before send");
-    live.seal_unsent(cause)
-        .map_err(|error| ProduceFailure::Unsent(problem(error)))
+    let plan = live
+        .seal_unsent(cause)
+        .map_err(|error| ProduceFailure::Unsent(problem(error)))?;
+    Ok((plan, live))
 }
 
 pub(super) async fn launch_bound(
@@ -858,18 +860,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn discard(&mut self, selector: &str) -> Result<(), String> {
-        let owner = &self.record.owner;
-        let cleared = sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=NULL
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
-                 AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
-        )
-        .bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record)).bind(selector).bind(self.turn_nonce.to_string())
-        .execute(self.pool).await.map_err(problem)?;
-        if cleared.rows_affected() != 1 {
+        let nonce = self.turn_nonce.to_string();
+        let discard = self.record.discard_selector_pg(self.pool, selector, &nonce);
+        if !discard.await.map_err(problem)? {
             return Err("agy rejected selector no longer belongs to the launch".into());
         }
         self.raw = None;
@@ -877,18 +870,11 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn bind(&mut self, session: &str) -> Result<(), String> {
-        let owner = &self.record.owner;
-        let saved = sqlx::query(
-            "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
-                    active_turn_nonce=$7, last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
-                 AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
-                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
-        )
-        .bind(session).bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record)).bind(&self.raw).bind(self.turn_nonce.to_string()).execute(self.pool).await.map_err(problem)?;
-        if saved.rows_affected() != 1 {
+        let nonce = self.turn_nonce.to_string();
+        let bind = self
+            .record
+            .bind_selector_pg(self.pool, session, self.raw.as_deref(), &nonce);
+        if !bind.await.map_err(problem)? {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
         self.raw = Some(session.to_owned());
@@ -900,31 +886,17 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
     }
 
     async fn heartbeat(&mut self) -> Result<(), String> {
-        let owner = &self.record.owner;
-        match sqlx::query(
-            "UPDATE sessions SET last_heartbeat=NOW()
-               WHERE provider='antigravity' AND identity_kind='discord_channel'
-                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
-                 AND hosted_execution=$4 AND raw_provider_session_id=$5
-                 AND active_turn_nonce=$6 AND status='turn_active'",
-        )
-        .bind(&owner.discord_token_hash)
-        .bind(&owner.channel_id)
-        .bind(&owner.owner_node)
-        .bind(sqlx::types::Json(&self.record))
-        .bind(&self.raw)
-        .bind(self.turn_nonce.to_string())
-        .execute(self.pool)
-        .await
-        {
-            Ok(result) if result.rows_affected() != 1 => {
-                Err("agy recorded heartbeat ownership changed".into())
-            }
+        let nonce = self.turn_nonce.to_string();
+        let beat = self
+            .record
+            .heartbeat_turn_pg(self.pool, self.raw.as_deref(), &nonce);
+        match beat.await {
+            Ok(false) => Err("agy recorded heartbeat ownership changed".into()),
             Err(error) => {
                 tracing::warn!(channel = self.channel, %error, "agy recorded heartbeat unavailable");
                 Ok(())
             }
-            Ok(_) => Ok(()),
+            Ok(true) => Ok(()),
         }
     }
 

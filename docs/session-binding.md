@@ -6,10 +6,19 @@ This document is the **public, operator-facing contract** for how AgentDesk
 names the session of a Discord channel. The work that first used the convention
 to adopt sessions by name (E2 discovery, E3 registry/supervisor, E4 relay) was
 removed with the legacy tmux host and the old relay (#7651). AgentDesk no longer
-adopts a session because its name matches. An operator binds a Claude or Codex
-pane that was started by hand with `agentdesk herdr adopt`. The command refuses a
-pane whose workspace or tab label follows this convention, because AgentDesk
-started that pane.
+adopts a session because its name matches. An operator binds a session that was
+started by hand with `agentdesk herdr adopt`: Claude on Herdr, Herdr Core (hc) or
+rex, and Codex on Herdr. The command refuses a Herdr pane whose workspace or tab
+label follows this convention, and on every host a process that carries AgentDesk's
+binding context, because AgentDesk started it.
+
+## Continue an outside conversation in a new thread
+
+When the original process exits, AgentDesk continues the conversation without asking for permission on each action. To cancel, use `/unbind-agentdesk` before exiting. Codex uses `$unbind-agentdesk`.
+
+In Claude, run `/bind-agentdesk [channel]`. In Codex, run `$bind-agentdesk [channel]`. Supply a parent channel name or ID if the workspace has no unique match. The reply links to the new thread. These skills call `agentdesk bind [channel]` and `agentdesk unbind` from the running session. An operator can also run `agentdesk bindings` and `agentdesk unbind <thread-id>`.
+
+AgentDesk leaves the original window alone, whether it is a regular terminal or hosted. Thread messages wait in order until the provider exits. Using `/exit` is enough. Keep the conversation closed in other windows while AgentDesk runs it. A request to disconnect during a reply survives a server restart. The thread receives a final notice after delivery settles, including the number of undeliverable pieces. The window remains usable. Use a new thread for a later connection.
 
 ## TL;DR
 

@@ -1,4 +1,3 @@
-//! The V2 input owner the mailbox actor holds for a channel's queue file.
 use super::v2_types::*;
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use crate::services::provider::ProviderKind;
@@ -54,37 +53,21 @@ pub struct Owner {
     #[cfg(any(test, feature = "test-support"))]
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
-    /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
     unacknowledged: Vec<(String, source_admission::Admitted)>,
-    /// The front the drive handed to a turn by exact ticket and original; one owner claim spends it.
     front_grant: Option<Front>,
-    /// The front a turn claimed from its grant; one reserve takes it.
     front_claim: Option<Front>,
-    /// A claim's unit stays fixed while arrivals extend the queue behind it.
     claimed_followers: Vec<PendingQueueItem>,
-    /// The current claim's process-unique number: another owner's or an earlier claim never reserves.
     claim_number: u64,
-    /// The current grant's process-unique number: an earlier grant of the same front never waits.
     #[cfg(unix)]
     grant_number: u64,
-    /// The front a refusal before any key returned to wait for a real wake; never persisted.
     held: Option<u64>,
-    /// The attempt whose first key its original's readiness due refused; never persisted.
     due_refused: Option<AttemptRef>,
-    /// The attempt whose first key the owner approved before that due; never persisted.
     first_key_approved: Option<AttemptRef>,
-    /// The uncapped original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
-    /// Hold episodes already at their cap at boot and still awaiting a readiness judgement.
     unread_boot_holds: Option<Vec<(RefusedMember, u64)>>,
-    /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
     incarnation: uuid::Uuid,
     last_success_sequence: u64,
-    /// Warm for a first adoption, or once a restart's adoption settles a delivered input; until
-    /// then its hold notice waits out the cold grace. Never persisted.
     warm: bool,
-    /// Whether the open commit candidate settles a delivered input: its landing, here or in a
-    /// later recovery, warms the session.
     warming: bool,
     #[cfg(unix)]
     drive_changes: tokio::sync::watch::Sender<()>,
@@ -98,7 +81,6 @@ pub struct DriveState {
     pub changes: tokio::sync::watch::Receiver<()>,
 }
 
-/// The owner's unattempted front as the drive hands it on: its slot's ticket and the original.
 pub(crate) type Front = (Option<String>, PendingQueueItem);
 
 fn is_front(a: &Front, b: &Front) -> bool {
@@ -108,7 +90,6 @@ fn is_front(a: &Front, b: &Front) -> bool {
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 impl ChannelMailboxHandle {
-    /// An absent context is Discord; a stored headless iMessage or Decision input is also a person's.
     pub fn person_input(context: Option<&serde_json::Value>) -> bool {
         context.is_none_or(|context| {
             context["origin"] == "imessage"
@@ -118,8 +99,6 @@ impl ChannelMailboxHandle {
         })
     }
 
-    /// A headless context under the Decision source whose origin names an event. Every request
-    /// entry refuses that source, so only the Decision delivery of an approved event stores one.
     pub fn decision_input(context: &serde_json::Value) -> bool {
         context["origin"] == "headless"
             && context["source"] == crate::db::decisions::SOURCE
@@ -131,7 +110,66 @@ impl ChannelMailboxHandle {
 }
 
 impl Owner {
-    /// Reuses the stored canonical original, including its generation, without accepting changed input.
+    pub(super) fn duplicate_location(&self, message: u64) -> InputLocation {
+        let names = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        let snapshot = &self.snapshot;
+        if self
+            .front_claim
+            .as_ref()
+            .is_some_and(|front| names(&front.1))
+            || self.claimed_followers.iter().any(names)
+            || snapshot
+                .head_injection
+                .as_ref()
+                .is_some_and(|head| head.phase != HeadPhase::Reserved && head.members().any(names))
+            || snapshot
+                .retained_inputs
+                .iter()
+                .any(|entry| entry.owed_to_owner() && entry.input.members().any(names))
+        {
+            InputLocation::Held
+        } else {
+            self.input_location(message)
+        }
+    }
+
+    pub(super) fn input_location(&self, message: u64) -> InputLocation {
+        let queue = &self.snapshot;
+        let names = |item: &PendingQueueItem| {
+            item.message_id == message || item.source_message_ids.contains(&message)
+        };
+        if queue
+            .retained_inputs
+            .iter()
+            .any(|r| r.native_held() && !r.notice.enqueued && r.holds_custody(message))
+            || queue.head_injection.as_ref().is_some_and(|head| {
+                head.phase != HeadPhase::Reserved
+                    && head.has_native_intent()
+                    && head.members().any(names)
+            })
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|(_, next)| next.holds_source(message))
+        {
+            return InputLocation::Held;
+        }
+        if queue
+            .items
+            .iter()
+            .chain(queue.head_injection.iter().flat_map(|head| head.members()))
+            .any(names)
+        {
+            InputLocation::Queued
+        } else {
+            InputLocation::Left
+        }
+    }
+}
+
+impl Owner {
     pub fn retry_original(
         &self,
         raw: &str,
@@ -189,7 +227,6 @@ impl Owner {
             .is_some_and(|(name, _)| name == provider.as_str())
     }
 
-    /// Moves the earliest person ahead of waiting machine starts, with every queued bind in one commit.
     pub fn prefer_person(&mut self, held: &Front) -> Result<bool, String> {
         if self.effort_blocks(None)
             || !self.front().is_some_and(|front| is_front(&front, held))
@@ -217,12 +254,12 @@ impl Owner {
     }
 
     pub(crate) fn restore(path: PathBuf, namespace: String) -> Result<Self, String> {
+        super::super::pending_queue_persistence::refuse_dispatch_marker(&path)?;
         let bytes = match std::fs::read_to_string(&path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.to_string()),
         };
-        // Only state an earlier incarnation committed makes this adoption a restart.
         let warm = bytes.is_none();
         let snapshot = match bytes.as_deref() {
             Some(raw) => sources::restore(raw, &namespace)?,
@@ -259,7 +296,6 @@ impl Owner {
             #[cfg(unix)]
             drive_changes: tokio::sync::watch::channel(()).0,
         };
-        // A restored bootstrap is possibly sent; missing deadline never proves NotSent.
         let mut restored = owner.snapshot.clone();
         owner.restore_effort_receipt(&mut restored)?;
         if owner.bytes.is_some()
@@ -365,8 +401,6 @@ impl Owner {
         self.place(self.snapshot.clone(), attempt, payload)
     }
 
-    /// Fixes the unit `payload` names over the queue front of `next`, binds every member's ticket
-    /// to the one attempt and commits it all at once.
     fn place(
         &mut self,
         mut next: SnapshotV2,
@@ -419,7 +453,6 @@ impl Owner {
         }
         next.head_injection = Some(head);
         next.bind_reserved();
-        // A reserve that did not commit leaves the drive's right in place, so the drive stops.
         self.commit(next)?;
         self.native_reservation = None;
         Self::finish_boot_read(&mut self.unread_boot_holds, &self.snapshot.items[0]);
@@ -427,8 +460,6 @@ impl Owner {
         Ok(key)
     }
 
-    /// Reserves the prepared queue front as one unit: `prepared` gives each original's shown name
-    /// and single-input body; the first original it does not know starts the next unit.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reserve_unit(
         &mut self,
@@ -439,8 +470,6 @@ impl Owner {
         self.reserve(attempt, payload)
     }
 
-    /// Rebuilds a reserved unit whose write permit is not handed over yet over the current front,
-    /// keeping originals, tickets and order; the old key can no longer arm, so it never writes.
     #[cfg(any(test, feature = "test-support"))]
     pub fn reprepare(
         &mut self,
@@ -467,7 +496,6 @@ impl Owner {
         self.place(next, attempt, payload).map_err(String::from)
     }
 
-    /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
     #[cfg(any(test, feature = "test-support"))]
     fn unit(
         &self,
@@ -501,8 +529,6 @@ impl Owner {
         })
     }
 
-    /// The unattempted queue front, named by the ticket bound to its slot; a migrated or partly
-    /// admitted front has none and still runs, without settling any ticket.
     pub fn front(&self) -> Option<Front> {
         let original = self.snapshot.items.first()?;
         self.front_block(original)
@@ -540,7 +566,6 @@ impl Owner {
         })
     }
 
-    /// Reads the exact source, due and change signal in one mailbox turn.
     #[cfg(unix)]
     pub fn drive_state(&self, notices: bool) -> Option<DriveState> {
         let front = self.front_state();
@@ -564,8 +589,6 @@ impl Owner {
         }
     }
 
-    /// The queued originals behind the front that join its one prompt, merged as the legacy queue
-    /// merges consecutive input: one author, no reply boundary, one route.
     pub fn followers(&self) -> Vec<PendingQueueItem> {
         if self.front_claim.is_some() {
             return self.claimed_followers.clone();
@@ -580,7 +603,6 @@ impl Owner {
         let Some(head) = items.next() else {
             return Vec::new();
         };
-        // A machine owns its next turn; person inputs may merge only with other person inputs.
         if !self.person_at(0) {
             return Vec::new();
         }
@@ -599,8 +621,6 @@ impl Owner {
         }
     }
 
-    /// Lets one owner claim presenting exactly this front start a turn; `false` grants nothing
-    /// while the front sits in an armed retry wait.
     pub fn grant_front(&mut self, front: &Front) -> Result<bool, String> {
         self.held = None;
         match self.front() {
@@ -619,15 +639,12 @@ impl Owner {
         }
     }
 
-    /// The number of the grant `front` holds while no claim spent it.
     #[cfg(unix)]
     pub fn grant_number_of(&self, front: &Front) -> Option<u64> {
         let granted = (self.front_grant.as_ref()).is_some_and(|g| is_front(g, front));
         (granted && self.front_claim.is_none()).then_some(self.grant_number)
     }
 
-    /// The owner's turn claim spends the grant only when it and the current front are exactly
-    /// `front`; a refused claim leaves it for the front it was granted to.
     pub fn claim_turn(&mut self, message: u64, front: &Front) -> Option<Front> {
         let granted = front.1.message_id == message
             && self
@@ -649,7 +666,6 @@ impl Owner {
         self.claim_number
     }
 
-    /// Whether this exact front, claimed by the owner's turn, is still the front `message` names.
     pub fn claimed(&self, message: u64, front: &Front) -> bool {
         front.1.message_id == message
             && self
@@ -663,8 +679,6 @@ impl Owner {
         self.claim_number == number && self.claimed(front.1.message_id, front)
     }
 
-    /// Reserves the front a turn claimed, once, without spending a grant again; a front the queue
-    /// moved since the claim reserves nothing.
     pub fn reserve_claimed(
         &mut self,
         (front, number): (&Front, u64),
@@ -684,14 +698,10 @@ impl Owner {
         self.reserve_typed(attempt, payload)
     }
 
-    /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
-    /// Whether the last handoff of `message` was held to wait for a real wake; read once.
     pub fn take_held(&mut self, message: u64) -> bool {
         self.held.take() == Some(message)
     }
 
-    /// Holds the granted front unclaimed, as a refusal before any key does, so a read of its cause
-    /// wakes the drive; any pre-key grant or claim is withdrawn.
     pub fn hold_front(&mut self, front: &Front) -> Result<(), String> {
         if !self.front().is_some_and(|now| is_front(&now, front)) {
             return Err("not the owner's unattempted front".into());
@@ -701,7 +711,6 @@ impl Owner {
         Ok(())
     }
 
-    /// Records the event wait of an unused grant while leaving an in-flight claim alone.
     #[cfg(unix)]
     pub fn hold_unclaimed_front(&mut self, front: &Front, grant: u64) -> Result<(), String> {
         if self.grant_number_of(front) == Some(grant) {
@@ -733,14 +742,11 @@ impl Owner {
             })
     }
 
-    /// Withdraws that right; only taking or replacing the queue front itself does.
     fn revoke_front(&mut self) {
         (self.front_grant, self.front_claim) = (None, None);
         self.claimed_followers.clear();
     }
 
-    /// Whether any source the owner holds, queued, attempted, retained, refused or settled, is
-    /// `message`.
     fn holds(&self, message: u64) -> bool {
         let s = &self.snapshot;
         let attempts = s
@@ -762,8 +768,6 @@ impl Owner {
         held.any(names) || settled || refused
     }
 
-    /// Whether this owner refuses a legacy turn claim for `message`: a source it holds never
-    /// starts, and another claim keeps V1's order; its own front starts only through `claim_turn`.
     pub(crate) fn blocks_claim(
         &self,
         message: u64,
@@ -776,13 +780,24 @@ impl Owner {
             || (order != TurnAdmissionOrder::Immediate && !self.snapshot.items.is_empty())
     }
 
+    pub(super) fn confirms_snapshot(
+        &self,
+        path: &std::path::Path,
+        namespace: &str,
+        bytes: Option<&str>,
+    ) -> bool {
+        self.path == path
+            && self.snapshot.namespace.as_deref() == Some(namespace)
+            && self.pending.is_none()
+            && self.bytes.as_deref() == bytes
+    }
+
     pub fn json(&self) -> Result<serde_json::Value, String> {
         serde_json::to_value(&self.snapshot).map_err(|error| error.to_string())
     }
 }
 
 impl InputAttempt {
-    /// Every original this attempt carries, the head original first, in arrival order.
     pub fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {
         let followers = self
             .payload
@@ -792,7 +807,6 @@ impl InputAttempt {
     }
 }
 
-/// One queued original as the caller prepared it for a unit: its shown name and prompt body.
 #[cfg(any(test, feature = "test-support"))]
 struct MemberView {
     original: PendingQueueItem,
@@ -800,8 +814,6 @@ struct MemberView {
     body: String,
 }
 
-/// The unit's body without the busy header the leaf adds for the first author: each original's
-/// body in arrival order, with an author line only where the author changes after the first.
 #[cfg(any(test, feature = "test-support"))]
 fn render(views: &[MemberView]) -> String {
     let mut author = None;
@@ -818,7 +830,6 @@ fn render(views: &[MemberView]) -> String {
     bodies.collect::<Vec<_>>().join("\n\n")
 }
 
-/// Exact stored input equality, excluding mutable queue notice bookkeeping.
 pub(super) fn same(a: &PendingQueueItem, b: &PendingQueueItem) -> bool {
     let (mut a, mut b) = (a.clone(), b.clone());
     a.queue_notice_claimed = None;
@@ -828,8 +839,6 @@ pub(super) fn same(a: &PendingQueueItem, b: &PendingQueueItem) -> bool {
         .is_some_and(|a| serde_json::to_value(b).ok() == Some(a))
 }
 
-/// Whether the queue front holds exactly `input`'s members, in order; every consumer that
-/// removes, keeps or restores a unit asks this one question.
 pub(super) fn front_holds(items: &[PendingQueueItem], input: &InputAttempt) -> bool {
     let members: Vec<_> = input.members().collect();
     let front = items.get(..members.len());
@@ -838,7 +847,6 @@ pub(super) fn front_holds(items: &[PendingQueueItem], input: &InputAttempt) -> b
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(super) mod retry_wait_test_support;
-// Unit fixtures adopt real owner files, which need a confirmed parent directory fsync.
 #[cfg(all(test, unix))]
 #[path = "v2/retry_wait_tests.rs"]
 pub(crate) mod retry_wait_tests;

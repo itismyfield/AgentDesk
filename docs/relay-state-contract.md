@@ -249,13 +249,12 @@ the set comparison.
   confirmed delivery or an earlier paste is evidence; a place in the queue, a
   dispatch reservation or having been merged into another turn is not. A skip is
   retried by the next scan, an advanced position is not.
-- Consumer — the dispatch reservation.
-  `sym:recovery_known_ids::live_pending_dispatch_message_ids` reads a reservation
-  as live while its caller still holds the lease, or for 10 seconds
-  (`PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER`). An abandoned one reads as not
-  live, so a leaked marker can never hide an unanswered message. The cost
-  decides the direction: a false "recover" costs a duplicate, a false
-  "suppress" costs a message.
+- Consumer — the queued input reserved for a turn.
+  `sym:turn_orchestrator::queued_head::v2_types::SnapshotV2::held_sources` lists a
+  reserved head as input the queue still owes for as long as the queue file holds
+  it, whatever its age. Catch-up then leaves it to the queue owner and does not
+  move the stored read position past it, so a reservation can never hide an
+  unanswered message.
 - Consumer — `POST /api/doctor/stale-mailbox/repair`. It refuses with
   `queue_not_empty` while the mailbox holds input, and refuses when the channel
   still shows an execution it cannot verify. Held input is also what a stuck
@@ -421,9 +420,9 @@ state.
 
 - Definition: `sym:recovery_known_ids::recovery_known_arms_and_ids` collects the
   message IDs a channel already knows, each with the source that answered for it.
-- Producers: the mailbox and its queue, the dispatch reservation, the native
-  owner's queue file, the completed-turn ledger, the PostgreSQL receipts and the
-  records of pasted inputs.
+- Producers: the mailbox's active turn, the queue owner's file with its reserved
+  head, the completed-turn ledger, the PostgreSQL receipts and the records of
+  pasted inputs.
 - Consumers: both catch-up phases. If the shared receipts cannot be read, the
   scan stops for that channel and is tried again later.
 - Violation surface: a restart answers a message twice, or skips one that nobody
@@ -441,12 +440,12 @@ following the [current recovery notes](tui-o-writer-canary-runbook.md#9-resolve-
 
 | Contract | Current code evidence |
 |---|---|
-| First-seen source: no stored cursor or rotation link; a Resume without a verified parent starts Pending and raises `BoundaryPending`. An earlier unread binding also forces Pending. | `src/services/tui_o/writer/rotation.rs:592–604`; `src/services/tui_o/writer/past_bind.rs:29–39` |
+| First-seen source: no stored cursor or rotation link; a Resume without a verified parent starts Pending and raises `BoundaryPending`. An earlier unread binding also forces Pending. | `src/services/tui_o/writer/rotation.rs:592–604`; `src/services/tui_o/writer/past_bind.rs:24–34` |
 | Pending spools history and new rows but derives no delivery work. It is not a completed delivery or a discarded source. | `src/services/tui_o/store/rotation.rs:23–29`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
 | This build has no operator boundary-resolution command. Pending history stays retained; ordinary `/clear` starts a fresh session. | `docs/tui-o-writer-canary-runbook.md` §9; `src/services/discord/commands/control/clear_teardown.rs` |
 | Existing `BoundaryResolved` records retain `from` and `excluded_range: 0..from`; writer startup applies Pending → `Owed { from }` and replays retained records. | `ChannelStore::apply_resolved_boundaries`; `Sources::resume_selected` |
 | The historical prefix `[0, from)` is excluded; records starting at or after `from` remain owed, subject to the existing parent mask. | `src/services/tui_o/store/ledger.rs:75–82`; `src/services/tui_o/writer/rotation/owe.rs:37–42` |
-| Pending is not collectible; both the writer collector and the direct store GC path refuse it. | `src/services/tui_o/writer/rotation.rs:880–889`; `src/services/tui_o/store/rotation.rs:135–140`; `src/services/tui_o/store/spool.rs:588–596` |
+| Pending is not collectible; both the writer collector and the direct store GC path refuse it. | `src/services/tui_o/writer/rotation.rs`; `src/services/tui_o/store/rotation.rs:135–140`; `src/services/tui_o/store/spool.rs:588–596` |
 | `tui_o:boundary_pending:<channel>` makes health at least degraded: the boundary is unresolved and output withheld, without proving loss or duplication. After successful resume or capture, health is reconciled from all selected Pending links: suspended sources are excluded, but retired selected sources still count. The reason clears only when that count is zero. | `Sources::{resume,capture,reconcile_boundary_pending}`; `Sources::resume_selected`; `AlarmRouter::reconcile_boundary_pending` |
 
 New Codex rehydration can record `CauseSource::Launch` only when (1) the current spawn nonce

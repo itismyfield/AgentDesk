@@ -8,14 +8,20 @@ pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;
 pub mod runtime_validation;
-pub use runtime_settings::{ProviderConfig, RuntimeSettingsConfig, default_provider_tui_hosting};
+pub use runtime_settings::{
+    ProviderConfig, RuntimeMode, RuntimeSettingsConfig, channel_effective_tui_request,
+    default_provider_tui_hosting,
+};
+pub(crate) use runtime_settings::{
+    channel_runtime_mode_explicit, effective_tui_request, tui_binding_ids,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use runtime_validation::test_support as runtime_validation_fixtures;
 
 mod agent_memory;
 pub use agent_memory::{
-    AgentClaudeConfig, AgentDef, AgentKind, FileMemoryConfig, McpMemoryConfig, MemoryConfig,
-    SecretaryScope, SharedKnowledgeInjection,
+    AgentClaudeConfig, AgentDef, AgentKind, FileMemoryConfig, MEMORY_SERVERS, McpMemoryConfig,
+    MemoryConfig, SecretaryScope, SharedKnowledgeInjection,
 };
 mod agent_channels;
 pub use agent_channels::{AgentChannelConfig, AgentChannels, normalize_dispatch_profile};
@@ -31,6 +37,8 @@ mod cluster_role;
 pub use cluster_role::ClusterRole;
 mod cluster_types;
 pub use cluster_types::*;
+mod session_idle;
+pub use session_idle::SessionIdleConfig;
 pub mod session_hosts;
 pub use session_hosts::SessionHostsConfig;
 pub mod config_path;
@@ -67,6 +75,12 @@ pub use workspaces::{JudgeEval, ProjectsConfig, WorkspaceConfig};
 
 pub fn snapshot() -> Option<std::sync::Arc<Config>> {
     crate::config_live_reload::current()
+}
+
+pub(crate) fn session_idle() -> SessionIdleConfig {
+    snapshot()
+        .map(|config| config.session_idle)
+        .unwrap_or_default()
 }
 
 pub fn runtime_config() -> Config {
@@ -135,6 +149,8 @@ pub struct Config {
     pub prompt_manifest_retention: PromptManifestRetentionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_o: Option<crate::services::tui_o::shadow::tap::TuiOConfig>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub session_idle: SessionIdleConfig,
     #[serde(default, skip_serializing_if = "is_default")]
     pub session_hosts: SessionHostsConfig,
     #[serde(
@@ -482,12 +498,23 @@ impl Default for DataConfig {
     }
 }
 
-const DEFAULT_MEMENTO_MCP_SERVER_NAME: &str = "memento";
 const DEFAULT_MEMENTO_MCP_URL: &str = "http://127.0.0.1:57332/mcp";
 const DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR: &str = "MEMENTO_ACCESS_KEY";
 
 pub(crate) fn allows_host_defaults() -> bool {
     !test_instance::requested()
+}
+
+pub fn read_secret(name: &str) -> Option<String> {
+    use crate::domain::bot_role::is_valid_bot_name;
+    use crate::utils::secret_file::read_trimmed_token;
+    if let Some(file) = name.strip_prefix("file:") {
+        let root = runtime_root().filter(|_| is_valid_bot_name(file))?;
+        return read_trimmed_token(&crate::runtime_layout::credential_dir(&root).join(file));
+    }
+    let value = std::env::var(name).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 fn env_var_is_present(name: &str) -> bool {
@@ -497,7 +524,7 @@ fn env_var_is_present(name: &str) -> bool {
 fn default_memento_mcp_server() -> Option<(String, McpServerConfig)> {
     (allows_host_defaults() && env_var_is_present(DEFAULT_MEMENTO_MCP_TOKEN_ENV_VAR)).then(|| {
         (
-            DEFAULT_MEMENTO_MCP_SERVER_NAME.to_string(),
+            MEMORY_SERVERS[1].to_string(),
             McpServerConfig {
                 url: DEFAULT_MEMENTO_MCP_URL.to_string(),
                 auth: Some(McpServerAuthConfig {
@@ -518,7 +545,10 @@ impl Config {
     }
 
     fn apply_runtime_defaults(mut self) -> Self {
-        if let Some((name, server)) = default_memento_mcp_server() {
+        let file_only = matches!(&self.memory, Some(memory) if memory.backend == "file");
+        if let Some((name, server)) =
+            default_memento_mcp_server().filter(|_| !file_only && !self.memento_available())
+        {
             self.mcp_servers.entry(name).or_insert(server);
         }
         self
@@ -591,6 +621,7 @@ impl Default for Config {
             memory: None,
             prompt_manifest_retention: PromptManifestRetentionConfig::default(),
             tui_o: None,
+            session_idle: SessionIdleConfig::default(),
             session_hosts: SessionHostsConfig::default(),
             remote_agents: Default::default(),
             agy_acp: Default::default(),
@@ -608,11 +639,27 @@ pub fn load() -> Result<Config> {
     Ok(config)
 }
 
+fn redacted_yaml_error(error: serde_yaml::Error) -> anyhow::Error {
+    let detail = error.to_string();
+    let quoted =
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|`[^`]*`"#).expect("static yaml diagnostic pattern");
+    anyhow::Error::msg(crate::utils::redact::redact_known_secrets(
+        &quoted.replace_all(&detail, "***"),
+    ))
+}
+
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
-    let config = serde_yaml::from_str::<Config>(&contents)
+    let migrated = session_idle::migrate(&contents)
+        .map_err(|error| match error.downcast::<serde_yaml::Error>() {
+            Ok(yaml) => redacted_yaml_error(yaml),
+            Err(other) => other,
+        })
+        .with_context(|| format!("Failed to migrate config {}", path.display()))?;
+    let config = serde_yaml::from_str::<Config>(migrated.as_deref().unwrap_or(&contents))
+        .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
     let config = config
@@ -622,6 +669,9 @@ pub fn load_from_path(path: &Path) -> Result<Config> {
     register_config_secrets(&config);
     audit_config_file_permissions_if_secret_bearing(path, &config);
     validate_config(&config).with_context(|| format!("Invalid config {}", path.display()))?;
+    if let Some(migrated) = migrated {
+        session_idle::persist(path, &contents, &migrated)?;
+    }
     Ok(config)
 }
 
@@ -745,27 +795,12 @@ mod secret_bearing_config_file_tests {
 
 pub fn load_graceful() -> Config {
     let path = resolved_config_path();
-    let path_display = path.display().to_string();
-
-    let config = match std::fs::read_to_string(&path) {
-        Ok(contents) => match serde_yaml::from_str::<Config>(&contents) {
-            Ok(cfg) => {
-                let runtime_root = runtime_root_for_config_path(&path);
-                cfg.with_runtime_source(&path)
-                    .apply_runtime_defaults()
-                    .resolve_runtime_relative_paths(runtime_root.as_deref())
-            }
-            Err(e) => crate::config_live_reload::graceful_fallback_config(
-                &path_display,
-                format!("Failed to parse {path_display}: {e}"),
-            ),
-        },
-        Err(_) => crate::config_live_reload::graceful_fallback_config(
-            &path_display,
-            format!("{path_display} not found"),
-        ),
-    };
-
+    let config = load_from_path(&path).unwrap_or_else(|error| {
+        crate::config_live_reload::graceful_fallback_config(
+            &path.display().to_string(),
+            format!("{error:#}"),
+        )
+    });
     let _ = std::fs::create_dir_all(&config.data.dir);
 
     config

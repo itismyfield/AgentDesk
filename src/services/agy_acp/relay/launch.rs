@@ -1,8 +1,8 @@
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
 pub use recorded_turn::{
-    PromptFailure, RecordedObserver, RecordedRequest, last_model_options, prompt_recorded,
-    recover_prompt,
+    PromptFailure, RecordedObserver, RecordedRequest, TurnDisplay, last_model_options,
+    prompt_recorded, recorded_channels, recorded_state, recover_prompt,
 };
 
 use std::fs;
@@ -601,7 +601,19 @@ mod recorded_tests {
             script: &str,
             args: impl IntoIterator<Item = String>,
         ) -> Self {
-            Self::start(
+            Self::scripted_on(41, root, script, args)
+        }
+
+        pub(super) fn scripted_on(
+            channel: u64,
+            root: &Path,
+            script: &str,
+            args: impl IntoIterator<Item = String>,
+        ) -> Self {
+            let mut plan = Self::plan();
+            plan.owner.channel_id = channel.to_string();
+            plan.logical_channel = channel;
+            Self::start_approved(
                 root,
                 &crate::services::agy_acp::Launch {
                     program: "/bin/sh".into(),
@@ -614,6 +626,7 @@ mod recorded_tests {
                     env: Vec::new(),
                     unset_env: Vec::new(),
                 },
+                plan,
             )
         }
 
@@ -626,7 +639,8 @@ mod recorded_tests {
             provider: &crate::services::agy_acp::Launch,
             plan: RecordedStdio,
         ) -> Self {
-            let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
+            let channel = plan.owner.channel_id.parse().unwrap();
+            let mut header = Header::new(channel, plan.execution_nonce, "fixture".into());
             header.owner_node = Some(plan.owner.owner_node.clone());
             let dir = root.join("relay");
             let relay = Relay::create(&dir, header.clone()).unwrap();
@@ -650,7 +664,7 @@ mod recorded_tests {
                 },
                 running: tokio::spawn(relay.run(child)),
                 key: TurnKey {
-                    destination: NonZeroU64::new(41).unwrap(),
+                    destination: NonZeroU64::new(channel).unwrap(),
                     id: NonZeroU64::new(19).unwrap(),
                     nonce: Uuid::new_v4(),
                 },

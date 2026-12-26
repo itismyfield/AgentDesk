@@ -1,5 +1,3 @@
-//! A shared, derived view of thread children: each one's own adoption under its parent's policy.
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once, PoisonError};
@@ -36,13 +34,12 @@ struct ChildEntry {
     record_unreadable: bool,
     record_stamp: Option<RecordStamp>,
     boot_discovered: bool,
+    awaiting_first_wake: bool,
     policy_alarm: Option<(tokio::time::Instant, bool)>,
-    /// The checked relationship a placement resolved; only a child holding it can first init.
     surface: Option<VerifiedSurface>,
     life: lifecycle::Lifecycle,
 }
 
-/// A resolved child of an O parent, as every snapshot clone reads it.
 #[derive(Clone, Debug)]
 pub struct Child {
     pub(crate) parent: u64,
@@ -70,7 +67,6 @@ impl Child {
 }
 
 impl ChildEntry {
-    /// A boot reservation whose parent is still unknown: Legacy's, with its sends counted.
     fn unresolved_late(&self) -> Option<&Candidate> {
         let open = self.parent.is_none() && !self.held && !self.conflict;
         self.candidate
@@ -79,7 +75,6 @@ impl ChildEntry {
     }
 }
 
-/// A known child whose relationship is unresolved, conflicting or unreadable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChildHeld;
 
@@ -92,7 +87,6 @@ impl ChildEntry {
             .map_or(Relation::NotChild, |parent| Relation::Child { parent })
     }
 
-    /// `None` once the child resolved under a parent O does not select.
     fn read(&self) -> Option<Result<Child, ChildHeld>> {
         if self.unresolved_late().is_some() || (self.candidate.is_none() && !self.held) {
             return None;
@@ -101,7 +95,6 @@ impl ChildEntry {
             return Some(Err(ChildHeld));
         };
         let candidate = self.candidate.clone()?;
-        // An adoption already bound under another parent never initializes under this one.
         if let Some(surface) = self.surface
             && (surface.parent() != parent || !candidate.bind_child(surface))
         {
@@ -140,7 +133,6 @@ impl ChildEntries {
         match entries.entry(init.channel) {
             std::collections::btree_map::Entry::Occupied(mut existing) => {
                 let existing = existing.get_mut();
-                // A conflict never replaces the candidate or opens a held entry.
                 existing.conflict |= held || existing.parent != parent || existing.kind != kind;
                 existing.held = existing.conflict;
                 if existing.record_unreadable
@@ -172,8 +164,6 @@ impl ChildEntries {
         }
     }
 
-    /// Applies one checked relationship, keeping any known adoption so the Legacy sends it counted
-    /// still hold off the first init; returns whether O now hosts the child.
     fn resolve(
         &self,
         boot: &BootChannels,
@@ -182,7 +172,6 @@ impl ChildEntries {
         surface: Option<VerifiedSurface>,
         fresh: bool,
     ) -> bool {
-        // A configured binding keeps its own member adoption; a second one would split its writer.
         let expected = (!boot.configured_binding(channel) && boot.configured_binding(parent))
             .then(|| boot.kinds.get(&parent).copied())
             .flatten();
@@ -223,8 +212,6 @@ impl ChildEntries {
         entry.candidate.is_some()
     }
 
-    /// A known thread left over from before boot: Legacy keeps its body, counted on its own late
-    /// adoption, until a placement reads its parent.
     fn reserve(&self, channel: u64) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.entry(channel).or_insert_with(|| ChildEntry {
@@ -244,7 +231,6 @@ impl ChildEntries {
             return;
         };
         let unresolved = |entry: &ChildEntry| entry.parent.is_none() && !entry.conflict;
-        // The checked read runs with no entry lock held, so the gate never waits on REST.
         let pending: Vec<(u64, bool)> = self
             .entries
             .lock()
@@ -257,7 +243,6 @@ impl ChildEntries {
             let Ok(surface) = checked(channel) else {
                 continue;
             };
-            // The entry may have been resolved or replaced while the read was in flight.
             let still = self
                 .entries
                 .lock()
@@ -285,7 +270,6 @@ impl ChildEntries {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            // Only children boot read from the store; a checked one has no store record to lose yet.
             .filter(|(_, entry)| {
                 entry.boot_discovered && entry.surface.is_none() && entry.parent.is_some()
             })
@@ -395,17 +379,21 @@ impl BootChannels {
         OStore::foreign_output_settled(self.store_root.as_deref()?, channel, provider)
     }
 
-    pub(in crate::services::tui_o) fn with_child_alarm<R>(
-        &self,
-        channel: u64,
-        update: impl FnOnce(&mut Option<(tokio::time::Instant, bool)>) -> R,
-    ) -> Option<R> {
+    fn with_entry<R>(&self, channel: u64, change: impl FnOnce(&mut ChildEntry) -> R) -> Option<R> {
         let mut entries = self
             .children
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        Some(update(&mut entries.get_mut(&channel)?.policy_alarm))
+        Some(change(entries.get_mut(&channel)?))
+    }
+
+    pub(in crate::services::tui_o) fn with_child_alarm<R>(
+        &self,
+        channel: u64,
+        update: impl FnOnce(&mut Option<(tokio::time::Instant, bool)>) -> R,
+    ) -> Option<R> {
+        self.with_entry(channel, |entry| update(&mut entry.policy_alarm))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -446,7 +434,6 @@ impl BootChannels {
             .map(|candidate| candidate.peek() == Adoption::Held)
     }
 
-    /// Called once per shared view before provider dispatch; recorded relationships need no REST.
     pub fn refresh_child_records(&self) {
         if self
             .children
@@ -465,7 +452,6 @@ impl BootChannels {
         self.bindings.contains(&channel)
     }
 
-    /// What the shared view holds for `channel`: `None` leaves it to boot membership.
     pub fn child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
         self.execution_child(channel).map(|child| {
             let child = child?;
@@ -482,22 +468,11 @@ impl BootChannels {
     }
 
     pub(super) fn execution_child(&self, channel: u64) -> Option<Result<Child, ChildHeld>> {
-        let entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.read()
+        self.with_entry(channel, |entry| entry.read())?
     }
 
-    /// A boot reservation whose parent no placement has read yet; Legacy's, its sends counted.
     pub(crate) fn unresolved_child(&self, channel: u64) -> Option<Candidate> {
-        let entries = self
-            .children
-            .entries
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.unresolved_late().cloned()
+        self.with_entry(channel, |entry| entry.unresolved_late().cloned())?
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -510,7 +485,6 @@ impl BootChannels {
         self.resolve_child(channel, surface.parent(), Some(surface), fresh)
     }
 
-    /// Records a relationship Discord itself returned; `fresh` when no Legacy turn ever ran there.
     pub(crate) fn resolve_child(
         &self,
         channel: u64,
@@ -532,8 +506,6 @@ impl BootChannels {
         })
     }
 
-    /// Reserves each unconfigured thread a boot read left open whose hinted parent O selects. The
-    /// hint only picks the reservation; the parent is bound by a later checked read.
     pub fn reserve_boot_children(&self, threads: &[(u64, u64)]) {
         for &(channel, hinted) in threads {
             if !self.configured_binding(channel) && self.channels.contains(&hinted) {
@@ -542,7 +514,6 @@ impl BootChannels {
         }
     }
 
-    /// A checked non-thread clears an unresolved reservation and conflicts with a known parent.
     pub(crate) fn record_non_thread(&self, channel: u64) {
         let mut entries = self
             .children
@@ -584,7 +555,6 @@ impl BootChannels {
             .map_or(Relation::NotChild, ChildEntry::relation)
     }
 
-    /// Boot membership plus every known child, held ones included so no reader drops them.
     pub fn output_channels(&self) -> std::collections::BTreeSet<u64> {
         let entries = self
             .children
@@ -598,13 +568,11 @@ impl BootChannels {
         self.channels.iter().copied().chain(children).collect()
     }
 
-    /// Whether O may host `channel` here: a boot TUI member or a resolved child of one.
     pub(crate) fn hosts_output(&self, channel: u64) -> bool {
         super::owns_output(&self.channels, channel, self.kinds.get(&channel).copied())
             || matches!(self.child(channel), Some(Ok(_)))
     }
 
-    /// The channel whose boot policy governs `channel`: a child's parent, or the channel itself.
     pub fn writer_policy_channel(&self, channel: u64) -> u64 {
         match self.execution_child(channel) {
             Some(Ok(child)) => child.parent,
@@ -612,7 +580,6 @@ impl BootChannels {
         }
     }
 
-    /// Whether `channel`'s writer reads dormant: a thread child reads as its parent does.
     pub(crate) fn dormant(&self, channel: u64) -> bool {
         self.dormant_channels()
             .contains(&self.writer_policy_channel(channel))

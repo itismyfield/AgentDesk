@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
-use super::drive::{Drive, WARN_AFTER, arm_deadline, wall_ms};
+use super::drive::{Drive, WARN_AFTER, arm_deadline};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
@@ -46,7 +46,6 @@ struct Watch {
     stats: Option<WatchStats>,
     actor: Option<ChannelMailboxHandle>,
     next_look: Option<tokio::time::Instant>,
-    last: Option<Screen>,
     warn_long: bool,
     #[cfg(any(test, feature = "test-support"))]
     completion: Option<tokio::sync::oneshot::Sender<Observation>>,
@@ -176,19 +175,9 @@ fn watches() -> MutexGuard<'static, HashMap<u64, Watch>> {
     WATCHES.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-pub(super) fn covers(drive: &Drive, source: Option<(u64, u64)>) -> bool {
+pub(super) fn keeps_actor(drive: &Drive) -> bool {
     watches().get(&drive.channel).is_some_and(|watch| {
-        watch.active()
-            && watch.matches_actor(drive)
-            && match source {
-                None => watch.queued_generation.is_none(),
-                Some((message, generation)) => {
-                    watch.message == message
-                        && watch
-                            .queued_generation
-                            .is_none_or(|queued| queued == generation)
-                }
-            }
+        watch.active() && watch.matches_actor(drive) && watch.queued_generation.is_none()
     })
 }
 
@@ -353,7 +342,6 @@ fn start_watch(
     watch.message = message;
     watch.queued_generation = queued_generation;
     watch.probe = Some(probe);
-    watch.last = None;
     watch.schedule();
     arm_deadline(drive);
     watch.generation
@@ -378,7 +366,6 @@ pub(super) fn look(drive: Arc<Drive>, allowed: impl FnOnce() -> bool) -> Option<
         watch.generation,
         watch.message,
         watch.probe.take()?,
-        watch.last,
     )))
 }
 
@@ -387,7 +374,6 @@ async fn run_look(
     generation: u64,
     message: u64,
     mut probe: ScreenProbe,
-    last: Option<Screen>,
 ) -> bool {
     let channel = drive.channel;
     let read = tokio::task::spawn_blocking(move || {
@@ -398,10 +384,7 @@ async fn run_look(
     let (read, probe, elapsed) = read.map_or((None, None, None), |(read, probe, elapsed)| {
         (Some(read), Some(probe), Some(elapsed))
     });
-    let unproven =
-        matches!(read, Some(Screen::Unknown | Screen::Gone)) && last == Some(Screen::Unknown);
-    let observed = observe_front(&drive, generation, message, read, unproven).await;
-    let verdict = verdict(read, observed);
+    let verdict = verdict(read, front_leads(&drive, generation, message).await);
     let drive_owned = {
         let mut all = watches();
         let Some(watch) = all
@@ -410,7 +393,6 @@ async fn run_look(
         else {
             return false;
         };
-        watch.last = read;
         if let (Some(stats), Some(elapsed)) = (&mut watch.stats, elapsed) {
             stats.probe_count += 1;
             stats.probe_elapsed += elapsed;
@@ -428,7 +410,6 @@ async fn run_look(
                 watch.generation = next_generation();
                 watch.stats = Some(WatchStats::new());
                 watch.probe = watch.spare.take();
-                watch.last = None;
                 watch.schedule();
                 return false;
             }
@@ -466,49 +447,21 @@ async fn run_look(
             .unwrap_or(false)
 }
 
-async fn observe_front(
-    drive: &Arc<Drive>,
-    generation: u64,
-    message: u64,
-    read: Option<Screen>,
-    unproven: bool,
-) -> Result<bool, String> {
+async fn front_leads(drive: &Drive, generation: u64, message: u64) -> Result<bool, String> {
     let channel = drive.channel;
-    let observed = drive.mailbox.v2_request(move |slot| {
-        let Some(owner) = slot.as_mut() else {
-            return Ok((false, false));
-        };
-        let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false));
-        };
-        if !watches().get(&channel).is_some_and(|watch| {
-            watch.generation == generation
-                && watch
-                    .queued_generation
-                    .is_none_or(|queued| queued == front.1.queued_generation)
-        }) {
-            return Ok((false, false));
-        }
-        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
-            match read {
-                Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
-                Some(Screen::Unknown | Screen::Gone)
-                    if unproven
-                        && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
-                {
-                    owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true));
-                }
-                _ => {}
-            }
-        }
-        Ok((true, false))
+    let leads = drive.mailbox.v2_request(move |slot| {
+        let front = slot.as_ref().and_then(|owner| owner.front_state());
+        Ok(front.is_some_and(|front| {
+            front.source.0 == message
+                && watches().get(&channel).is_some_and(|watch| {
+                    watch.generation == generation
+                        && watch
+                            .queued_generation
+                            .is_none_or(|queued| queued == front.source.1)
+                })
+        }))
     });
-    let (leads, arm) = observed.await?;
-    if arm {
-        arm_deadline(Arc::clone(drive));
-    }
-    Ok(leads)
+    leads.await
 }
 
 #[cfg(test)]

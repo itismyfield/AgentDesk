@@ -15,6 +15,20 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::time::Instant;
 
+async fn leave_queue_on_disk(token_hash: &str, channel: u64, message: u64) {
+    use crate::services::turn_orchestrator::{QueuePersistenceContext, test_support};
+    let earlier = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(channel);
+    test_support::admit_v2_fixture(
+        &earlier.mailbox(channel),
+        channel,
+        crate::services::discord::health::test_support::queued_at_generation(message, 1),
+        &QueuePersistenceContext::new(&ProviderKind::Claude, token_hash, None),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn busy_types_at_once_then_at_refresh_interval_and_idle_stops_it() {
     let interval = TYPING_EVERY.as_secs();
@@ -54,7 +68,7 @@ async fn a_send_overtaken_by_idle_counts_nothing_and_schedules_nothing() {
     assert_eq!(fake.typed_secs(channel), [0]);
     assert_eq!(typing_counts(channel), (0, 0));
 
-    let (mut presence, now) = (Presence::new(), Instant::now());
+    let (mut presence, now) = (Presence::default(), Instant::now());
     let read = |observed| Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"));
     let mut first = None;
     for observed in [BUSY, IDLE, BUSY] {
@@ -246,20 +260,17 @@ async fn an_unchanged_head_is_noticed_without_a_second_wake() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_marker_left_on_disk_alone_is_woken_on_transition() {
+async fn a_queue_left_on_disk_alone_is_woken_on_transition() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let marker = crate::services::discord::health::test_support::queued(31);
-    let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
-    let (provider, id) = (ProviderKind::Claude, ChannelId::new(channel));
-    save(&provider, &shared.token_hash, id, &marker, None).unwrap();
+    leave_queue_on_disk(&shared.token_hash, channel, 31).await;
     let fake = Fake::new(&[channel], BUSY);
     *lock(&fake.live_mailbox) = Some(shared.clone());
     let run = supervise(&fake);
     wait(10).await;
-    assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the marker");
+    assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the queue");
     fake.set(channel, IDLE);
     wait(65).await;
     run.abort();
@@ -348,18 +359,9 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let (bare, marked, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
-    let marker = crate::services::discord::health::test_support::queued(41);
-    let save = crate::services::turn_orchestrator::save_channel_pending_dispatch_marker;
+    let (bare, stored, owned) = (6_200_031_u64, 6_200_032_u64, 6_200_033_u64);
     let provider = ProviderKind::Claude;
-    save(
-        &provider,
-        &shared.token_hash,
-        ChannelId::new(marked),
-        &marker,
-        None,
-    )
-    .unwrap();
+    leave_queue_on_disk(&shared.token_hash, stored, 41).await;
     let mailbox = shared.mailbox(ChannelId::new(owned));
     let dir = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
     let file = dir.join(format!("claude/presence-read/{owned}.json"));
@@ -377,14 +379,14 @@ async fn the_live_presence_read_never_mints_a_mailbox_for_an_absent_channel() {
         provider,
     };
     let mut observed = Vec::new();
-    for channel in [bare, marked, owned] {
+    for channel in [bare, stored, owned] {
         let read = effects.mailbox(channel).await;
         let present = shared.mailbox_peek(ChannelId::new(channel)).is_some();
         observed.push((channel, read, present));
     }
     let expected = [
         (bare, (false, None, false), false),
-        (marked, (false, Some(41), false), false),
+        (stored, (false, Some(41), false), false),
         (owned, (false, Some(62_000_331), true), true),
     ];
     assert_eq!(observed, expected, "(channel, read, registry entry)");
@@ -603,4 +605,219 @@ async fn a_channel_leaving_supervision_ends_its_worker_and_its_typing() {
     wait(TYPING_EVERY.as_secs() * 3).await;
     run.abort();
     assert_eq!(fake.typed_secs(channel), typed);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recorded_acp_presence_follows_only_the_current_destination() {
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::owner;
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::{
+        Prefix, Record,
+        launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded, serve},
+        output::RecordedPrompt,
+    };
+    use crate::services::discord::turn_presence::supervisor::{snapshot, turn_busy};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::provider::CancelToken;
+    use crate::services::session_host::ServerWitness;
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use tokio::sync::Notify;
+
+    struct Progress(std::sync::Arc<Notify>);
+    impl RecordedObserver for Progress {
+        async fn discard(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+            if prompt.output.body == "running" {
+                self.0.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let parent = 6_208_081;
+    let child = parent + 1;
+    let transcript = parent + 2;
+    let _confirmed = TestConfirmation::new(transcript);
+    let fake = Fake::new(&[transcript], BUSY);
+    let mut supervisor = Supervisor::new(fake);
+    supervisor.presence(transcript);
+    tick_settled(&supervisor, transcript).await;
+    let busy = |id: u64| turn_busy(Some(&id.to_string()));
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let start = |channel: u64, reason: &str| {
+        let mut owner = owner(&channel.to_string());
+        owner.provider = "antigravity".into();
+        owner.runtime_root = root.path().display().to_string();
+        let plan = RecordedStdio {
+            logical_channel: parent,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: owner.owner_node.clone(),
+                config_key: "fixture".into(),
+                socket_addr: root.path().join("absent").display().to_string(),
+                herdr_session: "fixture".into(),
+            },
+            owner,
+            identity: SessionIdentityKind::DiscordChannel,
+            execution_nonce: uuid::Uuid::new_v4(),
+            witness: ServerWitness::for_test(1),
+        };
+        let agent = crate::services::agy_acp::Launch {
+            program: "python3".into(),
+            resolution: None,
+            args: vec!["-u".into(), "-c".into(), r#"
+import json, sys
+sid = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame.get("method")
+    if method == "initialize":
+        send(id=1, result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=2, result=dict(sessionId=sid))
+    elif method == "session/prompt":
+        send(id="p", method="session/request_permission", params=dict(sessionId=sid, options=[dict(kind="allow_once", optionId="once")]))
+    elif frame.get("id") == "p" and frame["result"]["outcome"]["optionId"] == "once":
+        send(method="session/update", params=dict(sessionId=sid, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="running"))))
+    elif method == "session/cancel":
+        send(id=3, result=dict(stopReason=sys.argv[1]))
+    else:
+        raise AssertionError(frame)
+"#.into(), reason.into()],
+            cwd: root.path().into(),
+            env: vec![],
+            unset_env: vec![],
+        };
+        let launch = RelayLaunch::prepare(
+            &root.path().join("ar"),
+            plan,
+            &agent,
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        )
+        .unwrap();
+        let spec = launch.dir().parent().unwrap().join("spec.json");
+        let running = tokio::spawn(async move { serve(&spec, |_, _| {}).await });
+        (
+            launch,
+            running,
+            CancelToken::new(),
+            Progress(std::sync::Arc::default()),
+        )
+    };
+    let gate = OwnershipGate::default();
+    let authority = (&gate, gate.acquired());
+    let (a, task_a, stop_a, mut seen_a) = start(parent, "end_turn");
+    let (b, task_b, stop_b, mut seen_b) = start(child, "cancelled");
+    let (c, task_c, stop_c, mut seen_c) = start(parent, "refusal");
+    let request = |channel: u64, token: &CancelToken| TurnKey {
+        destination: channel.try_into().unwrap(),
+        id: 19u64.try_into().unwrap(),
+        nonce: token.turn_nonce().unwrap().parse().unwrap(),
+    };
+    let run = async |launch: &RelayLaunch, token: &CancelToken, seen: &mut Progress| {
+        let input = RecordedRequest {
+            key: request(launch.header().destination, token),
+            prompt: "original",
+            system: None,
+            model: None,
+            effort: None,
+            resume: None,
+            cancel: Some(token),
+            budget: WAIT_CAP,
+        };
+        prompt_recorded(launch, input, authority, seen)
+            .await
+            .unwrap();
+    };
+    let running_a = seen_a.0.clone();
+    let running_b = seen_b.0.clone();
+    let running_c = seen_c.0.clone();
+    assert_eq!(busy(child), None);
+    await_within(
+        async {
+            let first = run(&a, &stop_a, &mut seen_a);
+            tokio::pin!(first);
+            tokio::select! {
+                () = &mut first => panic!("parent stopped before cancellation"),
+                () = running_a.notified() => {}
+            }
+            tokio::join!(run(&b, &stop_b, &mut seen_b), async {
+                running_b.notified().await;
+                assert_eq!(busy(child), Some(true));
+                assert_eq!(status(child).unwrap()["reason"], "working");
+                assert_eq!(snapshot()[child.to_string()][0], "working");
+                stop_b.publish_cancel("explicit_stop");
+            });
+            assert_eq!(busy(child), Some(false));
+            assert_eq!(status(child).unwrap()["reason"], "idle");
+            assert_eq!(busy(parent), Some(true));
+            assert_eq!(busy(transcript), Some(true));
+            tokio::join!(run(&c, &stop_c, &mut seen_c), async {
+                running_c.notified().await;
+                stop_a.publish_cancel("explicit_stop");
+                first.await;
+                assert_eq!(busy(parent), Some(true));
+                stop_c.publish_cancel("explicit_stop");
+            });
+            assert_eq!(status(parent).unwrap()["reason"], "error");
+            assert_eq!(busy(parent), Some(false));
+            for (stop, expected) in [("end_turn", Some("done")), ("unrecognized", None)] {
+                let (next, task, cancel, mut seen) = start(child, stop);
+                let running = seen.0.clone();
+                tokio::join!(run(&next, &cancel, &mut seen), async {
+                    running.notified().await;
+                    cancel.publish_cancel("explicit_stop");
+                });
+                assert_eq!(
+                    status(child)
+                        .as_ref()
+                        .map(|s| s["reason"].as_str().unwrap()),
+                    expected
+                );
+                assert_eq!(snapshot()[child.to_string()][0].as_str(), expected);
+                task.abort();
+            }
+        },
+        WAIT_CAP,
+    )
+    .await;
+    for launch in [&a, &b, &c] {
+        let mut prefix = Prefix::open(launch.dir(), launch.header()).unwrap();
+        let end = prefix.durable_end().unwrap();
+        let mut commands = Vec::new();
+        while let Some(entry) = prefix.next_until(end).unwrap() {
+            if let Record::Accepted { action, .. } = entry.record {
+                let frame: serde_json::Value = serde_json::from_slice(&action.raw).unwrap();
+                commands.push(frame["method"].as_str().unwrap_or("reply").to_owned());
+            }
+        }
+        assert_eq!(
+            commands,
+            [
+                "initialize",
+                "session/new",
+                "session/prompt",
+                "reply",
+                "session/cancel"
+            ]
+        );
+    }
+    gate.lost();
+    assert_eq!(status(child), None);
+    assert_eq!(busy(parent), None);
+    for task in [task_a, task_b, task_c] {
+        task.abort();
+    }
 }

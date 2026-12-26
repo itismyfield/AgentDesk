@@ -1,5 +1,3 @@
-//! Node-local card preferences; published replacements immediately update every channel reader.
-
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
@@ -12,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
+pub use super::tool_card_level::Level;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const DIR_NAME: &str = "o_tool_card_switch";
@@ -19,11 +18,22 @@ const MAX_BYTES: u64 = 4 << 10;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Override {
+pub struct Override<T = Level> {
     schema: u32,
-    pub enabled: bool,
+    pub enabled: T,
     pub by: u64,
     pub at: DateTime<Utc>,
+}
+
+impl<T> Override<T> {
+    fn map<U>(self, f: impl FnOnce(T) -> U) -> Override<U> {
+        Override {
+            schema: self.schema,
+            by: self.by,
+            at: self.at,
+            enabled: f(self.enabled),
+        }
+    }
 }
 
 pub type Value = Result<Option<Override>, String>;
@@ -31,7 +41,6 @@ type Versions = HashMap<PathBuf, watch::Sender<Value>>;
 static VERSIONS: LazyLock<Mutex<Versions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static WRITE: Mutex<()> = Mutex::new(());
 
-/// An error before publication changes nothing; a rename followed by a failed sync is distinct.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Published {
     Durable,
@@ -46,7 +55,7 @@ fn path(root: &Path, channel: u64, kind: ToolCardSwitch) -> PathBuf {
     root.join(DIR_NAME).join(format!("{channel}{suffix}.json"))
 }
 
-fn read(path: &Path) -> Value {
+fn read(path: &Path, kind: ToolCardSwitch) -> Value {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -59,7 +68,13 @@ fn read(path: &Path) -> Value {
     if bytes.len() as u64 > MAX_BYTES {
         return Err("tool card preference exceeds its size limit".into());
     }
-    let value: Override = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let value: Override = match kind {
+        ToolCardSwitch::Tool => serde_json::from_slice(&bytes),
+        ToolCardSwitch::Thinking => {
+            serde_json::from_slice::<Override<bool>>(&bytes).map(|value| value.map(Level::from))
+        }
+    }
+    .map_err(|error| error.to_string())?;
     if value.schema != 1 {
         return Err(format!("tool card preference schema {}", value.schema));
     }
@@ -71,7 +86,7 @@ fn sender(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Sender<Valu
     versions
         .entry(path(root, channel, kind))
         .or_insert_with_key(|path| {
-            let value = read(path);
+            let value = read(path, kind);
             if let Err(error) = &value {
                 tracing::warn!(channel, %error, "tool card preference unreadable; cards disabled");
             }
@@ -87,7 +102,7 @@ fn subscribe(root: &Path, channel: u64, kind: ToolCardSwitch) -> watch::Receiver
         let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         let still_unreadable = preference.borrow().is_err();
         if still_unreadable {
-            let _ = preference.send_replace(read(&path(root, channel, kind)));
+            let _ = preference.send_replace(read(&path(root, channel, kind), kind));
         }
     }
     preference.subscribe()
@@ -100,11 +115,11 @@ fn inherited_from(channel: u64, own: &Value) -> Option<u64> {
     inherited_settings_parent(ChannelId::new(channel)).map(|(parent, _)| parent.get())
 }
 
-pub fn effective(global: bool, value: &Value) -> bool {
-    global
-        && value
-            .as_ref()
-            .is_ok_and(|v| v.as_ref().is_none_or(|v| v.enabled))
+pub fn effective(global: bool, value: &Value) -> Level {
+    match value {
+        Ok(value) if global => value.as_ref().map_or(Level::Detail, |v| v.enabled),
+        _ => Level::Off,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,12 +150,17 @@ impl ToolCardSwitch {
     }
 
     pub(crate) fn for_channel(self, channel: u64) -> Arc<dyn Fn() -> bool + Send + Sync> {
+        let level = self.level_for_channel(channel);
+        Arc::new(move || level() != Level::Off)
+    }
+
+    pub(crate) fn level_for_channel(self, channel: u64) -> Arc<dyn Fn() -> Level + Send + Sync> {
         let Some(root) = crate::config::runtime_root() else {
             tracing::warn!(
                 channel,
                 "tool card runtime root unavailable; cards disabled"
             );
-            return Arc::new(|| false);
+            return Arc::new(|| Level::Off);
         };
         self.for_root(&root, channel, Arc::new(move || self.global_enabled()))
     }
@@ -150,7 +170,7 @@ impl ToolCardSwitch {
         root: &Path,
         channel: u64,
         global: Arc<dyn Fn() -> bool + Send + Sync>,
-    ) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    ) -> Arc<dyn Fn() -> Level + Send + Sync> {
         let value = subscribe(root, channel, self);
         let inherited = OnceLock::new();
         let root = root.to_path_buf();
@@ -171,17 +191,21 @@ impl ToolCardSwitch {
         self,
         root: &Path,
         channel: u64,
-        enabled: bool,
+        enabled: impl Into<Level>,
         by: u64,
     ) -> Result<Published, String> {
         let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
         let value = Override {
             schema: 1,
-            enabled,
+            enabled: enabled.into(),
             by,
             at: Utc::now(),
         };
-        let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+        let bytes = match self {
+            Self::Tool => serde_json::to_vec(&value),
+            Self::Thinking => serde_json::to_vec(&value.clone().map(|mode| mode != Level::Off)),
+        }
+        .map_err(|error| error.to_string())?;
         let dir = root.join(DIR_NAME);
         durable::ensure_dir(&dir).map_err(|error| error.to_string())?;
         durable::sweep_tmp(&dir).map_err(|error| error.to_string())?;

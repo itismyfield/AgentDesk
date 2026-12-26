@@ -20,14 +20,14 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | 범위 | 진입과 합류 지점 |
 |---|---|
 | CLI send | `src/cli/run.rs`의 `send` → `src/cli/client/transport.rs`의 `post_full` → `POST /api/discord/send` → `src/services/discord/outbound/send_api.rs`의 `handle_send_with_caller` |
-| CLI force-kill | `src/cli/run.rs`의 `Commands::ForceKill` → `post_full` (`CLI_MEDIA`) → `POST /api/sessions/{key}/force-kill` → `src/server/routes/dispatched_sessions.rs`의 `force_kill_session` → `LegacyPermit::authorize` |
+| 기존 미디어 형식의 종료 인가 | `POST /api/sessions/{key}/force-kill` → `src/server/routes/dispatched_sessions.rs`의 `force_kill_session` → `LegacyPermit::authorize` |
 | CLI send-to-agent | `src/cli/run.rs`의 `Commands::SendToAgent`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs`의 `post_full` → `src/domain/agent_handoff.rs`의 `one_line` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs`의 `AgentHandoffError`를 공유한다. |
 | 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
 | 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
 | 공통 종료 경로 | `src/server/routes/domains/runtime.rs:84` → `src/server/routes/dispatched_sessions.rs:136` |
 | HTTP JSON, 기존 HTTP 전달 | `src/services/dispatched_sessions.rs:406` → `dispatched_sessions/termination.rs` → `src/services/session_forwarding.rs:309` 또는 `src/services/dispatched_sessions/herdr_kill.rs:18`과 기존 legacy 경로 |
-| CLI 로컬 및 서명 전달 | `src/cli/run.rs:219` → `src/cli/client/transport.rs:137`. 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination.rs`에서 합류한다. |
+| 기존 미디어 형식의 로컬 및 서명 전달 | 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination.rs`에서 합류한다. |
 
 ### 전이와 코드 좌표
 
@@ -52,7 +52,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | Verify | `force_kill.rs:160,178,235,259`. 두 등록, 기존 인증, 요청 범위와 서명을 검증한다. 모델의 valid는 이 검사의 합성 결과다. |
 | Consume, Replay | `force_kill.rs:265,273,274`. 만료 시각 전까지 ID를 보관하고 재사용을 거절한다. |
 | Replace | `src/db/dispatched_sessions/termination.rs:54,190`, `src/services/turn_lifecycle.rs:212`, `src/services/discord/health/recovery/stop_judgement.rs:116,129`. 선택, 행 잠금, 실행 직전의 교체를 거절한다. |
-| Apply | `src/services/dispatched_sessions/termination.rs`, `src/db/dispatched_sessions/termination.rs:220,278`. 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
+| Apply | `src/services/dispatched_sessions/termination.rs`, `src/db/dispatched_sessions/termination.rs` (`LockedExecution::disconnect`). 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
 
 ### 검증 기록
 

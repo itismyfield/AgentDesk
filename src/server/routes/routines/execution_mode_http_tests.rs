@@ -220,12 +220,18 @@ fn routine_requests_reject_retired_engine_options() {
         "execution_strategy",
         "timeout_secs",
         "headless_failure_notice_limit",
-        "provider",
         "model",
     ] {
         let body = json!({(field): null});
         assert!(serde_json::from_value::<super::AttachRoutineBody>(body.clone()).is_err());
         assert!(serde_json::from_value::<super::PatchRoutineBody>(body).is_err());
+    }
+    assert!(
+        serde_json::from_value::<super::AttachRoutineBody>(json!({"provider":"antigravity"}))
+            .is_ok()
+    );
+    for field in ["provider", "prompt"] {
+        assert!(serde_json::from_value::<super::PatchRoutineBody>(json!({(field):null})).is_err());
     }
 }
 
@@ -238,7 +244,8 @@ use axum::{
 use std::{net::SocketAddr, path::Path as FsPath, sync::Arc};
 use tower::ServiceExt;
 
-use crate::services::routines::{RoutineScriptLoader, run_due_tick};
+use crate::services::routines::RoutineScriptLoader;
+use crate::services::routines::test_support::run_due_tick;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
 fn conditional_state(pool: sqlx::PgPool, dir: &FsPath) -> AppState {
@@ -256,6 +263,502 @@ fn conditional_router(state: AppState) -> Router {
     use super::super::domains::{ops, runtime};
     let routes = ops::router(state.clone()).merge(runtime::router(state.clone()));
     Router::new().nest("/api", routes.with_state(state))
+}
+
+use crate::services::routines::discord_port::{
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget, RoutineTurnStartOutcome,
+    RoutineTurnStartRequest, RoutineTurnStartStatus,
+};
+use futures::future::BoxFuture;
+use poise::serenity_prelude::Http;
+
+const PROMPT_CLAUDE: u64 = 8484061;
+const PROMPT_AGY: u64 = 8484062;
+const PROMPT_THREAD: u64 = 8484072;
+
+struct PromptInputProbe {
+    http: Arc<Http>,
+    route: (&'static str, u64, bool),
+    starts: std::sync::Mutex<Vec<RoutineTurnStartRequest>>,
+    notices: std::sync::Mutex<Vec<u64>>,
+}
+
+impl PromptInputProbe {
+    fn new(http: Arc<Http>, route: (&'static str, u64, bool)) -> Self {
+        Self {
+            http,
+            route,
+            starts: Default::default(),
+            notices: Default::default(),
+        }
+    }
+}
+
+impl RoutineBotHttpPort for PromptInputProbe {
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
+        Box::pin(async { Ok(self.http.clone()) })
+    }
+    fn input_target<'a>(
+        &'a self,
+        provider: &'a str,
+        parent: u64,
+        thread: bool,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
+        Box::pin(async move {
+            assert_eq!((provider, parent, thread), self.route);
+            Ok(RoutineInputTarget {
+                owner_http: self.http.clone(),
+            })
+        })
+    }
+    fn post_notice<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        channel: u64,
+        _: String,
+    ) -> BoxFuture<'a, anyhow::Result<u64>> {
+        Box::pin(async move {
+            let mut notices = self.notices.lock().unwrap();
+            notices.push(channel);
+            Ok(8484080 + notices.len() as u64)
+        })
+    }
+    fn start_agent_turn<'a>(
+        &'a self,
+        _: &'a RoutineInputTarget,
+        request: RoutineTurnStartRequest,
+    ) -> BoxFuture<'a, anyhow::Result<RoutineTurnStartOutcome>> {
+        Box::pin(async move {
+            request.admission.check().await?;
+            self.starts.lock().unwrap().push(request);
+            Ok(RoutineTurnStartOutcome {
+                turn_id: "prompt-test-turn".into(),
+                status: RoutineTurnStartStatus::Accepted,
+            })
+        })
+    }
+    fn previous_input<'a>(
+        &'a self,
+        _: &'a sqlx::PgPool,
+        provider: &'a str,
+        channel: u64,
+        origin: &'a str,
+    ) -> BoxFuture<'a, anyhow::Result<bool>> {
+        Box::pin(async move {
+            Ok(self.starts.lock().unwrap().iter().any(|request| {
+                request.provider == provider
+                    && request.channel_id == channel
+                    && request.origin_id == origin
+            }))
+        })
+    }
+}
+
+async fn prompt_agent(pool: &sqlx::PgPool) {
+    sqlx::query("INSERT INTO agents (id,name,provider,discord_channel_cc,provider_channels) VALUES ('prompt-agent','Prompt Agent','claude',$1,$2)")
+        .bind(PROMPT_CLAUDE.to_string())
+        .bind(json!({"antigravity":PROMPT_AGY.to_string()}))
+        .execute(pool).await.unwrap();
+}
+
+async fn prompt_request(app: &Router, body: &Value) -> (StatusCode, Value) {
+    let (status, _, response) = conditional_request(
+        app,
+        "POST",
+        "/api/routines",
+        "100.64.0.1:1",
+        &body.to_string(),
+    )
+    .await;
+    (status, response)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_only_schedules_and_delivers_one_shot_verbatim_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    use adk_engine::services::scheduling::next_due_after;
+    use chrono::{DateTime, Duration, Utc};
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let timezone = state.config.routines.default_timezone.clone();
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let clock = || async {
+        sqlx::query_scalar::<_, DateTime<Utc>>("SELECT NOW()")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let due = clock().await - Duration::minutes(1);
+    let mut prompt = format!("  Review my notes\n{}\n", "한".repeat(2400));
+    prompt.push_str(&" ".repeat(8192 - prompt.len()));
+    let mut one_shot_id = None;
+    for (schedule, once) in [
+        (None, true),
+        (Some("@every 2h"), true),
+        (Some("30 9 * * 1-5"), false),
+        (Some("@every 10m"), false),
+    ] {
+        let mut body = json!({"agent_id":"prompt-agent","prompt":prompt,"one_shot":once});
+        if let Some(schedule) = schedule {
+            body["schedule"] = json!(schedule);
+        } else {
+            body["next_due_at"] = json!(due);
+        }
+        let before = clock().await;
+        let (status, created) = prompt_request(&app, &body).await;
+        let after = clock().await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let routine = &created["routine"];
+        let id = routine["id"].as_str().unwrap();
+        assert_eq!(routine["name"], "Review my notes");
+        assert_eq!(routine["script_ref"], "builtin/prompt");
+        assert_eq!(routine["execution_mode"], "channel");
+        assert_eq!(routine["one_shot"], once);
+        assert!(routine["runner"].get("$adk").is_none());
+        let stored: Value = sqlx::query_scalar("SELECT runner FROM routines WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored["$adk"]["check_input"]["prompt"], prompt);
+        let actual: DateTime<Utc> = serde_json::from_value(routine["next_due_at"].clone()).unwrap();
+        if let Some(schedule) = schedule {
+            let earliest = next_due_after(schedule, &timezone, before).unwrap();
+            let latest = next_due_after(schedule, &timezone, after).unwrap();
+            assert!(
+                earliest <= actual && actual <= latest,
+                "{schedule}: {actual}, {earliest}..={latest}"
+            );
+        } else {
+            assert_eq!(actual, due);
+            one_shot_id = Some(id.to_owned());
+        }
+    }
+    let id = one_shot_id.unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let (count, outcomes) = run_due_tick(&store, &loader, Some(&port), None, 1, false)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].routine_id, id);
+    assert_eq!(outcomes[0].status, "succeeded");
+    {
+        let starts = port.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        let input = &starts[0];
+        assert_eq!(input.channel_id, PROMPT_CLAUDE);
+        assert_eq!(input.parent_channel_id, PROMPT_CLAUDE);
+        assert_eq!(input.provider, "claude");
+        assert_eq!(input.prompt.as_bytes(), prompt.as_bytes());
+        assert_eq!(input.origin_id, format!("routine:{id}:once"));
+    }
+    let done = store.get_routine(&id).await.unwrap().unwrap();
+    assert_eq!(done.pause_reason.as_deref(), Some("completed"));
+    assert!(done.next_due_at.is_none() && done.in_flight_run_id.is_none());
+    assert!(store.claim_run_now(&id).await.unwrap().is_none());
+    assert_eq!(port.starts.lock().unwrap().len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn script_without_a_schedule_consumes_its_due_time_only_on_success_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("once.js");
+    let source = r#"agentdesk.routines.register({name:"once", tick(ctx) {
+        const action = ctx.routine.name;
+        return action === "agent" ? {action, prompt:"Review notes"} : {action};
+    }});"#;
+    std::fs::write(&script, source).unwrap();
+    let loader = RoutineScriptLoader::new().unwrap();
+    loader.load_script(dir.path(), &script).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    for name in ["agent", "complete", "skip"] {
+        let body = json!({"name":name, "agent_id":"prompt-agent", "script_ref":"once.js",
+            "execution_mode":"channel", "next_due_at":"2000-01-01T00:00:00Z"});
+        let (status, created) = prompt_request(&app, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+    }
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    let tick = || run_due_tick(&store, &loader, Some(&port), None, 3, false);
+    let (_, first) = tick().await.unwrap();
+    let mut statuses: Vec<_> = first.iter().map(|run| run.status.as_str()).collect();
+    statuses.sort_unstable();
+    assert_eq!(statuses, ["skipped", "succeeded", "succeeded"]);
+    let (count, second) = tick().await.unwrap();
+    assert_eq!(port.starts.lock().unwrap().len(), 1);
+    assert_eq!(count, 1);
+    assert_eq!(second[0].action, "skip");
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_without_a_schedule_is_delivered_once_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let due = "2000-01-01T00:00:00Z";
+    for (prompt, timing) in [
+        ("omitted", json!({"next_due_at":due})),
+        (
+            "refused repeat",
+            json!({"next_due_at":due,"one_shot":false}),
+        ),
+        ("schedule cleared", json!({"schedule":"@every 10m"})),
+    ] {
+        let mut body = json!({"agent_id":"prompt-agent","prompt":prompt});
+        body.as_object_mut()
+            .unwrap()
+            .extend(timing.as_object().unwrap().clone());
+        let (status, created) = prompt_request(&app, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        if timing.get("schedule").is_some() {
+            let id = created["routine"]["id"].as_str().unwrap();
+            let (status, _, patched) = conditional_request(
+                &app,
+                "PATCH",
+                &format!("/api/routines/{id}"),
+                "100.64.0.1:1",
+                &json!({"schedule":null,"next_due_at":due}).to_string(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+        }
+    }
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    for _ in 0..2 {
+        run_due_tick(&store, &loader, Some(&port), None, 3, false)
+            .await
+            .unwrap();
+    }
+    let mut delivered: Vec<_> = (port.starts.lock().unwrap().iter())
+        .map(|input| input.prompt.clone())
+        .collect();
+    delivered.sort();
+    assert_eq!(delivered, ["omitted", "refused repeat", "schedule cleared"]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_rescheduled_during_a_run_is_delivered_at_the_new_time_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let due = "2000-01-01T00:00:00Z";
+    let body = json!({"agent_id":"prompt-agent","prompt":"Review notes","schedule":"@every 10m","next_due_at":due});
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let running = store.claim_due_runs(1).await.unwrap().pop().unwrap();
+    let patch = json!({"schedule":null,"next_due_at":due}).to_string();
+    let (status, _, patched) =
+        conditional_request(&app, "PATCH", &path, "100.64.0.1:1", &patch).await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let loader = RoutineScriptLoader::new().unwrap();
+    let mock = MockDiscord::start().await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("claude", PROMPT_CLAUDE, false));
+    crate::services::routines::execute_claimed_script_run(
+        &store,
+        &loader,
+        Some(&port),
+        running,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(port.starts.lock().unwrap().len(), 1);
+    for _ in 0..2 {
+        run_due_tick(&store, &loader, Some(&port), None, 1, false)
+            .await
+            .unwrap();
+        assert_eq!(port.starts.lock().unwrap().len(), 2);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_conflicting_fields_and_over_limit_leave_no_routine_pg() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let app = conditional_router(conditional_state(pool.clone(), dir.path()));
+    let base = json!({"agent_id":"prompt-agent","prompt":"Review notes","schedule":"@every 10m"});
+    for (field, value) in [
+        ("script_ref", json!("daily.js")),
+        ("runner", json!({"kind":"quickjs"})),
+        ("check_input", json!({})),
+        ("wake_on_check", json!(false)),
+        ("wake_on_check", json!(true)),
+        ("hook", json!(false)),
+        ("hook", json!(true)),
+        ("execution_mode", json!("script")),
+    ] {
+        let mut body = base.clone();
+        body[field] = value;
+        let (status, response) = prompt_request(&app, &body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}: {response}"
+        );
+        assert!(
+            response["error"].as_str().unwrap().contains(field),
+            "{response}"
+        );
+    }
+    let mut missing_agent = base.clone();
+    missing_agent.as_object_mut().unwrap().remove("agent_id");
+    let mut missing_due = base.clone();
+    missing_due.as_object_mut().unwrap().remove("schedule");
+    let mut blank = base.clone();
+    blank["prompt"] = json!(" \n ");
+    let mut long = base.clone();
+    long["prompt"] = json!("x".repeat(8193));
+    let direct = json!({"agent_id":"prompt-agent","script_ref":"builtin/prompt","execution_mode":"channel","check_input":{"prompt":"Review notes"},"schedule":"@every 10m"});
+    let oversized_watch = json!({"agent_id":"prompt-agent","name":"Review notice","script_ref":"builtin/watch-web","execution_mode":"channel","schedule":"@every 10m","wake_on_check":true,"check_input":{"url":"https://example.invalid/notice","expect":{"contains":"x".repeat(2048)}}});
+    for (body, why) in [
+        (missing_agent, "agent_id"),
+        (missing_due, "schedule"),
+        (blank, "blank"),
+        (long, "8 KiB"),
+        (direct, "use prompt"),
+        (oversized_watch, "2 KiB"),
+    ] {
+        let (status, response) = prompt_request(&app, &body).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{why}: {response}"
+        );
+        assert!(
+            response["error"].as_str().unwrap().contains(why),
+            "{response}"
+        );
+    }
+    assert!(rows(&pool).await.is_empty());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_provider_channel_is_verified_and_thread_uses_that_parent_pg() {
+    use crate::services::discord::test_fixtures::discord_http::MockDiscord;
+    let dir = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    prompt_agent(&pool).await;
+    let state = conditional_state(pool.clone(), dir.path());
+    let store = super::helpers::routine_store(&state).unwrap();
+    let app = conditional_router(state);
+    let mut body = json!({"agent_id":"prompt-agent","prompt":"Review checklist","schedule":"@every 10m","execution_mode":"thread","provider":"codex"});
+    let (status, refused) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "agent prompt-agent has no codex provider channel for this routine"
+    );
+    assert!(rows(&pool).await.is_empty());
+    body["provider"] = json!("antigravity");
+    let (status, created) = prompt_request(&app, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["routine"]["id"].as_str().unwrap();
+    let persisted = rows(&pool).await;
+    assert_eq!(persisted.len(), 1);
+    assert_eq!(persisted[0]["provider"], "antigravity");
+    assert!(persisted[0]["model"].is_null());
+    let peer = "100.64.0.1:1";
+    let (_, _, listed) = conditional_request(&app, "GET", "/api/automations", peer, "").await;
+    let path = format!("/api/routines/{id}");
+    let script = json!({"execution_mode":"script"}).to_string();
+    let (patched, _, _) = conditional_request(&app, "PATCH", &path, peer, &script).await;
+    assert_eq!(
+        (&listed["items"][0]["channel_id"], patched),
+        (
+            &json!(PROMPT_AGY.to_string()),
+            StatusCode::UNPROCESSABLE_ENTITY
+        ),
+        "{listed}"
+    );
+    let claimed = store.claim_run_now(id).await.unwrap().unwrap();
+    let mock=MockDiscord::start_with(Arc::new(|method,path| {
+        if *method == axum::http::Method::POST && path == format!("/api/v10/channels/{PROMPT_AGY}/threads") {
+            Some((200,json!({"id":PROMPT_THREAD.to_string(),"type":11,"name":"Review checklist","guild_id":"1234","parent_id":PROMPT_AGY.to_string()})))
+        } else { Some((404,json!({"message":"unexpected fixture route"}))) }
+    })).await;
+    let port = PromptInputProbe::new(mock.http.clone(), ("antigravity", PROMPT_AGY, true));
+    let loader = RoutineScriptLoader::new().unwrap();
+    let outcome = crate::services::routines::execute_claimed_script_run(
+        &store,
+        &loader,
+        Some(&port),
+        claimed,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(outcome.status, "succeeded");
+    assert_eq!(
+        mock.calls_for(PROMPT_AGY),
+        [format!("POST /api/v10/channels/{PROMPT_AGY}/threads")]
+    );
+    assert!(mock.calls_for(PROMPT_CLAUDE).is_empty());
+    assert_eq!(*port.notices.lock().unwrap(), [PROMPT_THREAD]);
+    {
+        let starts = port.starts.lock().unwrap();
+        assert_eq!(starts.len(), 1);
+        let input = &starts[0];
+        assert_eq!(
+            (
+                input.provider.as_str(),
+                input.parent_channel_id,
+                input.channel_id
+            ),
+            ("antigravity", PROMPT_AGY, PROMPT_THREAD)
+        );
+        assert_eq!(input.prompt, "Review checklist");
+        assert_eq!(
+            input.origin_id,
+            format!("routine:{id}:run:{}", outcome.run_id)
+        );
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -844,7 +1347,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
 async fn get_view(state: &AppState, id: &str) -> Value {
     let store = super::helpers::routine_store(state).unwrap();
     let routine = store.get_routine(id).await.unwrap().expect("routine row");
-    super::responses::routine_view(&store, routine)
+    super::responses::routine_view(&state.config.routines, &store, routine)
         .await
         .expect("routine view")
 }
@@ -982,6 +1485,8 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
         "discord_thread_id": null, "effective_execution_mode": "thread",
         "execution_compatibility": "legacy_fresh", "execution_mode": null, "expires_at": null,
         "id": "golden", "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "description": null, "is_test": false, "script_description": null,
+        "schedule_timezone": state.config.routines.default_timezone,
         "name": "daily", "next_due_at": null, "one_shot": false, "pause_reason": null,
         "post_prompt": true, "source_message_url": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
@@ -1053,6 +1558,8 @@ async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
 
     let due = Utc::now() + chrono::Duration::minutes(10);
     let scheduled = NewRoutine {
+        description: None,
+        is_test: false,
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
@@ -1656,7 +2163,7 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         "the unified list must answer: {all}"
     );
 
-    let (mailboxes, _) = shared.queue_fixture_parts();
+    let (mailboxes, queue_token) = shared.queue_fixture_parts();
     let (user_a, user_b) = (854_000_000_000_000_001, 854_000_000_000_000_002);
     let mut turns = Vec::new();
     for (channel, user, message) in [(8_540_001, user_a, 11), (8_540_002, user_b, 21)] {
@@ -1682,9 +2189,18 @@ async fn automations_isolate_requesters_and_stop_leaves_nothing_live_pg() {
         merge_consecutive: false,
         pending_uploads: Vec::new(),
     };
-    let queued = vec![waiting(user_a, 31), waiting(user_b, 32)];
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-    turns[1].replace_queue(queued, persistence).await;
+    let queued = [waiting(user_a, 31), waiting(user_b, 32)];
+    let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, queue_token, None);
+    for item in queued {
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &turns[1],
+            ChannelId::new(8_540_002),
+            item,
+            &persistence,
+        )
+        .await
+        .unwrap();
+    }
 
     let register = async |fields: Value| {
         let mut body = json!({"script_ref": "daily.js", "schedule": "@every 5m"});
@@ -1957,9 +2473,16 @@ impl StopNode {
                 .handle(ChannelId::new(8_540_001));
             let started = mailbox.try_start_turn(turn.clone(), UserId::new(1), MessageId::new(11));
             assert!(started.await);
-            let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, "", None);
-            let waiting = vec![human(31, 1, "waits through the stop")];
-            mailbox.replace_queue(waiting, persistence).await;
+            let persistence =
+                QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+            crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+                &mailbox,
+                ChannelId::new(8_540_001),
+                human(31, 1, "waits through the stop"),
+                &persistence,
+            )
+            .await
+            .unwrap();
         }
 
         let interrupts: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
@@ -2209,30 +2732,45 @@ async fn a_repeated_stop_still_waits_for_an_open_input_admission_pg() {
     use crate::services::routines::store::INPUT_LOCK;
     let f = StopFixture::new().await;
     let app = conditional_router(f.state.clone());
-    let body = json!({
-        "script_ref": "daily.js", "schedule": "@every 5m", "agent_id": "agent-a",
-        "one_shot": true, "execution_mode": "channel",
-    });
     let peer = "127.0.0.1:1";
-    let (status, _, created) =
-        conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let id = created["routine"]["id"].as_str().unwrap();
     let store = super::helpers::routine_store(&f.state).unwrap();
-    store.claim_run_now(id).await.unwrap().unwrap();
-    let admission = format!("routine:{id}:once");
-    let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
-        .await
-        .unwrap();
-    let item = format!("routine:{id}");
     let none = OneInput::new(None);
-    for _ in 0..2 {
+    for (body, patch) in [
+        (json!({"script_ref": "daily.js", "one_shot": true}), None),
+        (
+            json!({"prompt": "Review notes"}),
+            Some(json!({"schedule": null})),
+        ),
+    ] {
+        let mut body = body;
+        body["schedule"] = json!("@every 5m");
+        body["agent_id"] = json!("agent-a");
+        body["execution_mode"] = json!("channel");
+        let (status, _, created) =
+            conditional_request(&app, "POST", "/api/routines", peer, &body.to_string()).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let id = created["routine"]["id"].as_str().unwrap();
+        let run = store.claim_run_now(id).await.unwrap().unwrap().run_id;
+        let mut admission = format!("routine:{id}:once");
+        if let Some(patch) = patch {
+            admission = format!("routine:{id}:run:{run}");
+            let path = format!("/api/routines/{id}");
+            let (status, _, patched) =
+                conditional_request(&app, "PATCH", &path, peer, &patch.to_string()).await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+        }
+        let admission = PooledAdvisoryLock::acquire(&f.pool, INPUT_LOCK, &admission)
+            .await
+            .unwrap();
+        let item = format!("routine:{id}");
+        for _ in 0..2 {
+            let result = f.stop(&none, &item).await.unwrap();
+            assert_eq!(result["result"], "unconfirmed", "{result}");
+        }
+        admission.unlock().await.unwrap();
         let result = f.stop(&none, &item).await.unwrap();
-        assert_eq!(result["result"], "unconfirmed", "{result}");
+        assert_eq!(result["result"], "already_ended", "{result}");
     }
-    admission.unlock().await.unwrap();
-    let result = f.stop(&none, &item).await.unwrap();
-    assert_eq!(result["result"], "already_ended", "{result}");
     f.finish().await;
 }
 
@@ -2241,7 +2779,8 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     use crate::services::discord::{health::HealthRegistry, make_shared_data_for_tests};
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
-        Intervention, InterventionMode, load_channel_pending_queue_checked, save_channel_queue,
+        ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
+        read_channel_queue,
     };
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
@@ -2270,9 +2809,25 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     };
     let (_, token) = shared.queue_fixture_parts();
     let claude = ProviderKind::Claude;
-    save_channel_queue(&claude, token, channel, &[waiting], None).unwrap();
-    let kept = || load_channel_pending_queue_checked(&claude, token, channel);
-    assert_eq!(kept().unwrap().0.len(), 1);
+    let registry = ChannelMailboxRegistry::default();
+    let old = registry.handle(channel);
+    let persistence = QueuePersistenceContext::new(&claude, token, None);
+    crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+        &old,
+        channel,
+        waiting,
+        &persistence,
+    )
+    .await
+    .unwrap();
+    registry.remove_fixture_for_test(channel);
+    assert!(shared.mailbox_peek(channel).is_none());
+    let kept = || {
+        read_channel_queue(&claude, token, channel)
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(kept().items.len(), 1);
 
     let body = json!({
         "action": "stop", "scope": "requester", "requester_user_id": user.to_string(),
@@ -2281,10 +2836,129 @@ async fn a_requester_stop_cancels_an_input_kept_only_on_disk_pg() {
     let (status, _, stopped) =
         conditional_request(&app, "POST", path, "127.0.0.1:1", &body.to_string()).await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
-    assert!(kept().unwrap().0.is_empty(), "{stopped}");
+    assert!(kept().items.is_empty(), "{stopped}");
     assert_eq!(
         stopped["results"],
         json!([{"id": "input:8540001:33", "result": "cancelled_before_start"}])
     );
     f.finish().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_display_patch_survives_router_reload_pg() {
+    let scripts = tempfile::tempdir().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let state = conditional_state(pool.clone(), scripts.path());
+    let dirs = state.config.routines.script_dirs();
+    let loader = crate::services::routines::RoutineScriptLoader::new_shared(&dirs).unwrap();
+    let load = |description: &Value| {
+        let source = format!(
+            r#"agentdesk.routines.register({{
+            name: "daily", metadata: {{description:{description}}},
+            tick() {{ return {{action:"complete"}}; }}
+        }});"#
+        );
+        std::fs::write(scripts.path().join("daily.js"), source).unwrap();
+        loader.load_dirs(&dirs).unwrap();
+    };
+    load(&json!("매일 소식을 확인해요."));
+    let app = conditional_router(state);
+    let peer = "100.64.0.1:1";
+    let create = json!({
+        "script_ref": "daily.js", "schedule": "20 * * * *", "description": "  매시 소식을 읽어요.  "
+    });
+    let (status, _, created) =
+        conditional_request(&app, "POST", "/api/routines", peer, &create.to_string()).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        created["routine"]["script_description"],
+        "매일 소식을 확인해요."
+    );
+    assert_eq!(created["routine"]["description"], "매시 소식을 읽어요.");
+    let path = format!(
+        "/api/routines/{}",
+        created["routine"]["id"].as_str().unwrap()
+    );
+    let (status, _, other) = conditional_request(
+        &app,
+        "POST",
+        "/api/routines",
+        peer,
+        &json!({"script_ref":"daily.js","schedule":"0 12 * * *"}).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    assert_ne!(other["routine"]["id"], created["routine"]["id"]);
+    let before = rows(&pool).await;
+    for invalid in [
+        json!({"name":null}),
+        json!({"name":" "}),
+        json!({"name":"첫\n줄"}),
+        json!({"description":"두\n줄"}),
+        json!({"is_test":null}),
+    ] {
+        assert_eq!(
+            conditional_request(&app, "PATCH", &path, peer, &invalid.to_string())
+                .await
+                .0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    for body in [
+        json!({"name":"소식 확인"}),
+        json!({"description":"매시 20분에 소식을 확인해요.","is_test":true}),
+    ] {
+        let (status, _, response) =
+            conditional_request(&app, "PATCH", &path, peer, &body.to_string()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["routine"]["name"], "소식 확인");
+    }
+    assert_eq!(rows(&pool).await, before);
+    drop(app);
+    let app = conditional_router(conditional_state(pool.clone(), scripts.path()));
+    for value in [
+        json!("English"),
+        json!(42),
+        json!("첫\n줄"),
+        json!("새 기본 설명"),
+    ] {
+        load(&value);
+        let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+        assert_eq!(status, StatusCode::OK);
+        let routines = list["routines"].as_array().unwrap();
+        let find = |id: &Value| routines.iter().find(|r| &r["id"] == id).unwrap();
+        let untouched = find(&other["routine"]["id"]);
+        assert_eq!(untouched["name"], other["routine"]["name"]);
+        assert_eq!(untouched["description"], Value::Null);
+        assert_eq!(untouched["is_test"], false);
+        let row = find(&created["routine"]["id"]);
+        assert_eq!(row["name"], "소식 확인");
+        assert_eq!(row["description"], "매시 20분에 소식을 확인해요.");
+        assert_eq!(row["is_test"], true);
+        assert_eq!(
+            row["script_description"],
+            if value == "새 기본 설명" {
+                value
+            } else {
+                Value::Null
+            }
+        );
+    }
+    for clear in [Value::Null, json!("  ")] {
+        let (status, _, body) = conditional_request(
+            &app,
+            "PATCH",
+            &path,
+            peer,
+            &json!({"description": clear,"schedule":"0 15 * * 1-5","is_test":false}).to_string(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["routine"]["description"], Value::Null);
+        assert_eq!(body["routine"]["is_test"], false);
+        assert_eq!(body["routine"]["script_description"], "새 기본 설명");
+    }
+    pool.close().await;
+    db.drop().await;
 }

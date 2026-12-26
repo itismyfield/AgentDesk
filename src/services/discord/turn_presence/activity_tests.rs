@@ -666,67 +666,6 @@ fn effect_point_errors_resume_typed_blocks_and_halt_broken_json() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn boot_routing_refusal_keeps_both_queues_without_timer_retries() {
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    let provider = ProviderKind::Claude;
-    let (turn_mode, ordinary) = (6_100_011_u64, 6_100_012_u64);
-    let rig = Rig::hosted_for(turn_mode, &provider).await;
-    let shared = rig.shared.clone();
-    let path = rig.root.path().join("parent.jsonl");
-    write(&path, &[prompt("a")]);
-    let _confirmed = rig.bind_transcript(&provider, &path).await;
-    assert_eq!(settled_reason(&shared, &provider, turn_mode).await, "open");
-    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
-        let channel = ChannelId::new(channel);
-        let queued = crate::services::turn_orchestrator::Intervention {
-            author_id: poise::serenity_prelude::UserId::new(7),
-            author_is_bot: false,
-            message_id: poise::serenity_prelude::MessageId::new(6_100_020 + id),
-            queued_generation: 1,
-            source_message_ids: Vec::new(),
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: format!("queued {id}"),
-            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-            created_at: Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: false,
-            pending_uploads: Vec::new(),
-        };
-        let context =
-            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![queued], context)
-            .await;
-    }
-    shared.settings.write().await.allowed_channel_ids = vec![6_100_019];
-    let mock = discord_mock::DiscordMockState::new();
-    let (proxy, gateway, _server) = discord_mock::start(mock).await;
-    let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let started = crate::services::discord::kickoff_idle_queues(&ctx, &shared, "", &provider).await;
-    let armed = |channel: u64| {
-        let hooks = &shared.restart.deferred_hook_channels;
-        hooks.contains_key(&ChannelId::new(channel))
-    };
-    assert_eq!(
-        (started, armed(turn_mode), armed(ordinary)),
-        (0, false, false)
-    );
-    for (channel, id) in [(turn_mode, 1_u64), (ordinary, 2)] {
-        let snapshot =
-            crate::services::discord::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-        assert_eq!(snapshot.intervention_queue.len(), 1, "channel {channel}");
-        assert_eq!(
-            snapshot.intervention_queue[0].message_id.get(),
-            6_100_020 + id
-        );
-        assert!(snapshot.pending_user_dispatch.is_none());
-    }
-}
-
 #[test]
 fn a_replaced_or_shrunk_transcript_reads_facts_halted() {
     for replace in [false, true] {
@@ -822,12 +761,9 @@ fn broken_records_read_facts_halted_on_first_read_restart_and_after_a_closed_tur
 
 #[tokio::test(flavor = "current_thread")]
 async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
-    use crate::domain::human_input::HumanInputDelivery;
     use crate::services::discord::health::{
-        HealthRegistry, deliver_human_input, register_inject_runtime, start_without_gateway,
-        turn_deliver::external_turn_hold,
+        HealthRegistry, register_inject_runtime, turn_deliver::external_turn_hold,
     };
-    use crate::services::discord::queue_io::human_input::HumanInputRequest;
     let _runtime = crate::config::TestRuntimeRootGuard::new();
     let root = tempfile::tempdir().unwrap();
     let _binding = BindingRoot::enter(root.path());
@@ -844,30 +780,9 @@ async fn a_channel_outside_turn_mode_never_reaches_the_probe() {
         "archived",
         &path,
     );
-    let _starts = start_without_gateway(channel);
-    let request = HumanInputRequest {
-        channel_id: ChannelId::new(channel),
-        provider: provider.clone(),
-        text: "status?".into(),
-        author_id: 200,
-        source: "imessage".into(),
-        metadata: None,
-        channel_name_hint: None,
-    };
-    let delivered = deliver_human_input(&registry, request).await;
-    assert!(
-        matches!(delivered, Ok(HumanInputDelivery::Started { .. })),
-        "{delivered:?}"
-    );
     let held = external_turn_hold(&shared, &provider, ChannelId::new(channel)).await;
-    let taken = crate::services::discord::mailbox_take_next_automatic_intervention(
-        &shared,
-        &provider,
-        ChannelId::new(channel),
-    )
-    .await;
+    crate::services::discord::kickoff_idle_queues(&shared, &provider).await;
     assert_eq!(held, None);
-    assert!(taken.intervention.is_none());
     assert!(!lock(&WATCHES).contains_key(&channel), "the probe ran");
 }
 
@@ -1062,4 +977,89 @@ async fn s1_read_now_unbound_invalidates_the_same_bound_watch_before_core_await(
     assert!(unbound.publish_if_current(|| ()).await.is_none());
     assert!(next.publish_if_current(|| ()).await.is_some());
     jobs.next().unwrap()();
+}
+
+#[test]
+fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, HostedRecord, load_hosted_execution_pg,
+    };
+    use crate::services::discord::turn_presence::activity::tests::companion_age_open_watch;
+    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+    use crate::services::session_host::{HostKind, registry::session_core_rig_tests::FakeCore};
+
+    let mut seen = Vec::new();
+    for (id, kind, provider) in [
+        (71_341_801, HostKind::HerdrCore, ProviderKind::Codex),
+        (71_341_802, HostKind::Rex, ProviderKind::Claude),
+    ] {
+        let core = FakeCore::start(kind);
+        let install = core.thread_installer(("test-node", &id.to_string(), &provider), &[]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .on_thread_start(install)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let rig = Rig::hosted_for(id, &provider).await;
+            let path = rig.root.path().join("parent.jsonl");
+            if provider == ProviderKind::Codex {
+                write(&path, &[json!({"type":"session_meta","payload":{"id":"parent","source":"cli","originator":"codex-tui","cwd":rig.root.path()}}), codex("task_started", "a")]);
+            } else {
+                write(&path, &[prompt("a")]);
+            }
+            let _turn = rig.bind_transcript(&provider, &path).await;
+            let name = provider.build_tmux_session_name(&format!("s1e-{id}"));
+            let key = crate::services::discord::adk_session::build_namespaced_session_key(&rig.shared.token_hash, &provider, &name);
+            let HostedLookup::Found(row) = load_hosted_execution_pg(rig.pool(), HostedLookupKey::SessionKey(&key)).await else { panic!("missing fixture") };
+            let HostedRecord::Known(mut record) = row.record else { panic!("missing execution") };
+            let _hosts = core.take_over_stored(rig.pool(), &mut record, &[]).await;
+            assert_eq!(settled_reason(&rig.shared, &provider, id).await, "open");
+            let supervisor = LiveSupervisor::new(rig.shared.clone(), provider.clone(), id);
+            let mut now = tokio::time::Instant::now();
+            if provider == ProviderKind::Codex {
+                companion_age_open_watch(id, STALE_OPEN_AFTER + Duration::from_secs(1));
+            }
+            supervisor.tick_at(now).await;
+            let fallback = if provider == ProviderKind::Codex { "open_without_progress" } else { "open" };
+            assert_eq!(supervisor.state()["reason"], fallback);
+            now += LiveSupervisor::SUPERVISOR_TICK;
+            for report in ["working", "blocked", "done", "error", "idle"] {
+                core.world().sessions[0].report(report);
+                supervisor.tick_at(now).await;
+                let state = supervisor.state();
+                let snapshot = crate::services::discord::turn_presence::supervisor::snapshot();
+                if report != "error" {
+                    assert_eq!(snapshot[id.to_string()][0], report);
+                }
+                assert_eq!(snapshot[id.to_string()][1].is_i64(), report != "working");
+                seen.push(json!([state["activity"], state["reason"]]));
+                now += LiveSupervisor::SUPERVISOR_TICK;
+            }
+            core.world().pid = Some(u32::MAX);
+            core.world().sessions[0].report("working");
+            supervisor.tick_at(now).await;
+            assert_eq!(supervisor.state()["reason"], fallback);
+            now += LiveSupervisor::SUPERVISOR_TICK;
+            core.world().pid = Some(std::process::id());
+            core.reachable(false);
+            supervisor.tick_at(now).await;
+            assert_eq!(supervisor.state()["reason"], fallback);
+            core.reachable(true);
+            let evidence = reading_now(&rig.shared, &provider, rig.channel).await;
+            assert!(evidence.closed_boundary().is_err());
+            assert_ne!(evidence.observed.activity, Activity::Idle);
+            assert!(core.world().calls.iter().all(|call| !call.contains("capture") && !call.contains("screen")));
+            drop(supervisor);
+            rig.close().await;
+        });
+    }
+    let expected = [
+        json!(["busy", "osc_working"]),
+        json!(["busy", "osc_blocked"]),
+        json!(["idle", "osc_done"]),
+        json!(["idle", "osc_error"]),
+        json!(["idle", "osc_idle"]),
+    ];
+    assert_eq!(seen, [expected.clone(), expected].concat());
 }

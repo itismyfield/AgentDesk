@@ -1,29 +1,21 @@
-//! OS reads behind E7 and the pane probe: socket peer, a process's parent, start, environment
-//! and exec path, and one consistent config read. Unsupported platforms read as Unverified.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::observe::RestoreUnverified;
 
-/// A process start in the units its platform reports. Equality is the identity check, so
-/// it never compares a converted clock; a zero reading is never an identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StartIdentity {
-    /// macOS `proc_bsdinfo` start: epoch seconds and microseconds.
     Darwin { seconds: u64, micros: u64 },
-    /// Linux `/proc/<pid>/stat` start: clock ticks after boot.
     LinuxTicks(u64),
 }
 
-/// A process start: its identity, and the wall-clock time E7 compares other times with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessStart {
     pub identity: StartIdentity,
     pub wall_clock: SystemTime,
 }
 
-/// macOS reports a process start as epoch seconds and microseconds.
 fn macos_start(seconds: u64, micros: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
@@ -34,8 +26,6 @@ fn linux_start(now: SystemTime, uptime: Duration, ticks: u64, hz: u32) -> Option
     now.checked_sub(uptime)?.checked_add(after_boot)
 }
 
-/// The environment strings in a macOS `KERN_PROCARGS2` buffer: argc, the exec path and
-/// its padding, argc arguments, then environment entries up to the first empty one.
 fn procargs2_environ(raw: &[u8]) -> Option<Vec<String>> {
     let argc = usize::try_from(i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?)).ok()?;
     let rest = &raw[4..];
@@ -52,7 +42,6 @@ fn procargs2_environ(raw: &[u8]) -> Option<Vec<String>> {
     Some(environ)
 }
 
-/// The argc arguments in a macOS `KERN_PROCARGS2` buffer, after the exec path and its padding.
 fn procargs2_argv(raw: &[u8]) -> Option<Vec<String>> {
     let argc = usize::try_from(i32::from_ne_bytes(raw.get(..4)?.try_into().ok()?)).ok()?;
     let rest = &raw[4..];
@@ -66,21 +55,17 @@ fn procargs2_argv(raw: &[u8]) -> Option<Vec<String>> {
     (argv.len() == argc).then_some(argv)
 }
 
-/// The exec path a macOS `KERN_PROCARGS2` buffer starts with, after argc.
 fn procargs2_exec_path(raw: &[u8]) -> Option<String> {
     let rest = raw.get(4..)?;
     let path = &rest[..rest.iter().position(|byte| *byte == 0)?];
     (!path.is_empty()).then(|| String::from_utf8_lossy(path).into_owned())
 }
 
-/// The parent pid in a Linux `/proc/<pid>/stat` line: the field after the state.
 fn linux_stat_parent(stat: &str) -> Option<u32> {
     let (_, rest) = stat.rsplit_once(") ")?;
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
-/// `/proc/<pid>/environ` entries. Linux reads it empty for a zombie, a kernel thread or a
-/// process still inside exec, so empty is unreadable, never an environment without the key.
 fn linux_environ(raw: &[u8]) -> Result<Vec<String>, RestoreUnverified> {
     let entries: Vec<String> = raw
         .split(|byte| *byte == 0)
@@ -129,7 +114,6 @@ pub fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified> {
     })
 }
 
-/// When this host booted (`kern.boottime`), in the start identity's own units; `None` when unread.
 #[cfg(target_os = "macos")]
 pub fn boot_time() -> Option<StartIdentity> {
     let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
@@ -162,7 +146,6 @@ pub fn boot_time() -> Option<StartIdentity> {
     None
 }
 
-/// The kernel's parent pid, the field `sysctl KERN_PROC_PID` reports as `e_ppid`.
 #[cfg(target_os = "macos")]
 pub(crate) fn process_parent(pid: u32) -> Result<u32, RestoreUnverified> {
     Ok(bsd_info(pid)?.pbi_ppid)
@@ -209,7 +192,6 @@ pub(crate) fn process_parent(pid: u32) -> Result<u32, RestoreUnverified> {
     linux_stat_parent(&stat).ok_or(RestoreUnverified::ProcessUnreadable)
 }
 
-// Herdr 0.9.5 can omit tty from pane.process_info even for a live terminal.
 #[cfg(target_os = "linux")]
 pub(crate) fn shell_tty(pid: u32) -> Option<std::path::PathBuf> {
     let children = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")).ok()?;
@@ -355,7 +337,6 @@ pub(crate) fn process_exec_path(_pid: u32) -> Option<String> {
     None
 }
 
-/// The pid of the process that accepted this connection, as the kernel recorded it.
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub(crate) fn socket_peer_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
@@ -403,8 +384,6 @@ pub(crate) fn socket_peer_pid(_stream: &std::os::unix::net::UnixStream) -> Optio
     None
 }
 
-/// The audit token of the process behind a connection as the kernel reads it now: its pid and
-/// exec generation, which changes on every exec of that pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PeerToken {
     pub pid: u32,
@@ -427,7 +406,6 @@ pub(crate) fn socket_peer_token(stream: &std::os::unix::net::UnixStream) -> Opti
             &mut len,
         )
     };
-    // audit_token_t keeps the pid in val[5] and the pid version in val[7].
     (read == 0 && len as usize == std::mem::size_of_val(&raw) && raw[5] > 0).then_some(PeerToken {
         pid: raw[5],
         version: raw[7],
@@ -435,7 +413,6 @@ pub(crate) fn socket_peer_token(stream: &std::os::unix::net::UnixStream) -> Opti
     })
 }
 
-/// The pid and start of the process that accepted this connection.
 #[cfg(unix)]
 pub fn socket_peer(
     stream: &std::os::unix::net::UnixStream,

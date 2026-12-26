@@ -1,4 +1,3 @@
-//! Durable V2 data: the owner's queue, attempts, retained inputs and admission binds.
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use crate::domain::session_identity::PaneEpoch;
 use serde::{Deserialize, Serialize};
@@ -12,6 +11,14 @@ pub(crate) mod effort_restart;
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub mod previous_v2;
 pub(crate) mod retry_wait;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InputLocation {
+    Unobserved,
+    Queued,
+    Held,
+    Left,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBlock {
@@ -52,23 +59,19 @@ pub struct SnapshotV2 {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub admission_receipts: Vec<String>,
-    /// The owned member of an anonymous or partitioned admission without an exact bind.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) unbound_admission_members: std::collections::BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) admission_sequence: u64,
-    /// Which admission ticket each queued, attempted or settled input came in under.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(getter = "SnapshotV2::stored_binds")]
     pub(crate) admission_binds: Vec<AdmissionBind>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub(crate) routine_withdrawals: std::collections::BTreeMap<String, RoutineWithdrawal>,
-    /// Terminal receipts owed for removed inputs that carried an origin, committed with the removal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) owed_drop_receipts: Vec<OwedDrop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) effort_restart: Option<effort_restart::EffortRestart<PendingQueueItem>>,
-    /// The front's retry wait and the last wait number issued.
     #[serde(default, skip_serializing_if = "retry_wait::Waits::is_unused")]
     #[serde(getter = "SnapshotV2::stored_retry")]
     pub(super) retry: retry_wait::Waits,
@@ -84,7 +87,6 @@ pub(crate) struct RoutineWithdrawal {
     pub(crate) rejection: Option<String>,
 }
 
-/// A removed input's terminal receipt not yet in the database; acked once it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OwedDrop {
     pub message_id: u64,
@@ -107,16 +109,19 @@ pub(crate) struct AdmissionBind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum BindAt {
     #[serde(rename = "queued")]
-    Slot { index: usize, item: String },
+    Slot {
+        index: usize,
+        item: String,
+    },
     #[serde(skip)]
-    Queued { item: String },
-    /// A retained input that was never attempted.
+    Queued {
+        item: String,
+    },
     Opaque,
     Attempt {
         identity: QueueIdentity,
         attempt: AttemptIdentity,
     },
-    /// Delivered; dropped with the terminal identities after the same window.
     Settled {
         attempt: String,
         source: Option<serde_json::Value>,
@@ -142,7 +147,6 @@ pub struct InputAttempt {
     pub resolved_target: Option<PaneEpoch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) preparation_hold: Option<serde_json::Value>,
-    /// The attempt a legacy snapshot recorded, kept verbatim because it names no provider or target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) legacy_attempt: Option<HeadAttempt>,
 }
@@ -208,7 +212,6 @@ pub struct PreparedPayload {
     pub frame: String,
     pub digest: String,
     pub attribution: serde_json::Value,
-    /// Queue items after the head original that this one frame carries, in arrival order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub followers: Vec<PendingQueueItem>,
 }
@@ -241,20 +244,17 @@ pub(crate) enum RetainedReason {
     },
 }
 
-/// One attempt of one queued unit, as the owner's callers and a refusal's record name it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttemptRef {
     pub identity: QueueIdentity,
     pub attempt: AttemptIdentity,
 }
 
-/// The durable proof left when an attempt rolls back before the first key.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct UnkeyedAttempt {
     pub(crate) key: AttemptRef,
 }
 
-/// What stays of an input the owner refused for good; nothing here can run again.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RefusedInput {
     pub(crate) input: RefusalKey,
@@ -264,7 +264,6 @@ pub(crate) struct RefusedInput {
     pub(crate) refused_at_ms: u64,
 }
 
-/// One original a refused unit carried: its sources and the digest of its canonical body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RefusedMember {
     pub(crate) identity: QueueIdentity,
@@ -272,7 +271,6 @@ pub(crate) struct RefusedMember {
 }
 
 impl RefusedInput {
-    /// Whether any source of this refusal is `message`.
     pub(crate) fn names(&self, message: u64) -> bool {
         let named = |id: &QueueIdentity| {
             id.primary == message || id.sources.iter().any(|s| s.message_id == message)
@@ -308,7 +306,6 @@ pub struct TerminalIdentity {
     pub(crate) native_attempt: Option<String>,
 }
 
-/// Caller provenance follows the ticket through reservation and settlement.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct AdmissionContext {
     #[serde(default)]
@@ -333,26 +330,21 @@ pub(crate) struct StartFailureDetail {
     pub(crate) failures: u8,
 }
 
-/// The one deadline the owner fixed when readiness first held this unstarted original.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadinessHold {
     pub(crate) identity: QueueIdentity,
-    /// Digest of the original's canonical body: a changed input under the same identity is another.
     pub(crate) fingerprint: String,
     pub(crate) cause: String,
     pub started_at_ms: u64,
     pub due_at_ms: u64,
-    /// The original's identity check owns this wait across queue adoption.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity_held_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_pane: Option<ColdPaneHold>,
-    /// The first held unit in queue order, including the front. Legacy holds cover the front only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) members: Option<Vec<RefusedMember>>,
 }
 
-/// A proven-unsent first prompt can retry only on its original execution and known pane.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColdPaneHold {
     pub attempt: AttemptIdentity,
@@ -360,24 +352,17 @@ pub struct ColdPaneHold {
 }
 
 impl ReadinessHold {
-    /// Whether the due passed, or the clock went back past the start and cannot be trusted.
     pub(crate) fn expired(&self, now: u64) -> bool {
         now >= self.due_at_ms || now < self.started_at_ms
     }
 }
 
-/// The delay notice of one original held before any key: the last stage it claimed, the request
-/// still owed for it and the message its first stage posted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct HoldNotice {
     pub(crate) identity: QueueIdentity,
     pub(crate) fingerprint: String,
-    /// The episode start its first claim timed; a later grant of the same original keeps it, so
-    /// every stage and retry stays one message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) started_at_ms: Option<u64>,
-    /// Its episode ended while a request was open: the pin stays for that request, so its answer
-    /// and retries keep one message, and settling it unpins the notice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) episode_ended: bool,
     pub(crate) stage: u8,

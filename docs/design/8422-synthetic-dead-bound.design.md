@@ -99,7 +99,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 | C3 | herdr_terminate/retired_wake.rs:39-45 | B5 계열이 행을 바꾸고 queue가 남았을 때 owner_wake | 운영자·clear·HTTP force가 있을 때만(수동) |
 | C4 | turn_presence/supervisor.rs:691-701, 873-877 | owned 채널의 busy→idle(`turned_idle`) → WakeOwner | herdr 죽은 Bound는 idle 전환이 없다 |
 | C5 | queue_io/input_owner/ingress.rs:463-466 | 새 입력 Accepted → owner_wake | 새 입력이 오면 다시 같은 판정(정체 반복) |
-| C6 | queue_dispatch/kickoff.rs:120-127; queue_io.rs:381-384; backstop.rs `schedule_deferred_idle_queue_kickoff_inner`·`spawn_turn_completion_idle_queue_listener` | idle kickoff·writer ready·backstop | 같은 판정 반복 |
+| C6 | queue_dispatch/kickoff.rs:120-127 (삭제됨, #9307); queue_io.rs `schedule_writer_ready_queue_kick`; backstop.rs `schedule_deferred_idle_queue_kickoff_inner`·`spawn_turn_completion_idle_queue_listener` | idle kickoff·writer ready·backstop | 같은 판정 반복 |
 | C7 | queue_io/input_owner/claude_handoff.rs | handoff journal 만기 | 해당 없음 |
 | C8 | queue_io/input_owner/routine.rs; restart_gate.rs:133; start_failure.rs:349 | 루틴·restart gate·start 실패 정산 | 해당 없음 |
 | C9 | drive.rs:124-170 | owner deadline(`settle_due`) | hold에는 due가 없다 |
@@ -110,7 +110,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 |---|---|---|---|
 | HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
 | Routine | routines/agent_executor/owner_input.rs | 탄다. 채널 키 여부는 `owner_start_takes_channel` | 채널 키면 같은 수리, 아니면 Legacy(변화 없음) |
-| EffortContinue | v2_types/effort_restart.rs:64 | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
+| EffortContinue | v2_types/effort_restart.rs | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
 | Decision | decision_drain | 탄다(`is_person`이지만 `joins_running_turn=false`, origin.rs:36-38) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
 | RestartSeed | restart_seed.rs:95 | 안 탄다(owner_input.rs:964-967 `Wait::Go`, greeting permit이 판정) | 없음. 재시작 뒤 Bound는 S3b-2 범위 |
 | Discord·iMessage(사람) | intake | 안 탄다(`joins_running_turn`, Wait::Go) → claim 뒤 `OwnerTurn::early` | 공통 함수로 바뀐 #8212 경로(Claude만, owned_busy.rs:111). 증명 범위가 Missing→Ended로 넓어지고, transition guard를 borrow한다. Refused 정산도 Completed→Failed로 바뀐다(T10) |
@@ -124,7 +124,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 - Cancel(HTTP force B8)·Terminate(B5·B6)·clear(B7): `capture_turn`으로 턴을 잡고 retire하고 RetiredWake로 깨운다. 공통 함수는 이 기계를 부르지 않는다. 다만 같은 행을 두고 경합할 때는 둘 다 nonce CAS(`retire_pg`)를 쓰므로 한쪽만 Written이 된다. 공통 함수 쪽이 Stale이면 Retry로 watch에 남고, B5의 RetiredWake가 깨운다.
 - stop(`/stop`): 활성 턴의 cancel token을 끊는다. hosted 행을 바꾸지 않는다. 턴이 끝나면 turn 경계 wake(C4·C6)가 front를 다시 판정한다.
 - turn_presence unbound 판독(`activity/unbound.rs:319-329`, `unbound/herdr_bound.rs`): 행을 바꾸지 않는다. 다만 Codex start 판독(`activity_now`)의 입력이므로, Codex 죽은 Bound가 Unknown으로 오는 출처다(P1-1).
-- channel transition lock: headless claim은 lock을 얻은 뒤 token을 등록한다(router/turn_start.rs:142-179, 획득 :151). 사람 입력은 intake에서 guard를 얻어(intake_turn.rs:663, runtime_transition.rs:4-60, turn_start.rs::intake_runtime_transition_with_guard) `OwnerTurn::early`(intake_turn.rs:985)를 지나 mailbox claim(:1010 `complete_mailbox_claim`)까지 쥔다. 공통 recovery는 이 lock에 참여한다(5.1 계약 L).
+- channel transition lock: headless claim은 lock을 얻은 뒤 token을 등록한다(router/turn_start.rs:142-179, 획득 :151). 사람 입력은 intake에서 guard를 얻어(intake_turn.rs:663, runtime_transition.rs:4-60 (삭제됨, #9307), turn_start.rs::intake_runtime_transition_with_guard) `OwnerTurn::early`(intake_turn.rs:985)를 지나 mailbox claim(:1010 `complete_mailbox_claim`)까지 쥔다. 공통 recovery는 이 lock에 참여한다(5.1 계약 L).
 
 ## 5. 수리안 비교
 
