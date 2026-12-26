@@ -193,31 +193,37 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
     use crate::services::provider::cancel_token_claude_interrupt::OwnTurnRead;
 
     let root = tempfile::tempdir().unwrap();
-    for (ended, repeated, accepted) in [
-        ("compact", false, true),
-        ("foreign", false, false),
-        ("compact", true, false),
+    let path = root.path().join("compact.jsonl");
+    let complete = |ended: &str| {
+        record(
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":ended,"last_agent_message":"old compact body"}}),
+        )
+    };
+    let compact = Some("compact");
+    for (prior, old, accepted) in [
+        (compact, complete("compact"), true),
+        (compact, complete("foreign"), false),
+        (compact, complete("compact").repeat(2), false),
+        (compact, quota(compact, "old error"), true),
+        (compact, quota(Some("foreign"), "foreign"), false),
+        (compact, quota(compact, "old error").repeat(2), false),
+        (None, quota(Some("t0"), "foreign"), false),
     ] {
-        let path = root.path().join(format!("{ended}-{repeated}.jsonl"));
-        let prefix = record(json!({"type":"session_meta","payload":{"id":"herdr-session"}}))
-            + &record(
-                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"compact","root_turn_id":"compact"}}),
-            )
-            + &record(json!({"type":"compacted","payload":{"turn_id":"compact"}}));
+        let mut prefix = record(json!({"type":"session_meta","payload":{"id":"herdr-session"}}));
+        if let Some(turn) = prior {
+            prefix += &record(
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"root_turn_id":turn}}),
+            );
+            prefix += &record(json!({"type":"compacted","payload":{"turn_id":turn}}));
+        }
         std::fs::write(&path, &prefix).unwrap();
         let start = capture_codex_start("nonce", &path).unwrap();
         assert_eq!(start.offset, prefix.len() as u64);
-        assert_eq!(start.prior_turn.as_deref(), Some("compact"));
+        assert_eq!(start.prior_turn.as_deref(), prior);
         let token = herdr_token(false);
         let interrupt = token.herdr_interrupt_state().unwrap();
         assert!(interrupt.record_turn_start(start.clone()));
-        let old = record(
-            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":ended,"last_agent_message":"old compact body"}}),
-        );
         append(&path, &old);
-        if repeated {
-            append(&path, &old);
-        }
         let before = std::fs::metadata(&path).unwrap().len();
         append(&path, &event("task_started", Some("new")));
         if accepted {
@@ -241,13 +247,20 @@ fn a_saved_compact_boundary_accepts_only_its_preceding_end_in_live_tail_and_repl
         );
         if accepted {
             assert_eq!(result, ReadOutputResult::Completed { offset: end });
-            assert_eq!(terminal_frames(&frames), ["native:Completed:new reply"]);
+            assert_eq!(
+                terminal_proof(&frames),
+                (NativeTerminalKind::Completed, end, "new reply", None)
+            );
             let replay = replay.unwrap();
             assert_eq!(replay.kind, NativeTerminalKind::Completed);
             assert_eq!(replay.end, end);
             assert_eq!(replay.result, "new reply");
+            assert!(replay.error.is_none());
         } else {
-            assert!(matches!(result, ReadOutputResult::SessionDied { .. }));
+            assert!(
+                matches!(result, ReadOutputResult::SessionDied { .. }),
+                "prior={prior:?} old={old} result={result:?} replay={replay:?}"
+            );
             assert!(terminal_frames(&frames).is_empty());
             assert!(replay.is_none());
         }
@@ -377,12 +390,6 @@ fn codex_task_complete_error_has_one_own_live_and_replayed_terminal() {
             Some(&expected),
         ),
         (running_turn(), ordinary.as_str(), "partial", None),
-        (
-            quota(Some("t0"), "foreign") + &running_turn(),
-            ordinary.as_str(),
-            "partial",
-            None,
-        ),
         (no_body, ending.as_str(), "", Some(&expected)),
     ] {
         let accepted = start + &distractors + terminal;
