@@ -42,9 +42,9 @@ pub async fn list_waiting_inputs(
 ) -> Result<Vec<WaitingInput>, String> {
     let mut items = mailbox
         .v2_request(|slot| {
-            slot.as_ref()
-                .map(|owner| owner.cancelable())
-                .ok_or_else(|| "input owner unavailable".into())
+            Ok(slot
+                .as_ref()
+                .map_or_else(Vec::new, |owner| owner.cancelable()))
         })
         .await?;
     let queued = items.partition_point(|item| !item.1);
@@ -68,12 +68,8 @@ pub async fn load_waiting_queue(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Result<ChannelMailboxHandle, String> {
-    let (mailbox, adopted) = adopt_waiting_queue(shared, provider, channel_id).await?;
-    if adopted {
-        Ok(mailbox)
-    } else {
-        Err("input owner unavailable".into())
-    }
+    let (mailbox, _) = adopt_waiting_queue(shared, provider, channel_id).await?;
+    Ok(mailbox)
 }
 
 pub async fn adopt_waiting_queue(

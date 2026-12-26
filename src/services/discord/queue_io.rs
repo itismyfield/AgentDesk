@@ -314,13 +314,7 @@ pub async fn mailbox_cancel_all_waiting(
                 events,
             )
         }
-        Ok(None) => {
-            return CancelAllReport {
-                error: Some("queue owner unavailable".into()),
-                count_unknown: true,
-                ..Default::default()
-            };
-        }
+        Ok(None) => return CancelAllReport::default(),
         Err(error) => {
             return CancelAllReport {
                 error: Some(error),

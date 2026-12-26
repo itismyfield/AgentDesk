@@ -23,7 +23,7 @@ impl ChannelMailboxHandle {
 }
 
 #[cfg(unix)]
-pub use herdr::ExpectedQueue;
+pub use herdr::{CheckedPurge, ExpectedQueue};
 
 /// Why a V2 checked purge changed nothing, or did not learn whether it did.
 #[cfg(unix)]

@@ -248,7 +248,9 @@ pub(super) mod herdr {
     };
     use crate::services::turn_cancel_queue_guard::{CancelQueueLoss, record_purge_receipt_on};
     use crate::services::turn_lifecycle::cleanup_policy_observability_surface;
-    use crate::services::turn_orchestrator::{Released, RetiredExclusion};
+    use crate::services::turn_orchestrator::{
+        Released, RetiredExclusion, checked_purge::CheckedPurge,
+    };
 
     pub(in crate::services::queue) const HERDR_TERMINATE: &str = "herdr-terminate";
 
@@ -341,15 +343,14 @@ pub(super) mod herdr {
         let token = SessionIdentity::parse(session_key).and_then(|identity| identity.token_hash);
         let persistence =
             QueuePersistenceContext::new(provider, token.as_deref().unwrap_or_default(), None);
-        let capture = actor
-            .try_capture_v2()
-            .await
-            .map_err(|why| format!("queue capture: {why}"))
-            .and_then(|expected| {
-                expected.ok_or_else(|| "queue capture: V2 owner unavailable".to_string())
-            });
-        let checked = match capture {
-            Ok(expected) => {
+        let captured = async {
+            if token.as_deref() == exclusion.owner_token() {
+                actor.v2_adopt_kept_file(&persistence, channel).await?;
+            }
+            actor.try_capture_v2().await
+        };
+        let checked = match captured.await {
+            Ok(Some(expected)) => {
                 #[cfg(any(test, feature = "test-support"))]
                 super::run_pre_purge_hook_for_test(channel).await;
                 let purge = actor.try_purge_queue_if_unchanged(persistence, expected);
@@ -357,7 +358,15 @@ pub(super) mod herdr {
                     .await
                     .map_err(|_| "queue purge: the mailbox actor did not answer".to_string())
             }
-            Err(why) => Err(why),
+            Ok(None) => match actor.try_purge_queue(persistence, false).await {
+                Ok(purge) if !purge.queued_head_refused => Ok(CheckedPurge {
+                    receipt: Vec::new(),
+                    failed: None,
+                    queue_len_after: Some(purge.queue_len_after),
+                }),
+                _ => Err("queue capture: V2 owner unavailable".to_string()),
+            },
+            Err(why) => Err(format!("queue capture: {why}")),
         };
         let receipt = checked
             .as_ref()
