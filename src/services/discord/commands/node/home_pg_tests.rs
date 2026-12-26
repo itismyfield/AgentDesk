@@ -605,6 +605,8 @@ mod movement_tests {
             .await
             .allowed_channel_ids
             .push(parent);
+        let mailbox = shared.mailbox(child.into());
+        let persistence = shared.queue_persistence_context(&Claude);
         let registry = Arc::new(HealthRegistry::new());
         registry.register_worker("claude".into(), shared).await;
         let app = crate::server::routes::cancel_route_test_app(
@@ -625,6 +627,25 @@ mod movement_tests {
         acquire(&pool, child, B).await;
         acquire(&pool, 7930710, NODE).await;
         register_thread(parent, 7930710);
+        mailbox
+            .v2_ensure_channel(&persistence, child.into())
+            .await
+            .unwrap();
+        let message = serenity::MessageId::new(7930712);
+        let input = serde_json::from_value(json!({
+            "author_id": 42, "message_id": message.get(), "source_message_ids": [message.get()],
+            "channel_id": child, "queued_generation": 1, "text": "waiting in the thread"
+        }))
+        .unwrap();
+        mailbox
+            .v2_admit_ticket(input, "thread-input".into())
+            .await
+            .unwrap();
+        assert_eq!(send().await.0.as_u16(), 409);
+        let cancelled = mailbox
+            .cancel_queued_primary_message(message, persistence)
+            .await;
+        assert_eq!(cancelled.removed.unwrap().message_id, message);
         let (status, reply) = send().await;
         assert_eq!(status.as_u16(), 200, "{reply}");
         assert_eq!(reply, json!({"Ok":[null,null]}));
