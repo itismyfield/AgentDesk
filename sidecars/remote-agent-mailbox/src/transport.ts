@@ -99,18 +99,31 @@ export async function callbackPost(url: URL, body: string, headers: Record<strin
   )
 }
 
-export function replyPost(cfg: Config, body: string, ms: number) {
+export function replyPost(cfg: Config, body: string, ms: number, path: '/replies' | '/publish' | '/capabilities' = '/replies') {
+  const headers: Record<string, string> = { 'content-type': 'application/json' }
+  if (path !== '/replies' && cfg.publishToken) headers.authorization = 'Bearer ' + cfg.publishToken
   return post(
     false,
     {
       hostname: cfg.replies.address,
       port: cfg.replies.port,
-      path: '/replies',
-      headers: { 'content-type': 'application/json' },
+      path,
+      headers,
     },
     body,
     AbortSignal.timeout(ms),
+    path === '/capabilities',
   )
+}
+
+export async function contract(cfg: Config) {
+  try {
+    const r = await replyPost(cfg, '{}', 1000, '/capabilities')
+    const data = r.status === 200 && JSON.parse(r.body)
+    if (data?.max_utf16 === 8000)
+      return { maxLength: 8000, publish: cfg.service === 'dot' && !!cfg.publishToken && data.publish === true }
+  } catch {}
+  return { maxLength: 1600, publish: false }
 }
 
 export function liveHooks(cfg: Config): Hooks {

@@ -215,7 +215,7 @@ describe("home routines and usage", () => {
     const bucket = (name: string, used: number, reset: number) => ({ name, limit: 100, used, remaining: 100 - used, reset });
     const rows = buildUsageRows([{ provider: "claude", stale: false, fetched_at, buckets: [
       bucket("7d", 25, 1_798_527_600),
-      bucket("7d Opus", 60, fetched_at + 3.5 * day),
+      bucket("7d Fable", 60, fetched_at + 3.5 * day),
       bucket("7d Sonnet 5", 50, fetched_at + 3.5 * day),
       bucket("5h", 0, fetched_at + 18_000),
     ] }], true);
