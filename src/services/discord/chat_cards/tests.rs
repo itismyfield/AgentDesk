@@ -709,7 +709,7 @@ fn on_desk(
     };
     use crate::services::session_host::registry::session_core_rig_tests::{FakeCore, boot_config};
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    use crate::services::tui_prompt_dedupe::{binding_context, herdr_listing};
+    use crate::services::tui_prompt_dedupe::{binding_context, binding_events, herdr_listing};
     use std::mem::forget;
 
     let core = FakeCore::start(kind);
@@ -725,12 +725,18 @@ fn on_desk(
     let on_worker = install.clone();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .on_thread_start(move || forget(on_worker()))
+        .on_thread_start(move || {
+            binding_events::set_test_root(crate::config::runtime_root().as_deref());
+            forget(on_worker());
+        })
         .build()
         .unwrap();
     runtime.block_on(async {
         let make = super::super::make_shared_data_for_tests_with_storage;
-        let rig = Rig::new_on(make, id, true, false).await;
+        let mut rig = Rig::new_on(make, id, true, false).await;
+        Arc::get_mut(&mut rig.shared)
+            .unwrap()
+            .set_token_hash_for_test(&format!("desk-{id}"));
         let mut live = serde_yaml::to_value(&rig.config).unwrap();
         let channel = &mut live["agents"][0]["channels"]["claude"];
         channel["id"] = bound.clone().into();
@@ -847,6 +853,10 @@ async fn desk_discord(
                 (Code::OK, Json(reply))
             }
         });
+    let app = app.route(
+        &format!("/api/v10/channels/{channel}/typing"),
+        axum::routing::post(|| async { Code::NO_CONTENT }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let http = poise::serenity_prelude::HttpBuilder::new("desk")
         .proxy(format!("http://{}", listener.local_addr().unwrap()))
