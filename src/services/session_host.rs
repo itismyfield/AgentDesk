@@ -43,6 +43,7 @@ mod idle_cleanup;
 #[cfg(unix)]
 pub mod idle_workspaces;
 pub mod surface_policy;
+pub(crate) mod terminal_choice;
 pub mod thread_host;
 pub mod thread_launch;
 pub use herdr_registry::HerdrRegistry;

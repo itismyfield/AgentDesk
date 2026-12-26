@@ -457,6 +457,10 @@ impl InputFacts {
         Some((self.open_after?, self.open_turn()?.cloned()))
     }
 
+    pub fn model_turn_open(&self) -> bool {
+        !self.local && self.open_turn().is_some()
+    }
+
     fn open_turn(&self) -> Option<Option<&String>> {
         match (&self.state, &self.carried) {
             (TurnState::Open { native_turn_id }, _) => Some(native_turn_id.as_ref()),
