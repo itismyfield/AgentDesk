@@ -16,7 +16,7 @@ use crate::services::tui_o::store::ledger::{
     LedgerState,
     tool_cards::{Row, card_key},
 };
-use crate::services::tui_o::store::tool_card_switch::Level;
+use crate::services::tui_o::store::tool_card_level::Level;
 
 pub(super) mod edits;
 use edits::Edits;
@@ -225,16 +225,11 @@ impl ToolCardRun {
             out.extend(self.close());
         }
         // Recorded Card and NonCard dispositions precede today's switch, including global off.
-        let mode = self.rows.first().map_or_else(
-            || (self.inputs.switch)(),
-            |row| {
-                if row.meta.minimal {
-                    Level::Minimal
-                } else {
-                    Level::Detail
-                }
-            },
-        );
+        let mode = match self.rows.first() {
+            Some(first) if first.meta.minimal => Level::Minimal,
+            Some(_) => Level::Detail,
+            None => (self.inputs.switch)(),
+        };
         row.meta.minimal = mode == Level::Minimal;
         let card = !known && (self.inputs.recorded_cards.contains(&key) || mode != Level::Off);
         if !card {

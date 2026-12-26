@@ -12,24 +12,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::durable;
+pub use super::tool_card_level::Level;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 
 const DIR_NAME: &str = "o_tool_card_switch";
 const MAX_BYTES: u64 = 4 << 10;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    Detail,
-    Minimal,
-    Off,
-}
-
-impl From<bool> for Level {
-    fn from(enabled: bool) -> Self {
-        if enabled { Self::Detail } else { Self::Off }
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
