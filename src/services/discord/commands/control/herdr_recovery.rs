@@ -241,7 +241,7 @@ async fn discard_waiting(
                 shared,
                 channel,
                 &cleared.discarded_message_ids,
-                false,
+                true,
             )
             .await;
             if cleared.persistence.failed.is_empty() && !cleared.persistence.count_unknown {
