@@ -899,3 +899,64 @@ fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
         "posted body is not replayed after an open image"
     );
 }
+
+#[test]
+fn proven_inner_tool_result_images_and_answer_survive_every_card_level() {
+    use crate::services::tui_o::store::tool_card_switch::Level;
+    for level in [Level::Detail, Level::Minimal, Level::Off] {
+        let mut deriver = UnitDeriver::new(CHANNEL, ShadowProvider::Claude)
+            .with_tool_cards(pieces::ToolCardInputs {
+                known: Default::default(),
+                recorded_cards: Default::default(),
+                switch: std::sync::Arc::new(move || level),
+            })
+            .with_tool_images(Default::default());
+        let mut work = Vec::new();
+        for row in [
+            record(serde_json::json!({
+                "type":"assistant","uuid":"root","apiBlockIndex":0,
+                "message":{"id":"root","content":[{"type":"tool_use","id":"root","name":"REPL","input":{}}]}
+            })),
+            record(serde_json::json!({"type":"data-flow-records","records":[
+                {"tool_use_id":"root","inner_call_index":0,"tool_name":"Bash"}
+            ]})),
+            record(serde_json::json!({
+                "type":"assistant","uuid":"inner","apiBlockIndex":0,"isVirtual":true,
+                "message":{"id":"inner","content":[{"type":"tool_use","id":"inner","name":"Bash","input":{}}]}
+            })),
+            image_row("inner", &[PNG]),
+            result("root", serde_json::json!("PRIVATE_RESULT"), false),
+            record(serde_json::json!({
+                "type":"assistant","uuid":"answer","apiBlockIndex":0,
+                "message":{"id":"answer","content":[{"type":"text","text":"visible answer"}]}
+            })),
+        ] {
+            work.extend(deriver.derive(&row));
+        }
+        assert_eq!(
+            work.iter()
+                .filter(|part| matches!(part, Derived::Image(..)))
+                .count(),
+            1
+        );
+        assert!(work.iter().any(
+            |part| matches!(part, Derived::Piece(piece) if piece.payload == "visible answer")
+        ));
+        assert!(!work.iter().any(
+            |part| matches!(part, Derived::Piece(piece) if piece.payload.contains("PRIVATE_RESULT"))
+        ));
+        let cards: Vec<_> = work
+            .iter()
+            .filter_map(|work| match work {
+                Derived::Piece(piece) if piece.unit_key.native_key.ends_with("#card") => {
+                    Some(&piece.payload)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cards.len(), usize::from(level != Level::Off));
+        if level == Level::Minimal {
+            assert_eq!(cards[0].lines().count(), 1);
+        }
+    }
+}

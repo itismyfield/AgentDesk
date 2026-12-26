@@ -323,13 +323,15 @@ features:
     - human
 - feature_id: routines
   title: 루틴
-  visible_contract: 예약된 루틴이 지정 시각·대상에 한 번 실행되고 결과가 보인다.
+  visible_contract: 한국어 이름과 한 줄 설명을 고쳐도 예약한 시각·대상·실행 입력이 유지된다. 한 번 실행된 결과와 건너뛴 까닭을 볼 수 있다.
   verification: '독립 instance receipt 지정 E2E: routines; 선언 검사: python3 scripts/generate_user_feature_map.py --validate
     --base-ref origin/main'
   owner: src/services
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
+  - src/services/routines/execution_mode_pg_tests.rs::routine_display_edits_preserve_due_input_and_screen_wait_pg
+  - src/server/routes/routines/execution_mode_http_tests.rs::routine_display_patch_survives_router_reload_pg
   - src/services/routines/reliability_pg_tests.rs::slot_missed_during_startup_grace_runs_exactly_once_after_it_pg
   - src/services/routines/reliability_pg_tests.rs::logged_unicode_object_completion_and_next_due_run_persist_pg
   - src/services/routines/discord_log.rs::run_outcome_message_includes_result_summary_preview
@@ -999,7 +1001,7 @@ host_parity:
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs`)'
   - feature_id: null
     scope: 일반 사용자 명령
-    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call`, `/sidecar`, `/allowall` 공통 handler·정책'
+    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call` (detail/minimal/off/status), `/sidecar`, `/allowall` 공통 handler·정책'
     herdr: 같은 handler·정책. 별도 agent dispatch·host 실행 효과는 해당 기능 행에서 판정
     verdict: 같음
     owner: '명령 정책, #8120 실기'
