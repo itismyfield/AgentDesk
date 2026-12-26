@@ -1,5 +1,9 @@
 use super::*;
-use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+use crate::services::session_host::{
+    HostKind,
+    herdr_socket_rig_tests::{HerdrRig, PROVIDER},
+    registry::session_core_rig_tests::FakeCore,
+};
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, ReceiptReply, Snapshot, Terminal},
@@ -294,12 +298,25 @@ pub(super) async fn ended_fixture(
     channel: u64,
     nonce: &str,
 ) {
+    let _ = running_fixture(pool, shared, rig, channel, nonce, None).await;
+    rig.exists(PROVIDER, false);
+}
+
+async fn running_fixture(
+    pool: &sqlx::PgPool,
+    shared: &SharedData,
+    rig: &HerdrRig,
+    channel: u64,
+    nonce: &str,
+    core: Option<&FakeCore>,
+) -> (
+    serde_json::Value,
+    Option<crate::config::session_hosts::ForcedSessionHosts>,
+) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLocation, HostedState, test_support,
     };
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        KEY, NODE, PANE, PROVIDER, SESSION,
-    };
+    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, PANE, SESSION};
 
     let channel = channel.to_string();
     let mut owner = test_support::owner(&channel);
@@ -319,9 +336,16 @@ pub(super) async fn ended_fixture(
     let mut expected = rig.expected(nonce);
     expected.binding_provider.clone_from(&owner.provider);
     hosted.expected = Some(expected);
+    let hosts = core.map(|core| core.take_over(&mut hosted, &[]));
     test_support::insert_session(pool, &hosted).await;
     rig.show_panes(&[]);
-    rig.exists(PROVIDER, false);
+    rig.exists(PROVIDER, true);
+    let at = hosted.location.unwrap();
+    let target = serde_json::json!({
+        "host": at.host, "owner": owner.logical_key,
+        "root": at.socket_addr, "execution_nonce": nonce,
+    });
+    (target, hosts)
 }
 
 struct RawCapture {
@@ -599,32 +623,35 @@ async fn native_8148_terminal_raw_eof_rejects_changed_file_and_reobserves_pg() {
 
 #[tokio::test]
 async fn a_claude_exit_mid_turn_posts_its_output_and_one_exit_notice_pg() {
-    claude_exit_mid_turn(RowAtNotice::NoRestart).await;
+    claude_exit_mid_turn(RowAtNotice::NoRestart, None).await;
+    for kind in [HostKind::HerdrCore, HostKind::Rex] {
+        claude_exit_mid_turn(RowAtNotice::NoRestart, Some(&FakeCore::start(kind))).await;
+    }
 }
 
 #[tokio::test]
 async fn a_claude_pane_closed_mid_turn_ends_its_turn_and_posts_one_notice_pg() {
-    claude_exit_mid_turn(RowAtNotice::PaneClosed).await;
+    claude_exit_mid_turn(RowAtNotice::PaneClosed, None).await;
 }
 
 #[tokio::test]
 async fn a_claude_exit_whose_notice_failed_once_settles_and_posts_one_notice_pg() {
-    claude_exit_mid_turn(RowAtNotice::SaveFailedOnce).await;
+    claude_exit_mid_turn(RowAtNotice::SaveFailedOnce, None).await;
 }
 
 #[tokio::test]
 async fn a_claude_exit_across_a_restart_posts_one_exit_notice_and_no_repeat_pg() {
-    claude_exit_mid_turn(RowAtNotice::Bound).await;
+    claude_exit_mid_turn(RowAtNotice::Bound, None).await;
 }
 
 #[tokio::test]
 async fn a_claude_exit_whose_row_the_boot_reader_retired_posts_one_notice_pg() {
-    claude_exit_mid_turn(RowAtNotice::Retired).await;
+    claude_exit_mid_turn(RowAtNotice::Retired, None).await;
 }
 
 #[tokio::test]
 async fn a_claude_exit_whose_row_the_next_input_replaced_posts_one_notice_pg() {
-    claude_exit_mid_turn(RowAtNotice::Replaced).await;
+    claude_exit_mid_turn(RowAtNotice::Replaced, None).await;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -723,7 +750,15 @@ pub(super) fn serve_writer(
     }
 }
 
-async fn claude_exit_mid_turn(row: RowAtNotice) {
+async fn exit_notices(pool: &sqlx::PgPool, channel: u64) -> Vec<String> {
+    sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
+        .bind(format!("channel:{channel}"))
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+async fn claude_exit_mid_turn(row: RowAtNotice, core: Option<&FakeCore>) {
     use super::native_redesign_red::{r3_boot, r3_channel, r3_keyed, r3_reserve, stop_shared};
     use serde_json::json;
     use std::os::unix::fs::MetadataExt;
@@ -745,11 +780,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     let _registry = rig.registry_on_this_thread();
     let channel = 94830001;
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    ended_fixture(&pool, &shared, &rig, channel, &nonce).await;
-    rig.exists(
-        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-        true,
-    );
+    let (target, _hosts) = running_fixture(&pool, &shared, &rig, channel, &nonce, core).await;
 
     let transcript = dir.join("mid-turn.jsonl");
     let answer = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
@@ -758,7 +789,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     fs::write(&transcript, format!("{OWN_ROW}\n")).unwrap();
     let meta = fs::metadata(&transcript).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target: json!({"host":"herdr","owner":"fixture-pane","root":rig.socket(),"execution_nonce":nonce}),
+        target,
         provider: "claude".into(),
         session_id: "native".into(),
         file: [meta.dev(), meta.ino()],
@@ -799,13 +830,7 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         serve_writer(channel, &served, ShadowProvider::Claude, writer, bindings)
     };
 
-    let notices = async || -> Vec<String> {
-        sqlx::query_scalar("SELECT content FROM message_outbox WHERE target=$1 ORDER BY id")
-            .bind(format!("channel:{channel}"))
-            .fetch_all(&pool)
-            .await
-            .unwrap()
-    };
+    let notices = || exit_notices(&pool, channel);
     let log = tempfile::NamedTempFile::new().unwrap();
     let writer = log.reopen().unwrap();
     let logged = tracing::subscriber::set_default(
@@ -839,12 +864,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
         .unwrap();
     }
     if row == RowAtNotice::PaneClosed {
-        rig.exists(
-            crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-            false,
-        );
+        rig.exists(PROVIDER, false);
     } else {
-        exit_provider("claude", &nonce, &dir, &rig);
+        exit_provider("claude", &nonce, &dir, &rig, core);
     }
     if row == RowAtNotice::SaveFailedOnce {
         poll_within(
@@ -916,6 +938,17 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     let notices = notices().await;
     let log = fs::read_to_string(log.path()).unwrap();
     let active = shared.mailbox(turn.channel_id).has_active_turn().await;
+    assert_eq!(active, Ok(false), "the exited provider's turn is released");
+    if row == RowAtNotice::NoRestart {
+        use super::native_redesign_red::{r3_context, r3_reserve_at};
+        install_next_execution(&shared, &pool, channel).await;
+        let mut source = f.ticket.source.clone().unwrap();
+        source.target["execution_nonce"] = "next-execution".into();
+        let context = r3_context(channel, channel + 2, "next input", &source);
+        let input = (channel + 2, "next input", context);
+        let (next, key) = r3_reserve_at(&shared, channel, input, "next", &source, true, true).await;
+        r3_keyed(&shared, channel, &next, &key).await;
+    }
     pool.close().await;
     db.drop().await;
     let exits: Vec<_> = log
@@ -927,7 +960,11 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     assert_eq!(status, row != RowAtNotice::PaneClosed, "{}", exits[0]);
     if !row_ended_first {
         for field in [
-            "herdr_event=\"pane_missing\"",
+            if core.is_some() {
+                "herdr_event=\"session_ended\""
+            } else {
+                "herdr_event=\"pane_missing\""
+            },
             "provider_pid=",
             "provider_start=",
         ] {
@@ -940,10 +977,9 @@ async fn claude_exit_mid_turn(row: RowAtNotice) {
     for recovery in ["재시작", "restart", "끝까지 전달하지 못했습니다"] {
         assert!(!notices[0].contains(recovery), "{}", notices[0]);
     }
-    assert_eq!(active, Ok(false), "the exited provider's turn is released");
 }
 
-fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig) {
+fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig, core: Option<&FakeCore>) {
     let context =
         crate::services::tui_prompt_dedupe::binding_context::context_path(provider, nonce).unwrap();
     fs::create_dir_all(context.parent().unwrap()).unwrap();
@@ -959,10 +995,10 @@ fn exit_provider(provider: &str, nonce: &str, cwd: &Path, rig: &HerdrRig) {
         .status()
         .unwrap();
     assert_eq!(status.code(), Some(37));
-    rig.exists(
-        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-        false,
-    );
+    match core {
+        Some(core) => core.world().sessions[0].end(status.code()),
+        None => rig.exists(PROVIDER, false),
+    }
 }
 
 pub(super) async fn settled_by_its_writer(owner: &EffectOwner, id: &settlement::AttemptId) {
@@ -1097,16 +1133,19 @@ fn started_codex(root: &Path, channel: u64) -> (String, String, PathBuf) {
 
 #[tokio::test]
 async fn a_codex_exit_mid_turn_resumes_its_thread_for_the_next_message_pg() {
-    codex_exit_mid_turn(true).await;
+    codex_exit_mid_turn(true, None).await;
+    for kind in [HostKind::Rex, HostKind::HerdrCore] {
+        codex_exit_mid_turn(true, Some(&FakeCore::start(kind))).await;
+    }
 }
 
 #[tokio::test]
 async fn a_codex_pane_closed_mid_turn_resumes_its_thread_for_the_next_message_pg() {
-    codex_exit_mid_turn(false).await;
+    codex_exit_mid_turn(false, None).await;
 }
 
-async fn codex_exit_mid_turn(status_written: bool) {
-    use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve};
+async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
+    use super::native_redesign_red::{r3_channel, r3_keyed, r3_reserve_at};
     use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
     use crate::services::codex::herdr_turn::{CodexHerdrTurn, launch_of_for_test};
     use crate::services::discord::{
@@ -1129,15 +1168,11 @@ async fn codex_exit_mid_turn(status_written: bool) {
     let _registry = rig.registry_on_this_thread();
     let channel = 94830002;
     let (nonce, native, rollout) = started_codex(&root, channel);
-    ended_fixture(&pool, &shared, &rig, channel, &nonce).await;
-    rig.exists(
-        crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-        true,
-    );
+    let (target, _hosts) = running_fixture(&pool, &shared, &rig, channel, &nonce, core).await;
 
     let meta = fs::metadata(&rollout).unwrap();
     let source = crate::domain::human_input::native_source::Source {
-        target: json!({"host":"herdr","owner":"fixture-pane","root":rig.socket(),"execution_nonce":nonce}),
+        target,
         provider: "codex".into(),
         session_id: native.clone(),
         file: [meta.dev(), meta.ino()],
@@ -1145,7 +1180,14 @@ async fn codex_exit_mid_turn(status_written: bool) {
         offset: meta.len(),
         binding_watermark: None,
     };
-    let (id, key) = r3_reserve(&shared, channel, "mid-turn", &source, true, true).await;
+    let mut run = b2b_context(channel, channel + 1);
+    run.provider = ProviderKind::Codex;
+    if core.is_some() {
+        run.logical_channel_id = Some(channel + 3);
+        run.thread_id = Some(channel);
+    }
+    let input = (run.user_msg_id, run.user_text.as_str(), Some(run.stored()));
+    let (id, key) = r3_reserve_at(&shared, channel, input, "mid-turn", &source, true, true).await;
     let owners = shared.restart.native_channel_owners.get().unwrap();
     owners
         .bind_source_for_tests(channel, &id, source, 1)
@@ -1182,12 +1224,9 @@ async fn codex_exit_mid_turn(status_written: bool) {
     );
 
     if status_written {
-        exit_provider("codex", &nonce, &root, &rig);
+        exit_provider("codex", &nonce, &root, &rig, core);
     } else {
-        rig.exists(
-            crate::services::session_host::herdr_socket_rig_tests::PROVIDER,
-            false,
-        );
+        rig.exists(PROVIDER, false);
     }
     released_by_its_writer(&shared, turn.channel_id).await;
     finish_writer().await;
@@ -1199,17 +1238,21 @@ async fn codex_exit_mid_turn(status_written: bool) {
     else {
         panic!("retired execution");
     };
+    let notices = exit_notices(&pool, channel).await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("공급자 프로세스가 종료되어"));
     let next = NextCodexLaunch(herdr_resume(&shared, turn.channel_id).await.unwrap());
+    let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(
         &CodexHerdrTurn {
             pool: &pool,
             owner: record.owner.clone(),
             channel_id: channel,
             endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
-                execution_node: "test".into(),
-                config_key: "test".into(),
-                socket_addr: rig.socket().display().to_string(),
-                herdr_session: "test".into(),
+                execution_node: at.execution_node.clone(),
+                config_key: at.endpoint_config_key.clone(),
+                socket_addr: at.socket_addr.clone(),
+                herdr_session: at.named_session.clone(),
             },
             row: Some(&row.record),
             prompt: "next message",

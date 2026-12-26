@@ -1,6 +1,3 @@
-//! The Discord inputs a piece may reply to: those of the native run holding the piece's record
-//! that precede it, the durable or opener anchor first. Resolved right before `Prepared`.
-
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -13,18 +10,14 @@ use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::store::anchor_bindings::AnchorBinding;
 
-/// A source whose analysis has not advanced for this long stops holding pieces; they post without
-/// a reference from their first delivery attempt.
 const STALE: Duration = Duration::from_secs(10);
 
-/// The stored source and record range a piece was derived from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coord {
     pub source: SourceId,
     pub range: Range<u64>,
 }
 
-/// Where a piece's reply comes from: resolved at its coordinate, or fixed by an earlier serial.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplyRef {
     At(Coord),
@@ -33,14 +26,11 @@ pub enum ReplyRef {
     Fixed(u64),
 }
 
-/// One native run and the anchors its membership names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RunAnchor {
     pub(crate) start: u64,
-    /// The closing record's end; `None` while the run is open.
     pub(crate) end: Option<u64>,
     pub(crate) opener: Option<u64>,
-    /// Each joined anchor with the start of the record that placed it, in record order.
     pub(crate) joined: Vec<(u64, u64)>,
     pub(crate) contested: bool,
     pub(crate) pieces: Vec<(u64, PieceOwner)>,
@@ -95,7 +85,6 @@ impl RunAnchor {
     }
 }
 
-/// The Discord message an admitted ticket names.
 pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
     ticket
         .key
@@ -105,14 +94,11 @@ pub(crate) fn anchor_of(ticket: &Ticket) -> Option<u64> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reply {
-    /// Native analysis has not covered the piece yet.
     Wait,
     Unbound {
         cause: &'static str,
         turn: usize,
     },
-    /// `record` is set while `binding` is not yet durable; `marks` are joined inputs not yet marked;
-    /// `inputs` are the run's anchors placed at or before the piece, earliest first.
     To {
         binding: AnchorBinding,
         record: bool,
@@ -123,10 +109,8 @@ pub(crate) enum Reply {
 
 struct View {
     settled: u64,
-    /// When `settled` last moved forward; a settle that does not advance keeps it.
     advanced_at: Instant,
     runs: Vec<RunAnchor>,
-    /// The analysed coverage and registrations the runs were computed from.
     key: Option<(u64, String)>,
 }
 
@@ -146,7 +130,6 @@ struct State {
     pins: HashMap<(SourceId, u64), AnchorBinding>,
 }
 
-/// Shared by the native source reader, which settles views, and the writer, which resolves.
 #[derive(Clone, Default)]
 pub(crate) struct Anchors(Arc<Mutex<State>>);
 
@@ -155,7 +138,6 @@ impl Anchors {
         self.0.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Kept views, their runs and pins, with an estimate of their bytes.
     pub(crate) fn size(&self) -> (usize, usize) {
         let state = self.state();
         let runs: usize = state.views.values().map(|view| view.runs.len()).sum();
@@ -166,7 +148,6 @@ impl Anchors {
         (entries, bytes)
     }
 
-    /// An opened native source holds its pieces until its first settled analysis.
     pub(crate) fn track(&self, source: &SourceId) {
         let view = View {
             settled: 0,
@@ -177,8 +158,6 @@ impl Anchors {
         self.state().views.entry(source.clone()).or_insert(view);
     }
 
-    /// Analysis through `key.0` with no receipt left to record; runs are recomputed only when
-    /// the coverage or the registrations changed.
     pub(crate) fn settle(
         &self,
         source: &SourceId,
@@ -209,7 +188,6 @@ impl Anchors {
         saves
     }
 
-    /// Durable bindings, read back at start; a later line for the same run wins.
     pub(crate) fn pinned(&self, bindings: impl IntoIterator<Item = AnchorBinding>) {
         let mut state = self.state();
         for binding in bindings {
@@ -269,7 +247,6 @@ impl Anchors {
             .map(|(j, _)| *j)
             .filter(|j| !marked.contains(j))
             .collect();
-        // A durable anchor outlives a later analysis that no longer names it.
         let anchor = pin
             .map(|pin| pin.anchor)
             .or(run.opener)
@@ -277,7 +254,6 @@ impl Anchors {
         let Some(anchor) = anchor else {
             return unbound("run_without_input");
         };
-        // An anchor the analysis does not place as joined stands at the run start.
         let placed = |a: u64| run.joined.iter().find(|(j, _)| *j == a).map(|(_, p)| *p);
         let mut inputs = vec![(placed(anchor).unwrap_or(run.start), anchor)];
         inputs.extend(

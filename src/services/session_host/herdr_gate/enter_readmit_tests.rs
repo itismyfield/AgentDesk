@@ -1,5 +1,3 @@
-//! An Enter refused on a transient pane gap after its paste is judged whole again, only on the
-//! paste's server, at most three times within a second; every other refusal ends the plan.
 use super::*;
 use crate::services::claude_tui::host_input::watch_actions;
 use crate::services::provider::CancelToken;
@@ -8,20 +6,13 @@ use std::sync::atomic::{AtomicU32, AtomicUsize};
 
 type Env = fn(&std::path::Path) -> Vec<String>;
 
-/// What the pane does once the paste lands.
 struct After {
     armed: AtomicBool,
-    /// Provider start reads that fail.
     unreadable: AtomicUsize,
-    /// One environment read.
     env: Mutex<Option<Env>>,
-    /// The server later dials reach.
     server: AtomicU32,
-    /// Where the turn is cancelled.
     cancel_at: &'static str,
-    /// `pane.process_info` replies the server withholds from the first gap on.
     withhold: usize,
-    /// Another holder of the target writes an Escape.
     other_write: bool,
     token: CancelToken,
 }
@@ -40,7 +31,6 @@ fn after(unreadable: usize, env: Option<Env>, server: u32) -> After {
 }
 
 impl After {
-    /// Whether the plan reads the pane after the paste; a cancel set for `at` lands here.
     fn reached(&self, at: &str) -> bool {
         let armed = self.armed.load(SeqCst);
         self.token
@@ -86,8 +76,6 @@ impl ProcessOs for Os {
     }
 }
 
-/// Runs `plans` on one target of the production chain; `after` takes hold once a paste lands.
-/// A withheld reply costs a read its 900 ms socket timeout before the retry that succeeds.
 fn run_plans(after: After, plans: &[&[TuiInputAction]]) -> (InputRun, Vec<Value>, InputTarget) {
     let (rig, after) = (rig(), Arc::new(after));
     let (dialled, armed) = (after.clone(), after.clone());
@@ -156,8 +144,6 @@ fn enter_readmit_transient_gap_up_to_three_times_then_keeps_indeterminate() {
     }
 }
 
-// Each forbidden refusal holds for one judgment only, so a retry past it would send the Enter;
-// the late case is a judgment that succeeds only after the one-second budget.
 #[test]
 fn enter_readmit_forbidden_gap_witness_change_or_late_judgment_sends_no_enter() {
     use HerdrGateRefusal as Why;
@@ -193,8 +179,6 @@ fn enter_readmit_forbidden_gap_witness_change_or_late_judgment_sends_no_enter() 
     }
 }
 
-// The Enter follows this plan's own latest write: another holder's write after it, or a write
-// that only an earlier plan made, leaves no write to follow.
 #[test]
 fn enter_readmit_stands_only_on_its_own_plans_latest_write() {
     let other = After {
@@ -217,7 +201,6 @@ fn enter_readmit_stands_only_on_its_own_plans_latest_write() {
     );
 }
 
-// A cancel at the gap ends the wait even while every later judgment fails too.
 #[test]
 fn enter_readmit_cancel_during_probe_sends_no_enter() {
     for (at, unreadable) in [("gap", 1), ("env", 1), ("gap", 4)] {

@@ -1,11 +1,7 @@
-//! The production socket launch adapter with scripted OS and peer reads, for the composed Discord scenarios
-//! upper-crate tests run (KRX-TS).
-
 use super::*;
 use crate::services::session_host::herdr::provenance::{ProcessStart, StartIdentity};
 use std::time::SystemTime;
 
-// The composed Discord scenario keeps the production socket launch adapter and scripts only OS/peer reads.
 impl SocketHerdrLaunchHost {
     pub(crate) fn with_own_process_policy_for_test(mut self) -> Self {
         let socket = self.endpoints[0].0.socket_path().to_owned();

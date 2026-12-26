@@ -134,7 +134,6 @@ impl AlarmSink for AlarmRouter {
             for (key, _) in retained {
                 readers.entry(key.clone()).or_insert(now);
             }
-            // An unfinished scan gets the normal grace period before it can raise an alarm.
             let resolved = retained
                 .iter()
                 .filter(|(_, reason)| *reason != RetainedReaderReason::AgeScanPending)

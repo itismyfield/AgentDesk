@@ -1,5 +1,3 @@
-//! Source selection keeps suspended cursors out of readers and preserves quiescent rebuilds.
-
 use super::*;
 use crate::services::tui_o::store::ChannelStore;
 
@@ -27,7 +25,6 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub(crate) fn quiescent_for_stamp(&self) -> bool {
-        // Pending binding work is independent of the transcript stamp.
         self.quiescent_for_rescope()
             && self
                 .checkpoint

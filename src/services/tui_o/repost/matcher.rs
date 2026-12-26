@@ -1,6 +1,3 @@
-//! Attributing observed messages to one piece: its receipt, then its marker, then an observed
-//! nonce, then an exact payload match nobody else may claim. Anything unclear is never absence.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::evidence::{EvidenceScope, MATCHER_VERSION};
@@ -9,26 +6,21 @@ use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
 use crate::services::tui_o::repost::send::{REPOST_NOTE, RepostIds, names_a_piece};
 
-/// A message as Discord returned it. `nonce` is only what came back, never what was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObservedMessage {
     pub id: u64,
     pub channel_id: u64,
     pub author_id: u64,
     pub content: String,
-    /// Embeds of the kind a send attaches, with or without a footer.
     pub rich_embeds: usize,
     pub footers: Vec<String>,
     pub nonce: Option<String>,
 }
 
-/// Who else may own a message. `Unknown` is a failed lookup, never an empty index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AttributionSnapshot {
     Known {
-        /// Recorded receipts of the channel, by message id.
         receipts: BTreeMap<u64, PieceKey>,
-        /// Other unsettled pieces with this piece's payload.
         same_payload: Vec<PieceKey>,
     },
     Unknown(String),
@@ -36,18 +28,14 @@ pub enum AttributionSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryKind {
-    /// The observed nonce came back while only the original had been sent.
     OriginalRecovered,
-    /// A re-post carrying the piece's marker.
     Reposted,
-    /// The piece posted, but which of its sends did is not known.
     OriginUnknown,
 }
 
 mod validated_receipt {
     use super::{Receipt, RecoveryKind};
 
-    /// A message of this piece and how it was told apart; recording `receipt` is the caller's.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct ValidatedReceipt {
         pub(crate) receipt: Receipt,
@@ -64,20 +52,14 @@ pub(crate) use validated_receipt::ValidatedReceipt;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Attribution {
-    /// New messages of this piece. Two or more distinct ids are a duplicate, not a resend reason.
     pub found: BTreeMap<u64, ValidatedReceipt>,
-    /// Messages already recorded as this piece's receipts.
     pub(crate) recorded: BTreeSet<u64>,
-    /// Exact matches another piece, or a lookup that failed, could also claim.
     pub(crate) unattributed: BTreeSet<u64>,
-    /// The payload under a footer that is not this piece's intact marker.
     pub damaged: BTreeSet<u64>,
-    /// A marker-like footer this build cannot read, such as an older format: never absence.
     pub unreadable: BTreeSet<u64>,
 }
 
 impl Attribution {
-    /// Nothing seen could be this piece.
     pub(crate) fn is_clear(&self) -> bool {
         self.found.is_empty()
             && self.recorded.is_empty()
@@ -96,8 +78,6 @@ fn noted(footer: &str) -> bool {
     footer.starts_with(REPOST_NOTE) || (!footer.is_empty() && REPOST_NOTE.starts_with(footer))
 }
 
-/// `Some(true)` when the footer carries a well-formed marker of `channel`, `Some(false)` when it
-/// carries something marker-like that is not, `None` when it claims no marker.
 fn marker_claim(footer: &str, channel: u64) -> Option<bool> {
     if names_a_piece(footer) {
         return Some(true);
@@ -105,7 +85,6 @@ fn marker_claim(footer: &str, channel: u64) -> Option<bool> {
     let at = match footer.find(" o:") {
         Some(space) => space + 1,
         None if footer.starts_with("o:") => 0,
-        // The re-post note, or what is left of it, with the marker cut off.
         None => return noted(footer).then_some(false),
     };
     let rest = footer[at..].strip_prefix(&format!("o:{channel}:"));
@@ -121,7 +100,6 @@ fn marker_claim(footer: &str, channel: u64) -> Option<bool> {
     Some(readable.is_some())
 }
 
-/// Adds what `seen` shows about the piece of `scope` to `into`; repeated ids count once.
 pub fn match_observations<'m>(
     scope: &EvidenceScope,
     snapshot: &AttributionSnapshot,
@@ -169,12 +147,9 @@ pub fn match_observations<'m>(
             content_sha256: payload_sha256(&message.content),
             matcher_version: MATCHER_VERSION,
         };
-        // Both re-post slots share the marker and nonce, so neither names the slot that posted.
         let attributed = if carried(message, ids.as_ref()) {
             Some(found(ReceiptMethod::Marker, RecoveryKind::Reposted, None))
         } else if message.rich_embeds > 0 || !message.footers.is_empty() {
-            // A re-post embed without this piece's intact marker is never a success, and when the
-            // payload or this piece's nonce came with it, it is no absence either.
             let elsewhere = rivals
                 .iter()
                 .any(|rival| carried(message, RepostIds::for_piece(&marker(rival)).as_ref()));
@@ -194,7 +169,6 @@ pub fn match_observations<'m>(
             } else {
                 (RecoveryKind::OriginalRecovered, Some(0))
             };
-            // A nonce of no known piece on the payload may be an older format of this one's.
             let rival_nonce = rivals.iter().any(|rival| {
                 let theirs = RepostIds::for_piece(&marker(rival));
                 theirs.is_some_and(|ids| message.nonce.as_deref() == Some(ids.nonce()))

@@ -1,6 +1,3 @@
-//! Bounded history probe for one piece: two timed passes from the newest message down to the
-//! piece's own anchor, each under a fresh permission proof. Reads only: no POST, slot or SQL.
-
 #[path = "evidence.rs"]
 pub mod evidence;
 #[path = "matcher.rs"]
@@ -19,22 +16,16 @@ use evidence::{
 };
 use matcher::{Attribution, AttributionSnapshot, ObservedMessage, match_observations};
 
-/// Discord's history page limit.
 pub(crate) const PAGE_LIMIT: u8 = 100;
-/// Pages one `advance` reads before yielding the channel back as `Partial`.
 pub(crate) const PAGES_PER_STEP: usize = 10;
 
-/// Read-only Discord access. A failure or timeout is never an empty answer.
 pub trait ProbeRead {
-    /// Names the credentials both reads use, so a change discards the pass.
     fn credentials(&self) -> String;
-    /// One message by id; `Ok(None)` is a 404.
     fn message(
         &self,
         channel: u64,
         id: u64,
     ) -> impl Future<Output = Result<Option<ObservedMessage>, String>> + Send;
-    /// Up to `limit` messages older than `before`, or the newest when `None`.
     fn history(
         &self,
         channel: u64,
@@ -45,23 +36,15 @@ pub trait ProbeRead {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// Too early for the next pass.
     Waiting { until: Instant },
-    /// The page budget ran out above the anchor; this session may resume the pass.
     Partial,
-    /// The first pass covered the range and saw nothing of the piece.
     FirstPassDone { second_from: Instant },
-    /// The range was covered and something of, or possibly of, the piece was seen.
     Present,
-    /// A failed or late read, a page outside the cursor, no permission proof, or another run:
-    /// the pass is dropped, and nothing is concluded.
     Incomplete(String),
-    /// Two clean passes. Evidence for the grant to check, not a permit.
     Absent(Box<NotFoundEvidence>),
 }
 
 impl Progress {
-    /// Whether the last pass read its whole range; found ids stand either way.
     pub(crate) fn covered(&self) -> bool {
         matches!(
             self,
@@ -70,8 +53,6 @@ impl Progress {
     }
 }
 
-/// Where an unfinished pass stands. It lives only in its session, so a restart or a new run
-/// starts the pass over.
 #[derive(Debug)]
 pub(crate) struct PassCursor {
     number: u8,
@@ -79,20 +60,16 @@ pub(crate) struct PassCursor {
     before: Option<u64>,
     started_at: Instant,
     proof: PermissionProof,
-    /// The message the proof read returned; it is an observation like any history entry.
     proof_read: ObservedMessage,
     proof_listed: bool,
 }
 
 pub struct ProbeSession {
     scope: EvidenceScope,
-    /// Known messages of the sender in this channel, the anchor first, to prove read permission.
     proof_ids: Vec<u64>,
-    /// When the last send of the scope was seen settled, on this process's clock.
     settled_at: Instant,
     cursor: Option<PassCursor>,
     first: Option<CompletedPass>,
-    /// Every in-range message this session read, kept so each snapshot judges all of them again.
     observed: BTreeMap<u64, ObservedMessage>,
     seen: Attribution,
 }
@@ -117,13 +94,10 @@ impl ProbeSession {
         }
     }
 
-    /// What this session's reads show of the piece, judged by the latest snapshot.
     pub fn attribution(&self) -> &Attribution {
         &self.seen
     }
 
-    /// Keeps every identifying fact read for an id: footers and nonces once seen, the most sent
-    /// embeds, and the payload once it matched. A later, poorer read never erases them.
     fn observe(&mut self, message: &ObservedMessage) {
         let Some(old) = self.observed.get(&message.id) else {
             self.observed.insert(message.id, message.clone());
@@ -161,7 +135,6 @@ impl ProbeSession {
         self.seen = seen;
     }
 
-    /// Reads up to `PAGES_PER_STEP` pages of the current pass, starting one when it is due.
     pub async fn advance(
         &mut self,
         reader: &impl ProbeRead,
@@ -175,7 +148,6 @@ impl ProbeSession {
         }
         self.judge(snapshot);
         if let AttributionSnapshot::Unknown(reason) = snapshot {
-            // Without the receipt index nothing read now can show absence, nor pair with later.
             self.cursor = None;
             self.first = None;
             return Progress::Incomplete(format!("attribution unknown: {reason}"));
@@ -200,7 +172,6 @@ impl ProbeSession {
             return Err(Progress::Waiting { until: due });
         }
         let (scope, channel) = (&self.scope, self.scope.key.unit().channel_id);
-        // A 404, another author or another channel proves nothing; the next message is tried.
         let verify = |id, read| Some((PermissionProof::verify(scope, id, &read)?, read));
         let read = |id| reader.message(channel, id);
         match first_proof(&self.proof_ids, read, verify).await {
@@ -237,7 +208,6 @@ impl ProbeSession {
             if outside || page.len() > usize::from(PAGE_LIMIT) {
                 return Progress::Incomplete("a history page outside the cursor".into());
             }
-            // The first page fixes the upper bound; later messages belong to the next pass.
             if cursor.before.is_none() {
                 cursor.upper = page.iter().map(|message| message.id).max();
                 let proof = cursor.proof_read.id;
@@ -268,7 +238,6 @@ impl ProbeSession {
     }
 
     fn complete(&mut self, cursor: PassCursor) -> Progress {
-        // A message read by id above the anchor must lie under the upper bound and be listed.
         let proof = cursor.proof.message_id();
         let above_anchor = proof > self.scope.original_anchor;
         if above_anchor && (cursor.upper.is_none_or(|upper| proof > upper) || !cursor.proof_listed)

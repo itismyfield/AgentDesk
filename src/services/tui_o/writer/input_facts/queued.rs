@@ -1,22 +1,14 @@
-//! Each queued input Claude received, kept until the native turn that ran it closes; only a record
-//! tied to that input by body, or Claude's own FIFO dequeue, moves it on.
-
 use super::native::{QueueRecord as Record, classify, dequeue_target};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    /// Received (`enqueue`), not taken yet.
     Waiting,
-    /// Taken by Claude's FIFO `dequeue` to open the next turn.
     Dequeued,
-    /// Received as a human command outside a running turn; the next opener runs it.
     Attached,
-    /// Run by the open turn; its close settles it.
     Running,
 }
 
-/// One received input, with which of its own command and absorption records were read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Input {
     exact: bool,
@@ -46,12 +38,10 @@ impl Input {
 pub(super) struct QueuedInputs {
     dequeue: Option<(u64, usize)>,
     inputs: Vec<Input>,
-    /// Removals whose own `dequeue` record is still to come; that dequeue takes no other input.
     removed: usize,
 }
 
 impl QueuedInputs {
-    /// How many received inputs have not started their run.
     pub(super) fn owed(&self) -> usize {
         let waiting = self
             .inputs
@@ -60,8 +50,6 @@ impl QueuedInputs {
         waiting.count()
     }
 
-    /// Applies `value`, read after its own turn facts left the reader `open`; `opened` when this
-    /// record opened the turn.
     pub(super) fn read(
         &mut self,
         value: &Value,
@@ -94,7 +82,6 @@ impl QueuedInputs {
                     self.dequeue = Some((range.1, at));
                 }
             }
-            // A command row outside a turn first pairs with an absorption read before it.
             Some(Record::Human(body) | Record::Command(body))
                 if !open && self.paired_command(&body) => {}
             Some(Record::Human(body) | Record::Command(body)) if open => self.command(&body),
@@ -143,7 +130,6 @@ impl QueuedInputs {
         }
     }
 
-    /// The open turn closed: what it ran is settled.
     pub(super) fn closed(&mut self) {
         self.dequeue = None;
         self.inputs.retain(|input| input.stage != Stage::Running);
@@ -155,8 +141,6 @@ impl QueuedInputs {
         }
     }
 
-    /// An absorption is its input's run: the open turn runs it, or the turn it opens after a close.
-    /// An input whose command row already ran it only records the absorption.
     fn absorb(&mut self, body: &str, open: bool) {
         let ran =
             |i: &Input| i.holds(body) && i.command && !i.absorbed && i.stage != Stage::Waiting;
@@ -176,7 +160,6 @@ impl QueuedInputs {
         }
     }
 
-    /// A command row in the open turn runs its input, unless its absorption already did.
     fn command(&mut self, body: &str) {
         if self.paired_command(body) {
             return;
@@ -187,7 +170,6 @@ impl QueuedInputs {
         }
     }
 
-    /// Records the command of an input whose absorption was read before it.
     fn paired_command(&mut self, body: &str) -> bool {
         match self.find(|i| i.holds(body) && i.absorbed && !i.command) {
             Some(at) => {

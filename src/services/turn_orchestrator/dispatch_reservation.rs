@@ -20,14 +20,12 @@ use super::{
 
 pub(super) mod held_settle;
 
-/// Marks an error that came from reading or parsing a channel's pending queue file.
 const QUEUE_UNREAD: &str = "pending queue unread: ";
 
 pub(super) fn queue_unread(error: String) -> String {
     format!("{QUEUE_UNREAD}{error}")
 }
 
-/// Whether `error` is a pending queue file that could not be read or parsed.
 pub fn is_queue_unread(error: &str) -> bool {
     error.starts_with(QUEUE_UNREAD)
 }
@@ -50,10 +48,6 @@ pub(super) fn set_pending_user_dispatch(
         .collect();
     let lease = DispatchLease::new(state.remint_fence.clone(), sources, on_drop);
     state.pending_user_dispatch = Some(message_id);
-    // #5191: carry the merged head's absorbed ids through the dequeue→claim
-    // window. `queued_message_ids()` unions primary + sources while the entry
-    // is queued; the reservation must preserve that same union or the catch-up
-    // scan re-recovers an absorbed id and runs its content a second time.
     state
         .pending_user_dispatch_source_ids
         .clone_from(&head.source_message_ids);
@@ -63,7 +57,6 @@ pub(super) fn set_pending_user_dispatch(
     state.pending_user_dispatch_lease = Some(Arc::downgrade(&lease));
     state.pending_user_dispatch_persistence = state.last_persistence.clone();
     state.pending_user_dispatch_original = Some(head.clone());
-    // Only reached after this head's marker was written, so the marker file is this actor's own.
     if let Some(persistence) = &state.last_persistence {
         let namespace = super::remint_fence::namespace(persistence);
         state.remint_fence.trust_marker(&namespace);
@@ -76,7 +69,6 @@ fn queue_trusted(state: &ChannelMailboxState, persistence: &QueuePersistenceCont
     state.remint_fence.trusts_queue(&namespace)
 }
 
-/// A marker a clear could not remove is never read back as live input.
 fn marker_trusted(state: &ChannelMailboxState, persistence: &QueuePersistenceContext) -> bool {
     let namespace = super::remint_fence::namespace(persistence);
     state.remint_fence.trusts_marker(&namespace)
@@ -93,10 +85,6 @@ pub(super) fn clear_pending_user_dispatch(state: &mut ChannelMailboxState) -> Op
     cleared
 }
 
-/// #5937 — a `UserOrAgent` claim retires the dequeue→claim reservation only
-/// when the claim IS that reservation. An unrelated claim (a healing turn, say)
-/// must leave it standing, or the head it covers loses its place in the inbound
-/// order. The durable marker is id-matched on its own and always reconciled.
 pub(super) fn settle_pending_dispatch_on_claim(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -366,8 +354,6 @@ pub(super) fn merge_pending_dispatch_marker_into_state(
     result
 }
 
-/// Absorbs the disk queue before an arm rewrites the whole file, so a disk-only backlog is kept;
-/// a failed read comes back as `persistence_error` and the caller stops before its write.
 pub(super) fn absorb_disk_queue(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -389,8 +375,6 @@ pub(super) fn absorb_disk_queue(
     hydrate_pending_queue_into_state(state, channel_id, items, persistence.clone())
 }
 
-/// Merges boot-restored items, keeping only the sources the queue file holds in this actor step;
-/// an unreadable file merges nothing and reports its error, so the file stays for a later read.
 pub(super) fn merge_restored_queue_items(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -413,7 +397,6 @@ pub(super) fn merge_restored_queue_items(
     hydrate_pending_queue_into_state(state, channel_id, items, persistence)
 }
 
-/// The disk queue, or an empty one when a clear could not rewrite the file.
 fn load_trusted_queue(
     state: &ChannelMailboxState,
     channel_id: ChannelId,
@@ -428,7 +411,6 @@ fn load_trusted_queue(
         .map_err(|error| if rooted { queue_unread(error) } else { error })
 }
 
-/// `absorb_disk_queue` for arms that only need its read error to stop before their write.
 pub(super) fn absorb_disk_queue_error(
     state: &mut ChannelMailboxState,
     channel_id: ChannelId,
@@ -452,8 +434,6 @@ pub(super) fn restart_drain_legacy(
                     Ok(super::queued_head::compat::SnapshotRead::ReadOnlyV2(_))
                 )
             });
-    // Only a parsed V2 snapshot skips legacy writes; read/parse failures still take the checked
-    // legacy path. Any legacy backlog must remain a restart failure rather than be lost on exit.
     let persistence_error = if read_only_v2 {
         (!state.intervention_queue.is_empty()).then(|| {
             format!(

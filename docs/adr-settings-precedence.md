@@ -88,7 +88,7 @@ The Discord daemon reads the context-threshold rows from `kv_meta` directly each
   - `explicit_keys`: supported stored overrides marked explicit
 - `PATCH` merges submitted keys in one transaction, leaving omitted keys unchanged. A typed value sets an explicit override; `null` removes both the override and its explicit marker so the baseline applies. The response has the same shape as `GET`. The reserved metadata key, unsupported keys, and invalid types reject the whole request with HTTP 400 without echoing the raw input.
 - `PUT` with `__runtimeConfigExplicitKeys` replaces the stored override object and honors the exact list of valid submitted keys, including an intentionally empty list. Without metadata, valid submitted keys become explicit and omitted valid explicit overrides are preserved. Unsupported keys and invalid types reject the whole request with HTTP 400 without echoing the raw input.
-- `agentdesk config get` includes the reserved metadata in its current-value object so piping that JSON back to `agentdesk config set` preserves the existing `explicit_keys` list.
+- Use `agentdesk api GET /api/settings/runtime-config` to read the snapshot. For a round trip, PUT the `current` object with `__runtimeConfigExplicitKeys` set to the returned `explicit_keys`. To edit a single key, use PATCH instead.
 - This is a live-tuning surface, not a durable YAML editor
 - Rust readers resolve a key through `settings::resolve`, which returns the value with its `source` (`kv_override`, `yaml` or `default`); `/api/health/detail` shows `enabled_source` and `danger_pct_source` in `rate_limit_dispatch_gate`.
 

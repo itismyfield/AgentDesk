@@ -1,4 +1,3 @@
-// Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit.
 #![cfg(unix)]
 
 use super::*;
@@ -51,7 +50,6 @@ fn run(work: impl std::future::Future<Output = ()>) {
         .block_on(work);
 }
 
-/// An actor holding a V2 owner whose queue is an attempted head 100 and untried `rest`.
 async fn seeded(
     registry: &ChannelMailboxRegistry,
     channel: u64,
@@ -106,7 +104,6 @@ fn ids(snapshot: &Value) -> Vec<u64> {
         .collect()
 }
 
-/// No V1 queue beside the owner, and disk holds exactly what the owner committed.
 async fn single_writer(handle: &ChannelMailboxHandle, path: &Path, step: &str) -> Value {
     assert!(
         handle.snapshot().await.intervention_queue.is_empty(),
@@ -138,8 +135,6 @@ fn a_full_v2_queue_refuses_enqueue_without_dropping_the_attempted_head() {
     });
 }
 
-/// A V1 enqueue that saw Pending is acknowledged on its retry; a fresh custody per retry would
-/// call the recovered input refused or a duplicate.
 #[test]
 fn enqueue_keeps_one_custody_across_pending_retries() {
     use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};

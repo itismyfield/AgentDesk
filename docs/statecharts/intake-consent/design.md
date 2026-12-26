@@ -313,3 +313,5 @@ fetch/read-only ref 및 merged PR head 조사는 이번 레그에서 갱신했�
 - non-test compiler probe/PG/cargo/clippy/source-scan/static prepush 실행0(PLAN). 환경과 실제 파일/cap/push/read-back 증거는 r2 보고서에 남긴다.
 
 <!-- doc-path-refs: removed src/config/session_hosts/migration/consent_holds.rs src/db/intake_outbox/consent_handoff.rs src/db/intake_outbox/consent_handoff_tests.rs src/db/intake_outbox/consent_projection.rs src/domain/intake_consent.rs src/domain/intake_consent/decision.rs src/services/discord/router/herdr_consent.rs src/services/discord/router/herdr_consent/custody.rs src/services/discord/router/herdr_consent/return_input.rs src/services/discord/router/herdr_consent/startup.rs src/services/session_host/herdr/policy/consent.rs src/services/session_host/herdr/policy/consent/engine.rs src/services/session_host/herdr/policy/consent/settlement.rs src/services/session_host/herdr/policy/consent/workflow.rs -->
+
+<!-- doc-path-refs: removed db/intake_outbox_force_fail.rs -->

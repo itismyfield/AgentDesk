@@ -1,11 +1,7 @@
-//! A reserved Codex channel taken over through the real host: only a rollout bound after the
-//! baseline whose bytes still hold no output commits, and Legacy sends nothing once it does.
-
 use super::*;
 use crate::config::Config;
 use std::collections::BTreeMap;
 
-/// The boot snapshot of `channel` reserved for late adoption and selected for turn mode.
 fn reserve(channel: u64) -> test_override::ChannelsGuard {
     let pending = |_: &_, _| Ok(BTreeMap::from([(channel, Adoption::Pending)]));
     let boot = booted(channel, pending);
@@ -13,7 +9,6 @@ fn reserve(channel: u64) -> test_override::ChannelsGuard {
     test_override::force_boot(boot)
 }
 
-/// The boot snapshot of `channel` seeded from the store under `root` as a process start reads it.
 fn rebooted(channel: u64, root: &std::path::Path) -> test_override::ChannelsGuard {
     let stored = |channels: &_, _| {
         Ok(crate::services::tui_o::channel_policy::stored(
@@ -43,7 +38,6 @@ fn booted(
     boot.seeded_for_test(&config, stored).unwrap()
 }
 
-/// A first turn's opener and prompt.
 fn opening() -> Vec<u8> {
     let at = Utc::now().to_rfc3339();
     [
@@ -56,7 +50,6 @@ fn opening() -> Vec<u8> {
     .concat()
 }
 
-/// A fresh rollout through its first prompt, before any output.
 fn prompted(session: &str) -> Vec<u8> {
     [metadata(session), opening()].concat()
 }
@@ -68,7 +61,6 @@ struct Takeover {
     _reserved: test_override::ChannelsGuard,
 }
 
-/// A host whose channel already bound a rollout Legacy answered from before the baseline.
 async fn hosted_over_old(channel: u64) -> Takeover {
     let harness = fresh_on(channel);
     harness.gate.acquired();
@@ -103,8 +95,6 @@ fn init_sources(harness: &Harness, channel: u64) -> Vec<(SourceId, u64)> {
         .collect()
 }
 
-/// A takeover cut off between its init and the era seal is held; the next process start seeds the
-/// init committed, the host seals the era over it, recovers its store and O posts the answer once.
 #[tokio::test(start_paused = true)]
 async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_start() {
     use crate::services::tui_o::store::{InitOrigin, fault};

@@ -13,7 +13,6 @@
   "src/services/claude_tui/host_input.rs": 1,
   "src/services/discord/recovery_engine/host_reconcile.rs": 1,
   "src/services/discord/settings.rs": 1,
-  "src/services/discord/settings/content.rs": 1,
   "src/services/discord/shared_memory.rs": 1,
   "src/services/discord/turn_finalizer/cleanup.rs": 1,
   "src/services/dispatched_sessions.rs": 1,

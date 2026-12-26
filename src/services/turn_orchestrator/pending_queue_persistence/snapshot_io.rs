@@ -1,4 +1,3 @@
-//! Legacy snapshot I/O refuses a future snapshot before any publish or removal.
 use super::super::queued_head::compat::SnapshotRead;
 use super::*;
 

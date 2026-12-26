@@ -1,5 +1,3 @@
-//! Lifecycle cleanup through the production managed-host entry, including an unpolled future.
-
 use super::late_host::{closed, seed};
 use super::*;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};

@@ -155,8 +155,7 @@ audit log path and the request body — do not attempt manual cleanup of
 2. Run the standard release deploy
    (`scripts/deploy-release.sh`) so the release mirror at
    `~/.adk/release/config/agents/project-agentfactory.prompt.md` is updated.
-3. Verify with `agentdesk config audit --dry-run`; no roster mutations should
-   be reported.
+3. Compare `agentdesk api GET /api/agents` with the pre-deploy roster; the prompt change should not alter the roster.
 
 ## References
 

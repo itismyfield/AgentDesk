@@ -38,7 +38,6 @@ impl Open {
         }
     }
 
-    /// Hosts the channel and lets its first attempt run.
     pub async fn start(&self) -> Vec<tokio::task::JoinHandle<()>> {
         let tasks = start_host(&self.harness, &self.io, &self.ready);
         polls(3).await;

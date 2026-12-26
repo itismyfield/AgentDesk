@@ -1,5 +1,3 @@
-//! The fake OS and launch context the pane probe tests and the herdr socket rig share (KRX-TS): upper-crate
-//! rig tests drive the real probe through them once KRX is its own crate.
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -19,8 +17,6 @@ pub(crate) fn at(seconds: u64) -> ProcessStart {
     }
 }
 
-/// Parents by pid; starts and environments in order per pid, the last one repeating. A pid
-/// with no environments of its own reads `environ`.
 pub struct FakeOs {
     pub parents: HashMap<u32, u32>,
     pub(crate) starts: Mutex<HashMap<u32, VecDeque<ProcessStart>>>,
@@ -29,7 +25,6 @@ pub struct FakeOs {
 }
 
 impl FakeOs {
-    /// Shell 10 runs provider 20, which runs child 30, all started after the launch.
     pub fn launched(environ: Vec<String>) -> Self {
         let starts = [
             (SHELL, at(1_001)),
@@ -72,7 +67,6 @@ impl FakeOs {
         self
     }
 
-    /// Another child of the shell, started after the launch, whose environment reads `environ`.
     pub(crate) fn startup_child(mut self, pid: u32, environ: Vec<String>) -> Self {
         self.parents.insert(pid, SHELL);
         self.starting(pid, &[at(1_001)]).reading(pid, &[environ])
@@ -118,7 +112,6 @@ impl ProcessOs for FakeOs {
     }
 }
 
-/// Launch context `nonce`'s file under the test runtime root, as a launch publishes it.
 pub fn context(nonce: &str) -> PathBuf {
     context_for("claude", nonce)
 }

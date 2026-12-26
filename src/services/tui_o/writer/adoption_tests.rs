@@ -356,7 +356,6 @@ impl Channel {
         pin(&self.log.0, self.channel).map_err(String::from)
     }
 
-    /// The host's first activation over `snapshot`, with no gateway or local blocker.
     fn activate(&self, store: &OStore, snapshot: &Snapshot) -> Result<(), String> {
         let (log, channel) = (&self.log, self.channel);
         let sources = || snapshot.recheck(log, channel).map_err(String::from);
@@ -372,7 +371,6 @@ impl Channel {
     }
 }
 
-/// A channel rotated once: the old transcript it bound first, then its current one.
 fn rotated(channel: u64, past_count: usize) -> (Channel, Vec<SourceId>) {
     let mut adopted = Channel::new(channel);
     let mut past = Vec::new();
@@ -391,7 +389,6 @@ fn rotated(channel: u64, past_count: usize) -> (Channel, Vec<SourceId>) {
     (adopted, past)
 }
 
-/// The sources the adopted `channel`'s init names, in pin order.
 fn adopted_sources(channel: &Channel) -> Vec<SourceId> {
     let store = channel.store();
     let snapshot = channel
@@ -402,7 +399,6 @@ fn adopted_sources(channel: &Channel) -> Vec<SourceId> {
     init.sources.into_iter().map(|s| s.source_id).collect()
 }
 
-/// The head, then `past` newest first.
 fn head_then(channel: &Channel, past: &[SourceId]) -> Vec<SourceId> {
     [channel.source.clone()]
         .into_iter()

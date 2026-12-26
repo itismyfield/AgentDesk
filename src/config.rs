@@ -639,13 +639,27 @@ pub fn load() -> Result<Config> {
     Ok(config)
 }
 
+fn redacted_yaml_error(error: serde_yaml::Error) -> anyhow::Error {
+    let detail = error.to_string();
+    let quoted =
+        regex::Regex::new(r#""(?:\\.|[^"\\])*"|`[^`]*`"#).expect("static yaml diagnostic pattern");
+    anyhow::Error::msg(crate::utils::redact::redact_known_secrets(
+        &quoted.replace_all(&detail, "***"),
+    ))
+}
+
 pub fn load_from_path(path: &Path) -> Result<Config> {
     crate::utils::redact::register_common_env_secrets();
     let contents = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read config {}", path.display()))?;
     let migrated = session_idle::migrate(&contents)
+        .map_err(|error| match error.downcast::<serde_yaml::Error>() {
+            Ok(yaml) => redacted_yaml_error(yaml),
+            Err(other) => other,
+        })
         .with_context(|| format!("Failed to migrate config {}", path.display()))?;
     let config = serde_yaml::from_str::<Config>(migrated.as_deref().unwrap_or(&contents))
+        .map_err(redacted_yaml_error)
         .with_context(|| format!("Failed to parse config {}", path.display()))?;
     let runtime_root = runtime_root_for_config_path(path);
     let config = config

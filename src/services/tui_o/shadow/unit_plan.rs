@@ -1,5 +1,3 @@
-//! Splits a unit's payload exactly as Legacy does before posting and digests the pieces.
-
 use sha2::{Digest, Sha256};
 
 use super::identity::UnitContent;
@@ -8,14 +6,12 @@ use crate::domain::message_split::{
     DISCORD_MSG_LIMIT, discord_message_units, split_for_shadow, split_for_shadow_with_prefix_budget,
 };
 
-/// A planned unit: the pieces O would post, or why it posts nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UnitPlan {
     Pieces(Vec<PieceDigest>),
     Excluded(&'static str),
 }
 
-/// Plans one unit; `Err` carries the reason the unit must stay schema-blocked.
 pub fn plan(content: &UnitContent) -> Result<UnitPlan, String> {
     plan_with_version(content, IDENTITY_VERSION)
 }
@@ -47,7 +43,6 @@ pub(crate) fn split_payload(
     }
 }
 
-/// The pieces and whether the first carries the display label under these identity rules.
 pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)>, bool) {
     let text = text.trim();
     let mut pieces = split_for_shadow(text);
@@ -62,7 +57,6 @@ pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)
         if identity_version < THINKING_FENCE_REPAIR_VERSION {
             return (pieces, false);
         }
-        // Preserve the deployed split when replaying an overflowing thinking record.
         pieces = split_for_shadow_with_prefix_budget(text, label_units);
     }
     let Some((first, units)) = pieces.first_mut() else {
@@ -73,7 +67,6 @@ pub fn split_thinking(text: &str, identity_version: u32) -> (Vec<(String, usize)
     (pieces, true)
 }
 
-/// Digests split pieces; a piece over the Discord unit limit blocks the whole unit.
 pub fn digest_pieces(pieces: Vec<(String, usize)>) -> Result<Vec<PieceDigest>, String> {
     let digest = |(index, (piece, units)): (usize, (String, usize))| {
         if units > DISCORD_MSG_LIMIT {

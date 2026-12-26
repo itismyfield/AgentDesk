@@ -1,5 +1,3 @@
-//! Cheap idle observation and lossless wakeups for a publishing actor.
-
 use std::collections::BTreeMap;
 
 use super::native_input::NativePort;

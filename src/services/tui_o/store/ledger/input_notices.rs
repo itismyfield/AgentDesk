@@ -1,5 +1,3 @@
-//! Durable input evidence and the finite legacy cohort; none of these entries prepare a POST.
-
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -35,7 +33,6 @@ pub struct NoticeEvidence {
     pub origin: Option<Box<NoticeOrigin>>,
 }
 
-/// Validated materialized evidence in the ledger projection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedNoticeEvidence {
     pub record: SourceRange,
@@ -61,14 +58,8 @@ pub struct MigrationSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MigrationHistory {
-    /// The lower id is exclusive; the upper id is inclusive, including an empty range.
-    Fixed {
-        lower: u64,
-        upper: u64,
-    },
-    Unavailable {
-        reason: String,
-    },
+    Fixed { lower: u64, upper: u64 },
+    Unavailable { reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,7 +94,6 @@ pub enum NoticeEntry {
 }
 
 impl NoticeEntry {
-    /// Evidence of a scheduled fire's own row, which a reader that drops `isMeta` rows refuses.
     pub fn records_scheduled_fire(&self) -> bool {
         let Self::Materialized { evidence } = self else {
             return false;
@@ -230,7 +220,6 @@ fn is_absorbed_remove(raw_record: &[u8]) -> bool {
             .is_ok_and(|raw: serde_json::Value| is_claude_absorbed_remove(&raw))
 }
 
-/// Receipts address the attachment row even when the notice uses the original input UUID.
 fn command_row_uuid(raw_record: &[u8]) -> Option<String> {
     if !may_be_claude_queued_command(raw_record) {
         return None;
@@ -259,11 +248,9 @@ impl RetainedNoticeEvidence {
         if self.raw_sha256 != next.raw_sha256 {
             return Err("input notice source record changed".into());
         }
-        // Validation pins each present prompt to the same source bytes.
         next.has_prompt |= self.has_prompt;
         merge(&mut next.prompt_sha256, self.prompt_sha256.clone())?;
         merge(&mut next.unit_key, self.unit_key.clone())?;
-        // Rendering may change between builds; the first stored payload stays canonical.
         next.payload_sha256 = self.payload_sha256;
         next.payload = match next.payload_sha256 {
             Some(_) => None,
@@ -503,7 +490,6 @@ impl NoticeState {
     }
 }
 
-// Test seams for the notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 impl MigrationSnapshot {
     pub fn contains_for_test(&self, record: &SourceRange) -> bool {

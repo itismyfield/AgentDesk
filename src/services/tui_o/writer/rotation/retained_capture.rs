@@ -116,7 +116,6 @@ impl<B: BindingEvents> Sources<B> {
                             })
                         };
                     }
-                    // The file no longer holds the prefix this source's native seed was read from.
                     if matches!(
                         kind,
                         SourceAnomalyKind::Shrunk | SourceAnomalyKind::PrefixMismatch

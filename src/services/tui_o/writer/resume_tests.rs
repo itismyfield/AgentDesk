@@ -1,6 +1,3 @@
-//! A writer halted by a store write, driven through the real host: it waits, recovers its store as
-//! a restart would and starts again in process, unless the stop was permanent.
-
 use std::io::ErrorKind::StorageFull;
 use std::time::Duration;
 
@@ -13,8 +10,6 @@ use crate::services::tui_o::writer::host::start_managed;
 
 const SECOND: Duration = Duration::from_secs(1);
 
-/// One selected, switched-over channel hosted with its gate owned; the host's store recoveries are
-/// recorded from the start.
 struct Scene {
     harness: Harness,
     path: PathBuf,
@@ -83,7 +78,6 @@ impl Scene {
         self.io.alarms.halted().len()
     }
 
-    /// Alarms that stop a writer: a halt, a refused POST or a ledger violation.
     fn stops(&self) -> usize {
         let raised = self.io.alarms.0.lock().unwrap();
         let stops = raised.iter().filter(|(_, alarm)| {
@@ -101,12 +95,10 @@ impl Scene {
         reports.iter().map(|(_, report)| *report).collect()
     }
 
-    /// Seconds after `since` at which the host recovered the store.
     fn opens_after(&self, since: Instant) -> Vec<u64> {
         after(since, self.store.opens())
     }
 
-    /// Seconds after `since` at which a writer was built, each with no other writer alive.
     fn writers_after(&self, since: Instant) -> Vec<u64> {
         let leases = self.io.leases.lock().unwrap().clone();
         let alive: Vec<_> = leases.iter().map(|(_, writers, _)| *writers).collect();
@@ -114,7 +106,6 @@ impl Scene {
         after(since, leases.iter().map(|(at, ..)| *at).collect())
     }
 
-    /// Waits for the next stop and returns when it was seen.
     async fn halt(&self) -> Instant {
         let before = self.stops();
         for _ in 0..20_000 {
@@ -126,8 +117,6 @@ impl Scene {
         panic!("no halt after {before}: {:?}", self.posts());
     }
 
-    /// Ends the host, waits until its last writer is gone, then checks a restart recovers the
-    /// store undamaged and posts nothing more.
     async fn restart_posts_nothing(mut self) {
         abort(std::mem::take(&mut self.hosts));
         for _ in 0..1000 {
@@ -161,7 +150,6 @@ fn after(since: Instant, times: Vec<Instant>) -> Vec<u64> {
         .collect()
 }
 
-/// Each time is within two seconds of the one expected.
 fn near(actual: &[u64], expected: &[u64]) -> bool {
     actual.len() == expected.len()
         && actual
@@ -174,8 +162,6 @@ async fn sleep_until(at: Instant) {
     tokio::time::sleep_until(at).await;
 }
 
-/// The spool cannot take `three`: the writer halts, waits, and once space is back posts what was
-/// owed, what it failed on and what arrived while it was stopped, each once.
 async fn out_of_space(keep: Keep) {
     let scene = Scene::hosted().await;
     let booted = Instant::now();

@@ -1,5 +1,3 @@
-//! Read-only observations never grant authority or revalidate a peer from health/doctor.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -34,7 +32,6 @@ pub fn checker(socket: &Path, stdout: &[u8], stderr: &[u8]) {
     }
 }
 
-/// The version and protocol the socket's last pong reported, shown beside every reason.
 pub(crate) fn server(socket: &Path, version: &str, protocol: u32) {
     if let Ok(mut observed) = OBSERVED.get_or_init(Mutex::default).lock() {
         let shown = version.chars().take(64).collect::<String>();
@@ -45,8 +42,6 @@ pub(crate) fn server(socket: &Path, version: &str, protocol: u32) {
     }
 }
 
-/// Keeps the last observation for health and doctor and returns it, so every surface shows the
-/// same reason and action.
 pub fn record(
     socket: &Path,
     cache: &ProofCache,
@@ -143,8 +138,6 @@ pub fn record(
     value
 }
 
-/// One next-restart check of `socket` with a fresh cache, and whether a server answers there and
-/// could be started, as a dry run; it writes no config or file and starts no server.
 #[cfg(unix)]
 pub async fn probe(
     socket: &Path,
@@ -203,7 +196,6 @@ pub fn doctor_evidence(config: &crate::config::Config) -> Value {
     if config.session_hosts.herdr.endpoints.is_empty() {
         return json!({});
     }
-    // Observations use the selected boot socket, including execution-user defaults.
     with_boot(|boot| checker_evidence(boot.map_or(&config.session_hosts, |boot| boot.config())))
 }
 

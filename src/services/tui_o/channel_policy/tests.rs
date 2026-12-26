@@ -17,13 +17,11 @@ fn boot_membership_survives_reload_until_restart() {
             "{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        // A filter that matches nothing also exits 0; require the child to have run this test.
         assert!(stdout.contains("1 passed; 0 failed; 0 ignored"), "{stdout}");
         return;
     }
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("agentdesk.yaml");
-    // A TUI binding the list leaves out refuses the boot, so 42 is a TUI only while listed.
     let write = |channels: &str| {
         let codex = if channels.contains("42") {
             "runtime: tui"
@@ -126,8 +124,6 @@ fn a_placement_releases_a_pending_adoption_and_keeps_a_deferred_one() {
     assert_eq!(deferred.peek(), Adoption::Deferred);
 }
 
-/// Runs `test` once per role, each in a child process with its own runtime root, and returns
-/// `None`; inside such a child returns its role.
 fn boot_role(test: &str, roles: &[&str]) -> Option<String> {
     const ROLE: &str = "ADK_TEST_WRITER_BOOT_ROLE";
     if let Ok(role) = std::env::var(ROLE) {
@@ -153,7 +149,6 @@ fn boot_role(test: &str, roles: &[&str]) -> Option<String> {
     None
 }
 
-/// A config registering each channel as a Claude TUI and selecting `selected`.
 fn boot_config(selected: &[u64], registered: &[u64], cluster: serde_json::Value) -> Config {
     let agent = |id: &u64| {
         let binding = serde_json::json!({"claude": {"id": id.to_string(), "runtime": "tui"}});
@@ -212,8 +207,6 @@ fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
     .unwrap()
 }
 
-/// An explicit setting that leaves a TUI binding without the O writer refuses the boot and names
-/// the setting; with only a pipe binding left out the same settings boot.
 #[test]
 fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     let test = "explicit_writer_off_refuses_the_boot_while_tui_bindings_exist";
@@ -254,8 +247,6 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     boot.refuse_explicit_off(&pipe_only).unwrap();
 }
 
-/// A cluster node without ids boots with the unset selection off; its TUI bindings are held with
-/// an alarm while its pipe binding stays Legacy's.
 #[test]
 fn implicit_default_off_boots_and_holds_tui_bindings() {
     use crate::services::tui_o::cutover::{IdentityError, peek_o_owns_tui_output_for_channel};

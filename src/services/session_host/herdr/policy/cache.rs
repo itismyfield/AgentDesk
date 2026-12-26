@@ -11,7 +11,6 @@ struct State {
     current: HashMap<PathBuf, NextRestartProof>,
 }
 
-/// Historical startup evidence and reusable current validation have different lifetimes.
 #[derive(Default)]
 pub struct ProofCache {
     state: Mutex<State>,
@@ -112,7 +111,6 @@ impl ProofCache {
     }
 }
 
-/// `[session] resume_agents_on_restore = false`, written out; anything else may resume.
 pub fn explicit_false(bytes: &[u8]) -> Result<(), Unverified> {
     let text = std::str::from_utf8(bytes).map_err(|_| Unverified::ConfigInvalid)?;
     let document = text

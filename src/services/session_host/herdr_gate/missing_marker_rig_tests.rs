@@ -1,4 +1,3 @@
-//! Isolated real Herdr/OS/PG fixture shared with the marker-loss recovery tests.
 use std::path::Path;
 
 use super::*;
@@ -271,7 +270,6 @@ impl Case {
 }
 impl Drop for Case {
     fn drop(&mut self) {
-        // Failed assertions must not leave this fixture's stopped provider behind.
         if real::alive(&self.execution.provider) {
             unsafe {
                 libc::kill(self.execution.provider.0 as i32, libc::SIGCONT);

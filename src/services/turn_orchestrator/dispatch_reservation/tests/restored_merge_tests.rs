@@ -1,6 +1,3 @@
-//! A boot snapshot merged after its items left the queue file never brings them back,
-//! while items the file still holds are restored as before.
-
 use super::*;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::{load_pending_queues, save_channel_queue};
@@ -23,8 +20,6 @@ fn disk_ids(channel: ChannelId) -> Vec<u64> {
     ids(&load_channel_pending_queue(&ProviderKind::Claude, TOKEN, channel).0)
 }
 
-/// Leaves `items` in the queue file as a previous process did and reads them back with the boot
-/// loader, as the boot restore does before its awaits.
 fn boot_snapshot(channel: ChannelId, items: &[Intervention]) -> Vec<Intervention> {
     save_channel_queue(&ProviderKind::Claude, TOKEN, channel, items, None).unwrap();
     let mut queues = load_pending_queues(&ProviderKind::Claude, TOKEN);

@@ -1,5 +1,3 @@
-//! Native row identities a forked source shares with the bytes its parent's cursor has consumed.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -20,14 +18,12 @@ enum Id {
     Unit(String, UnitKind, Seen),
 }
 
-/// A row's uuid and the unit keys it seals or announces; `units` is `None` for a blocked row.
 pub(super) struct RowIds {
     row: Option<String>,
     units: Option<Vec<(String, UnitKind, Seen)>>,
 }
 
 impl RowIds {
-    /// `None` when the line is not a JSON record.
     pub(super) fn of(provider: ShadowProvider, line: &[u8]) -> Option<Self> {
         if line.iter().all(u8::is_ascii_whitespace) {
             return Some(Self {
@@ -45,7 +41,6 @@ impl RowIds {
         Self { row, units }
     }
 
-    /// Carries no identity at all, so it neither extends nor ends an inherited prefix.
     pub(super) fn is_empty(&self) -> bool {
         self.row.is_none() && self.units.as_ref().is_some_and(Vec::is_empty)
     }
@@ -59,26 +54,20 @@ impl RowIds {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Class {
-    /// Every identity is in the parent's consumed set.
     Inherited,
-    /// None is.
     New,
-    /// Some are, or a blocked row whose uuid the parent never consumed.
     Unidentified,
 }
 
-/// Identities of the complete lines in the parent's bytes `0..through`.
 #[derive(Default)]
 pub(super) struct Lineage {
     through: u64,
     spool_proof: Option<(String, Vec<u64>)>,
     ids: HashMap<Id, (u64, [u8; 32])>,
-    /// Bytes after the last newline before `through`, joined to the next read.
     tail: Vec<u8>,
 }
 
 impl Lineage {
-    /// Automatic boundaries require all identities and native content, including excluded bodies.
     pub(super) fn native_class(&self, provider: ShadowProvider, line: &[u8], from: u64) -> Class {
         let Ok(value) = serde_json::from_slice::<Value>(line) else {
             return Class::Unidentified;
@@ -263,8 +252,6 @@ impl Lineage {
     }
 }
 
-/// Brings `cached` to the parent's consumed bytes `0..through`, checking the parent path's
-/// identity and length on every call, so a cached set is never used for a file that is gone.
 pub(super) fn sync(
     cached: Option<Lineage>,
     provider: ShadowProvider,
@@ -273,7 +260,6 @@ pub(super) fn sync(
 ) -> Option<Lineage> {
     let readable = |file: &File| {
         let meta = stat::file(file).ok()?;
-        // A renumbered parent was proven by its own reopen.
         let ok = file_match(parent, file_identity(&meta)) != FileMatch::Other
             && meta.len() >= through
             && through <= LINEAGE_SCAN_CAP_BYTES;
@@ -296,7 +282,6 @@ pub(super) fn sync(
     Some(lineage)
 }
 
-/// Compare interpretation and raw native content; transport/session metadata is not body identity.
 fn native_digest(value: &Value) -> Option<[u8; 32]> {
     let mut native = if value["type"] == "system" && value["subtype"] == "away_summary" {
         serde_json::json!([value["type"], value["subtype"], value["content"]])
@@ -314,7 +299,6 @@ fn native_digest(value: &Value) -> Option<[u8; 32]> {
         ])
     };
     native.sort_all_objects();
-    // JSON value equality treats the two signed float zeros as equal.
     normalize_zero(&mut native, &serde_json::Number::from_f64(0.0)?);
     let mut hasher = Sha256::new();
     serde_json::to_writer(&mut hasher, &native).ok()?;

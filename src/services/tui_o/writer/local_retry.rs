@@ -1,5 +1,3 @@
-//! A single retry derived entirely from the existing ledger, including its saved payload and time.
-
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -47,7 +45,6 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
     })
 }
 
-/// Shared by one publishing poll. A ledger write invalidates both retry selections.
 #[derive(Default)]
 pub(super) struct RetryCycle {
     selection: Option<(u64, Selection)>,
@@ -104,7 +101,6 @@ fn with_selection<T>(
     read(selection, ledger)
 }
 
-/// Recheck against the current ledger revision under the ownership gate after taking the lease.
 pub(super) fn may_prepare(
     store: &ChannelStore,
     cycle: Option<&mut RetryCycle>,
@@ -162,7 +158,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         if self.is_stopped() {
             return Step::Stopped;
         }
-        // Unmarked restores keep their existing actor settlement path.
         let settle = self
             .store()
             .ledger()
