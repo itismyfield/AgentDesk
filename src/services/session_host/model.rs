@@ -245,6 +245,15 @@ pub struct CreateSpec<'a> {
     pub labels: &'a [(&'a str, String)],
 }
 
+#[cfg(unix)]
+impl CreateSpec<'_> {
+    pub(super) fn window_name(&self) -> Option<String> {
+        let (_, id) = self.labels.iter().find(|(key, _)| *key == "adk_provider")?;
+        let provider = crate::domain::provider::ProviderKind::from_str(id)?;
+        Some(provider.display_name().into())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatedSession {
     pub handle: String,
