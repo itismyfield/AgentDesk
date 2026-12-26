@@ -7,63 +7,139 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Selector {
+pub(crate) enum Selector {
     Absent,
     Successor,
     Child,
     AgyChild,
+    AgyProcess,
+    OtherExecution,
+    OldNonce,
     ParentGone,
     ParentRetired,
 }
 
-fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
+pub(crate) fn boot(
+    name: &str,
+    channel: u64,
+    selector: Selector,
+) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
     if !herdr::in_child(name, channel) {
-        return;
+        return None;
     }
-    let is_child = matches!(
-        selector,
-        Selector::Child | Selector::AgyChild | Selector::ParentGone | Selector::ParentRetired
-    );
-    let rig = herdr::P11TerminationRig::boot(if is_child { channel + 1 } else { channel });
+    let rig = herdr::P11TerminationRig::boot(if selector.is_child() {
+        channel + 1
+    } else {
+        channel
+    });
     rig.thread_installer()();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(rig.thread_installer())
         .build()
         .unwrap();
+    Some((rig, runtime))
+}
+
+pub(crate) async fn bound(
+    rig: &herdr::P11TerminationRig,
+    channel: u64,
+    selector: Selector,
+) -> (Fixture, Arc<SharedData>, String, herdr::LiveSwitches) {
+    let hash = "discord_6772d0000000a0d3";
+    let provider = if matches!(selector, Selector::AgyChild | Selector::AgyProcess) {
+        ProviderKind::Antigravity
+    } else {
+        ProviderKind::Claude
+    };
+    let logical = provider.build_tmux_session_name("e07");
+    let name = provider.as_str();
+    let key = format!("{name}/{hash}/{}:{logical}", herdr::NODE);
+    let mut binding = json!({"host":"herdr","endpoint":herdr::NODE,"owner":logical,
+        "root":session_host::current_tmux_owner_marker(),"execution_nonce":herdr::EXECUTION});
+    match selector {
+        Selector::AgyProcess => binding["host"] = json!("process"),
+        Selector::OldNonce => {
+            binding["execution_nonce"] = json!(uuid::Uuid::new_v4().simple().to_string())
+        }
+        _ => {}
+    }
+    let fx = Fixture::on_executor(channel, name, Some(binding), herdr::NODE).await;
+    let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.token_hash = hash.into();
+    data.provider = provider.clone();
+    let switches = if provider == ProviderKind::Antigravity {
+        use session_host::herdr_for_test::pane_probe::test_support::context_for;
+        let context = context_for(name, herdr::EXECUTION);
+        rig.bind_as(
+            &fx.pool,
+            (hash, &key),
+            herdr::HostedState::Bound,
+            name,
+            &context,
+        )
+        .await
+    } else {
+        rig.bind(&fx.pool, hash, &key, herdr::HostedState::Bound)
+            .await
+    };
+    if !selector.is_child() {
+        sqlx::query("INSERT INTO session_key_aliases(session_key,session_id) SELECT $1,id FROM sessions WHERE session_key=$2")
+            .bind(&logical).bind(&key).execute(&fx.pool).await.unwrap();
+    }
+    (fx, shared, key, switches)
+}
+
+impl Selector {
+    fn is_child(self) -> bool {
+        matches!(
+            self,
+            Self::Child | Self::AgyChild | Self::ParentGone | Self::ParentRetired
+        )
+    }
+}
+
+fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
+    let Some((rig, runtime)) = boot(name, channel, selector) else {
+        return;
+    };
     runtime.block_on(async {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let hash = "discord_6772d0000000a0d3";
-        let provider = if selector == Selector::AgyChild { ProviderKind::Antigravity } else { ProviderKind::Claude };
-        let logical_name = provider.build_tmux_session_name("e07");
-        let logical = logical_name.as_str();
-        let name = provider.as_str();
-        let key = format!("{name}/{hash}/{}:{logical}", herdr::NODE);
-        let binding = json!({"host":"herdr","endpoint":herdr::NODE,"owner":logical,
-            "root":session_host::current_tmux_owner_marker(),"execution_nonce":herdr::EXECUTION});
-        let fx = Fixture::on_executor(channel, name, Some(binding), herdr::NODE).await;
-        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
-        let data = Arc::get_mut(&mut shared).unwrap();
-        data.token_hash = hash.into();
-        data.provider = provider.clone();
-        let _switches = if selector == Selector::AgyChild {
-            use session_host::herdr_for_test::pane_probe::test_support::context_for;
-            let context = context_for(name, herdr::EXECUTION);
-            rig.bind_as(&fx.pool, (hash, &key), herdr::HostedState::Bound, name, &context).await
-        } else {
-            rig.bind(&fx.pool, hash, &key, herdr::HostedState::Bound).await
-        };
-        if is_child {
+        let (fx, shared, key, _switches) = bound(&rig, channel, selector).await;
+        if selector.is_child() {
+            let logical = key.rsplit_once(':').unwrap().1;
             child_clear(&rig, &shared, channel, &key, logical, selector).await;
             fx.pool.close().await;
             return;
         }
-        sqlx::query("INSERT INTO session_key_aliases(session_key,session_id) SELECT $1,id FROM sessions WHERE session_key=$2")
-            .bind(logical).bind(&key).execute(&fx.pool).await.unwrap();
-        let mut row=cleanup::claim(&fx.pool,&fx.row().await).await.unwrap().unwrap();
+        let mut row = cleanup::claim(&fx.pool, &fx.row().await).await.unwrap().unwrap();
+        if matches!(selector, Selector::AgyProcess | Selector::OldNonce | Selector::OtherExecution) {
+            if selector == Selector::OtherExecution {
+                rig.run_other_execution();
+            }
+            let expected = if selector == Selector::OldNonce {
+                Response::IdentityChanged
+            } else {
+                Response::NeedsOperator
+            };
+            let response = run(&shared, &row).await;
+            assert_eq!(response, expected);
+            assert!(cleanup::respond(&fx.pool, &row, response).await.unwrap());
+            assert!(rig.writes().is_empty());
+            assert_eq!(
+                herdr::row(&fx.pool, &key).await,
+                Some((herdr::HostedState::Bound, herdr::EXECUTION.into()))
+            );
+            fx.pool.close().await;
+            return;
+        }
         if interrupted {
+            let operation = row.routing_cleanup.operation;
+            let transition = shared.session_transition_locks.lock(ChannelId::new(channel));
             let (sent, stopped)=tokio::sync::oneshot::channel();
             discord::herdr_terminate::probe_after_settlement(Box::new(move || Box::pin(async move {
+                assert!(transition.try_lock_owned().is_err());
                 sent.send(()).unwrap();std::future::pending::<()>().await;
             })));
             {
@@ -83,6 +159,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
             fx.wake().await;
             assert!(cleanup::due(&fx.pool,"claude",herdr::NODE).await.unwrap().iter().any(|next|next.id==row.id));
             row=cleanup::claim(&fx.pool,&fx.row().await).await.unwrap().unwrap();
+            assert_eq!(row.routing_cleanup.operation, operation);
         }
         if selector != Selector::Absent {
             let shared = shared.clone();
@@ -101,7 +178,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
             assert!(session.memento_context_loaded && session.memento_reflected);
         }
         let writes=rig.writes();
-        let pane=rig.record(hash,&key).location.unwrap().pane_id;
+        let pane=rig.record(&shared.token_hash,&key).location.unwrap().pane_id;
         assert!(writes.iter().all(|(method,actual)|method.ends_with(".close") && actual==&pane),"unexpected write: {writes:?}");
         assert_eq!(writes.len(),1);
         assert!(cleanup::respond(&fx.pool,&row,Response::Ended).await.unwrap());
@@ -295,6 +372,18 @@ fn owner_cleanup_herdr_postlude_ends_before_fresh_pg() {
         "::owner_cleanup_herdr_postlude_ends_before_fresh_pg"
     );
     let cases = [
+        (
+            "agy_process_receipt_preserves_bound_relay_pg",
+            (73369325, false, Selector::AgyProcess),
+        ),
+        (
+            "owner_cleanup_old_nonce_preserves_new_launch_pg",
+            (73369301, false, Selector::OldNonce),
+        ),
+        (
+            "owner_cleanup_changed_execution_refuses_close_pg",
+            (73369307, false, Selector::OtherExecution),
+        ),
         (
             "agy_clear_ends_only_its_exact_child_pg",
             (73369324, false, Selector::AgyChild),

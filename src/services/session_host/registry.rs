@@ -5,18 +5,29 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
-use super::herdr::pane_probe::{HostOs, ProcessOs, start_text};
+use super::adopted::{self, AdoptedPane, AdoptedStanding};
+#[cfg(unix)]
+use super::herdr::contract::{ForegroundProcesses, Witnessed};
+#[cfg(unix)]
+use super::herdr::observe::RestoreUnverified;
+#[cfg(unix)]
+use super::herdr::pane_probe::{self, EvidenceGap, ProbeRequest};
+use super::herdr::pane_probe::{HostOs, ProcessOs, process_ended, start_text};
+#[cfg(unix)]
+use super::herdr_gate::adopted_marker_absent;
 use super::herdr_gate::{
     CORE_MUTATION_WAIT, HerdrTarget, Mutation, MutationPermit, PermitResult, admit_recorded,
-    close_recorded,
+    close_recorded, same_conversation,
 };
 #[cfg(unix)]
 use super::herdr_registry::recorded_view;
-use super::herdr_registry::{HerdrExecution, recorded_target, serves_herdr};
+use super::herdr_registry::{self, HerdrExecution, recorded_target, serves_herdr};
 use super::model::{
     HostError, HostKey, HostKind, HostLiveness, HostMutation, HostPresence, HostRefusal,
     HostSessionRef, InterruptOutcome, SubmitAck, TerminateOutcome,
 };
+#[cfg(unix)]
+use super::traits::SessionProcesses;
 use super::traits::{Captured, InteractiveSessionHost, RecordedExecution};
 use super::turn_switch::herdr_turn_switched_on_for;
 #[cfg(unix)]
@@ -38,6 +49,8 @@ use crate::services::tui_input::writer_lease;
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXIT_POLL: Duration = Duration::from_millis(50);
 const INTERRUPT_WAIT: Duration = Duration::from_secs(5);
+#[cfg(unix)]
+const EVIDENCE_WAIT: Duration = Duration::from_secs(2);
 
 type Opened = Result<Option<Box<dyn InteractiveSessionHost>>, String>;
 
@@ -50,6 +63,8 @@ struct Registered {
     #[cfg(unix)]
     list: Option<fn(&mut Command, Option<&Path>)>,
     onboarding: Option<(&'static str, EngineInstall)>,
+    #[cfg(unix)]
+    names_session: fn(&str) -> bool,
 }
 
 #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
@@ -99,6 +114,8 @@ const HOSTS: [Registered; 3] = [
         #[cfg(unix)]
         list: None,
         onboarding: None,
+        #[cfg(unix)]
+        names_session: |address| !hc_address(address) && !rex_address(address),
     },
     Registered {
         kind: HostKind::HerdrCore,
@@ -112,6 +129,8 @@ const HOSTS: [Registered; 3] = [
             "Herdr의 공개 터미널 엔진이에요. Linux와 macOS에서 명령 한 줄로 설치해요.",
             install_script!("https://releases.herdr.dev/core/install.sh", ""),
         )),
+        #[cfg(unix)]
+        names_session: hc_address,
     },
     Registered {
         kind: HostKind::Rex,
@@ -125,11 +144,29 @@ const HOSTS: [Registered; 3] = [
             "Superlogical의 터미널이에요. Linux는 서버만, macOS는 앱으로 설치해요.",
             REX_INSTALL,
         )),
+        #[cfg(unix)]
+        names_session: rex_address,
     },
 ];
 
 fn registered(kind: HostKind) -> Option<&'static Registered> {
     HOSTS.iter().find(|host| host.kind == kind)
+}
+
+#[cfg(unix)]
+fn hc_address(address: &str) -> bool {
+    let id = address.strip_prefix('t').unwrap_or_default();
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+#[cfg(unix)]
+fn rex_address(address: &str) -> bool {
+    address.contains('|')
+}
+
+#[cfg(unix)]
+pub(super) fn names_session(kind: HostKind, address: &str) -> bool {
+    registered(kind).is_some_and(|host| (host.names_session)(address))
 }
 
 pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
@@ -449,11 +486,62 @@ pub fn live_process(
     }))
 }
 
+#[cfg(unix)]
+pub(super) fn socket_witness(socket: &Path) -> Witnessed {
+    let stream =
+        std::os::unix::net::UnixStream::connect(socket).map_err(|_| RestoreUnverified::NoPeer)?;
+    let (pid, start) = super::herdr::provenance::socket_peer(&stream)?;
+    Ok(ServerWitness {
+        socket: socket.to_owned(),
+        pid,
+        start: start.identity,
+    })
+}
+
+#[cfg(unix)]
+pub(super) fn external_execution(
+    host: &dyn InteractiveSessionHost,
+    handle: &str,
+    witness: &ServerWitness,
+    (provider, nonce): (&str, &str),
+) -> Result<ExpectedExecution, EvidenceGap> {
+    let session = HostSessionRef {
+        kind: host.kind(),
+        name: handle,
+    };
+    let read = || {
+        let now = host.processes(session).map(|now| match now {
+            Some(SessionProcesses {
+                root,
+                foreground: Some(pid),
+            }) => (Some(root), ForegroundProcesses::Listed(vec![pid])),
+            now => (now.map(|now| now.root), ForegroundProcesses::Unreported),
+        });
+        (shown(now), socket_witness(&witness.socket))
+    };
+    let request = ProbeRequest {
+        provider,
+        nonce,
+        external: true,
+        root_may_run_it: true,
+        launched_at: std::time::UNIX_EPOCH,
+        witness,
+        window: EVIDENCE_WAIT,
+    };
+    pane_probe::probe(&read, &HostOs, &request)
+}
+
+#[cfg(unix)]
+fn shown<T>(read: Result<T, impl std::fmt::Debug>) -> Result<T, String> {
+    read.map_err(|why| format!("{why:?}"))
+}
+
 pub struct CoreExecution {
     host: Box<dyn InteractiveSessionHost>,
     at: HostedLocation,
     nonce: String,
     expected: ExpectedExecution,
+    adopted: Option<HostedExecution>,
     pub(super) cancel_pin: parking_lot::Mutex<Option<MutationPermit>>,
 }
 
@@ -481,9 +569,16 @@ pub enum NotEnded {
 pub fn end_session(
     host: &dyn InteractiveSessionHost,
     session: HostSessionRef<'_>,
+    key: &str,
     liveness: &dyn Fn() -> HostLiveness,
 ) -> Result<(), NotEnded> {
-    match liveness() {
+    let left = || match liveness() {
+        HostLiveness::DeadOrAbsent => host
+            .left_idle(session, key)
+            .map_or(HostLiveness::ProbeError, HostLiveness::from),
+        seen => seen,
+    };
+    match left() {
         HostLiveness::DeadOrAbsent => return Ok(()),
         HostLiveness::ProbeError => {
             return Err(NotEnded::Refused("session host did not answer".into()));
@@ -499,7 +594,7 @@ pub fn end_session(
     }
     let deadline = Instant::now() + EXIT_WAIT;
     loop {
-        match liveness() {
+        match left() {
             HostLiveness::DeadOrAbsent => return Ok(()),
             _ if Instant::now() < deadline => std::thread::sleep(EXIT_POLL),
             HostLiveness::Live => return Err(NotEnded::StillRuns),
@@ -519,6 +614,7 @@ impl CoreExecution {
             at: at.clone(),
             nonce: record.execution_nonce.clone(),
             expected: expected.clone(),
+            adopted: record.external().is_some().then(|| record.clone()),
             cancel_pin: Default::default(),
         })
     }
@@ -551,9 +647,16 @@ impl CoreExecution {
         permit: PermitResult,
         send: impl FnOnce() -> R,
     ) -> Result<R, HostRefusal> {
-        let why = match permit {
-            Ok(_permit) if self.liveness() == HostLiveness::Live => return Ok(send()),
-            Ok(_) => "the recorded process is not confirmed".into(),
+        let live = || match &self.adopted {
+            Some(record) => adopted::write_while_bound(record, || {
+                (self.standing() == Ok(AdoptedStanding::Live)).then(send)
+            })
+            .flatten(),
+            None => (self.liveness() == HostLiveness::Live).then(send),
+        };
+        let why = match permit.map(|_permit| live()) {
+            Ok(Some(sent)) => return Ok(sent),
+            Ok(None) => "the recorded process is not confirmed".into(),
             Err(why) => format!("{why:?}"),
         };
         Err(HostRefusal::Precondition(why))
@@ -582,14 +685,33 @@ impl CoreExecution {
     }
 
     pub fn interrupt(&self) -> Result<InterruptOutcome, HostError> {
-        let send = || self.host.interrupt(self.session(), INTERRUPT_WAIT);
+        let send = || match self.adopted {
+            None => self.host.interrupt(self.session(), INTERRUPT_WAIT),
+            Some(_) => {
+                self.host
+                    .send_keys(self.session(), &[HostKey::Escape])
+                    .map(|sent| match sent {
+                        HostMutation::Confirmed => InterruptOutcome::SentUnverified,
+                        HostMutation::Refused(why) => InterruptOutcome::Refused(why),
+                        HostMutation::Indeterminate(why) => InterruptOutcome::Indeterminate(why),
+                    })
+            }
+        };
         let pin = self.cancel_pin.lock().take();
         let permit = pin.map_or_else(|| self.permit(Mutation::Cancel(CORE_MUTATION_WAIT)), Ok);
         self.admitted(permit, send)
             .unwrap_or_else(|why| Ok(InterruptOutcome::Refused(why)))
     }
 
+    fn closable(&self) -> Result<(), HerdrGateRefusal> {
+        match self.adopted {
+            Some(_) => Err(HerdrGateRefusal::ExternalOwned),
+            None => Ok(()),
+        }
+    }
+
     pub fn fence(&self) -> Result<TerminationFence, HerdrGateRefusal> {
+        self.closable()?;
         close_recorded(&self.at, &self.nonce)
     }
 
@@ -605,10 +727,34 @@ impl CoreExecution {
     }
 
     pub fn end(&self) -> Result<(), NotEnded> {
-        end_session(self.host(), self.session(), &|| self.liveness())
+        self.closable()
+            .map_err(|why| NotEnded::Refused(format!("{why:?}")))?;
+        end_session(self.host(), self.session(), &self.nonce, &|| {
+            self.liveness()
+        })
+    }
+
+    #[cfg(unix)]
+    fn end_left(&self) -> Result<(), NotEnded> {
+        end_session(
+            self.host(),
+            self.session(),
+            &self.nonce,
+            &|| match self.liveness() {
+                HostLiveness::Live => HostLiveness::ProbeError,
+                seen => seen,
+            },
+        )
     }
 
     pub fn liveness(&self) -> HostLiveness {
+        if self.adopted.is_some() {
+            return match self.standing() {
+                Ok(AdoptedStanding::Ended) => HostLiveness::DeadOrAbsent,
+                Ok(AdoptedStanding::Live | AdoptedStanding::Moved) => HostLiveness::Live,
+                Err(_) => HostLiveness::ProbeError,
+            };
+        }
         match live_process(self.host(), self.session()) {
             Ok(Some(process)) => (self.expected.root == process).into(),
             Ok(None) => HostLiveness::DeadOrAbsent,
@@ -632,6 +778,49 @@ impl CoreExecution {
 
     pub fn gone(&self) -> bool {
         self.liveness() == HostLiveness::DeadOrAbsent
+    }
+
+    #[cfg(unix)]
+    fn still_runs(&self, record: &HostedExecution) -> Result<(), String> {
+        shown(adopted_marker_absent(&record.owner.logical_key))?;
+        shown(self.host.answers())?;
+        let witness = shown(socket_witness(Path::new(&self.at.socket_addr)))?;
+        let run = (record.owner.provider.as_str(), self.nonce.as_str());
+        let read = external_execution(self.host(), &self.at.pane_id, &witness, run);
+        let (now, then) = (shown(read)?, &self.expected);
+        let same = now.root == then.root && now.provider_process == then.provider_process;
+        same.then_some(())
+            .ok_or_else(|| "the terminal runs another process".into())
+    }
+
+    #[cfg(not(unix))]
+    fn still_runs(&self, _: &HostedExecution) -> Result<(), String> {
+        Err("no session core runs on this platform".into())
+    }
+}
+
+impl AdoptedPane for CoreExecution {
+    fn standing(&self) -> Result<AdoptedStanding, String> {
+        let record = self.adopted.as_ref().ok_or("not an adopted session")?;
+        let talks = self
+            .still_runs(record)
+            .map(|()| same_conversation(record, &HostOs));
+        match talks {
+            Ok(Some(true)) => Ok(AdoptedStanding::Live),
+            Ok(Some(false)) => Ok(AdoptedStanding::Moved),
+            _ if process_ended(&HostOs, &self.expected.provider_process) == Ok(true) => {
+                Ok(AdoptedStanding::Ended)
+            }
+            Ok(None) => Err("the conversation it runs is not proven".into()),
+            Err(why) => Err(why),
+        }
+    }
+}
+
+pub fn adopted_pane(record: &HostedExecution) -> Option<std::sync::Arc<dyn AdoptedPane>> {
+    match CoreExecution::of(record) {
+        Some(core) => Some(std::sync::Arc::new(core)),
+        None => herdr_registry::adopted_pane(record),
     }
 }
 
@@ -684,7 +873,7 @@ impl Execution {
     #[cfg(unix)]
     pub fn check_child_close(&self) -> Result<(), String> {
         match self {
-            Self::Core(_) => Ok(()),
+            Self::Core(core) => shown(core.closable()),
             Self::Herdr(target) => target.check_child_close(),
         }
     }
@@ -769,6 +958,22 @@ pub async fn prove(row: &HostedObservation) -> Result<Proof, RetireRefusal> {
 }
 
 #[cfg(unix)]
+pub async fn retire_proven(
+    pool: &PgPool,
+    row: &HostedObservation,
+    record: &HostedExecution,
+    proof: &Proof,
+) -> Result<Retired, RetireRefusal> {
+    let created = CoreExecution::of(record).filter(|core| core.adopted.is_none());
+    if let Some(core) = created.filter(|_| proof.ended) {
+        let ended = tokio::task::spawn_blocking(move || core.end_left()).await;
+        let ended = ended.unwrap_or(Err(NotEnded::Unanswered));
+        ended.map_err(|why| RetireRefusal::Changed(format!("{why:?}")))?;
+    }
+    retire::on_reading(pool, row, record, &proof.reading, proof.ended).await
+}
+
+#[cfg(unix)]
 pub async fn retire(
     pool: &PgPool,
     row: &HostedObservation,
@@ -777,11 +982,11 @@ pub async fn retire(
     let HostedRecord::Known(record) = &row.record else {
         return Err(RetireRefusal::NoRow("unreadable record"));
     };
-    let Proof { reading, ended } = prove(row).await?;
-    if scope == Scope::Missing && !matches!(reading, PaneReading::Missing) {
+    let proof = prove(row).await?;
+    if scope == Scope::Missing && !matches!(proof.reading, PaneReading::Missing) {
         return Err(RetireRefusal::Unproven("pane is not confirmed missing"));
     }
-    let retired = retire::on_reading(pool, row, record, &reading, ended).await?;
+    let retired = retire_proven(pool, row, record, &proof).await?;
     if scope == Scope::Missing {
         retire::note_missing(record);
     }
@@ -831,15 +1036,7 @@ impl HerdrExecutionReader for CoreReader {
     }
 
     fn read_pane_with_peer(&self, handle: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
-        let socket = PathBuf::from(&self.endpoint.socket_addr);
-        let peer = std::os::unix::net::UnixStream::connect(&socket)
-            .ok()
-            .and_then(|stream| super::herdr::provenance::socket_peer(&stream).ok())
-            .map(|(pid, start)| ServerWitness {
-                socket,
-                pid,
-                start: start.identity,
-            });
+        let peer = socket_witness(Path::new(&self.endpoint.socket_addr)).ok();
         (self.read_pane(handle), peer)
     }
 }

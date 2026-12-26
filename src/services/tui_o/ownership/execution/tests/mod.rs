@@ -2,6 +2,8 @@ use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::{
     custody, output, plan, snapshot::tests::Fixture,
 };
+use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
+use serde_json::json;
 
 pub async fn admission(pool: &PgPool, provider: &str, channel: u64, target: &str) -> i64 {
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','owner fixture',$1) ON CONFLICT(id) DO NOTHING")
@@ -54,16 +56,50 @@ async fn admit(
     id
 }
 
+pub fn native_for(channel: u64, provider: &str) -> serde_json::Value {
+    let owner = format!("cleanup-fixture-{channel}");
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let root = session_host::current_tmux_owner_marker();
+    PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: provider.into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: owner.clone(),
+        channel_id: Some(channel),
+        owner_runtime_root: root.clone(),
+        host: Some("mac-a".into()),
+        expected_native_session_id: None,
+        launch_mode: "fresh".into(),
+        provider_root: None,
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    let marker = session_host::session_temp_path(&owner, "spawn_nonce");
+    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
+    std::fs::write(marker, &nonce).unwrap();
+    json!({"host":"herdr","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
+}
+
 #[test]
 fn retired_host_cannot_be_adopted_from_a_stored_native_receipt() {
-    for host in ["tmux", "process"] {
-        let binding = serde_json::json!({"host":host,"owner":"retired-owner","execution_nonce":"retired-incarnation"});
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = 8486011;
+    let mut binding = native_for(channel, "claude");
+    let validate = |binding: &Value| validate_local("claude", channel, "mac-a", binding);
+    validate(&binding).unwrap();
+    for host in ["process", "tmux", "unknown"] {
+        binding["host"] = json!(host);
         assert!(
-            matches!(
-                validate_stored("claude", 8486011, "mac-a", &binding),
-                Err(NativeRefFailure::Malformed)
-            ),
+            matches!(validate(&binding), Err(NativeRefFailure::Malformed)),
             "{host}"
         );
     }
+    binding.as_object_mut().unwrap().remove("host");
+    assert!(matches!(
+        validate(&binding),
+        Err(NativeRefFailure::Malformed)
+    ));
 }
