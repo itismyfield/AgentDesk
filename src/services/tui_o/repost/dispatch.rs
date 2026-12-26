@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::identity::marker;
+use super::identity::marker_for;
 use super::o_piece_attempts::{self, AttemptResult, SlotGrant};
 use super::o_piece_delivery::{self, LedgerError, PieceKey, Receipt, ReceiptMethod};
 use super::send::{
@@ -16,6 +16,7 @@ use super::send::{
     hand_over,
 };
 use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 
 const MARKER_CANNOT_TRAVEL: &str = "the marker cannot travel";
@@ -131,8 +132,8 @@ pub struct Started {
     run: Run,
 }
 
-pub(crate) fn ids_for_key(key: &PieceKey) -> Option<RepostIds> {
-    RepostIds::for_piece(&marker(key))
+pub(crate) fn ids_for_key(unit: &UnitKey, index: u32) -> Option<RepostIds> {
+    RepostIds::for_piece(&marker_for(unit, index))
 }
 
 fn withdrawn(permit: DispatchPermit, reason: &str) -> Started {
@@ -150,17 +151,18 @@ pub async fn start<W: RepostWriter>(
     lease: W::Lease,
     transport: &impl BoundedTransport,
 ) -> Started {
-    let Some(ids) = ids_for_key(permit.key()) else {
+    let key = permit.key();
+    let Some(ids) = ids_for_key(key.unit(), key.piece_index()) else {
         return withdrawn(permit, MARKER_CANNOT_TRAVEL);
     };
     if permit.deadline.saturating_duration_since(Instant::now()) < POST_TIMEOUT {
         return withdrawn(permit, TOO_LITTLE_TIME);
     }
-    let channel = permit.key().unit().channel_id;
+    let channel = key.unit().channel_id;
     let mut envelope = RepostEnvelope::additional(channel, permit.payload.clone(), ids);
-    envelope.body = permit.key().unit().kind == crate::services::tui_o::shadow::UnitKind::Body;
-    envelope.output_origin = writer.output_origin(permit.key());
-    envelope.reply_to = writer.reply_to(permit.key());
+    envelope.body = key.unit().kind == UnitKind::Body;
+    envelope.output_origin = writer.output_origin(key);
+    envelope.reply_to = writer.reply_to(key);
     let gate = writer.gate();
     let admitted = Arc::new(AtomicU64::new(0));
     let (observed, writer_live, deadline) = (gate.subscribe(), writer.live(), permit.deadline);

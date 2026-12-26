@@ -221,6 +221,37 @@ async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn restart_during_footer_post_delivers_the_footer_and_next_reply_once() {
+    let h = Harness::new();
+    h.gate.acquired();
+    let mut writer = h.writer();
+    assert_eq!(writer.deliver(&piece("first", "answer")).await, Step::Done);
+    let sent = h.port.enforced_nonces.get_or_init(Default::default);
+    let mut footer = piece("first#turn_end", "summary");
+    let Derived::Piece(work) = &mut footer else {
+        unreachable!()
+    };
+    work.unit_key.kind = UnitKind::Tool;
+    h.port.replies.lock().unwrap().push_back(Reply::Unsent);
+    assert!(futures::poll!(Box::pin(writer.deliver(&footer))).is_pending());
+    drop(writer);
+    h.port.say(BOT + 1, "next input");
+    let start = tokio::time::Instant::now();
+    let mut recovered = h.writer();
+    assert_eq!(recovered.deliver(&piece("next", "reply")).await, Step::Done);
+    assert!(start.elapsed() < confirm::FIRST_LOOK);
+    let sent = sent.lock().unwrap();
+    assert!(sent[0].is_some() && sent[0] == sent[1]);
+    let history = h.port.history.lock().unwrap();
+    let visible: Vec<_> = history
+        .iter()
+        .filter(|msg| msg.author_id == BOT)
+        .map(|msg| msg.content.as_str())
+        .collect();
+    assert_eq!(visible, ["answer", "summary", "reply"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn restart_misses_a_prepared_tool_line_without_reading_history_or_delaying_the_reply() {
     let key = UnitKey {
         kind: UnitKind::Tool,
