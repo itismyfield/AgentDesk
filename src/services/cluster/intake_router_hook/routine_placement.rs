@@ -73,26 +73,26 @@ pub(super) async fn resolve_channel(
 pub async fn command_target(
     pool: &PgPool,
     provider: &str,
-    [channel, policy_channel]: [u64; 2],
-    node: Option<String>,
+    [channel, policy]: [poise::serenity_prelude::ChannelId; 2],
+    [hosted, chosen, home]: [Option<String>; 3],
 ) -> Result<Option<String>, IntakeBlockedReason> {
-    let writer = intake_route::remote_writer(provider, channel);
-    let node = writer.map(|writer| writer.owner).or(node);
+    let enforced = effective_intake_routing_config().mode_is_enforce();
+    if hosted.is_none() && home.is_none() && !enforced {
+        return Ok(None);
+    }
+    let node = hosted.or(chosen).or(home);
     let ctx = Placement {
         mode: IntakeRoutingMode::Enforce,
         provider,
         channel_id: &channel.to_string(),
-        policy_channel_id: &policy_channel.to_string(),
+        policy_channel_id: &policy.to_string(),
         node_override_instance_id: node.as_deref(),
         command: true,
         ..Default::default()
     };
-    match resolve_target(pool, &ctx, true).await {
+    match resolve_target(pool, &ctx, enforced).await {
         Ok((_, Destination::Remote(node, ..))) => Ok(Some(node)),
-        Err(IntakeRouterDecision::Blocked { reason }) => match reason {
-            IntakeBlockedReason::RemoteOWriter { owner_instance_id } => Ok(Some(owner_instance_id)),
-            reason => Err(reason),
-        },
+        Err(IntakeRouterDecision::Blocked { reason }) => Err(reason),
         _ => Ok(None),
     }
 }

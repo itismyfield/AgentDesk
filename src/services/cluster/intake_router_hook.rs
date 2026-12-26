@@ -254,7 +254,8 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
 
     let blocked = |reason| apply_observe_mode(ctx.mode, IntakeRouterDecision::Blocked { reason });
     let agy_home =
-        intake_route::agy_home_instance(ctx.provider, ctx.channel_id, ctx.leader_instance_id);
+        intake_route::agy_home_instance(ctx.provider, ctx.channel_id, ctx.leader_instance_id)
+            .filter(|_| !ctx.command);
     if let Some(owner_instance_id) = agy_home
         .as_ref()
         .filter(|id| id.as_str() != ctx.leader_instance_id)
@@ -279,8 +280,7 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
     };
     use SessionOwnerResolution::*;
     let (resolved_owner, live_owner) = match owner {
-        StaleOwners { .. } if ctx.command => (ResolvedSessionOwner::NoOwner, None),
-        StaleOwners { instance_ids } => {
+        StaleOwners { instance_ids } if !ctx.command => {
             return Err(blocked(IntakeBlockedReason::StaleSessionOwners {
                 instance_ids,
             }));
@@ -323,7 +323,7 @@ async fn resolve_target(pool: &PgPool, ctx: &Placement<'_>, check_owner: bool) -
             ResolvedSessionOwner::LiveForeign,
             Some((instance_id, stale_instance_ids)),
         ),
-        NoOwner => (ResolvedSessionOwner::NoOwner, None),
+        NoOwner | StaleOwners { .. } => (ResolvedSessionOwner::NoOwner, None),
     };
     if check_owner
         && !ctx.command

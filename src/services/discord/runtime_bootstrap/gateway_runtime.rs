@@ -3,6 +3,7 @@ use crate::services::channel_roles::config_projection::inherited_settings_parent
 use crate::services::cluster::{intake_router_hook::command_target, node_registry::ClusterRuntime};
 use crate::services::discord::{gateway_holder, host_defer_gate, sidecar_interaction, text_reply};
 use crate::services::session_host::host_decision::HostDecision;
+use crate::services::tui_o::cutover;
 use poise::serenity_prelude::{CreateInteractionResponse as Response, Interaction};
 use std::sync::atomic::AtomicBool;
 
@@ -237,15 +238,15 @@ impl CommandBot {
     async fn owns(&self, data: &Data, channel: ChannelId) -> Result<bool, ()> {
         let (shared, provider) = (&data.shared, &data.provider);
         let pool = shared.pg_pool.as_ref().ok_or(())?;
+        let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
+        let home = cutover::with_boot_channels(|boot| Some(boot?.configured_home(policy.get())?.1));
         let chosen = commands::channel_node_override(pool, provider, channel);
-        let node = match host_defer_gate::host_decision_of(shared, provider, channel.get()).await {
-            HostDecision::Hosted { execution_node, .. } => Some(execution_node),
-            HostDecision::Unconfigured => chosen.await.map_err(|_| ())?,
+        let nodes = match host_defer_gate::host_decision_of(shared, provider, channel.get()).await {
+            HostDecision::Hosted { execution_node, .. } => [Some(execution_node), None, home],
+            HostDecision::Unconfigured => [None, chosen.await.map_err(|_| ())?, home],
             HostDecision::Hold(_) => return Err(()),
         };
-        let policy = inherited_settings_parent(channel).map_or(channel, |(parent, _)| parent);
-        let channels = [channel, policy].map(ChannelId::get);
-        let target = command_target(pool, provider.as_str(), channels, node).await;
+        let target = command_target(pool, provider.as_str(), [channel, policy], nodes).await;
         let target = target.map_err(|_| ())?;
         Ok(target.map_or_else(|| self.leader(), |node| node == self.cluster.instance_id()))
     }
