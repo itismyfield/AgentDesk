@@ -23,6 +23,18 @@ pub struct ProviderDefaultBehavior {
     pub source_label: &'static str,
 }
 
+pub const CLAUDE_AUTH_CHECK: &[&str] = &["claude", "auth", "status"];
+pub const CODEX_AUTH_CHECK: &[&str] = &["codex", "login", "status"];
+
+pub fn provider_auth_check_argv(binary: &str) -> Option<&'static [&'static str]> {
+    match binary {
+        "claude" => Some(CLAUDE_AUTH_CHECK),
+        "codex" => Some(CODEX_AUTH_CHECK),
+        "agy" => Some(&["agy", "login", "--status"]),
+        _ => None,
+    }
+}
+
 pub const CODEX_FALLBACK_CONTEXT_WINDOW: u64 = 272_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

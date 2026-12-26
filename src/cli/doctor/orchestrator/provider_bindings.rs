@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::config;
+use crate::services::onboarding::{
+    dependencies::{ProgramState, install_hint, program},
+    provider_login_status,
+};
 use crate::services::provider::provider_registry;
 
 pub(super) fn check_provider_bindings(cfg: &config::Config, snapshot: &HealthSnapshot) -> Check {
@@ -176,24 +180,21 @@ fn configured_provider_names(cfg: &config::Config, snapshot: &HealthSnapshot) ->
     configured
 }
 
-fn provider_runtime_guidance(provider: &ProviderKind) -> String {
-    let provider_name = provider.as_str();
-    let log_hint = dcserver_log_hint();
-    format!(
-        "Check {provider_name} CLI installation/PATH and service runtime PATH. If there are connection issues, check {log_hint} logs and provider authentication status."
-    )
-}
-
-fn provider_check_id(provider: &ProviderKind) -> &'static str {
-    provider.doctor_check_id()
-}
-
 pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnapshot) -> Vec<Check> {
     let configured = configured_provider_names(cfg, snapshot);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok();
     let mut checks = vec![runtime_checks::check_runtime_path()];
     checks.extend(provider_registry().iter().filter_map(|entry| {
         let configured = configured.contains(entry.id);
-        Some(check_provider_cli(entry.kind()?, configured, snapshot))
+        Some(check_provider_cli(
+            entry.kind()?,
+            configured,
+            snapshot,
+            runtime.as_ref(),
+        ))
     }));
     checks.extend([
         provider_bindings::check_provider_bindings(cfg, snapshot),
@@ -203,58 +204,44 @@ pub(super) fn build_provider_checks(cfg: &config::Config, snapshot: &HealthSnaps
     checks
 }
 
-fn provider_capability_summary(provider: &ProviderKind) -> String {
-    provider
-        .capabilities()
-        .map(|caps| {
-            let mut parts = Vec::new();
-            if caps.supports_structured_output {
-                parts.push("structured-output");
-            }
-            if caps.supports_resume {
-                parts.push("resume");
-            }
-            if caps.supports_tool_stream {
-                parts.push("tool-stream");
-            }
-            parts.join(", ")
-        })
-        .unwrap_or_else(|| "unsupported".to_string())
+fn provider_capability_summary(probe: &ProviderRuntimeProbe) -> String {
+    let caps = probe.capabilities;
+    [
+        (caps.supports_structured_output, "structured-output"),
+        (caps.supports_resume, "resume"),
+        (caps.supports_tool_stream, "tool-stream"),
+    ]
+    .into_iter()
+    .filter_map(|(supported, name)| supported.then_some(name))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 fn provider_credential_summary(probe: &ProviderRuntimeProbe) -> String {
-    match (probe.credential_present, probe.credential_source.as_deref()) {
-        (true, Some(source)) => {
-            format!("credentials=present source={source} (auth usability unverified)")
-        }
-        (true, None) => {
-            "credentials=present source=unknown (auth usability unverified)".to_string()
-        }
-        (false, _) => "credentials=not_observed (auth usability unverified)".to_string(),
+    if probe.credential_present {
+        let source = probe.credential_source.as_deref().unwrap_or("unknown");
+        format!("credentials=present source={source}")
+    } else {
+        "credentials=not_observed".into()
     }
 }
 
-fn provider_auth_check_command(provider: &ProviderKind, binary_name: &str) -> String {
+fn provider_auth_check_command(binary_name: &str) -> String {
     crate::services::provider_auth::auth_check_hint(
-        provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv),
+        crate::domain::provider::provider_auth_check_argv(binary_name),
         binary_name,
     )
 }
 
-fn provider_runtime_evidence(probe: &ProviderRuntimeProbe) -> Value {
+fn provider_runtime_evidence(probe: &ProviderRuntimeProbe, login: ProgramState) -> Value {
     json!({
         "provider": probe.provider.as_str(),
         "credential_present": probe.credential_present,
         "credential_source": probe.credential_source.clone(),
         "credential_status_basis": "presence_only",
-        "auth_usability_verified": false,
-        "auth_check_argv": probe
-            .provider
-            .registry_entry()
-            .and_then(|entry| entry.auth.auth_check_argv)
-            .map(|argv| argv.join(" ")),
+        "login_status": login,
+        "auth_usability_verified": login == ProgramState::Ready,
+        "auth_check_argv": crate::domain::provider::provider_auth_check_argv(probe.capabilities.binary_name).map(|argv| argv.join(" ")),
         "binary_source": probe.resolution.source.clone(),
         "resolved_path": probe.resolution.resolved_path.clone(),
         "canonical_path": probe.resolution.canonical_path.clone(),
@@ -269,156 +256,122 @@ fn check_provider_cli(
     provider: ProviderKind,
     configured: bool,
     snapshot: &HealthSnapshot,
+    runtime: Option<&tokio::runtime::Runtime>,
 ) -> Check {
-    let id = provider_check_id(&provider);
+    let id = provider.doctor_check_id();
     let name = provider_cli_check_name(&provider);
-    let capability_summary = provider_capability_summary(&provider);
     let connected = provider_connected(snapshot, &provider);
     let log_hint = dcserver_log_hint();
     let base = CheckTemplate::new(id, CheckGroup::ProviderRuntime, name);
-    match provider.probe_runtime() {
-        Some(probe) => {
-            let binary_name = probe.capabilities.binary_name;
-            let credentials_detectable = provider
-                .registry_entry()
-                .is_some_and(|entry| entry.auth.has_credential_detector());
-            let probed = base
-                .with_evidence(provider_runtime_evidence(&probe))
-                .with_security_exposure(SecurityExposure::CredentialMetadata);
-            match (
-                probe.resolution.resolved_path.clone(),
-                probe.version.clone(),
-            ) {
-                (Some(path), Some(ver)) => {
-                    let health_note = match connected {
-                        Some(true) => "health=connected".to_string(),
-                        Some(false) => "health=disconnected".to_string(),
-                        None => "health=unknown".to_string(),
-                    };
-                    let source = probe
-                        .resolution
-                        .source
-                        .as_deref()
-                        .unwrap_or("unknown_source");
-                    let auth_note = provider_credential_summary(&probe);
-                    let detail = format!(
-                        "{ver} — {path} [{source}; {capability_summary}; {health_note}; {auth_note}]"
-                    );
-                    let tmpl = probed.with_path(path);
-
-                    if !configured {
-                        tmpl.ok(format!(
-                            "{detail} — installed but not referenced by current config/health"
-                        ))
-                        .with_expected_actual(
-                            "provider configured only when used",
-                            "binary exists but provider is unused",
-                        )
-                    } else if credentials_detectable && !probe.credential_present {
-                        tmpl.warn(detail, provider_runtime_guidance(&provider))
-                            .with_expected_actual(
-                                "provider credential visible to doctor (auth usability unverified)",
-                                "credential not observed by doctor process",
-                            )
-                            .with_next_steps(vec![
-                                provider_auth_check_command(&provider, binary_name),
-                                format!("which {}", binary_name),
-                                format!("tail -n 200 {}", log_hint),
-                            ])
-                    } else if connected == Some(false) {
-                        tmpl.warn(detail, provider_runtime_guidance(&provider))
-                            .with_expected_actual("provider connected", "provider disconnected")
-                            .with_next_steps(vec![
-                                format!("which {}", binary_name),
-                                format!("tail -n 200 {}", log_hint),
-                            ])
-                    } else {
-                        tmpl.ok(detail).with_expected_actual(
-                            "provider binary usable",
-                            "provider binary usable",
-                        )
-                    }
-                }
-                (Some(path), None) => {
-                    let source = probe
-                        .resolution
-                        .source
-                        .as_deref()
-                        .unwrap_or("unknown_source");
-                    let probe_failure_kind = probe
-                        .probe_failure_kind
-                        .clone()
-                        .unwrap_or_else(|| "version_probe_failed".to_string());
-                    let detail = format!(
-                        "{path} — version probe failed [{source}; {probe_failure_kind}; {capability_summary}; {}]",
-                        provider_credential_summary(&probe)
-                    );
-                    let tmpl = probed.with_path(path);
-                    if configured {
-                        tmpl.fail(detail, provider_runtime_guidance(&provider))
-                            .with_expected_actual(
-                                "provider version probe succeeds",
-                                "version probe failed",
-                            )
-                            .with_next_steps(vec![
-                                format!("which {}", binary_name),
-                                format!("tail -n 200 {}", log_hint),
-                            ])
-                    } else {
-                        tmpl.ok(detail).with_expected_actual(
-                            "provider probe required only when configured",
-                            "version probe failed for unused provider",
-                        )
-                    }
-                }
-                (None, Some(ver)) => probed
+    let Some(probe) = provider.probe_runtime() else {
+        return base
+            .fail("unsupported provider", "Unsupported provider.")
+            .with_expected_actual("supported provider", "unsupported provider");
+    };
+    let binary = probe.capabilities.binary_name;
+    let setup = program(binary);
+    let resolution = &probe.resolution;
+    let login = match (runtime, &probe.version) {
+        (Some(rt), Some(_)) => rt.block_on(provider_login_status(&provider, resolution)),
+        _ if resolution.resolved_path.is_none() => ProgramState::Missing,
+        _ => ProgramState::Unavailable,
+    };
+    let check = base
+        .with_evidence(provider_runtime_evidence(&probe, login))
+        .with_security_exposure(SecurityExposure::CredentialMetadata);
+    let source = resolution.source.as_deref().unwrap_or("unknown_source");
+    let capability_summary = provider_capability_summary(&probe);
+    let credentials = provider_credential_summary(&probe);
+    let summary = format!("{capability_summary}; {credentials}; login={login:?}");
+    let guidance = format!(
+        "Check {binary} CLI installation/PATH and service runtime PATH. If there are connection issues, check {log_hint} logs and provider authentication status."
+    );
+    let diagnostics = [format!("which {binary}"), format!("tail -n 200 {log_hint}")];
+    let mut steps = Vec::new();
+    let path = resolution.resolved_path.as_deref();
+    let result = match (path, probe.version.as_deref()) {
+        (Some(path), Some(ver)) => {
+            let health = match connected {
+                Some(true) => "connected",
+                Some(false) => "disconnected",
+                None => "unknown",
+            };
+            let detail = format!("{ver} — {path} [{source}; {summary}; health={health}]");
+            let check = check.with_path(path);
+            if !configured {
+                return check
                     .ok(format!(
-                        "{ver} — unknown path [{capability_summary}; {}]",
-                        provider_credential_summary(&probe)
+                        "{detail} — installed but not referenced by current config/health"
                     ))
-                    .with_expected_actual("provider path known", "version known but path unknown"),
-                (None, None) => {
-                    let failure_kind = probe
-                        .resolution
-                        .failure_kind
-                        .clone()
-                        .unwrap_or_else(|| "not_found".to_string());
-                    if configured {
-                        probed
-                            .fail(
-                                format!(
-                                    "not found in runtime PATH [{failure_kind}; {capability_summary}; {}]",
-                                    provider_credential_summary(&probe)
-                                ),
-                                provider_runtime_guidance(&provider),
-                            )
-                            .with_expected_actual(
-                                "provider binary exists in runtime PATH",
-                                "provider binary not found in runtime PATH",
-                            )
-                            .with_next_steps(vec![
-                                "echo $PATH".to_string(),
-                                format!("which {}", binary_name),
-                                format!("tail -n 200 {}", log_hint),
-                            ])
-                    } else {
-                        probed
-                            .ok(format!(
-                                "not configured [{capability_summary}; {}]",
-                                provider_credential_summary(&probe)
-                            ))
-                            .with_expected_actual(
-                                "provider configured if needed",
-                                "provider not configured",
-                            )
-                    }
+                    .with_expected_actual(
+                        "provider configured only when used",
+                        "binary exists but provider is unused",
+                    );
+            }
+            if login != ProgramState::Ready {
+                if let Some(row) = setup {
+                    steps.push(row.manual.to_owned());
                 }
+                steps.push(provider_auth_check_command(binary));
+                check
+                    .warn(detail, guidance)
+                    .with_expected_actual("provider CLI login ready", format!("{login:?}"))
+            } else if connected == Some(false) {
+                check
+                    .warn(detail, guidance)
+                    .with_expected_actual("provider connected", "provider disconnected")
+            } else {
+                return check
+                    .ok(detail)
+                    .with_expected_actual("provider binary usable", "provider binary usable");
             }
         }
-        None => base
-            .fail("unsupported provider", "Unsupported provider.")
-            .with_expected_actual("supported provider", "unsupported provider"),
-    }
+        (Some(path), None) => {
+            let kind = probe
+                .probe_failure_kind
+                .as_deref()
+                .unwrap_or("version_probe_failed");
+            let detail = format!("{path} — version probe failed [{source}; {kind}; {summary}]");
+            let check = check.with_path(path);
+            if !configured {
+                return check.ok(detail).with_expected_actual(
+                    "provider probe required only when configured",
+                    "version probe failed for unused provider",
+                );
+            }
+            check
+                .fail(detail, guidance)
+                .with_expected_actual("provider version probe succeeds", "version probe failed")
+        }
+        (None, Some(ver)) => {
+            return check
+                .ok(format!("{ver} — unknown path [{summary}]"))
+                .with_expected_actual("provider path known", "version known but path unknown");
+        }
+        (None, None) if !configured => {
+            return check
+                .ok(format!("not configured [{summary}]"))
+                .with_expected_actual("provider configured if needed", "provider not configured");
+        }
+        (None, None) => {
+            let kind = resolution.failure_kind.as_deref().unwrap_or("not_found");
+            if let Some(row) = setup {
+                steps.push(install_hint(row.install).to_owned());
+            }
+            steps.push("echo $PATH".into());
+            check
+                .fail(
+                    format!("not found in runtime PATH [{kind}; {summary}]"),
+                    guidance,
+                )
+                .with_expected_actual(
+                    "provider binary exists in runtime PATH",
+                    "provider binary not found in runtime PATH",
+                )
+        }
+    };
+    steps.extend(diagnostics);
+    result.with_next_steps(steps)
 }
 
 #[derive(Debug)]

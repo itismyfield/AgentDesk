@@ -1,4 +1,5 @@
 mod channel;
+pub mod dependencies;
 pub mod engine;
 pub mod init;
 pub mod memory;
@@ -16,7 +17,8 @@ pub use channel::{
 };
 pub use provider::{
     CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse,
-    OnboardingProviderCheckResponse, check_provider, generate_prompt,
+    OnboardingProviderCheckResponse, check_provider, generate_prompt, provider_login_status,
+    require_provider,
 };
 
 use std::{
@@ -457,6 +459,10 @@ fn saved_config() -> Result<crate::config::Config, String> {
         Some(root) => load_onboarding_config(&onboarding_config_path(&root)),
         None => Ok(crate::config::Config::default()),
     }
+}
+
+pub fn engine_status() -> engine::OnboardingEnginesResponse {
+    engine::status(&saved_config().unwrap_or_default())
 }
 
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
@@ -1293,6 +1299,11 @@ mod secondary_command_provider_tests {
     }
 }
 
+fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
+    normalized_optional_text(body.provider_provider_2.as_deref())
+        .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string())
+}
+
 fn apply_discord_config(
     config: &mut crate::config::Config,
     body: &CompleteBody,
@@ -1308,8 +1319,7 @@ fn apply_discord_config(
     .apply(config)?;
     match normalized_optional_text(body.provider_token_2.as_deref()) {
         Some(token) => {
-            let secondary = normalized_optional_text(body.provider_provider_2.as_deref())
-                .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string());
+            let secondary = secondary_provider(body, provider);
             config.discord.upsert_provider_bot(true, &token, &secondary);
         }
         None => {
@@ -1860,16 +1870,37 @@ async fn complete_reply<R>(
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
     }
-    let body = &body;
     let provider = body.provider.as_deref().unwrap_or("claude");
 
     let (rerun_policy, explicit_rerun_policy, request_fingerprint) =
-        validate_complete_request(body, provider)?;
+        validate_complete_request(&body, provider)?;
     let ctx = CompleteErrorContext {
         provider,
         rerun_policy,
         explicit_rerun_policy,
     };
+
+    let required = async {
+        if !dependencies::postgres_ready(state.pg_pool_ref()).await {
+            return Err(dependencies::postgres_guidance());
+        }
+        require_provider(provider).await?;
+        if normalized_optional_text(body.provider_token_2.as_deref()).is_some() {
+            let secondary = secondary_provider(&body, provider);
+            if secondary != provider {
+                require_provider(&secondary).await?;
+            }
+        }
+        let found = tokio::task::spawn_blocking(engine_status)
+            .await
+            .map_err(|_| "엔진 확인 실패".to_owned())?;
+        engine::require_ready(&found, body.engine.as_deref())
+    }
+    .await;
+    body.engine = required
+        .map(|selected| selected.map(str::to_owned))
+        .map_err(|error| ctx.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new()))?;
+    let body = &body;
 
     let discord_token = body
         .command_token
@@ -2145,7 +2176,7 @@ mod role_map_retirement_tests {
         let missing = read(&cli(
             &root.path().join("missing"),
             false,
-            engine::status().selected,
+            engine_status().selected,
         ));
         assert_eq!(missing.session_hosts, Default::default());
         registry::use_core_binary_for_test(hc.clone(), binary.clone());
@@ -2153,12 +2184,12 @@ mod role_map_retirement_tests {
         let declined = read(&cli(
             &root.path().join("declined"),
             false,
-            engine::status().selected,
+            engine_status().selected,
         ));
         assert_eq!(declined.session_hosts, Default::default());
         std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
         let cli_dir = root.path().join("cli");
-        let cli_file = cli(&cli_dir, false, engine::status().selected);
+        let cli_file = cli(&cli_dir, false, engine_status().selected);
         let mut saved = read(&cli_file);
         let policy = |config: &crate::config::Config, channel| {
             let _guard = session_hosts::force_config_for_test(config);
@@ -2166,7 +2197,7 @@ mod role_map_retirement_tests {
         };
         let web_dir = root.path().join("web");
         let body: CompleteBody = serde_json::from_value(json!({
-            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [], "engine": engine::status().selected
+            "token": "onboarding-fixture", "guild_id": "918734100000", "channels": [], "engine": engine_status().selected
         }))
         .unwrap();
         write_agentdesk_config(
