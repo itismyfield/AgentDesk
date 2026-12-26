@@ -11,13 +11,8 @@ import sys
 import subprocess
 from pathlib import Path
 
-from .files import InstanceError, _open_dir, safe_absolute
+from .files import InstanceError, _open_dir, hc_socket, safe_absolute
 from .profile import PROVIDERS
-
-HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
-HERDR_HOME = Path("herdr-home")
-HERDR_CONFIG_FILE = Path(".config/herdr/config.toml")
-
 
 CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
@@ -327,7 +322,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
         "tmux": {"socket": str(root / "runtime/tmux/socket"),
                  "tmpdir": str(root / "runtime/tmux"), "prefix": "AdkTest-" + instance_id},
         "herdr": {"socket": str(root / "runtime/herdr/socket"),
-                  "home": str(root / HERDR_HOME), "session": "adk-test-" + instance_id,
+                  "home": str(root / "herdr-home"), "session": "adk-test-" + instance_id,
                   "endpoint_key": "test-" + instance_id},
     }
 
@@ -338,12 +333,9 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     channels = profile["channels"]
     peers = features.get("peer_agents", False)
     ids = [int(channel) for channel in channels]
-    herdr_claude = features.get("herdr_claude") is True
-    herdr_codex = features.get("herdr_codex") is True
-    herdr_channels = channels if herdr_claude else channels[1:] if herdr_codex else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
-    herdr = declared_hosts(root, instance_id)["herdr"]
+    hc = declared_hosts(root, instance_id)["herdr"]
     agents = []
     bots = {}
     for provider, channel in zip(PROVIDERS, channels):
@@ -448,16 +440,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             },
             "mcp": {"endpoint": "", "access_key_env": ""},
         },
-        "session_hosts": {"herdr": {"endpoints": {herdr["endpoint_key"]: {
-            "mode": "user_default", "execution_node": instance_id,
-            "socket_path": herdr["socket"], "herdr_home": herdr["home"],
-            "herdr_session": herdr["session"],
-        }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
-        **({"runtime": {
-            **({"herdr_turn_enabled": True} if herdr_claude else {}),
-            "herdr_codex_turn_enabled": True,
-            "herdr_cancel_enabled": True,
-            "herdr_terminate_enabled": True,
-        }} if herdr_claude or herdr_codex else {}),
+        "session_hosts": {"herdr_core": {"endpoints": {hc["endpoint_key"]: {
+            "execution_node": instance_id, "socket_path": str(hc_socket(root)),
+        }}, "channels": dict.fromkeys(channels, hc["endpoint_key"])}},
         "config_hot_reload": False,
     }
