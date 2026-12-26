@@ -567,6 +567,7 @@ async fn fresh_install_boot_existing_shared_turns_recover_pending_input_pg() {
     .await
     .unwrap();
     set_receipt_scan_pool(&mut fx, &pool).await;
+    fx.start_server().await;
     write_role_map(fx.root.path(), &fx.provider, channel);
     let pending = id(3, 120);
     let notice = discord_message(

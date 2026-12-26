@@ -214,6 +214,7 @@ pub fn channel_fast_mode_enabled(
 }
 
 pub struct RestartLifecycle {
+    pub fresh_install_before_ms: Option<i64>,
     pub timer_woken: dashmap::DashMap<u64, bool>,
     pub restoring_inputs: std::sync::atomic::AtomicBool,
     pub boot_live_history: Mutex<VecDeque<ChannelId>>,

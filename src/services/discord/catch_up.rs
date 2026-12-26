@@ -43,6 +43,7 @@ mod restart_notice;
 pub(in crate::services::discord) mod retry_state;
 mod scan_progress;
 use crate::services::maintenance::checkpoint_retention::prune_stale_checkpoint_files;
+pub(crate) use scan_progress::fresh_install_cutoff;
 mod settled_frontier;
 mod settled_ledger_consult;
 pub(in crate::services::discord) mod tenure_gate;
@@ -462,7 +463,6 @@ pub(in crate::services::discord) fn catch_up_missed_messages_for_retry<'a>(
 
 struct SweepContext<'a, A: CatchUpDiscordApi + ?Sized> {
     deps: CatchUpDeps<'a, A>,
-    fresh_install: bool,
     scan_wall_time: chrono::DateTime<chrono::Utc>,
     scan_instant: Instant,
     max_age: std::time::Duration,
@@ -684,7 +684,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
         }
         return restore.await;
     };
-    let fresh_install = scan_progress::is_empty(&root);
     let dir = root.join(provider.as_str());
 
     let max_age = std::time::Duration::from_secs(300);
@@ -764,7 +763,6 @@ async fn run_catch_up_sweep_after_registration<A: CatchUpDiscordApi + ?Sized, R:
 
     let context = SweepContext {
         deps,
-        fresh_install,
         scan_wall_time,
         scan_instant,
         max_age,

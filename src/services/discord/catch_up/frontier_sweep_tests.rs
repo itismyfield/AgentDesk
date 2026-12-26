@@ -280,6 +280,19 @@ impl Fixture {
         self.shared = Self::fresh_shared(self.provider.clone()).await;
     }
 
+    async fn start_server(&mut self) -> Option<i64> {
+        let cutoff = discord::fresh_install_cutoff(
+            chrono::Utc::now().timestamp_millis(),
+            self.shared.pg_pool.as_ref(),
+        )
+        .await;
+        Arc::get_mut(&mut self.shared)
+            .unwrap()
+            .restart
+            .fresh_install_before_ms = cutoff;
+        cutoff
+    }
+
     fn seed_checkpoint(&self, channel_id: ChannelId, checkpoint: MessageId) {
         write_checkpoint(
             self.root.path(),

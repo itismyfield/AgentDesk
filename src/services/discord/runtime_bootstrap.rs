@@ -93,6 +93,7 @@ struct GatewayLeaseTask {
 }
 
 pub(crate) struct RunBotContext {
+    pub(crate) fresh_install_before_ms: Option<i64>,
     #[cfg(unix)]
     pub(crate) native_clear_ports:
         fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
@@ -170,6 +171,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
     let RunBotContext {
         #[cfg(unix)]
         native_clear_ports,
+        fresh_install_before_ms,
         replay_restart,
         global_active,
         global_finalizing,
@@ -254,6 +256,7 @@ pub(crate) async fn run_bot(token: &str, provider: ProviderKind, context: RunBot
         bot_settings,
         &provider,
         RuntimeServices {
+            fresh_install_before_ms,
             initial_skills,
             token_hash: token_hash.clone(),
             api_port,
@@ -690,6 +693,7 @@ mod restart_lifecycle_characterization_tests {
             DiscordBotSettings::default(),
             &ProviderKind::Claude,
             RuntimeServices {
+                fresh_install_before_ms: None,
                 initial_skills: Vec::new(),
                 token_hash: "s3-restart-characterization-token-hash".to_string(),
                 api_port: 9,

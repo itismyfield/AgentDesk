@@ -8,6 +8,7 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
 };
 
 pub(super) struct RuntimeServices {
+    pub(super) fresh_install_before_ms: Option<i64>,
     pub(super) initial_skills: Vec<(String, String)>,
     pub(super) token_hash: String,
     pub(super) api_port: u16,
@@ -34,6 +35,7 @@ pub(super) fn run_bot_build_shared_data(
     restored: RestoredSessionState<'_>,
 ) -> Arc<SharedData> {
     let RuntimeServices {
+        fresh_install_before_ms,
         initial_skills,
         token_hash,
         api_port,
@@ -75,6 +77,7 @@ pub(super) fn run_bot_build_shared_data(
         api_timestamps,
         tmux_relay_coords,
         restart: RestartLifecycle {
+            fresh_install_before_ms,
             timer_woken: Default::default(),
             channel_recovery: Default::default(),
             boot_live_history: Default::default(),
@@ -154,6 +157,7 @@ pub(crate) fn shared_data_without_policy_for_tests(
         DiscordBotSettings::default(),
         &ProviderKind::Claude,
         RuntimeServices {
+            fresh_install_before_ms: None,
             initial_skills: Vec::new(),
             token_hash: "registry-bootstrap".to_owned(),
             api_port: 9,
@@ -424,6 +428,7 @@ mod tests {
                 DiscordBotSettings::default(),
                 &ProviderKind::Codex,
                 RuntimeServices {
+                    fresh_install_before_ms: None,
                     initial_skills: initial_skills.clone(),
                     token_hash: "engine-ownership".into(),
                     api_port: 8192,

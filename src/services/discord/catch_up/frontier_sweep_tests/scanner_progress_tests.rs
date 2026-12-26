@@ -188,7 +188,6 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             scan_instant: Instant::now(),
             max_age: Duration::from_secs(300),
             current_bot_user_id: Some(CURRENT_BOT_ID),
-            fresh_install: false,
             foreign_channels: foreign.clone(),
         };
         if phase == 1 {
@@ -935,6 +934,7 @@ async fn fresh_install_reply_boundary() {
             fx.sweep(&api).await;
             fx.restart().await;
         }
+        fx.start_server().await;
         let (http, server) = active_agy_thread(parent.get(), thread).await;
         let history = std::iter::once(human(thread, old)).chain(tail).collect();
         let mut api = StrictApi::new(&fx.shared)
@@ -952,12 +952,17 @@ async fn fresh_install_reply_boundary() {
 async fn fresh_install_boot_late_provider_and_late_channel() {
     use ProviderKind::{Claude, Codex};
     let mut fx = Fixture::new().await;
+    let cutoff = fx.start_server().await;
     let mut recovered = Vec::new();
     let mut expected = Vec::new();
     for (provider, seq) in [(Claude, 10), (Codex, 20), (Codex, 30)] {
         if fx.provider != provider {
             fx.provider = provider;
             fx.restart().await;
+            Arc::get_mut(&mut fx.shared)
+                .unwrap()
+                .restart
+                .fresh_install_before_ms = cutoff;
         }
         let channel = ChannelId::new(id(seq, 7200).get());
         write_role_map(fx.root.path(), &fx.provider, channel);
@@ -969,6 +974,11 @@ async fn fresh_install_boot_late_provider_and_late_channel() {
         ];
         if seq == 10 {
             history.push(own_reply(channel, id(seq + 4, 0)));
+        }
+        if seq == 30 {
+            let mut outage = StrictApi::new(&fx.shared);
+            outage.fetch_failure = Some((false, "history unavailable".into()));
+            fx.sweep(&outage).await;
         }
         let api = StrictApi::new(&fx.shared).with_history(channel, history);
         fx.sweep(&api).await;

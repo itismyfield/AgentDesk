@@ -257,6 +257,7 @@ pub fn make_shared_data_for_tests_with_ports(
         api_timestamps,
         tmux_relay_coords,
         restart: RestartLifecycle {
+            fresh_install_before_ms: None,
             timer_woken: Default::default(),
             channel_recovery: Default::default(),
             boot_live_history: Default::default(),

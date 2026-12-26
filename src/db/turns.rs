@@ -464,6 +464,14 @@ async fn origin_receipt(
     .map_err(|e| anyhow!("read turn receipt failed: {e}"))
 }
 
+pub async fn history_is_empty(pool: &PgPool) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM turns UNION ALL SELECT 1 FROM turns_archive)",
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 pub async fn turn_completed(pool: &PgPool, turn_id: &str) -> Result<bool> {
     Ok(!find_completed_turn_ids(pool, &[turn_id], true)
         .await?

@@ -42,14 +42,25 @@ pub(super) fn read_with_origin(
     read_at(&path(provider, channel)?, provider, channel)
 }
 
-pub(super) fn is_empty(root: &std::path::Path) -> bool {
+pub(crate) async fn fresh_install_cutoff(
+    start_ms: i64,
+    pool: Option<&sqlx::PgPool>,
+) -> Option<i64> {
+    let root = runtime_store::last_message_root()?;
     let unrelated = |e: fs::DirEntry| !e.file_name().to_string_lossy().ends_with(".sweep.json");
     let empty = |provider: &str| match fs::read_dir(root.join(provider)) {
         Ok(mut files) => files.all(|f| f.is_ok_and(unrelated)),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     };
     let providers = crate::domain::provider::provider_catalog();
-    providers.iter().all(|p| empty(p.id))
+    if !providers.iter().all(|p| empty(p.id)) {
+        return None;
+    }
+    let empty_history = match pool {
+        Some(pool) => crate::db::turns::history_is_empty(pool).await.ok()?,
+        None => true,
+    };
+    empty_history.then_some(start_ms)
 }
 
 pub(super) fn has_file(provider: &ProviderKind, channel: ChannelId) -> bool {

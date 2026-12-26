@@ -12,6 +12,7 @@ use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 mod catch_up;
+pub(crate) use catch_up::fresh_install_cutoff;
 #[cfg(all(test, unix))]
 pub(crate) mod session_locator_fixture_test_support;
 use adk_discord::services::discord::thread_api;

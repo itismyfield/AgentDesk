@@ -7,6 +7,7 @@ fn shared() -> Arc<SharedData> {
         DiscordBotSettings::default(),
         &ProviderKind::Antigravity,
         RuntimeServices {
+            fresh_install_before_ms: None,
             initial_skills: Vec::new(),
             token_hash: "thread-lookup-fixture".into(),
             api_port: 9,

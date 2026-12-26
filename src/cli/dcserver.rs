@@ -598,6 +598,7 @@ pub fn handle_dcserver(
     #[cfg(unix)]
     native_clear_ports: fn() -> adk_discord::services::discord::shared_state::NativeClearPorts,
 ) {
+    let start_ms = chrono::Utc::now().timestamp_millis();
     let _test_lease =
         crate::config::test_instance::lifecycle::admit_dcserver().unwrap_or_else(|error| {
             eprintln!("  ✗ {error}");
@@ -797,6 +798,8 @@ pub fn handle_dcserver(
                 }
             }
         };
+        let fresh_install_before_ms =
+            services::discord::fresh_install_cutoff(start_ms, Some(&discord_pg_pool)).await;
         let _config_hot_reload_guard =
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
 
@@ -847,6 +850,7 @@ pub fn handle_dcserver(
                         shutdown_remaining,
                         reconcile,
                         pg_pool: Some(discord_pg_pool),
+                        fresh_install_before_ms,
                         replay_restart: replay_restart.clone(),
                     },
                 )
@@ -905,6 +909,7 @@ pub fn handle_dcserver(
                                 shutdown_remaining: sr,
                                 reconcile,
                                 pg_pool: pg_pool_clone,
+                                fresh_install_before_ms,
                                 replay_restart,
                             },
                         )
