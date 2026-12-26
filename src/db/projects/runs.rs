@@ -263,7 +263,7 @@ impl Open {
             && self.item.eval.is_none()
             && self.item.status == ItemStatus::Running
             && !self.case.runs.iter().any(Run::open)
-            && self.item.issue_changed();
+            && self.item.issue_changed()?;
         let mut fresh = if refresh {
             Some(self.repinned(conn, workspaces, "이슈 내용 변경").await?)
         } else {

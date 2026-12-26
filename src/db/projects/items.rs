@@ -80,30 +80,34 @@ pub struct ItemInput {
 }
 
 impl Item {
-    pub(super) fn issue_changed(&self) -> bool {
+    pub(super) fn issue_changed(&self) -> Result<bool> {
         let (Some(old), Some(_)) = (&self.pinned_spec, self.issue_number) else {
-            return false;
+            return Ok(false);
         };
         let new = &self.spec;
         if old.body == new.body {
-            return old.acceptance != new.acceptance;
+            return Ok(old.acceptance != new.acceptance);
         }
-        static PROGRESS: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(?:완료 기준|진행) [0-9]+개 중 [0-9]+개 끝남$").unwrap()
+        static PATTERNS: LazyLock<Result<(Regex, Regex), regex::Error>> = LazyLock::new(|| {
+            let progress = Regex::new(r"^(?:완료 기준|진행) [0-9]+개 중 [0-9]+개 끝남$")?;
+            let checkbox = Regex::new(r"(?m)^([ \t]*(?:[-*+] )?)\[([ xX])\]")?;
+            Ok((progress, checkbox))
         });
-        static BOX: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?m)^([ \t]*(?:[-*+] )?)\[([ xX])\]").unwrap());
+        let (progress, checkbox) = PATTERNS
+            .as_ref()
+            .map_err(|error| invalid("issue_pattern_invalid", error.to_string()))?;
         let body = |text: &str| {
-            let lines = text.lines().filter(|line| !PROGRESS.is_match(line.trim()));
-            BOX.replace_all(&lines.collect::<Vec<_>>().join("\n"), "${1}[ ]")
+            let lines = text.lines().filter(|line| !progress.is_match(line.trim()));
+            checkbox
+                .replace_all(&lines.collect::<Vec<_>>().join("\n"), "${1}[ ]")
                 .into_owned()
         };
         if body(&old.body) != body(&new.body) {
-            return true;
+            return Ok(true);
         }
-        let checks = BOX.captures_iter(&old.body);
+        let checks = checkbox.captures_iter(&old.body);
         let toggled: Vec<_> = checks
-            .zip(BOX.captures_iter(&new.body))
+            .zip(checkbox.captures_iter(&new.body))
             .enumerate()
             .filter(|(_, (a, b))| (&a[2] == " ") != (&b[2] == " "))
             .map(|(i, _)| format!("dod-{}", i + 1))
@@ -113,7 +117,7 @@ impl Item {
             let same = |other: &Criterion| other.id == rule.id;
             !toggled.contains(&rule.id) || before.iter().any(same) && after.iter().any(same)
         };
-        before.iter().filter(keep).ne(after.iter().filter(keep))
+        Ok(before.iter().filter(keep).ne(after.iter().filter(keep)))
     }
 
     pub fn at(&self) -> Place<'_> {
