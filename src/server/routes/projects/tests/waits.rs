@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
+use uuid::Uuid;
 
 use super::world::{PASSED, SOON, World, draft, headless, pending, reasons, thread};
 use super::*;
@@ -100,6 +101,69 @@ async fn an_item_over_its_limit_asks_once_and_the_answer_is_followed_pg() {
         .await;
     let again = world.question("code", "stop").await;
     assert_ne!(again["id"], asked[2]["id"]);
+    world.close(server).await;
+}
+
+#[tokio::test]
+async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
+    let mut world = World::open().await;
+    world
+        .auto_limit
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let server = world.serve(SOON);
+    world
+        .shaped("code", headless(), |body| {
+            strict(body);
+            body["pipeline"]["stages"][0]["limit"] = json!(3);
+        })
+        .await;
+    for id in ["retry", "escalate", "silent"] {
+        world.answers(
+            &format!("lane-{id}"),
+            &json!({"status":"ok",
+            "outputs":{"doc":{"text":"초안"}},"handle":{"session":id}}),
+        );
+        world.add("code", id, "제목").await;
+        let turn = world.turn().await;
+        let item = world.status("code", id, "needs_decision").await;
+        let runs = world.runs(&item).await;
+        let limit = runs.iter().find(|run| run["kind"] == "limit").unwrap();
+        let run_id = limit["id"].as_str().unwrap();
+        assert!(turn.origin.starts_with(&format!("project-limit:{run_id}:")));
+        assert!(
+            turn.prompt.contains("제목")
+                && turn.prompt.contains("retry")
+                && turn.prompt.contains("escalate")
+        );
+        assert_eq!(turn.channel, turn.parent);
+        let asked = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM decision_requests WHERE stage_run_id=$1",
+            )
+            .bind(Uuid::parse_str(run_id).unwrap())
+        };
+        assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
+        world.called(&format!("lane-{id}"), 3).await;
+        if id == "retry" {
+            world.answers(
+                "lane-retry",
+                &json!({"status":"ok","outputs":{"doc":{"text":"초안 제목"}}}),
+            );
+            world.answer_limit(&turn, id).await;
+            world.status("code", id, "done").await;
+            assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
+        } else if id == "escalate" {
+            world.answer_limit(&turn, id).await;
+            let question = world.question("code", id).await;
+            assert_eq!(question["id"], limit["id"]);
+            assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 1);
+        } else {
+            world.add("code", "free", "초안").await;
+            world.status("code", "free", "done").await;
+            assert_eq!(asked().fetch_one(&world.site.pool).await.unwrap(), 0);
+            assert!(world.quiet());
+        }
+    }
     world.close(server).await;
 }
 
