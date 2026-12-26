@@ -662,3 +662,5 @@ main에서 이미 충족된 부분은 다시 만들지 않는다. **d40c06eb47**
 <!-- doc-path-refs: removed src/services/discord/queue_io/auto_queue_eligibility.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/monitoring_status.rs -->
+
+<!-- doc-path-refs: removed placeholder_controller.rs -->

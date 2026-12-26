@@ -394,3 +394,5 @@ D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상
 `codex_idle_partial_requires_pinned_body`는 격리된 라우터 포트로 등록된 actor를 반환해 유휴 게시 경계를 관찰한다. 기존 인수 조건이나 호스트의 준비 판정을 시험하지 않는다. 영수증이 없을 때와 확정된 뒤 모두 POST·PATCH가 없어야 하며, 재시작한 mailbox가 보관 파일에서 같은 메시지 ID와 본문, 원본 ID 목록을 다음 입력으로 내주어야 한다.
 
 <!-- doc-path-refs: removed ../tui_o/writer/restart_notice.rs src/services/tui_o/writer/restart_notice.rs -->
+
+<!-- doc-path-refs: removed placeholder_controller.rs -->
