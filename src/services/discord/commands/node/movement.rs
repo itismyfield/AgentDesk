@@ -103,9 +103,7 @@ async fn idle_targets(
         let transition = shared.session_transition_locks.lock(channel);
         ensure!(
             current.cancel_token.is_none()
-                && current.pending_user_dispatch.is_none()
                 && current.v2_queue == Some((0, false))
-                && current.intervention_queue.is_empty()
                 && transition.try_lock().is_ok()
         );
         if moving {

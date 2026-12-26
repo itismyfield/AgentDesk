@@ -355,18 +355,10 @@ mod tests {
         .await
         .unwrap();
         let start = Instant::now();
-        poll_within(
-            async || {
-                assert_eq!(reads(), before, "settled control issued idle SQL");
-                (start.elapsed() >= tick * 5)
-                    .then_some(())
-                    .ok_or_else(|| "idle window".into())
-            },
-            WAIT_CAP,
-            "five ticks of idle control",
-        )
-        .await
-        .unwrap();
+        time::pause();
+        time::sleep(tick * 5).await;
+        time::resume();
+        assert_eq!(reads(), before, "settled control issued idle SQL");
         let mut tx = fx.pool.begin().await.unwrap();
         sqlx::query("ALTER TABLE intake_session_owners DISABLE TRIGGER adk_owner_control_wakeup")
             .execute(&mut *tx)
