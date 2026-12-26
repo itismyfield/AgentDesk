@@ -340,10 +340,10 @@ async fn an_owner_question_refused_once_is_sent_again_for_the_same_run_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
     world.shaped("code", headless(), strict).await;
-    world.busy.store(true, Ordering::SeqCst);
+    let mut refused = world.refuse_next(false);
     world.add("code", "fix", "제목").await;
     let turn = world.turn().await;
-    assert!(!world.busy.load(Ordering::SeqCst));
+    assert_eq!(refused.try_recv().unwrap().origin, turn.origin);
     world.answer_limit(&turn, "retry").await;
     let item = world.status("code", "fix", "done").await;
     let runs = world.runs(&item).await;

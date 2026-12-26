@@ -16,7 +16,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use uuid::Uuid;
 
 use super::*;
@@ -85,13 +85,18 @@ impl Turn {
     }
 }
 
+struct Refusal {
+    deleted: Option<Arc<AtomicU64>>,
+    rejected: oneshot::Sender<Turn>,
+}
+
 struct Bots {
     http: Arc<Http>,
     pool: PgPool,
     auto_limit: Arc<AtomicBool>,
     started: UnboundedSender<Turn>,
     reviews: UnboundedSender<Turn>,
-    busy: Arc<AtomicBool>,
+    busy: Arc<Mutex<Option<Refusal>>>,
     held: watch::Sender<bool>,
     stalled: watch::Sender<bool>,
 }
@@ -129,10 +134,6 @@ impl RoutineBotHttpPort for Bots {
             let mut held = self.held.subscribe();
             held.wait_for(|held| !held).await?;
             request.admission.check().await?;
-            anyhow::ensure!(
-                !self.busy.swap(false, Ordering::SeqCst),
-                "the thread is busy"
-            );
             let (turn_id, status) = (request.origin_id.clone(), RoutineTurnStartStatus::Accepted);
             let turn = Turn {
                 metadata: request.metadata(),
@@ -142,6 +143,13 @@ impl RoutineBotHttpPort for Bots {
                 channel: request.channel_id,
                 prompt: request.prompt,
             };
+            if let Some(refusal) = self.busy.lock().unwrap().take() {
+                if let Some(deleted) = refusal.deleted {
+                    deleted.store(turn.channel, Ordering::SeqCst);
+                }
+                let _ = refusal.rejected.send(turn);
+                anyhow::bail!("the thread is busy");
+            }
             if turn.origin.starts_with("project-rule:") {
                 self.reviews.send(turn)?;
             } else if turn.origin.starts_with("project-limit:")
@@ -350,9 +358,9 @@ pub(super) struct World {
     pub node: &'static str,
     pub held: watch::Sender<bool>,
     pub stalled: watch::Sender<bool>,
-    pub busy: Arc<AtomicBool>,
+    busy: Arc<Mutex<Option<Refusal>>>,
     pub auto_limit: Arc<AtomicBool>,
-    pub deleted: Arc<AtomicU64>,
+    deleted: Arc<AtomicU64>,
     pub parent: Option<u64>,
     pub closer: Value,
     pub event_at: Option<DateTime<Utc>>,
@@ -863,6 +871,15 @@ impl World {
         answer_limit(&self.site.pool, turn, "retry", "fixture-other-agent")
             .await
             .unwrap();
+    }
+
+    pub fn refuse_next(&self, delete_thread: bool) -> oneshot::Receiver<Turn> {
+        let (rejected, received) = oneshot::channel();
+        *self.busy.lock().unwrap() = Some(Refusal {
+            deleted: delete_thread.then(|| self.deleted.clone()),
+            rejected,
+        });
+        received
     }
 
     pub async fn turn(&mut self) -> Turn {

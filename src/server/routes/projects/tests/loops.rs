@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering;
 
 use chrono::{DateTime, Utc};
 use tokio::sync::watch;
@@ -65,27 +64,35 @@ async fn each_provider_starts_in_its_own_channel_even_after_a_refused_start_pg()
     let channels = json!({"codex": "4343", "antigravity": "4444"});
     world.channels(channels).await;
     let server = world.serve(SOON);
-    world.deleted.store(5001, Ordering::SeqCst);
-    for (provider, parent, thread) in [
-        ("claude", 4242, 5000),
-        ("codex", 4343, 5002),
-        ("antigravity", 4444, 5003),
+    let mut threads = BTreeSet::new();
+    for (provider, parent, deleted) in [
+        ("claude", 4242, false),
+        ("codex", 4343, true),
+        ("antigravity", 4444, false),
     ] {
+        let mut refused = world.refuse_next(deleted);
+        world.held.send_replace(false);
         let writer = json!({"agent": "lab-agent", "provider": provider});
         world.project(provider, writer).await;
-        world.busy.store(true, Ordering::SeqCst);
         world.add(provider, provider, "초안").await;
         let turn = world.turn().await;
+        let first = refused.try_recv().unwrap();
         assert_eq!((&*turn.provider, turn.parent), (provider, parent));
-        assert_eq!(turn.channel, thread);
-        assert!(!world.busy.load(Ordering::SeqCst));
+        assert_eq!((&*first.provider, first.parent), (provider, parent));
+        assert_eq!(first.origin, turn.origin);
+        assert_ne!(turn.channel, parent);
+        assert!(threads.insert(turn.channel));
+        assert_eq!(first.channel != turn.channel, deleted);
         let started = |run: &Value| run["state"] == "started";
         let run = world.until(&turn.run(), "run", started).await;
         let left = ["error", "error_at"].map(|by| &run["evidence"][by]);
         assert_eq!(left, [&Value::Null; 2]);
+        assert_eq!(run["evidence"]["thread_id"], turn.channel.to_string());
+        world.held.send_replace(true);
         world.write(&turn).await;
         assert_eq!(world.steps(provider, provider).await, PASSED);
     }
+    world.held.send_replace(false);
     world.close(server).await;
 }
 
