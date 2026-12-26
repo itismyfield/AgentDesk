@@ -74,7 +74,6 @@ pub fn for_prompt(
         .for_prompt(account, model_id, now)
 }
 
-#[cfg(unix)]
 pub(crate) async fn for_recorded_prompt(
     pool: &sqlx::PgPool,
     model_id: Option<&str>,

@@ -1,4 +1,3 @@
-#[cfg(unix)]
 pub mod boot;
 mod control;
 mod effects_and_delivery;

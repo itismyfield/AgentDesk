@@ -624,6 +624,14 @@ pub fn handle_dcserver(
         std::process::exit(1);
     }
 
+    #[cfg(windows)]
+    let singleton = crate::services::dcserver_singleton::Singleton::acquire(
+        crate::config::runtime_root().as_deref(),
+    )
+    .inspect_err(|error| tracing::warn!(%error, "dcserver singleton unavailable; agy stays held"))
+    .ok();
+    #[cfg(windows)]
+    let replay_restart = singleton.as_ref().and_then(|held| held.recovery_root());
     #[cfg(unix)]
     let singleton = crate::services::dcserver_singleton::Singleton::acquire(
         crate::config::runtime_root().as_deref(),
@@ -634,8 +642,6 @@ pub fn handle_dcserver(
     });
     #[cfg(unix)]
     let replay_restart = singleton.recovery_root();
-    #[cfg(not(unix))]
-    let replay_restart = None;
 
     crate::config::test_instance::lifecycle::legacy_cleanup_if_unscoped(
         kill_existing_dcserver_processes,

@@ -11,7 +11,6 @@ use crate::services::provider::session_prompt;
 use crate::services::turn_host::{ExecutionMode, TurnHost};
 
 mod adk_thread;
-#[cfg(unix)]
 use super::agy_recorded;
 mod claim_bootstrap;
 mod host_refusal;
@@ -19,7 +18,6 @@ mod placeholder_handoff;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
-#[cfg(unix)]
 use replay_start::SetupError;
 mod runtime_transition;
 pub(in crate::services::discord) mod session_preparation;
@@ -98,7 +96,6 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        #[cfg(unix)]
         let early_channel_name = shared
             .core
             .lock()
@@ -107,7 +104,6 @@ pub(super) async fn handle_text_message(
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone());
         let early_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
-        #[cfg(unix)]
         let agy_ready = {
             let early_resolved_channel_name = if early_channel_name.is_none() {
                 let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
@@ -134,8 +130,6 @@ pub(super) async fn handle_text_message(
                 (channel_id, user_msg_id),
             )
         };
-        #[cfg(not(unix))]
-        let agy_ready = None;
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, agy_ready);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, (&settings_provider, channel_lookup.as_ref()), inbound, owner.as_ref(), input);
@@ -569,13 +563,9 @@ pub(super) async fn handle_text_message(
             busy_followup_retry_user_msg_id,
         )
         .await;
-        #[cfg(unix)]
         let recorded_candidate =
             agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id));
-        #[cfg(unix)]
         let recorded_selected = recorded_candidate.is_some();
-        #[cfg(not(unix))]
-        let recorded_selected = false;
         let prepared_prompt = retry_prompt::prepare(shared, &provider, channel_id, retry_prompt_context).await;
         crate::services::discord::increment_global_active(shared, "intake_after_mailbox_slot");
         let owned = owner.is_some();
@@ -621,7 +611,6 @@ pub(super) async fn handle_text_message(
             session,
             cancel: cancel_token.clone(),
             owner,
-            #[cfg(unix)]
             recorded: recorded_candidate,
             headless: false,
             compact: false,
@@ -655,7 +644,6 @@ pub(super) async fn handle_text_message(
         }
         let running = match start.launch(prepared, wait_for_completion).await {
             Ok(running) => running,
-            #[cfg(unix)]
             Err(refused) => {
                 let SetupRefused { turn, elapsed, error, owner } = refused;
                 let deferred = match owner {
@@ -674,13 +662,10 @@ pub(super) async fn handle_text_message(
                 }
                 return deferred;
             }
-            #[cfg(not(unix))]
-            Err(refused) => match refused {},
         };
         intake_latency.mark_input_written();
         intake_latency.log(channel_id.get(), provider.as_str(), "submitted");
         match running {
-            #[cfg(unix)]
             Running::Recorded(turn) => {
                 Ok(agy_recorded::Start::intake(wait_for_completion, |entry| turn.run(entry)).await?)
             }
@@ -900,7 +885,6 @@ pub(super) struct TurnStart<'a> {
     pub session: Selection,
     pub cancel: Arc<CancelToken>,
     pub owner: Option<OwnerTurn>,
-    #[cfg(unix)]
     pub recorded: Option<agy_recorded::Candidate>,
     pub headless: bool,
     pub compact: bool,
@@ -929,22 +913,17 @@ pub(super) enum Unprepared {
 }
 
 pub(super) enum Running {
-    #[cfg(unix)]
     Recorded(Box<RecordedTurn>),
     Streaming(tokio::task::JoinHandle<Result<(), String>>),
 }
 
-#[cfg(unix)]
 pub(super) struct SetupRefused {
     pub turn: ExecutionContext,
     pub elapsed: std::time::Duration,
     pub error: SetupError,
     pub owner: Option<OwnerTurn>,
 }
-#[cfg(not(unix))]
-pub(super) enum SetupRefused {}
 
-#[cfg(unix)]
 pub(super) struct RecordedTurn {
     channel: ChannelId,
     handoff: agy_recorded::Handoff,
@@ -953,7 +932,6 @@ pub(super) struct RecordedTurn {
     shared: Arc<SharedData>,
 }
 
-#[cfg(unix)]
 impl RecordedTurn {
     pub(super) async fn run(
         self,
@@ -1000,7 +978,6 @@ impl TurnStart<'_> {
         let memory = settings::memory_settings_for_binding(role);
         let injection =
             build_memory_injection_plan(provider, session.session_id.is_some(), session.dispatch);
-        #[cfg(unix)]
         let agy_resume = match self.recorded.as_mut() {
             Some(candidate) if !session.expired && !session.cleared => {
                 candidate
@@ -1009,8 +986,6 @@ impl TurnStart<'_> {
             }
             _ => None,
         };
-        #[cfg(not(unix))]
-        let agy_resume: Option<String> = None;
         if self.compact && agy_resume.is_none() {
             return Err(Unprepared::NoConversation);
         }
@@ -1147,10 +1122,7 @@ impl TurnStart<'_> {
         let launch = turn_launch_settings(shared, channel, role).await;
         let (model, effort) = launch.model_and_effort(provider).await;
         let name = session.channel_name.as_deref();
-        #[cfg(unix)]
         let recorded = self.recorded.is_some();
-        #[cfg(not(unix))]
-        let recorded = false;
         post_adk_session_status_for_channel(
             shared,
             channel,
@@ -1244,9 +1216,6 @@ impl TurnStart<'_> {
         let mode = ExecutionMode::for_request(provider, channel.get(), tmux);
         let existing =
             || crate::services::turn_host::for_key(pool, provider, channel.get(), key, mode);
-        #[cfg(not(unix))]
-        let host: TurnHost = existing().await;
-        #[cfg(unix)]
         let (recorded, host): (_, TurnHost) = if *provider == ProviderKind::Antigravity {
             let attempted = std::time::Instant::now();
             let handoff = match self.recorded {
@@ -1281,10 +1250,7 @@ impl TurnStart<'_> {
         } else {
             (None, existing().await)
         };
-        #[cfg(unix)]
         let announces = !(self.headless && recorded.is_some());
-        #[cfg(not(unix))]
-        let announces = true;
         let turn_id = crate::db::turns::discord_turn_id(channel.get(), turn.user_msg_id);
         emit_planned_session_strategy(
             shared,
@@ -1300,7 +1266,6 @@ impl TurnStart<'_> {
             crate::logging::intake_stage::mark(turn.user_msg_id, "turn_start", None);
             typing_indicator::start_launched_turn(shared, http.clone(), provider, &turn, &host);
         }
-        #[cfg(unix)]
         if let Some(handoff) = recorded {
             return Ok(Running::Recorded(Box::new(RecordedTurn {
                 channel,

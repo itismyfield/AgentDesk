@@ -1156,7 +1156,9 @@ mod relay_retention_tests {
     use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::launch::{RelayLaunch, serve};
     use crate::services::agy_acp::{Launch, relay::Relay};
+    #[cfg(unix)]
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    #[cfg(unix)]
     use crate::services::session_host::ServerWitness;
     use std::sync::Arc;
 
@@ -1166,6 +1168,7 @@ mod relay_retention_tests {
         owner.runtime_root = root.display().to_string();
         let plan = RecordedStdio {
             logical_channel: channel,
+            #[cfg(unix)]
             endpoint: HerdrLaunchEndpoint {
                 execution_node: owner.owner_node.clone(),
                 config_key: "fixture".into(),
@@ -1175,6 +1178,7 @@ mod relay_retention_tests {
             owner,
             identity: SessionIdentityKind::DiscordChannel,
             execution_nonce: Uuid::new_v4(),
+            #[cfg(unix)]
             witness: ServerWitness::for_test(1),
         };
         let tmp = root.join(format!("agy_acp/{channel}/tmp"));

@@ -12,10 +12,11 @@ use super::{
 #[cfg(unix)]
 use super::{SourceGrant, SourceRelease, SourceSeal};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+#[cfg(not(windows))]
 use crate::services::discord::runtime_store::AtomicWriteContext;
-use crate::services::discord::runtime_store::durable_publish::{
-    FlushStatus, critical_publish_status,
-};
+use crate::services::discord::runtime_store::durable_publish::FlushStatus;
+#[cfg(not(windows))]
+use crate::services::discord::runtime_store::durable_publish::critical_publish_status;
 
 impl Serialize for State {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -134,7 +135,6 @@ impl ChannelStore {
             .map(|(store, _)| store)
     }
 
-    #[cfg(unix)]
     pub(super) fn open_activated(
         root: &OwnedRuntimeRoot,
         runtime_root: &Path,
@@ -528,7 +528,6 @@ pub(super) fn source_route(
     Ok(found)
 }
 
-#[cfg(unix)]
 pub(super) fn any_projected_attempt(
     path: &Path,
     namespace: &str,
@@ -571,9 +570,16 @@ fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String
     Ok(Worker { thread, done })
 }
 
+#[cfg(not(windows))]
 pub(super) fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
     let context = AtomicWriteContext::new("native-settlement").durable_root(root);
     critical_publish_status(path, bytes, context)
+}
+
+#[cfg(windows)]
+pub(super) fn write(_: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
+    use crate::services::discord::runtime_store::durable_publish::publish_write_through;
+    publish_write_through(path, bytes).map(|_| FlushStatus::Flushed)
 }
 
 pub(super) fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {

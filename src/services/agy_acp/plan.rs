@@ -2,8 +2,10 @@ use uuid::Uuid;
 
 use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+#[cfg(unix)]
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
 use crate::services::session_host::ServerWitness;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,10 +17,12 @@ pub enum Driver {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedStdio {
     pub logical_channel: u64,
+    #[cfg(unix)]
     pub endpoint: HerdrLaunchEndpoint,
     pub owner: HostedOwner,
     pub identity: SessionIdentityKind,
     pub execution_nonce: Uuid,
+    #[cfg(unix)]
     pub witness: ServerWitness,
 }
 
@@ -49,7 +53,7 @@ impl ExecutionPlan {
         } else {
             Driver::Disabled
         };
-        let recorded = host.filter(|_| driver == Driver::Acp && cfg!(unix));
+        let recorded = host.filter(|_| driver == Driver::Acp);
         Self { driver, recorded }
     }
 }

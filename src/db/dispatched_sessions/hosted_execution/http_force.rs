@@ -10,6 +10,17 @@ pub fn placed_execution(
     (record.location.is_some() && owner_matches_row(&record.owner, identity)).then_some(*record)
 }
 
+#[cfg(windows)]
+pub fn relay_execution(
+    raw: Option<&Value>,
+    identity: &[Option<String>; 4],
+) -> Option<HostedExecution> {
+    let HostedRecord::Known(record) = HostedRecord::decode(raw) else {
+        return None;
+    };
+    (record.location.is_none() && owner_matches_row(&record.owner, identity)).then_some(*record)
+}
+
 pub async fn active_dispatch_pg(pool: &PgPool, session_id: i64) -> Result<Option<String>, String> {
     sqlx::query_scalar("SELECT active_dispatch_id FROM sessions WHERE id = $1")
         .bind(session_id)

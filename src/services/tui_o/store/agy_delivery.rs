@@ -231,7 +231,6 @@ impl State {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn autonomous(&self) -> bool {
         self.live
             .as_ref()
@@ -287,14 +286,12 @@ impl State {
         self.recorded.is_some()
     }
 
-    #[cfg(unix)]
     pub(crate) fn empty_reservation(&self) -> Option<&Live> {
         self.live
             .as_ref()
             .filter(|live| !self.sealed() && self.last_seq == 0 && live.cards.is_empty())
     }
 
-    #[cfg(unix)]
     pub(crate) fn unsent_failure(&self) -> bool {
         self.sealed()
             && self.last_seq == 0
@@ -414,17 +411,12 @@ impl State {
 
 enum Backing<'a> {
     Pane(&'a mut ChannelStore),
-    #[cfg(unix)]
-    Recorded {
-        failed: bool,
-    },
+    Recorded { failed: bool },
 }
 
-#[cfg(unix)]
 static JOURNAL_RELEASE: std::sync::OnceLock<tokio::sync::watch::Sender<()>> =
     std::sync::OnceLock::new();
 
-#[cfg(unix)]
 pub(crate) fn journal_release() -> tokio::sync::watch::Receiver<()> {
     JOURNAL_RELEASE
         .get_or_init(|| tokio::sync::watch::channel(()).0)
@@ -436,7 +428,6 @@ struct JournalLock(Option<durable::LockedFile>);
 impl Drop for JournalLock {
     fn drop(&mut self) {
         drop(self.0.take());
-        #[cfg(unix)]
         if let Some(release) = JOURNAL_RELEASE
             .get()
             .filter(|release| release.receiver_count() > 0)
@@ -469,7 +460,6 @@ impl<'a> Journal<'a> {
         Self::open_at(Backing::Pane(store), &dir, plan, lease)
     }
 
-    #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
         if plan.recorded.footer.is_none() {
             return Err(damage("recorded agy replay requires a recorded plan"));
@@ -488,7 +478,6 @@ impl<'a> Journal<'a> {
         let (path, lock, saved) = Self::locked(dir, plan.key)?;
         let state = match saved {
             Some(state) => {
-                #[cfg(unix)]
                 if matches!(backing, Backing::Recorded { .. }) && state.live.is_none() {
                     return Err(damage("recorded agy journal has no execution custody"));
                 }
@@ -524,7 +513,6 @@ impl<'a> Journal<'a> {
         })
     }
 
-    #[cfg(unix)]
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
@@ -547,7 +535,6 @@ impl<'a> Journal<'a> {
         )
     }
 
-    #[cfg(unix)]
     fn live_at(
         backing: Backing<'a>,
         dir: &Path,
@@ -618,7 +605,6 @@ impl<'a> Journal<'a> {
         Ok(journal)
     }
 
-    #[cfg(unix)]
     pub(crate) fn close_cleared(
         root: &Path,
         lease: TurnLease,
@@ -665,7 +651,6 @@ impl<'a> Journal<'a> {
         Ok(true)
     }
 
-    #[cfg(unix)]
     pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
         if !matches!(self.backing, Backing::Recorded { failed: false })
             || self.state.empty_reservation().is_none()
@@ -675,7 +660,6 @@ impl<'a> Journal<'a> {
         Ok(durable::unlink_synced(&self.path, false)?)
     }
 
-    #[cfg(unix)]
     pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         if self.state.sealed() {
             return self.state.validate_plan(plan);
@@ -740,7 +724,6 @@ impl<'a> Journal<'a> {
             Backing::Pane(store) => {
                 store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
             }
-            #[cfg(unix)]
             Backing::Recorded { failed } => {
                 if *failed {
                     return Err(StoreError::Rejected(
@@ -769,9 +752,8 @@ fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
     durable::read_json(path)
 }
 
-#[cfg(unix)]
 fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBuf>, StoreError> {
-    if channel == 0 || !super::PARENT_DIR_FSYNC_FLUSHES || !fs::symlink_metadata(root)?.is_dir() {
+    if channel == 0 || !fs::symlink_metadata(root)?.is_dir() {
         return Err(damage("invalid recorded agy runtime root or destination"));
     }
     let base = root.join(super::STORE_DIR_NAME);
@@ -801,7 +783,6 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-#[cfg(unix)]
 pub(crate) fn holds_recorded(
     root: &Path,
     key: TurnKey,
@@ -882,7 +863,6 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
     Ok(states)
 }
 
-#[cfg(unix)]
 pub fn running_input(
     root: &Path,
     channel: u64,
@@ -894,7 +874,6 @@ pub fn running_input(
         .map(|(message, _)| message))
 }
 
-#[cfg(unix)]
 pub fn running_origins(root: &Path, channel: u64) -> Result<Vec<(NonZeroU64, String)>, StoreError> {
     let mut found = Vec::new();
     for state in survey(root, channel)?.iter().filter(|s| !s.is_terminal()) {
@@ -935,5 +914,44 @@ impl TurnLease {
                     .await
                     .map_err(|error| error.to_string())?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_recorded_journal_opens_and_replaces_on_every_platform() {
+        let root = tempfile::tempdir().unwrap();
+        let lease = TurnLease {
+            key: TurnKey {
+                destination: NonZeroU64::new(833_900_001).unwrap(),
+                id: NonZeroU64::new(100_000_833_900_002).unwrap(),
+                nonce: Uuid::new_v4(),
+            },
+            revision: NonZeroU64::MIN,
+        };
+        let execution = Uuid::new_v4();
+        let source = (execution, &["input-1".to_owned()][..], None);
+        let mut journal = Journal::live_recorded(root.path(), lease, source, None, true).unwrap();
+        journal.commit(|state| state.reposted.push(7)).unwrap();
+        drop(journal);
+        let reopened = Journal::live_recorded(root.path(), lease, source, None, false).unwrap();
+        assert_eq!(reopened.state().reposted, [7]);
+        let dir = recorded_dir(root.path(), 833_900_001, false)
+            .unwrap()
+            .unwrap();
+        let names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| !name.to_string_lossy().ends_with(".tmp")),
+            "{names:?}"
+        );
+        assert!(holds_recorded(root.path(), lease.key, execution).unwrap());
     }
 }

@@ -9,6 +9,7 @@ use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use super::{ChannelStore, StoreError, store};
 
 use store::BootStamp;
+#[cfg(unix)]
 pub use store::confirm_legacy_file;
 
 fn unconfirmed(error: std::io::Error) -> StoreError {
@@ -61,6 +62,7 @@ struct SourceAddress {
     serial: u64,
 }
 
+#[cfg(unix)]
 fn find_address(
     addresses: &[SourceAddress],
     source: &super::SourceId,
@@ -176,6 +178,7 @@ impl ActivationRoot {
             crate::domain::file_sync::fsync_parent_dir(&target).map_err(unconfirmed)?;
             owner.directory = target;
         }
+        #[cfg(unix)]
         owner.publish_legacy_files()?;
         Ok(owner)
     }
@@ -213,6 +216,7 @@ impl ActivationRoot {
         format!("native-source-bind:{}", blake3::hash(key.as_bytes()))
     }
 
+    #[cfg(unix)]
     fn source_addresses(
         &self,
         source: &super::SourceId,
@@ -226,6 +230,7 @@ impl ActivationRoot {
         Ok((path, addresses))
     }
 
+    #[cfg(unix)]
     pub fn pin_source_address(
         &self,
         source: &super::SourceId,
@@ -277,6 +282,7 @@ impl ActivationRoot {
         ))
     }
 
+    #[cfg(unix)]
     pub fn source_route(
         &self,
         source: &super::SourceId,
@@ -446,10 +452,12 @@ fn channel_files(dir: &Path) -> Result<BTreeSet<u64>, StoreError> {
 }
 
 impl ActivationRoot {
+    #[cfg(unix)]
     fn legacy_stage(&self) -> PathBuf {
         self.directory.join(self.active.lineage.to_string())
     }
 
+    #[cfg(unix)]
     fn legacy_queue_dir(&self) -> Result<PathBuf, StoreError> {
         let runtime = self.legacy_root()?;
         let dir = runtime
@@ -459,6 +467,7 @@ impl ActivationRoot {
         Ok(dir)
     }
 
+    #[cfg(unix)]
     fn publish_legacy_files(&self) -> Result<(), StoreError> {
         let stage = self.legacy_stage();
         store::check_directory(&self.runtime, &stage)?;
@@ -485,6 +494,7 @@ impl ActivationRoot {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn adopt_legacy_queues(&self, writer_live: impl Fn(u64) -> bool) -> Result<(), StoreError> {
         use crate::services::turn_orchestrator::queued_head::v2::{Owner, sources};
         let runtime = self.legacy_root()?;

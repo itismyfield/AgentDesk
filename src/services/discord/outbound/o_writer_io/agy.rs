@@ -1,4 +1,3 @@
-#[cfg(unix)]
 pub mod recovery;
 use std::num::NonZeroU64;
 
@@ -182,7 +181,6 @@ impl Transport for GatewayPort {
     }
 }
 
-#[cfg(unix)]
 impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort {
     async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
         use super::http_status;
@@ -251,23 +249,19 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
     }
 }
 
-#[cfg(any(unix, test, feature = "test-support"))]
 pub use projection::AgyProjection;
 
-#[cfg(any(unix, test, feature = "test-support"))]
 pub mod projection {
     use std::sync::Arc;
     use std::time::Instant;
 
     use super::serenity::ChannelId;
-    #[cfg(unix)]
     use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
     use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
     };
-    #[cfg(unix)]
     use crate::services::tui_o::writer::agy_delivery::{TranscriptMetadata, TranscriptSource};
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
@@ -293,7 +287,6 @@ pub mod projection {
         }
     }
 
-    #[cfg(unix)]
     async fn completed_turn(
         pool: &sqlx::PgPool,
         token_hash: &str,
@@ -337,7 +330,6 @@ pub mod projection {
             self.0.signal_recorded_prompt_ended(lease.key);
         }
 
-        #[cfg(unix)]
         async fn steering_members(
             &self,
             key: crate::services::tui_o::store::agy_delivery::TurnKey,
@@ -353,7 +345,6 @@ pub mod projection {
                 .map_err(|error| error.to_string())
         }
 
-        #[cfg(unix)]
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
@@ -376,7 +367,9 @@ pub mod projection {
                 ApiFrictionRecordContext, extract_api_friction_reports, store_api_friction_reports,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
-            use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{measure_completion, note_last_turn, record_completion, record_effects, turn_role};
+            use crate::services::discord::turn_finalizer::writer_completion::{
+                measure_completion, note_last_turn, record_completion, record_effects, turn_role,
+            };
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self

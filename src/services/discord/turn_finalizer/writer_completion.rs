@@ -1,20 +1,22 @@
-use super::{
-    ApiFrictionExtraction, ChannelId, ExecutionContext, ProviderKind, SessionTranscriptEvent,
-    SharedData, TurnTokenUsage,
-};
+use crate::db::session_transcripts::SessionTranscriptEvent;
+use crate::db::turns::TurnTokenUsage;
 use crate::db::{
     session_agent_resolution::session_row_agent_pg,
     session_status::IDLE,
     turns::{self, PersistTurnOwned, TerminalOutcome, TurnMeasurement},
 };
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::domain::provider::ProviderKind;
+use crate::services::api_friction::ApiFrictionExtraction;
 use crate::services::api_friction::{
     ApiFrictionRecordContext, PendingFrictionMemory, capture_api_friction_reports,
     remember_api_friction,
 };
+use crate::services::discord::turn_finalizer::execution_context::ExecutionContext;
 use crate::services::discord::turn_finalizer::recall_feedback::{
     analyze_recall_feedback_turn, transcript_contains_explicit_memento_tool_call,
 };
+use crate::services::discord::{ChannelId, SharedData};
 use crate::services::discord::{
     adk_session, metrics,
     settings::{self, RoleBinding, SettingsChannel},
@@ -25,6 +27,7 @@ use crate::services::memory::{
 };
 use crate::services::observability::{AgentQualityEvent, RecordedTurnCompletion};
 use chrono::{DateTime, Utc};
+use std::sync::Arc;
 
 const MEMORY_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -466,5 +469,159 @@ async fn store_writer_reminders(
         && let Err(error) = turn_end_wip_warning::store(pool, provider, channel, &warning).await
     {
         tracing::warn!(%error, "writer WIP warning not stored");
+    }
+}
+
+impl crate::services::discord::shared_state::ChannelOwners {
+    pub async fn import_delivery(
+        &self,
+        shared: &crate::services::discord::SharedData,
+        delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
+    ) -> Result<
+        (
+            Arc<crate::services::discord::native_owners::ChannelOwner>,
+            bool,
+        ),
+        String,
+    > {
+        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+        let owner = self.channel(delivery.channel).await?;
+        let mut store = owner.lock().await;
+        if store.namespace() != format!("{}/{}", shared.provider.as_str(), shared.token_hash) {
+            return Err("native delivery namespace changed".into());
+        }
+        store
+            .delivery_event(DeliveryEvent::Import(delivery.clone()))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let awaits_receipt = store.awaits_receipt(delivery);
+        drop(store);
+        Ok((owner, awaits_receipt))
+    }
+}
+
+impl crate::services::discord::native_owners::ChannelOwner {
+    pub async fn receipt_committed(
+        self: Arc<Self>,
+        shared: &Arc<crate::services::discord::SharedData>,
+        unreceived: Option<crate::services::turn_orchestrator::native_settlement::Delivery>,
+    ) -> Result<(), String> {
+        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+        if let Some(delivery) = unreceived {
+            self.lock()
+                .await
+                .delivery_event(DeliveryEvent::Receipt(delivery))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            drain_reactions(&shared, &self).await;
+        });
+        Ok(())
+    }
+}
+
+pub(in crate::services::discord) async fn drain_reactions(
+    shared: &Arc<crate::services::discord::SharedData>,
+    owner: &crate::services::discord::native_owners::ChannelOwner,
+) {
+    use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewState};
+    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+    use TurnViewState::{Completed, Stopped};
+    let _driver = owner.reactions.lock().await;
+    let work = owner.lock().await.pending_reactions();
+    for (delivery, id) in work {
+        let channel = ChannelId::new(delivery.channel);
+        let message = poise::serenity_prelude::MessageId::new(id);
+        let view = &shared.turn_view_reconciler;
+        let state = if delivery.stopped { Stopped } else { Completed };
+        let marked = view.native_marker(shared, channel, message, state).await;
+        match marked {
+            TurnViewDelivery::Failed => continue,
+            TurnViewDelivery::FailedPermanent => {
+                tracing::warn!(
+                    channel_id = channel.get(),
+                    message = id,
+                    "native reaction unavailable"
+                );
+            }
+            TurnViewDelivery::Delivered => {}
+        }
+        if let Err(error) = owner
+            .lock()
+            .await
+            .delivery_event(DeliveryEvent::Ack(delivery, id))
+            .await
+        {
+            tracing::warn!(
+                channel_id = channel.get(),
+                message = id,
+                ?error,
+                "native reaction acknowledgement failed"
+            );
+            return;
+        }
+    }
+}
+
+pub fn drain_agy_at_boot(shared: &Arc<crate::services::discord::SharedData>) {
+    if shared.provider != crate::services::provider::ProviderKind::Antigravity {
+        return;
+    }
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let Some(owners) = shared.restart.native_channel_owners.get() else {
+            return;
+        };
+        for channel in owners.recovery_channels() {
+            if let Ok(owner) = owners.channel(channel).await {
+                drain_reactions(&shared, &owner).await;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod agy_delivery_owner_tests {
+    use crate::services::discord::shared_state::ChannelOwners;
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::native_settlement::{Delivery, boot::ActivationRoot};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn agy_completion_after_a_posted_reply_commits_once_across_a_restart() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let base = root.path().canonicalize().unwrap();
+        let authority =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let namespace = format!("antigravity/{}", shared.token_hash);
+        let open = || {
+            let active = ActivationRoot::activate(&authority, &base, &namespace, || Ok(()));
+            ChannelOwners::new(active.unwrap()).unwrap()
+        };
+        let delivery = Delivery {
+            channel: 8_342,
+            primary: 41,
+            execution: "agy-execution".into(),
+            evidence: "agy-evidence".into(),
+            messages: [41].into(),
+            stopped: false,
+        };
+        let owners = open();
+        let (owner, awaits) = owners.import_delivery(&shared, &delivery).await.unwrap();
+        let committed = owner.lock().await.settlement().revision();
+        let (_, again) = owners.import_delivery(&shared, &delivery).await.unwrap();
+        assert!(awaits && again);
+        assert_eq!(owner.lock().await.settlement().revision(), committed);
+        drop((owner, owners));
+        let owners = open();
+        let owner = owners.channel(delivery.channel).await.unwrap();
+        assert!(owner.lock().await.awaits_receipt(&delivery));
+        assert_eq!(owner.lock().await.settlement().revision(), committed);
+        owners.import_delivery(&shared, &delivery).await.unwrap();
+        assert_eq!(owner.lock().await.settlement().revision(), committed);
     }
 }

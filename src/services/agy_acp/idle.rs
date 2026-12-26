@@ -55,6 +55,7 @@ pub async fn poll_idle_relay(
     channel: u64,
     owner: &str,
     nonce: Uuid,
+    clear: bool,
 ) -> io::Result<IdleRelay> {
     let scope = IdleScope {
         root: root.to_owned(),
@@ -64,7 +65,12 @@ pub async fn poll_idle_relay(
         nonce,
     };
     let (dir, header, prefix, end) = tokio::task::spawn_blocking(move || scope.inspect()).await??;
-    match relay::retire_idle(&dir, header, end).await {
+    let asked = if clear {
+        relay::retire_quiet(&dir, header, end).await
+    } else {
+        relay::retire_idle(&dir, header, end).await
+    };
+    match asked {
         Ok(true) => Ok(IdleRelay::Retiring),
         Ok(false) => Ok(IdleRelay::Pending),
         Err(error)

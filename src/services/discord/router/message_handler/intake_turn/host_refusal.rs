@@ -49,11 +49,7 @@ pub(super) async fn admitted_owner_uploads(
     let notice = if *provider == ProviderKind::Antigravity
         && matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
     {
-        if cfg!(unix) {
-            "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
-        } else {
-            "Windows에서는 아직 agy 채널 대화를 지원하지 않아요."
-        }
+        "이 채널에서 agy를 사용하려면 관리자에게 ACP 채널 등록을 요청해 주세요."
     } else {
         "세션을 준비할 수 없어 요청을 시작하지 못했어요. 잠시 후 다시 시도해 주세요. 문제가 계속되면 관리자에게 문의해 주세요."
     };

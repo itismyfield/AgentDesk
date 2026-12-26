@@ -12,6 +12,7 @@ use super::terminal_handler::withdrawal_notice_expired;
 use super::{Arc, ChannelId, SharedData, TurnKey};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::turn_finalizer::writer_completion::drain_reactions;
 use crate::services::discord::{
     receipt_settle, safety_refusal_card, turn_view_reconciler::TurnViewTarget,
 };
@@ -704,88 +705,4 @@ fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {
         return Err("native effect source proof changed".into());
     }
     Ok(proof)
-}
-
-impl crate::services::discord::shared_state::ChannelOwners {
-    pub async fn import_delivery(
-        &self,
-        shared: &SharedData,
-        delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
-    ) -> Result<(Arc<ChannelOwner>, bool), String> {
-        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-        let owner = self.channel(delivery.channel).await?;
-        let mut store = owner.lock().await;
-        if store.namespace() != format!("{}/{}", shared.provider.as_str(), shared.token_hash) {
-            return Err("native delivery namespace changed".into());
-        }
-        store
-            .delivery_event(DeliveryEvent::Import(delivery.clone()))
-            .await
-            .map_err(|e| format!("{e:?}"))?;
-        let awaits_receipt = store.awaits_receipt(delivery);
-        drop(store);
-        Ok((owner, awaits_receipt))
-    }
-}
-
-impl ChannelOwner {
-    pub async fn receipt_committed(
-        self: Arc<Self>,
-        shared: &Arc<SharedData>,
-        unreceived: Option<crate::services::turn_orchestrator::native_settlement::Delivery>,
-    ) -> Result<(), String> {
-        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-        if let Some(delivery) = unreceived {
-            self.lock()
-                .await
-                .delivery_event(DeliveryEvent::Receipt(delivery))
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-        }
-        let shared = shared.clone();
-        tokio::spawn(async move {
-            drain_reactions(&shared, &self).await;
-        });
-        Ok(())
-    }
-}
-
-pub(super) async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
-    use crate::services::discord::turn_view_reconciler::{TurnViewDelivery, TurnViewState};
-    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-    use TurnViewState::{Completed, Stopped};
-    let _driver = owner.reactions.lock().await;
-    let work = owner.lock().await.pending_reactions();
-    for (delivery, id) in work {
-        let channel = ChannelId::new(delivery.channel);
-        let message = MessageId::new(id);
-        let view = &shared.turn_view_reconciler;
-        let state = if delivery.stopped { Stopped } else { Completed };
-        let marked = view.native_marker(shared, channel, message, state).await;
-        match marked {
-            TurnViewDelivery::Failed => continue,
-            TurnViewDelivery::FailedPermanent => {
-                tracing::warn!(
-                    channel_id = channel.get(),
-                    message = id,
-                    "native reaction unavailable"
-                );
-            }
-            TurnViewDelivery::Delivered => {}
-        }
-        if let Err(error) = owner
-            .lock()
-            .await
-            .delivery_event(DeliveryEvent::Ack(delivery, id))
-            .await
-        {
-            tracing::warn!(
-                channel_id = channel.get(),
-                message = id,
-                ?error,
-                "native reaction acknowledgement failed"
-            );
-            return;
-        }
-    }
 }

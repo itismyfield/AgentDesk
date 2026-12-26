@@ -168,45 +168,10 @@ fn write_and_rename(
 }
 
 #[cfg(windows)]
-pub(crate) fn rename_write_through(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-
-    fn wide(path: &Path) -> io::Result<Vec<u16>> {
-        let name = path
-            .file_name()
-            .ok_or_else(|| io::Error::other("missing publication name"))?;
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let absolute = fs::canonicalize(parent)?.join(name);
-        let mut units: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-        if units.contains(&0) {
-            return Err(io::Error::other("publication path contains a NUL"));
-        }
-        units.push(0);
-        Ok(units)
-    }
-
-    let (from, to) = (wide(from)?, wide(to)?);
-    if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
+use crate::domain::file_sync::rename_write_through;
 
 #[cfg(windows)]
-pub(crate) fn publish_write_through(path: &Path, data: &str) -> Result<FlushStatus, String> {
+pub fn publish_write_through(path: &Path, data: &str) -> Result<FlushStatus, String> {
     write_and_rename(
         path,
         |file| file.write_all(data.as_bytes()),

@@ -1,8 +1,10 @@
-#[cfg(unix)]
 use super::SharedData;
+#[cfg(windows)]
+use crate::services::agy_acp::relay::launch::agy_process_ended;
+#[cfg(unix)]
+use crate::services::session_host::agy_process_ended;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
-#[cfg(unix)]
 use std::sync::Arc;
 
 pub enum IdleCleanupRow<'a> {
@@ -365,7 +367,6 @@ mod recap_cleanup_tests {
     }
 }
 
-#[cfg(unix)]
 pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     use crate::services::provider::ProviderKind;
     use std::sync::atomic::Ordering;
@@ -428,7 +429,6 @@ pub async fn cleanup_idle_agy(shared: &Arc<SharedData>) {
     }
 }
 
-#[cfg(unix)]
 async fn retire_idle_agy(
     shared: &Arc<SharedData>,
     pool: &PgPool,
@@ -470,10 +470,10 @@ async fn retire_idle_agy(
         || record.execution_nonce != candidate_nonce
         || record.owner.owner_node != node
         || std::path::Path::new(&record.owner.runtime_root) != root
-        || record
-            .location
-            .as_ref()
-            .is_none_or(|location| location.execution_node != node)
+        || match &record.location {
+            Some(location) => location.execution_node != node,
+            None => cfg!(unix),
+        }
     {
         return Ok(());
     }
@@ -513,7 +513,7 @@ async fn retire_idle_agy(
     {
         return Ok(());
     }
-    if end_agy_relay(channel, record, selector.is_none()).await? != IdleRelay::Sealed
+    if end_agy_relay(channel, record, (selector.is_none(), false)).await? != IdleRelay::Sealed
         || !idle_agy_local(shared, channel).await
     {
         return Ok(());
@@ -532,7 +532,6 @@ async fn retire_idle_agy(
     Ok(())
 }
 
-#[cfg(unix)]
 pub(super) async fn agy_custody_settled(
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
     setup_only: bool,
@@ -554,11 +553,10 @@ pub(super) async fn agy_custody_settled(
     .unwrap_or(false)
 }
 
-#[cfg(unix)]
-pub(super) async fn end_agy_relay(
+pub async fn end_agy_relay(
     channel: ChannelId,
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-    setup_only: bool,
+    (setup_only, clear): (bool, bool),
 ) -> Result<crate::services::agy_acp::IdleRelay, String> {
     use crate::services::agy_acp::{IdleRelay, poll_idle_relay};
     let (Ok(nonce), Some(source)) = (
@@ -572,7 +570,7 @@ pub(super) async fn end_agy_relay(
     if !agy_custody_settled(record, setup_only).await {
         return Ok(IdleRelay::Pending);
     }
-    let poll_relay = || poll_idle_relay(root, source, channel, &owner.owner_node, nonce);
+    let poll_relay = || poll_idle_relay(root, source, channel, &owner.owner_node, nonce, clear);
     let initial = poll_relay().await.map_err(|error| error.to_string())?;
     if initial == IdleRelay::Pending {
         return Ok(initial);
@@ -582,11 +580,9 @@ pub(super) async fn end_agy_relay(
         loop {
             if sealed {
                 let observed = record.clone();
-                if tokio::task::spawn_blocking(move || {
-                    crate::services::session_host::agy_process_ended(&observed)
-                })
-                .await
-                .unwrap_or(false)
+                if tokio::task::spawn_blocking(move || agy_process_ended(&observed))
+                    .await
+                    .unwrap_or(false)
                 {
                     return;
                 }
@@ -601,7 +597,6 @@ pub(super) async fn end_agy_relay(
     Ok(ended.map_or(IdleRelay::Retiring, |()| IdleRelay::Sealed))
 }
 
-#[cfg(unix)]
 async fn idle_agy_selector(
     tx: &mut sqlx::PgConnection,
     id: i64,
@@ -625,14 +620,12 @@ async fn idle_agy_selector(
     .await
 }
 
-#[cfg(unix)]
 pub fn agy_delivery_idle(shared: &SharedData, channel: ChannelId) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
         && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
         && !shared.delivery_lease(channel).is_held()
 }
 
-#[cfg(unix)]
 async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     use crate::services::provider::ProviderKind::Antigravity;
     use crate::services::turn_orchestrator::{

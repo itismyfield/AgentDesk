@@ -1,4 +1,3 @@
-#![cfg(unix)]
 use super::OwnedRuntimeRoot;
 use crate::services::dcserver_singleton::issuer_key::SingletonRootKey;
 use std::{fs::File, path::PathBuf, sync::Arc};

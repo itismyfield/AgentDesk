@@ -242,7 +242,6 @@ pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> R
 }
 
 pub(crate) type BorrowedLease<'a> = &'a UnplacedLease;
-#[cfg(unix)]
 pub(crate) type OwnedLease = UnplacedLease;
 
 pub(crate) async fn resolve_leased(

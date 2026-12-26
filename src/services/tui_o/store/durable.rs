@@ -120,6 +120,9 @@ fn replace_with(
 ) -> io::Result<()> {
     let tmp = tmp_path(path);
     write_synced(&tmp, bytes, create)?;
+    #[cfg(windows)]
+    crate::domain::file_sync::rename_write_through(&tmp, path)?;
+    #[cfg(not(windows))]
     fs::rename(&tmp, path)?;
     #[cfg(any(test, feature = "test-support"))]
     fault::strike(path, fault::Step::ReplaceDirSync)?;

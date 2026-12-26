@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use std::future::Future;
 use std::io::ErrorKind::{ConnectionRefused, NotFound};
 use std::num::NonZeroU64;
@@ -12,7 +10,11 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force::placed_execution};
+use crate::db::dispatched_sessions::hosted_execution::HostedState;
+#[cfg(unix)]
+use crate::db::dispatched_sessions::hosted_execution::http_force::placed_execution;
+#[cfg(windows)]
+use crate::db::dispatched_sessions::hosted_execution::http_force::relay_execution as placed_execution;
 use crate::services::agy_acp::relay::{CancelExecution, cancel_execution};
 
 const EXECUTION: &str = "x-agentdesk-acp-execution";

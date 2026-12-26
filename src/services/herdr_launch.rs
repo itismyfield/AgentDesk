@@ -511,6 +511,7 @@ async fn open(
     let owner = &launch.owner;
     let launching = clear_epoch::Launching::for_launch(owner).map_err(HerdrLaunchError::Prepare)?;
     let endpoint = admit(launch.endpoint.as_ref())?.clone();
+    #[cfg(unix)]
     if relay_plan(relay).is_some_and(|plan| {
         (&plan.owner, plan.identity, &plan.endpoint) != (owner, identity, &endpoint)
     }) {

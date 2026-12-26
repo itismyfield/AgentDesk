@@ -259,8 +259,13 @@ impl HostedExecution {
                 && e.provider_process.pid > 0
                 && filled(&[&e.root.start, &e.provider_process.start, &e.provenance])
         });
+        let relay_only = owner.provider == "antigravity" && source.initial_source.is_some();
         let bound_ok = self.state != HostedState::Bound
-            || (self.location.is_some() && self.expected.is_some());
+            || match (&self.location, &self.expected) {
+                (Some(_), Some(_)) => true,
+                (None, None) => relay_only,
+                _ => false,
+            };
         self.schema == HOSTED_EXECUTION_SCHEMA
             && filled(&[
                 &self.execution_nonce,
@@ -315,6 +320,44 @@ impl HostedRecord {
                 record.state == HostedState::Retired && record.external().is_none()
             }
             Self::Unknown(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_support::{location, owner, record};
+    use super::*;
+
+    #[test]
+    fn only_an_agy_relay_execution_is_bound_without_a_host_location() {
+        let relay = |provider: &str, source: Option<&str>, placed: bool| {
+            let owner = HostedOwner {
+                provider: provider.into(),
+                ..owner("833900001")
+            };
+            let mut bound = record(
+                &owner,
+                "0123456789abcdef0123456789abcdef",
+                HostedState::Bound,
+            );
+            bound.source_ref.initial_source = source.map(str::to_owned);
+            bound.expected = None;
+            bound.location = placed.then(|| location("p_1"));
+            HostedRecord::decode(Some(&serde_json::to_value(bound).unwrap()))
+        };
+        let journal = Some("3f1c9e1e-0000-4000-8000-000000000001:C:\\adk\\ar\\relay");
+        assert!(matches!(
+            relay("antigravity", journal, false),
+            HostedRecord::Known(_)
+        ));
+        for refused in [
+            relay("claude", journal, false),
+            relay("codex", journal, false),
+            relay("antigravity", None, false),
+            relay("antigravity", journal, true),
+        ] {
+            assert!(matches!(refused, HostedRecord::Unknown(_)), "{refused:?}");
         }
     }
 }

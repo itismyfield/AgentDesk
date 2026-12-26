@@ -243,7 +243,7 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     let provider = provider.clone();
     task_supervisor::spawn_observed("periodic_catch_up", async move {
         let is_utility_bot = shared.settings.read().await.agent.is_some();
-        if is_utility_bot && (!cfg!(unix) || shared.provider != ProviderKind::Antigravity) {
+        if is_utility_bot && shared.provider != ProviderKind::Antigravity {
             return;
         }
         let interval = periodic_catch_up_interval();
@@ -259,11 +259,8 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
                     }
                 },
                 async || {
-                    #[cfg(unix)]
-                    {
-                        crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared, None).await;
-                        super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
-                    }
+                    crate::services::discord::outbound::o_writer_io::agy::recovery::recover_pending(&http, &shared, None).await;
+                    super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
                 },
             )
             .await;

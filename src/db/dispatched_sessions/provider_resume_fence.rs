@@ -5,8 +5,9 @@ use uuid::Uuid;
 
 #[cfg(unix)]
 use super::HookSessionUpsert;
+use super::hosted_execution::HostedExecution;
 #[cfg(unix)]
-use super::hosted_execution::{HostedExecution, HostedOwner};
+use super::hosted_execution::HostedOwner;
 #[cfg(unix)]
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
@@ -153,7 +154,6 @@ pub async fn set_for_channel_pg(
     decode(session_row_id, Some(payload))?.ok_or("provider resume fence was absent".into())
 }
 
-#[cfg(unix)]
 pub async fn set_for_execution_pg(
     pool: &PgPool,
     session_row_id: i64,

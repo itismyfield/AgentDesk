@@ -355,7 +355,6 @@ async fn clear_channel_session_state_with_audit(
     if let Some(audit) = audit.as_deref_mut() {
         audit.checkpoint(None).await;
     }
-    #[cfg(unix)]
     if *provider == ProviderKind::Antigravity && transition_guard.is_some() {
         let settle = clear_teardown::settle_agy_before_clear(shared, channel_id, deadline);
         let _ = tokio::time::timeout_at(deadline, settle).await;

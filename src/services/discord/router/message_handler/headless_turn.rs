@@ -1,6 +1,7 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
+use super::intake_turn::replay_start::SetupError;
 #[cfg(unix)]
-use super::intake_turn::replay_start::{OwnedEnd, OwnedInput, SetupError};
+use super::intake_turn::replay_start::{OwnedEnd, OwnedInput};
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::decision_drain;
@@ -457,6 +458,8 @@ async fn start_reserved_headless_turn_admitted(
         owner,
         #[cfg(unix)]
         recorded: recorded_candidate,
+        #[cfg(not(unix))]
+        recorded: None,
         headless: true,
         compact: reservation.agy_compact,
     };
@@ -493,7 +496,6 @@ async fn start_reserved_headless_turn_admitted(
             settle(&ctx.http, shared, &turn, &cancel_token, owner, error).await;
             return Err(HeadlessTurnStartError::original_start_deferred());
         }
-        #[cfg(unix)]
         Err(refused) => {
             unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
             if matches!(refused.error, SetupError::TimerWoken) {
@@ -508,11 +510,8 @@ async fn start_reserved_headless_turn_admitted(
             }
             return Err(refused.error.into());
         }
-        #[cfg(not(unix))]
-        Err(refused) => match refused {},
     };
     match running {
-        #[cfg(unix)]
         Running::Recorded(turn) => {
             super::agy_recorded::Start::headless(|entry| turn.run(entry)).await?;
         }

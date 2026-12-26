@@ -220,6 +220,13 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     }
 }
 
+pub fn recorded_local(channel: u64, logical_channel: u64) -> bool {
+    #[cfg(unix)]
+    return recorded_endpoint(channel, logical_channel).is_some();
+    #[cfg(windows)]
+    session_hosts::local_node().is_some_and(|_| channel != 0 && logical_channel != 0)
+}
+
 #[cfg(unix)]
 pub fn recorded_endpoint(channel: u64, logical_channel: u64) -> Option<HerdrLaunchEndpoint> {
     session_hosts::recorded_channel_endpoint(channel, logical_channel).map(launch_endpoint)

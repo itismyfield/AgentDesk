@@ -1,9 +1,10 @@
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, pin::Pin, sync::Arc};
 
+#[cfg(unix)]
+use crate::services::turn_orchestrator::native_settlement::SourceSeal;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, SourceSeal, StoreError,
-    boot::ActivationRoot,
+    AttemptId, ChannelStore, ClearHostResult, ClearHostTarget, StoreError, boot::ActivationRoot,
 };
 
 pub(in crate::services::discord) mod control;
@@ -195,6 +196,7 @@ impl<C> ChannelOwners<C> {
         self.root.clone()
     }
 
+    #[cfg(unix)]
     pub(in crate::services::discord) async fn seal_execution(
         &self,
         channel: u64,
@@ -243,7 +245,7 @@ impl<C> ChannelOwners<C> {
         self.channels.get(&channel)?.get().cloned()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub async fn seal_execution_for_tests(
         &self,
         channel: u64,
@@ -271,4 +273,17 @@ fn owns_attempt(
             .then(|| attempt.phase.holds_turn())
         })
         .reduce(|left, right| left || right)
+}
+
+#[cfg(windows)]
+impl<C> ChannelOwners<C> {
+    pub fn new(root: ActivationRoot) -> Result<Self, StoreError> {
+        Self::with_effects(
+            root,
+            Effects {
+                drive: |_, _, _| Box::pin(async { Err("native effects are unix-only".into()) }),
+                cancel: |_, _| Box::pin(async { Err("native effects are unix-only".into()) }),
+            },
+        )
+    }
 }

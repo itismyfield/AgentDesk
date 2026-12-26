@@ -1210,11 +1210,11 @@ async fn a_mark_discord_refuses_is_not_asked_for_every_second_pg() {
 
 #[tokio::test]
 async fn a_failed_agy_reaction_is_retried_and_a_deleted_message_is_not_pg() {
-    use crate::services::discord::turn_finalizer::active_supply::drain_agy_at_boot;
     use crate::services::discord::turn_view_reconciler::TurnViewDelivery::{
         self, Failed, FailedPermanent,
     };
     use crate::services::turn_orchestrator::native_settlement::{Delivery, DeliveryEvent};
+    use adk_discord::services::discord::turn_finalizer::writer_completion::drain_agy_at_boot;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();

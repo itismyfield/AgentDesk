@@ -14,11 +14,19 @@ use crate::services::agy_acp::relay::{
     output::RecordedPrompt,
 };
 use crate::services::provider::CancelToken;
+#[cfg(unix)]
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
 use crate::services::tui_o::store::agy_delivery::{Journal, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostRecovery {
+    SameExecution,
+    Gone,
+}
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 

@@ -7,7 +7,6 @@ const NATIVE_RESTORE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 #[cfg(unix)]
 const NATIVE_RESTORE_WARN_INTERVAL: Duration = Duration::from_secs(60);
 
-#[cfg(unix)]
 #[derive(Debug)]
 pub(super) enum NativeBoot {
     Ready,
@@ -26,53 +25,8 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         provider,
         ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Antigravity
     ) {
-        use adk_discord::services::discord::shared_state::ChannelOwners;
-
         let sigterm = super::super::boot_sigterm::watch();
-        let attempt = || async move {
-            if shared.restart.reconcile_done.load(Ordering::Acquire) {
-                return NativeBoot::Refused("native intake already open".into());
-            }
-            let Some(owned) = shared.restart.replay_restart.get().cloned() else {
-                return NativeBoot::Refused("native singleton root unavailable".into());
-            };
-            let Some(base) = crate::services::discord::runtime_store::agentdesk_root() else {
-                return NativeBoot::Refused("native boot root unavailable".into());
-            };
-            let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-            let provider = provider.clone();
-            let activated = tokio::task::spawn_blocking(move || {
-                use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
-                let root = ActivationRoot::activate_with(&owned, &base, &namespace, |active| {
-                    if provider == ProviderKind::Claude {
-                        settlement_boot::adopt_legacy(active)
-                    } else {
-                        Ok(())
-                    }
-                })?;
-                let active = ChannelOwners::new(root)?.with_clear_ports(clear_ports());
-                let custody = crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_journal_custody(&provider);
-                Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((active, custody))
-            })
-            .await;
-            let active = match activated {
-                Ok(Ok((active, Ok(())))) => active,
-                Ok(Ok((_, Err(error)))) => return NativeBoot::Refused(error),
-                Ok(Err(
-                    crate::services::turn_orchestrator::native_settlement::StoreError::Unconfirmed(
-                        error,
-                    ),
-                )) => {
-                    return NativeBoot::RestoreHeld(error);
-                }
-                Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
-                Err(error) => return NativeBoot::Refused(error.to_string()),
-            };
-            if shared.restart.native_channel_owners.set(active).is_err() {
-                return NativeBoot::Refused("native channel owner already started".into());
-            }
-            NativeBoot::Ready
-        };
+        let attempt = || activate_native_owners(shared, provider, Some(clear_ports));
         return await_native_boot(
             provider,
             shared,
@@ -82,7 +36,73 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         )
         .await;
     }
+    #[cfg(not(unix))]
+    if *provider == ProviderKind::Antigravity {
+        let booted = activate_native_owners(shared, provider, None).await;
+        if !matches!(booted, NativeBoot::Ready) {
+            tracing::error!(?booted, "agy native boot held; agy input stays closed");
+            return false;
+        }
+    }
     true
+}
+
+pub(super) async fn activate_native_owners(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    clear_ports: Option<fn() -> adk_discord::services::discord::shared_state::NativeClearPorts>,
+) -> NativeBoot {
+    use adk_discord::services::discord::shared_state::ChannelOwners;
+    if shared.restart.reconcile_done.load(Ordering::Acquire) {
+        return NativeBoot::Refused("native intake already open".into());
+    }
+    let Some(owned) = shared.restart.replay_restart.get().cloned() else {
+        return NativeBoot::Refused("native singleton root unavailable".into());
+    };
+    let Some(base) = crate::services::discord::runtime_store::agentdesk_root() else {
+        return NativeBoot::Refused("native boot root unavailable".into());
+    };
+    let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
+    let provider = provider.clone();
+    let activated = tokio::task::spawn_blocking(move || {
+        use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
+        let root = ActivationRoot::activate_with(&owned, &base, &namespace, |active| {
+            #[cfg(unix)]
+            if provider == ProviderKind::Claude {
+                return settlement_boot::adopt_legacy(active);
+            }
+            let _ = active;
+            Ok(())
+        })?;
+        let active = ChannelOwners::new(root)?;
+        let active = match clear_ports {
+            Some(ports) => active.with_clear_ports(ports()),
+            None => active,
+        };
+        let custody =
+            crate::services::tui_o::writer::agy_delivery::boot_recovery::scan_journal_custody(
+                &provider,
+            );
+        Ok::<_, crate::services::turn_orchestrator::native_settlement::StoreError>((
+            active, custody,
+        ))
+    })
+    .await;
+    let active = match activated {
+        Ok(Ok((active, Ok(())))) => active,
+        Ok(Ok((_, Err(error)))) => return NativeBoot::Refused(error),
+        Ok(Err(
+            crate::services::turn_orchestrator::native_settlement::StoreError::Unconfirmed(error),
+        )) => {
+            return NativeBoot::RestoreHeld(error);
+        }
+        Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
+        Err(error) => return NativeBoot::Refused(error.to_string()),
+    };
+    if shared.restart.native_channel_owners.set(active).is_err() {
+        return NativeBoot::Refused("native channel owner already started".into());
+    }
+    NativeBoot::Ready
 }
 
 #[cfg(unix)]
@@ -195,3 +215,38 @@ where
 #[cfg(all(test, unix))]
 #[path = "native_input_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod agy_boot_tests {
+    use super::*;
+    use crate::services::discord::runtime_store::durable_publish::flush_probe::{
+        Plan, Step, Watch,
+    };
+    use crate::services::tui_o::writer::agy_delivery::idle_scan_complete;
+
+    #[tokio::test]
+    async fn a_failed_native_write_holds_agy_input_until_a_write_succeeds() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let base = root.path().canonicalize().unwrap();
+        let runtime = crate::config::runtime_root().unwrap();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Antigravity;
+        Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+        let authority = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        assert!(shared.restart.replay_restart.set(authority).is_ok());
+        let fail = || Plan {
+            fail: vec![Step::FileSync],
+            block: None,
+        };
+        let failing = (Watch::new(root.path(), fail()), Watch::new(&base, fail()));
+        let held = activate_native_owners(&shared, &provider, None).await;
+        assert!(!matches!(held, NativeBoot::Ready), "{held:?}");
+        assert!(shared.restart.native_channel_owners.get().is_none());
+        assert!(!idle_scan_complete(&runtime));
+        drop(failing);
+        let ready = activate_native_owners(&shared, &provider, None).await;
+        assert!(matches!(ready, NativeBoot::Ready), "{ready:?}");
+        assert!(shared.restart.native_channel_owners.get().is_some());
+        assert!(idle_scan_complete(&runtime));
+    }
+}

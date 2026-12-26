@@ -1,32 +1,25 @@
-#[cfg(unix)]
 use std::{
     fs::File,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-#[cfg(unix)]
 use crate::domain::replay_evidence::recovery::root::{OwnedRuntimeRoot, issuer};
-#[cfg(unix)]
 pub(crate) mod issuer_key;
 
-#[cfg(unix)]
 pub struct Singleton {
     file: Arc<File>,
     root: Option<PathBuf>,
 }
 
-#[cfg(unix)]
 fn write_dcserver_lock_pid(mut file: &File) -> std::io::Result<()> {
     use std::io::Write;
     file.set_len(0)?;
     file.write_all(std::process::id().to_string().as_bytes())
 }
 
-#[cfg(unix)]
 impl Singleton {
     pub fn acquire(root: Option<&Path>) -> Result<Self, String> {
-        use std::os::fd::AsRawFd;
         let path = root
             .map(|root| root.join("runtime/dcserver.lock"))
             .unwrap_or_else(|| PathBuf::from("/tmp/agentdesk-dcserver.lock"));
@@ -36,7 +29,14 @@ impl Singleton {
             .truncate(false)
             .open(&path)
             .map_err(|error| format!("Failed to open lock file {path:?}: {error}"))?;
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        #[cfg(unix)]
+        let held = {
+            use std::os::fd::AsRawFd;
+            (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }) != 0
+        };
+        #[cfg(windows)]
+        let held = file.try_lock().is_err();
+        if held {
             return Err(format!(
                 "Another dcserver is already running (lock held on {path:?}). Exiting."
             ));
@@ -57,7 +57,7 @@ impl Singleton {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(any(test, feature = "test-support"))]
 pub fn acquire_for_tests(root: &Path) -> Result<OwnedRuntimeRoot, String> {
     std::fs::create_dir_all(root.join("runtime")).map_err(|error| error.to_string())?;
     Singleton::acquire(Some(root))?

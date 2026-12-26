@@ -21,15 +21,6 @@ use crate::services::tui_o::writer::confirm::READ_TIMEOUT;
 use crate::services::tui_o::writer::translate::tests::serve;
 use crate::test_support::wait::poll_within;
 
-impl super::super::live::LatePort for Wire {
-    fn late_port(&self) -> Self {
-        Wire {
-            messages: self.messages.clone(),
-            ..Wire::default()
-        }
-    }
-}
-
 const ENGLISH: &str = "Checking the status of the current request.";
 const KOREAN: &str = "현재 요청의 상태를 확인합니다.";
 

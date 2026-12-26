@@ -3,7 +3,7 @@ use crate::db::session_transcripts::{
 };
 use crate::db::turns::{TerminalOutcome, TurnTokenUsage, completed_duration_ms};
 use crate::domain::provider::ProviderKind;
-use crate::services::api_friction::{ApiFrictionExtraction, extract_api_friction_reports};
+use crate::services::api_friction::extract_api_friction_reports;
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::native_owners::ChannelOwner;
@@ -36,8 +36,7 @@ use tracing::Instrument;
 
 use super::native_terminal::{stamp as capture_stamp, still_holds};
 
-#[path = "writer_completion.rs"]
-mod writer_completion;
+use crate::services::discord::turn_finalizer::writer_completion;
 pub use writer_completion::{
     measure_completion, note_last_turn, post_terminal_idle, record_completion, record_effects,
     turn_role,

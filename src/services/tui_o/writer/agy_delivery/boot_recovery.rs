@@ -76,6 +76,21 @@ fn relay_source(record: &HostedExecution) -> Option<(u64, uuid::Uuid, PathBuf)> 
     ))
 }
 
+#[cfg(windows)]
+fn recover(record: &HostedExecution) -> Option<super::recovery::HostRecovery> {
+    use super::recovery::HostRecovery;
+    use crate::services::agy_acp::relay::launch::RelayLaunch;
+    if record.location.is_some() {
+        return None;
+    }
+    match RelayLaunch::runs(record, std::time::Duration::ZERO) {
+        Ok(Some(true)) => Some(HostRecovery::SameExecution),
+        Ok(Some(false)) => Some(HostRecovery::Gone),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 fn recover(record: &HostedExecution) -> Option<crate::services::session_host::HostRecovery> {
     use crate::services::session_host::{HerdrExecutionReader, NoHerdrEndpoint, SocketHerdrReader};
     record.location.as_ref()?;

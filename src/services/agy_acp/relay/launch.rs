@@ -18,18 +18,29 @@ use super::journal::{check_socket, create_directory, invalid, open_private};
 use super::{Controller, Header, Relay};
 use crate::services::agy_acp::Launch;
 use crate::services::agy_acp::plan::RecordedStdio;
+use crate::services::herdr_launch::HERDR_PANE_ENV;
+#[cfg(unix)]
+use crate::services::herdr_launch::HerdrLaunchEndpoint;
 #[cfg(unix)]
 use crate::services::herdr_launch::unset_herdr_env;
-use crate::services::herdr_launch::{HERDR_PANE_ENV, HerdrLaunchEndpoint};
 use crate::services::platform::private_file::create_private;
 #[cfg(unix)]
 use crate::services::process::reaping::CommandReapExt;
+#[cfg(unix)]
 use crate::services::session_host::ServerWitness;
 use crate::services::tui_prompt_dedupe::binding_context::{CONTEXT_ENV, context_path};
 
 pub const RELAY_ENV: &str = "AGENTDESK_AGY_ACP_RELAY_SPEC";
 const SPEC: &str = "spec.json";
 const RELAY: &str = "relay";
+
+#[cfg(windows)]
+pub fn agy_process_ended(
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+) -> bool {
+    let ended = RelayLaunch::runs(record, Duration::ZERO);
+    record.location.is_none() && matches!(ended, Ok(Some(false)))
+}
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +64,7 @@ pub struct RelayLaunch {
     profile: Option<PathBuf>,
 }
 
+#[cfg(unix)]
 pub struct CreateView<'a> {
     pub endpoint: &'a HerdrLaunchEndpoint,
     pub label: &'a str,
@@ -235,6 +247,48 @@ impl RelayLaunch {
         Relay::inactive(&spec.dir, &spec.header, false)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn runs(
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+        quiet: Duration,
+    ) -> io::Result<Option<bool>> {
+        let owner = &record.owner;
+        let id = (
+            &*owner.runtime_root,
+            &*record.execution_nonce,
+            &*owner.owner_node,
+        );
+        let source = record.source_ref.initial_source.as_deref();
+        let Some(spec) = Self::owned_spec(id, source, &owner.channel_id)? else {
+            return Ok(None);
+        };
+        let base = spec
+            .dir
+            .parent()
+            .ok_or_else(|| invalid("missing relay base"))?;
+        let lock = lifetime_lock(base)?;
+        match lock.try_lock() {
+            Ok(()) => {
+                let age = lock.metadata()?.modified()?.elapsed().unwrap_or_default();
+                Ok((age >= quiet).then_some(false))
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(Some(true)),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn start(&self) -> io::Result<()> {
+        let base = self
+            .dir
+            .parent()
+            .ok_or_else(|| invalid("missing relay base"))?;
+        detached_command()?
+            .env(RELAY_ENV, base.join(SPEC))
+            .spawn()
+            .map(drop)
+    }
+
     pub(crate) fn unadmitted_for_recovery(
         owner: (&str, &str, &str),
         source: Option<&str>,
@@ -364,6 +418,7 @@ impl RelayLaunch {
         &self.command
     }
 
+    #[cfg(unix)]
     pub fn admit(&self, create: CreateView<'_>) -> Result<(), String> {
         if create.witness != &self.plan.witness {
             return Err("relay create witness differs from the plan".into());
@@ -516,8 +571,10 @@ mod recorded_tests {
     use crate::services::agy_acp::plan::RecordedStdio;
     use crate::services::agy_acp::relay::{Header, Relay};
     use crate::services::agy_acp::relay::{Prefix, Record, output};
+    #[cfg(unix)]
     use crate::services::herdr_launch::HerdrLaunchEndpoint;
     use crate::services::provider::CancelToken;
+    #[cfg(unix)]
     use crate::services::session_host::ServerWitness;
     #[cfg(unix)]
     use crate::services::tui_o::ownership::OwnershipGate;
@@ -580,6 +637,7 @@ mod recorded_tests {
         pub(super) fn plan() -> RecordedStdio {
             RecordedStdio {
                 logical_channel: 41,
+                #[cfg(unix)]
                 endpoint: HerdrLaunchEndpoint {
                     execution_node: "test".into(),
                     config_key: "fixture".into(),
@@ -592,6 +650,7 @@ mod recorded_tests {
                 },
                 identity: SessionIdentityKind::DiscordChannel,
                 execution_nonce: Uuid::new_v4(),
+                #[cfg(unix)]
                 witness: ServerWitness::for_test(1),
             }
         }

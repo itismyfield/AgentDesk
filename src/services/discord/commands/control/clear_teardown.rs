@@ -139,20 +139,27 @@ pub(super) async fn end_session(
         }
     }
     #[cfg(not(unix))]
-    let _ = (
-        shared,
-        channel_id,
-        session_key,
-        &mut transition,
-        clear_epoch,
-    );
-    let row_end_confirmed = endpoint.is_some()
+    let relay_vacant = *provider == ProviderKind::Antigravity && {
+        drop(transition.take());
+        clear_epoch.wait_idle().await;
+        if end_relay(shared, provider, (channel_id.get(), session_key), report).await {
+            return;
+        }
+        true
+    };
+    #[cfg(unix)]
+    let relay_vacant = false;
+    let row_end_confirmed = relay_vacant
+        || endpoint.is_some()
         || crate::services::turn_host::ExecutionMode::for_channel(provider, channel_id.get())
             == crate::services::turn_host::ExecutionMode::NonTerminal;
     report.end_unconfirmed |= !row_end_confirmed;
     if let Some(key) = session_key {
-        let close_row =
-            stopped_turn && row_end_confirmed && transition.is_some() && endpoint.is_none();
+        let close_row = stopped_turn
+            && row_end_confirmed
+            && transition.is_some()
+            && endpoint.is_none()
+            && !relay_vacant;
         let finish = super::super::super::adk_session::finish_provider_reset;
         report
             .attempt("session_selector", || async {
@@ -186,7 +193,6 @@ fn record_herdr_end(
     }
 }
 
-#[cfg(unix)]
 pub(super) async fn settle_agy_before_clear(
     shared: &Arc<SharedData>,
     channel: serenity::ChannelId,
@@ -223,7 +229,6 @@ pub(super) async fn settle_agy_before_clear(
         .map_err(|error| format!("{error:?}"))
 }
 
-#[cfg(unix)]
 pub(super) async fn close_agy_journal(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -273,6 +278,87 @@ pub(super) async fn close_agy_journal(
     }
     agy_delivery::boot_recovery::reconcile_cleared(&scope, (&gate, epoch), channel, nonce, &observe)
         .await
+}
+
+#[cfg(windows)]
+async fn end_relay(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    (channel, session_key): (u64, Option<&str>),
+    report: &mut ClearReport,
+) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        self as hosted, HostedCasOutcome, HostedLookup, HostedLookupKey, HostedRecord, HostedState,
+        http_force::clear_retired_selector_pg,
+    };
+    use crate::services::agy_acp::IdleRelay;
+    let unconfirmed = |report: &mut ClearReport| {
+        report.end_unconfirmed = true;
+        true
+    };
+    let (Some(pool), Some(key)) = (shared.pg_pool.as_ref(), session_key) else {
+        return unconfirmed(report);
+    };
+    let Ok(_transition) = shared
+        .session_transition_locks
+        .acquire(serenity::ChannelId::new(channel))
+        .await
+    else {
+        return unconfirmed(report);
+    };
+    let row = match hosted::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {
+        HostedLookup::Found(row) => Some(row),
+        HostedLookup::Missing => None,
+        _ => return unconfirmed(report),
+    };
+    let Some(row) = row.filter(|row| row.record != HostedRecord::Legacy) else {
+        if let Err(error) = close_agy_journal(shared, provider, channel, None).await {
+            report.fail("agy_delivery_clear", &error);
+            return unconfirmed(report);
+        }
+        return false;
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return unconfirmed(report);
+    };
+    if record.owner.channel_id != channel.to_string()
+        || record.owner.provider != provider.as_str()
+        || record.owner.discord_token_hash != shared.token_hash
+        || record.location.is_some()
+    {
+        return unconfirmed(report);
+    }
+    match record.state {
+        HostedState::Pending => return unconfirmed(report),
+        HostedState::Retired => {}
+        HostedState::Bound => {
+            let ended = super::super::super::session_idle_cleanup::end_agy_relay(
+                serenity::ChannelId::new(channel),
+                record,
+                (false, true),
+            )
+            .await;
+            let retired = hosted::retire_pg(pool, &row, &record.owner, &record.execution_nonce);
+            if !matches!(ended, Ok(IdleRelay::Sealed))
+                || retired.await != Ok(HostedCasOutcome::Written)
+            {
+                return unconfirmed(report);
+            }
+            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+                &record.owner.logical_key,
+                Some(&record.execution_nonce),
+            );
+        }
+    }
+    if let Err(error) =
+        close_agy_journal(shared, provider, channel, Some(&record.execution_nonce)).await
+    {
+        report.fail("agy_delivery_clear", &error);
+    }
+    let cleared = clear_retired_selector_pg(pool, row.session_id(), record).await;
+    note_retired_selector(cleared, report);
+    report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
+    true
 }
 
 #[cfg(unix)]
@@ -463,7 +549,6 @@ pub(super) async fn end_herdr(
     HerdrEnd::Ended
 }
 
-#[cfg(unix)]
 pub(super) fn note_retired_selector(
     cleared: Result<bool, String>,
     report: &mut ClearReport,

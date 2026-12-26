@@ -36,10 +36,8 @@ mod provider_dispatch;
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
-#[cfg(unix)]
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
-#[cfg(unix)]
 pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
 mod agy_claim {
     use super::ExecutionContext;
@@ -56,7 +54,6 @@ mod agy_claim {
         }
     }
 
-    #[cfg(unix)]
     pub(super) fn matches(state: &ExecutionContext, claim: &agy_input::ClaimedInput) -> bool {
         state.channel_id == claim.selection.destination
             && state.logical_channel_id == Some(claim.selection.logical_channel)

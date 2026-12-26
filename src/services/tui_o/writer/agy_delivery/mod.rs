@@ -1,29 +1,20 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
-#[cfg(unix)]
 pub mod autonomous;
-#[cfg(unix)]
 pub mod boot_recovery;
-#[cfg(unix)]
 mod live;
 pub(crate) mod plan;
-#[cfg(unix)]
 mod translate;
 
-#[cfg(unix)]
 pub use live::{LatePort, LiveReplay, LiveTransport};
 
-#[cfg(unix)]
 mod producer;
-#[cfg(unix)]
 pub use producer::{
     ApprovedTurn, Placement, ProduceFailure, PromptHandedOff, can_reattach, footer_quota,
     prepare_recorded, produce_recorded, recorded_conversation, recorded_resume_selector,
 };
 
-#[cfg(unix)]
 mod recovery;
-#[cfg(unix)]
 pub use recovery::{
     SettledInput, Unfinished, close_for_clear, custody_open, finish_recorded, has_clear_work,
     idle_clear, idle_scan_complete, record_custody_scan, recover_custody, settled_input,
@@ -318,7 +309,6 @@ impl<'a> Replay<'a> {
         })
     }
 
-    #[cfg(unix)]
     pub(super) fn recover_recorded(
         root: &std::path::Path,
         gate: &'a OwnershipGate,
@@ -871,7 +861,7 @@ async fn guarded<T>(
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod agy_delivery_tests;
 
 #[cfg(all(test, unix))]

@@ -18,10 +18,12 @@ use super::{
 };
 use crate::services::agy_acp::{ProviderTurnRequest, ToolPolicy, steering::owns_message};
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
+#[cfg(unix)]
+use crate::services::discord::HERDR_OWNER_PORT;
 use crate::services::discord::outbound::o_writer_io::{
     ChannelLeases, GatewayPort, agy::AgyProjection,
 };
-use crate::services::discord::{HERDR_OWNER_PORT, session_transition::UnplacedLease};
+use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::tui_o::{
     cutover,
@@ -33,14 +35,14 @@ use crate::services::tui_o::{
         produce_recorded, settled_input, unfinished,
     },
 };
-use crate::services::turn_host::{TurnHost, recorded_endpoint};
+use crate::services::turn_host::{TurnHost, recorded_local};
 
 pub(super) fn expects_recorded_writer(
     provider: &ProviderKind,
     channel: ChannelId,
     logical: ChannelId,
 ) -> bool {
-    selected(provider) && recorded_endpoint(channel.get(), logical.get()).is_some()
+    selected(provider) && recorded_local(channel.get(), logical.get())
 }
 
 pub(super) fn admission(
@@ -125,7 +127,8 @@ fn ready_channel(
     }
     let target = cutover::with_boot_channels(|boot| boot?.agy_target(destination.get()))
         .ok_or("ACP writer target is unavailable")?;
-    recorded_endpoint(destination.get(), target.logical_channel())
+    recorded_local(destination.get(), target.logical_channel())
+        .then_some(())
         .ok_or("ACP recorded endpoint is unavailable")?;
     let root = crate::config::runtime_root().ok_or("ACP runtime root is unavailable")?;
     if !idle_scan_complete(&root) {
@@ -369,6 +372,10 @@ impl Candidate {
         let transition = UnplacedLease::try_acquire(shared.as_ref(), self.destination)
             .map_err(|_| TRANSITION_BUSY)?;
         let gateway = (&self.channel.gate, self.channel.epoch.get());
+        #[cfg(unix)]
+        let owner_port = HERDR_OWNER_PORT;
+        #[cfg(windows)]
+        let owner_port = ();
         let (placement, host) = prepare_recorded(
             &self.channel.root,
             pool,
@@ -376,7 +383,7 @@ impl Candidate {
             (session, &shared.token_hash),
             &request,
             launch_context,
-            (&transition, gateway, HERDR_OWNER_PORT),
+            (&transition, gateway, owner_port),
         )
         .await
         .map_err(recorded_failure)?;
@@ -620,10 +627,11 @@ fn delivery_result(completed: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::services::tui_o::writer::agy_delivery::custody_open;
+    use crate::services::turn_host::recorded_endpoint;
     use std::sync::atomic::Ordering;
 
     #[test]

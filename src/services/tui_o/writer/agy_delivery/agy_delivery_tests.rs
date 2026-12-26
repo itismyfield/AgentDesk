@@ -165,6 +165,15 @@ pub(crate) fn contents(wire: &Wire) -> Vec<String> {
         .collect()
 }
 
+impl super::live::LatePort for Wire {
+    fn late_port(&self) -> Self {
+        Wire {
+            messages: self.messages.clone(),
+            ..Wire::default()
+        }
+    }
+}
+
 impl Transport for Wire {
     fn alarm_router(&self) -> Option<crate::services::tui_o::alarm::AlarmRouter> {
         self.alarms.clone()
@@ -623,6 +632,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(effects.wake_requests.get(), 0);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
@@ -658,6 +668,7 @@ async fn agy_repeated_image_reads_post_once_across_delivery_restart() {
     assert_eq!(*wire.attachments.lock().unwrap(), [png.to_vec()]);
 }
 
+#[cfg(unix)]
 #[test]
 fn grouped_tool_journal_names_a_version_older_readers_refuse() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
@@ -758,6 +769,7 @@ async fn lost_group_message_ends_alone_and_later_tools_are_posted_once() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
@@ -789,6 +801,7 @@ async fn agy_image_finished_behind_hidden_cards_is_still_attached() {
     assert_eq!(contents(&wire).len(), 1);
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn agy_unconfirmed_image_does_not_hold_the_rest_of_the_turn() {
     use crate::services::agy_acp::relay::normalization_tests::repeated_image_reads;
@@ -1288,6 +1301,7 @@ async fn clear_discards_only_unposted_changes_of_the_retired_execution() {
     assert_eq!(wire.edits.load(Ordering::Relaxed), 0);
 }
 
+#[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn clear_hands_back_the_exact_posted_turn_without_clearing_its_successor() {
     struct Finishing(tokio::sync::Semaphore);
@@ -1863,6 +1877,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
     assert_eq!(effects.claims.get(), 1);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
     use crate::services::agy_acp::relay::{Controller, Header, Relay, output};
@@ -2119,12 +2134,14 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
     .await;
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn recorded_recovery_waits_for_the_live_controller_and_replies_to_its_pending_permission() {
     let footer = recover_permission_turn(None, &Effects::default()).await;
     assert_eq!(footer, "-# ✅ · Gemini (high) · 📦 37%");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn recovered_agy_footer_keeps_elapsed_model_effort_context_and_enabled_quota_pg() {
     use crate::services::discord::runtime_store::usage_footer;
@@ -2907,6 +2924,7 @@ async fn recover_recorded_turn(
     messages[1].content.clone()
 }
 
+#[cfg(unix)]
 async fn recover_permission_turn(source: Option<TranscriptSource>, effects: &Effects) -> String {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::session_host::HostRecovery;
@@ -4367,6 +4385,55 @@ fn o_writer_chunks_keep_utf8_ranges_and_every_original_byte() {
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
+#[tokio::test]
+async fn restart_between_a_post_and_its_receipt_commit_does_not_post_again() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(
+        &(0..400)
+            .map(|line| format!("line {line}\n"))
+            .collect::<String>(),
+    );
+    assert!(plan.body.len() > 1);
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    wire.lose_next();
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::UnconfirmedPost(_)
+    ));
+    let posted = wire.posts();
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let gate = OwnershipGate::default();
+    let mut replay = Replay::recover(&mut store, &gate, gate.acquired(), &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(wire.posts(), posted);
+    finish(&mut replay, &wire, &effects).await;
+    let sent = contents(&wire);
+    for piece in &plan.body {
+        assert_eq!(sent.iter().filter(|c| **c == piece.payload).count(), 1);
+    }
+    assert_eq!(wire.posts(), sent.len());
+}
+
+#[cfg(unix)]
 mod pending {
     use super::super::producer::{available, launch_bound, lookup};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
@@ -5348,7 +5415,7 @@ IFS= read -r stop
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };
                     let admission = (&transition, (&gate, epoch), port);
-                    available(&pool, &owner, &endpoint, host.clone(), admission, None).await
+                    available(&pool, &owner, &(endpoint.clone(), host.clone() as Arc<dyn HerdrLaunchHost>), admission, None).await
                 };
                 if stale {
                     let authority = "agy recorded custody held: Authority";
@@ -5477,6 +5544,7 @@ IFS= read -r stop
     mod prepared_tests;
 }
 
+#[cfg(unix)]
 mod thinking_translation;
 
 #[tokio::test]

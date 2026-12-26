@@ -136,7 +136,6 @@ impl SharedData {
         }
     }
 
-    #[cfg(unix)]
     pub(super) async fn active_recorded_mailbox(
         &self,
         channel: u64,
@@ -153,7 +152,6 @@ impl SharedData {
         }))
     }
 
-    #[cfg(unix)]
     pub async fn has_active_recorded_mailbox(&self, channel: u64) -> Result<bool, String> {
         Ok(self.active_recorded_mailbox(channel).await?.is_some())
     }
@@ -261,7 +259,6 @@ pub fn make_shared_data_for_tests_with_ports(
             channel_recovery: Default::default(),
             boot_live_history: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
-            #[cfg(unix)]
             native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),

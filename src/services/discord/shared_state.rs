@@ -27,9 +27,7 @@ type CatchUpRetrySweep = for<'a> fn(
     &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
 ) -> PortFuture<'a, ()>;
 
-#[cfg(unix)]
 pub type ChannelOwners = super::native_owners::ChannelOwners<SharedData>;
-#[cfg(unix)]
 pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
 
 pub struct RuntimePorts {
@@ -216,7 +214,6 @@ pub struct RestartLifecycle {
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
-    #[cfg(unix)]
     pub native_channel_owners: std::sync::OnceLock<ChannelOwners>,
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
     pub shutting_down: Arc<std::sync::atomic::AtomicBool>,

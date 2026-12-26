@@ -1,4 +1,4 @@
-use super::native_effects::{NativeEffectPorts, capture_evidence, drain_reactions};
+use super::native_effects::{NativeEffectPorts, capture_evidence};
 use super::terminal_handler::native_supply::{
     check_origin, check_target,
     native_completion::persist_ticketless,
@@ -14,8 +14,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
 use crate::domain::human_input::native_source::{Execution, Ticket};
-use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::turn_finalizer::writer_completion::drain_reactions;
 use crate::services::session_host::hosted_run;
 use crate::services::tui_o::writer::{
     actor::native_input::{
@@ -78,23 +78,6 @@ pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
     if let Some(port) = logged_port(shared, channel) {
         tokio::spawn(async move { port.progress().await });
     }
-}
-
-pub fn drain_agy_at_boot(shared: &Arc<SharedData>) {
-    if shared.provider != ProviderKind::Antigravity {
-        return;
-    }
-    let shared = shared.clone();
-    tokio::spawn(async move {
-        let Some(owners) = shared.restart.native_channel_owners.get() else {
-            return;
-        };
-        for channel in owners.recovery_channels() {
-            if let Ok(owner) = owners.channel(channel).await {
-                drain_reactions(&shared, &owner).await;
-            }
-        }
-    });
 }
 
 struct Port {
