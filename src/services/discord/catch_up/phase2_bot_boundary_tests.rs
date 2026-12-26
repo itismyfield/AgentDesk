@@ -49,12 +49,10 @@ async fn a_bot_post_does_not_hide_an_input_intake_never_recorded() {
             expected_enqueues,
             "only a missed input is recovered"
         );
-        let snapshot = discord::mailbox_snapshot(&fx.shared, channel_id).await;
-        let queued_ids: Vec<_> = snapshot
-            .intervention_queue
-            .iter()
-            .map(|item| item.message_id)
-            .collect();
+        let snapshot =
+            crate::services::discord::catch_up::queued_items_for_tests(&fx.shared, channel_id)
+                .await;
+        let queued_ids: Vec<_> = snapshot.iter().map(|item| item.message_id).collect();
         let expected_queue: Vec<_> = [m].into_iter().chain(missed).collect();
         assert_eq!(queued_ids, expected_queue);
     }

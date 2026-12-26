@@ -67,7 +67,7 @@ flock하기 사이에 sidecar를 교체한다. 수정 전에는 반환된 guard�
 | 파일과 줄 | 호출하는 경계 |
 | --- | --- |
 | [`health/reachability/ledger.rs 292행`](https://github.com/itismyfield/AgentDesk/blob/6b63a1270ded232370de8b81e0bfe6d65e211d5e/src/services/discord/health/reachability/ledger.rs#L292) | `transact_ledger_at` (bootstrap·rebootstrap·record_observation 공용) |
-| [`inject_disposition.rs`](../../../src/services/discord/inject_disposition.rs#L238) | `record_terminal` |
+| [`inject_disposition.rs`](../../../src/services/discord/inject_disposition.rs#L99) | `record_terminal` |
 | [`outbound/completed_turn_ledger.rs:215`](../../../src/services/discord/outbound/completed_turn_ledger.rs#L215) | `mutate_at_with_sync` |
 | `outbound/completed_turn_ledger/o_pending.rs:188` | `capture_blocking` |
 | `outbound/completed_turn_ledger/o_pending.rs:251` | `project`의 스냅샷 읽기 |

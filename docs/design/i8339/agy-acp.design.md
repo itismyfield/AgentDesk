@@ -105,7 +105,7 @@ r2c-2 §4의 조각 표를 따른다. 줄 수는 r2c-2의 구현 전 추정(제�
 | iMessage 직접 시작 차단 | `src/server/routes/agents_turn_target.rs:279` → `src/server/routes/agents_turn_deliver/agy_input.rs:10` | 선택된 채널의 iMessage는 /turn/deliver로만 받는다. |
 | 인증 iMessage | `src/server/routes/agents_turn_deliver.rs:250`, `src/server/routes/agents_turn_deliver.rs:286` → `src/server/routes/agents_turn_deliver/agy_input.rs:51` → `src/services/discord/health/turn_deliver/prepared.rs:79`, `src/services/discord/health/turn_deliver/prepared.rs:187` | 선택한 writer와 원본을 검증한다. 다른 실행기로 전환하지 않는다. |
 | 예약 턴 분기 | `src/services/discord/router/message_handler/headless_turn/replay_start.rs:42`, `src/services/discord/router/message_handler/headless_turn/replay_start.rs:211`, `src/services/discord/router/message_handler/intake_turn.rs`의 `TurnStart::launch` | busy 제안·대기 또는 후보 선택 후 Start::headless. |
-| 큐 복원 | `src/services/discord/router/intake_dispatch/queued.rs:95`, `src/services/discord/router/intake_dispatch/queued.rs:339`, `src/services/discord/router/intake_dispatch/queued.rs:446`, `src/services/discord/router/intake_dispatch/queued.rs:557` | iMessage 원본과 접수 권한을 복원하고 완료된 원본의 재실행을 막는다. |
+| 큐 복원 | `src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`의 `imessage_claim`, `src/services/discord/router/intake_dispatch/queued.rs`의 `fail_unstartable_front`·`turn_completed` | iMessage 원본과 접수 권한을 복원하고 완료된 원본의 재실행을 막는다. |
 | 공통 접수 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:58`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:65`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:308` | 스위치·provider·대상·DB·복구·소유권을 검사하고 실행 배치를 준비한다. |
 | 공통 실행·완료 | `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:438`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:479`, `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs:503` | 두 입구의 인계가 produce_recorded와 finish_recorded를 공유한다. |
 | 중계 생성·재사용 | `src/services/tui_o/writer/agy_delivery/producer.rs:392`, `src/services/tui_o/writer/agy_delivery/producer.rs:478`, `src/services/agy_acp/relay/launch.rs:96`, `src/services/agy_acp/relay/launch.rs:212`, `src/lib.rs:260`, `src/services/agy_acp/relay/launch.rs:405` | 설치된 바이너리를 확인하고 중계를 열거나 기존 실행에 다시 붙는다. provider 자식은 중계에서 시작한다. |
@@ -165,15 +165,15 @@ Boot + NonCompleteJournal → ReopenAtStage
 
 기록된 출력의 전달이 확정된 뒤 `AgyProjection`은 이전 세대의 `DrainRestart` 행만 `GuardedClearOutcome::for_downtime`으로 정리한다. 잠금 안에서 같은 episode·실행·저장 버전과 재시작 시도를 확인한 뒤 행과 재시작 표식을 함께 지운다. 같은 세대나 다른 재시작 모드의 보호는 풀지 않는다.
 
-`QueueDue`의 저장 단계는 `Stage::Queue`다. 같은 provider·봇 토큰·destination에서 먼저 `load_waiting_queue`로 디스크의 대기열을 mailbox에 복원한다. 부팅 시 큐를 읽지 않는 Utility 봇도 이 경로를 쓴다. 기존 지연 wake를 요청한 뒤 actor의 선두와 저장 파일을 함께 판정한다. `CheckedEmpty`는 actor와 checked 큐에 선두가 없고 예약·marker도 없을 때 성립한다. `DurableHandoff`는 현재 dispatch 예약의 primary와 병합 원본 목록이 신뢰 가능한 채널 marker와 일치하고, 그 예약의 선두가 큐에서 빠졌을 때 성립한다. 예약·marker가 모두 없어도 주입 중이 아닌 선두를 actor와 신뢰 가능한 저장 큐가 같은 원본·세대·본문으로 보유하면 내구 접수로 판정한다. 선두 제거와 다음 턴 시작은 기존 dispatch만 맡는다. marker만 남은 재시작에서는 기존 wake가 그 선두를 복구한 뒤 다시 판정한다. 읽기 실패, 한쪽에만 남은 선두, 상태 불일치는 `Held`로 돌려 `Queue`를 보존한다. 현재 agy 배선의 V1 판정이며 V2 snapshot과 V2 actor는 `Held`로 응답한다.
+`QueueDue`의 저장 단계는 `Stage::Queue`다. 같은 provider·봇 토큰·destination에서 먼저 `load_waiting_queue`로 디스크의 대기열을 mailbox에 복원한다. 부팅 시 큐를 읽지 않는 Utility 봇도 이 경로를 쓴다. 기존 지연 wake를 요청한 뒤 actor의 선두와 저장 파일을 함께 판정한다. `CheckedEmpty`는 V2 주인의 snapshot이 저장 파일과 같고 비어 있을 때, 또는 주인도 저장 파일도 실행 중인 턴도 없을 때 성립한다. `DurableHandoff`는 저장 파일과 같은 snapshot에 입력이 남아 있을 때 성립한다. 선두 제거와 다음 턴 시작은 V2 owner drive만 맡는다. 읽기 실패, 저장 파일과 snapshot의 불일치, 주인 없이 남은 파일이나 marker는 `Held`로 돌려 `Queue`를 보존한다. V1 큐의 예약·marker 판정은 #9307에서 지웠다.
 
 | 진입 경로 | 호출 좌표와 역할 |
 |---|---|
 | 정상 채널 실행 | `src/services/discord/router/message_handler/intake_turn.rs`에서 Discord 입력의 agy 실행 문맥을 만들고 `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs`의 `Start::intake`로 넘긴다. |
-| iMessage·HTTP 입력 | `src/server/routes/agents_turn_deliver.rs:259`의 선택을 거쳐 `src/services/discord/router/message_handler/headless_turn/replay_start.rs:72`에서 문맥을 만든다. 큐를 지난 입력은 `src/services/discord/router/intake_dispatch/queued.rs:311`에서 `src/services/imsg_reply/agy_input.rs:169`의 내구 바인딩을 확인한다. |
+| iMessage·HTTP 입력 | `src/server/routes/agents_turn_deliver.rs:259`의 선택을 거쳐 `src/services/discord/router/message_handler/headless_turn/replay_start.rs:72`에서 문맥을 만든다. 큐를 지난 입력은 `src/services/discord/router/message_handler/provider_dispatch/owner_input/acp_input.rs`의 `imessage_claim`에서 `src/services/imsg_reply/agy_input.rs:169`의 내구 바인딩을 확인한다. |
 | 저널 최초 실행과 재개 | `src/services/tui_o/writer/agy_delivery/mod.rs:98`의 `open`과 `:109`의 `recover`가 같은 `Journal::open`(`src/services/tui_o/store/agy_delivery.rs:108`)을 사용하고 `mod.rs:147`의 `advance`에서 저장 단계부터 진행한다. 현 호출은 시험에 한정된다. |
-| 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs`의 `spawn_turn_completion_idle_queue_listener`로 진입한다. 지연 요청은 `backstop.rs`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
-| V1 큐 실행과 증거 판정 | `src/services/discord/queue_dispatch/kickoff.rs:137`에서 선두를 요청하고 `src/services/discord/mailbox_ops.rs:302`와 `src/services/turn_orchestrator.rs:2134`의 선두 재확인을 거쳐 `turn_orchestrator.rs:2158`에서 marker를 저장한다. agy의 읽기 전용 판정은 `src/services/turn_orchestrator/queued_head.rs:590`에서 `src/services/turn_orchestrator/queued_head/agy_queue.rs:41`로 전달한다. |
+| 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate`, writer-ready 요청은 `src/services/discord/queue_io.rs`의 `schedule_writer_ready_queue_kick`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs`의 `spawn_turn_completion_idle_queue_listener`로 진입한다. 지연 요청은 `backstop.rs`의 예약·작업을 지나 owner wake에 닿는다. |
+| 큐 증거 판정 | V1 큐 실행과 marker 저장은 #9307에서 지웠다. agy의 읽기 전용 판정은 `src/services/turn_orchestrator/queued_head.rs`의 `HeadMsg::AgyQueue`에서 `src/services/turn_orchestrator/queued_head/agy_queue.rs`의 `judge_head`로 전달한다. |
 | V2 큐 실행 | 기존 owner wake는 `src/services/discord/queue_io/input_owner/drive.rs:145`에서 시작하고 `:443,575`에서 선두를 판정한다. agy 저널은 이 경로의 grant나 RAM claim을 증거로 사용하지 않는다. |
 
 | 모델 전이 | 대응 코드 |
@@ -181,8 +181,8 @@ Boot + NonCompleteJournal → ReopenAtStage
 | `Discover`, `Attach` (릴레이 모델) | 릴레이 실행 경계 확인 `src/services/agy_acp/relay/launch.rs:171`, `src/services/agy_acp/relay/transport.rs:116` |
 | `Crash`, `Boot`, `Stabilize`, `ReopenAtStage` | 저장 쓰기 `src/services/tui_o/store/agy_delivery.rs:192`, 저장 단계로 열기 `src/services/tui_o/writer/agy_delivery/mod.rs:109,118`. 크래시는 저장 단계·marker를 보존하고 RAM 예약·wake를 잃는다. `Stabilize`는 재개 호출과 읽기가 가능한 환경을 나타낸다. |
 | `ScheduleWake`, `Backstop` | `AgyProjection::wake_queue`, `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner`(예약), `spawn_turn_completion_idle_queue_listener`(60초 확인) |
-| `RestoreProviderFront`(Utility 제외), `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator/dispatch_reservation.rs:498,573`의 큐·marker 복구, `src/services/turn_orchestrator.rs:1943,1757`의 marker 게시·claim. |
-| `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs:41,63`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:751,847` |
+| `RestoreProviderFront`(Utility 제외), `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator/dispatch_reservation.rs:498` (삭제됨, #9307; 당시 498·573행)의 큐·marker 복구, `src/services/turn_orchestrator.rs:1757` (삭제됨, #9307; 당시 1757·1943행)의 marker 게시·claim. |
+| `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs`의 `judge_head`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:751` (삭제됨, #9307; 당시 751·847행) |
 | `RefuseUnsettled` | `src/services/tui_o/writer/agy_delivery/producer.rs:336-341`에서 앞 실행이 미정산이면 인계를 거절한다. |
 | `RetryWake`, `Complete` | `src/services/tui_o/writer/agy_delivery/mod.rs:268-279,404-416`. 실패로 `Held`이면 다음 `advance`가 같은 wake를 다시 요청한다. |
 
@@ -447,7 +447,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 1. **받기:** 사람이 쓴 Discord 입력 B가 `busy_inject::offered`에 들어온다. provider가 Antigravity이고 스위치가 켜져 있으며 그 destination에 ACP 턴 T가 있으면, `covers` 게이트보다 먼저 `acp_steer::offer(B)`를 부른다.
 2. **판정(actor 안, 원자적):** T에 열린 prompt가 하나라도 있으면 steer를 받는다. 열린 prompt가 없으면(T가 마지막 응답을 받아 닫히는 중이면) `NotSent("turn_closing")`를 낸다. B는 아직 보내지 않았으므로 지금 BusyActiveTurn 큐로 간다.
 3. **내구 기록(write-ahead):**
-   - `inject_disposition::claim_source`는 메모리 표와 Weak lease라서(`src/services/discord/inject_disposition.rs:239-258`) 부팅 복구의 근거가 될 수 없다. 내구 소유자는 T의 inflight 행이다.
+   - `inject_disposition::claim_source`는 메모리 표와 Weak lease라서(`src/services/discord/inject_disposition.rs:239-258` (삭제됨, #9307)) 부팅 복구의 근거가 될 수 없다. 내구 소유자는 T의 inflight 행이다.
    - prompt를 쓰기 전에 B의 원본을 T의 기존 inflight `input_origin_ids` 칸(`src/services/discord/inflight/model.rs:151`)에 더한다. 저장은 기존 identity-gated 저장 `save_inflight_state_if_identity_unchanged`(`src/services/discord/inflight/save_store/identity_gate.rs:44-53`)를 쓴다. 새 칸도 새 저장 함수도 없다. `inflight/model.rs`(1,441줄)는 giant라 손대지 않는다.
    - 저장이 `Saved`가 아니면(T의 행이 바뀌었거나 IO 오류) B를 보내지 않고 `NotSent` → 지금 큐로 보낸다. 보내지 않았으므로 중복도 유실도 없다.
    - 저장한 뒤에만 checkpoint를 B 너머로 옮기고 prompt를 쓴다. 그래서 catch-up은 B를 다시 실행하지 않는다.
@@ -540,7 +540,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 
 #### 6.5 범위 밖
 
-- HTTP iMessage의 실행 중 입력은 큐에 남긴다. #8274 1b의 원본별 custody 계약(`prepared.rs:75`, `queued.rs:248-287`)을 바꾸지 않기 위해서다. iMessage steering은 후속 F2로 둔다.
+- HTTP iMessage의 실행 중 입력은 큐에 남긴다. #8274 1b의 원본별 custody 계약(`prepared.rs:75`, `queued.rs`의 `start_owner_front`)을 바꾸지 않기 위해서다. iMessage steering은 후속 F2로 둔다.
 - 명령(`!stop` 등)과 `DISPATCH:` 접두는 `offerable`(`busy_inject.rs:236-244`)이 거른다. 그러나 `offerable`은 봇 여부를 보지 않는다. 그래서 `acp_steer::offer`가 사람 작성 여부(`author_is_bot == false`이고 허용된 자동화 작성자가 아님)를 직접 확인한다. 봇 입력은 steering하지 않고 지금 큐로 보낸다.
 
 ### 7. 인접 경로와 ACP 대응
@@ -571,7 +571,7 @@ T3 기준 의미는 다음과 같다(`adapter.ts:566-571`). agy는 실행 중 �
 | 인증된 iMessage(`/turn/deliver`) | 사람 | `imsg_reply::agy_input` | 있음 | 턴이 없으면 `session/prompt`, 실행 중이면 큐(6.5절) |
 | 루틴, `provider_exec` | 시스템 | 각 호출자 | 없음 | 지금 경로(12절) |
 | 복구·catch-up 재전달 | 원 입력의 작성자 | recovery engine | 원 입력을 따름 | 내구 기록이 있는 입력은 실패 안내로 닫고 다시 보내지 않는다 |
-| 큐에서 복원된 입력 | 큐 기록의 작성자(생산 큐 저장·복원은 bot 플래그를 보존한다. `queued.rs:496,583`의 `author_is_bot:false`는 `#[cfg(test)]` fixture다) | intake | 큐 기록의 사람 증거를 `queued_submission`에서 ACP 판정까지 그대로 넘길 때만 [U8]. 출처 필드가 없는 옛 큐는 자격 없음 | 증거가 없으면 지금 경로 |
+| 큐에서 복원된 입력 | 큐 기록의 작성자(생산 큐 저장·복원은 bot 플래그를 보존한다. `queued.rs:496` (삭제됨, #9307; 당시 496·583행)의 `author_is_bot:false`는 `#[cfg(test)]` fixture다) | intake | 큐 기록의 사람 증거를 `queued_submission`에서 ACP 판정까지 그대로 넘길 때만 [U8]. 출처 필드가 없는 옛 큐는 자격 없음 | 증거가 없으면 지금 경로 |
 
 ### 9. 턴 종료와 #8160
 
@@ -726,7 +726,7 @@ T3 Code(MIT, `c89ca0a2f2c1d996d9b461568860991febaca04f`)는 읽기만 했다. �
 - **[U5]** spawn 비용. 조각 2에서 측정한다.
 - **[U6]** app-data-dir를 분리할지 공유할지. 기본값인 분리로 진행한다. 공유로 바꾸려면 조각 2a의 세션 store·attach 계약을 고정하기 전에 검증한다.
 - **[U7]** `_meta.antigravity.systemPrompt.append` 지원 여부. 조각 1 fixture에 지원·미지원 분기를 넣고, 실제 capability는 스위치를 켜기 전에 initialize 로그로 본다.
-- **[U8]** 큐에서 복원된 입력의 사람 증거. 조각 1의 자격 판정을 구현하기 전에 내구 증거와 전달 경로(큐 기록 → `queued_submission` → ACP 판정)를 정한다. 1b의 근거로 든 `queued.rs:496,583`은 `#[cfg(test)]` fixture라 근거가 아니다. 출처를 모르면 ACP 미자격이다.
+- **[U8]** 큐에서 복원된 입력의 사람 증거. 조각 1의 자격 판정을 구현하기 전에 내구 증거와 전달 경로(큐 기록 → `queued_submission` → ACP 판정)를 정한다. 1b의 근거로 든 `queued.rs:496` (삭제됨, #9307; 당시 496·583행)은 `#[cfg(test)]` fixture라 근거가 아니다. 출처를 모르면 ACP 미자격이다.
 - **[U9]** agy의 ACP v2 이행. initialize의 `protocolVersion`이 1이 아니면 거절하고 경보를 낸다. 조각 1 fixture에 비호환 분기를 넣는다.
 - **[U10]** `agentInfo.version` 형식. steering을 버전으로 게이트하지 않으므로 기록만 한다.
 - **[U11]** 대화 DB의 위치와 스키마. 조각 3 전에 읽기 전용으로 확인한다.

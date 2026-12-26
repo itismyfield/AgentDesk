@@ -44,21 +44,6 @@ impl<K: Clone + Eq + Hash, T: PartialEq> Observations<K, T> {
             .unwrap_or_else(PoisonError::into_inner)
             .record(key, state)
     }
-
-    pub fn retain_and_record(
-        &self,
-        mut keep: impl FnMut(&K) -> bool,
-        current: impl IntoIterator<Item = (K, T)>,
-    ) -> Vec<Change> {
-        let mut recent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Recent { states, order } = &mut *recent;
-        states.retain(|key, _| keep(key));
-        order.retain(|key| states.contains_key(key));
-        current
-            .into_iter()
-            .map(|(key, state)| recent.record(key, state))
-            .collect()
-    }
 }
 
 impl<K: Clone + Eq + Hash, T: PartialEq> Recent<K, T> {

@@ -45,12 +45,48 @@ pub(super) fn queue_holds_input(
 
 pub(super) async fn peeked_provider_mailbox_state(
     shared: &SharedData,
+    provider: &ProviderKind,
     channel_id: u64,
 ) -> ProviderMailboxState {
-    let Some(handle) = shared.mailbox_peek(ChannelId::new(channel_id)) else {
-        return ProviderMailboxState::empty(channel_id);
+    let channel = ChannelId::new(channel_id);
+    let snapshot = match shared.mailbox_peek(channel) {
+        Some(handle) => match handle.try_snapshot().await {
+            Ok(snapshot) => Some(snapshot),
+            Err(_) => {
+                return ProviderMailboxState {
+                    holds_input: true,
+                    ..ProviderMailboxState::empty(channel_id)
+                };
+            }
+        },
+        None => None,
     };
-    ProviderMailboxState::from_snapshot(channel_id, &handle.snapshot().await)
+    let mut state = snapshot.as_ref().map_or_else(
+        || ProviderMailboxState::empty(channel_id),
+        |snapshot| ProviderMailboxState::from_snapshot(channel_id, snapshot),
+    );
+    if snapshot
+        .as_ref()
+        .is_none_or(|snapshot| snapshot.v2_queue.is_none())
+    {
+        let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
+        state.holds_input |= match crate::services::turn_orchestrator::read_channel_queue(
+            provider,
+            &shared.token_hash,
+            channel,
+        ) {
+            Ok(Some(queue)) => {
+                queue.holds_input()
+                    || queue
+                        .namespace
+                        .as_ref()
+                        .is_some_and(|stored| stored != &namespace)
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        };
+    }
+    state
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

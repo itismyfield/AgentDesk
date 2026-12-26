@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::router::message_handler::OwnerTurn;
 
 fn user_intervention(id: u64, text: &str) -> Intervention {
     Intervention {
@@ -21,153 +23,123 @@ fn user_intervention(id: u64, text: &str) -> Intervention {
 
 #[tokio::test]
 async fn owner_return_preserves_marker_rejects_wrong_lease_and_runs_once() {
-    use crate::services::turn_orchestrator::{EnqueueRefusalReason, QueuePersistenceContext};
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(8_091_301);
-    let other = ChannelId::new(8_091_311);
     let handle = shared.mailbox(channel);
-    let ctx = QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
-    let head = user_intervention(8_091_302, "owner return");
-    assert!(handle.enqueue(head.clone(), ctx.clone()).await.enqueued);
-    let taken = handle.take_next_soft(ctx.clone()).await;
-    assert!(
-        shared
-            .mailbox(other)
-            .enqueue(user_intervention(8_091_312, "other owner"), ctx.clone())
-            .await
-            .enqueued
-    );
-    let foreign = shared.mailbox(other).take_next_soft(ctx.clone()).await;
-    let denied = handle
-        .return_dequeued_head(head.clone(), ctx.clone(), foreign.dispatch_lease.unwrap())
-        .await;
-    assert_eq!(
-        denied.refusal_reason,
-        Some(EnqueueRefusalReason::SourceIdPendingOrActive)
-    );
-    let returned = handle
-        .return_dequeued_head(head.clone(), ctx.clone(), taken.dispatch_lease.unwrap())
-        .await;
-    assert!(returned.enqueued && returned.persistence_error.is_none());
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &ProviderKind::Claude,
-            &shared.token_hash,
-            channel,
-        )
-        .is_some(),
-        "return itself must not consume the marker"
-    );
-    let taken = handle.take_next_soft(ctx.clone()).await;
-    let (returned, receipt) = tokio::join!(
-        handle.return_dequeued_head(head.clone(), ctx.clone(), taken.dispatch_lease.unwrap()),
-        handle.enqueue(head.clone(), ctx.clone()),
-    );
-    assert!(returned.enqueued && returned.persistence_error.is_none());
-    assert!(!receipt.enqueued);
+    let context = shared.queue_persistence_context(&ProviderKind::Claude);
+    handle.v2_ensure_channel(&context, channel).await.unwrap();
+    let original = user_intervention(8_091_302, "owner return");
+    let input = crate::services::discord::queue_io::input_owner::ingress::original(
+        &ProviderKind::Claude,
+        channel,
+        None,
+        &original,
+    )
+    .unwrap();
     assert!(matches!(
-        receipt.refusal_reason,
-        Some(
-            EnqueueRefusalReason::SourceIdPendingOrActive
-                | EnqueueRefusalReason::SourceIdAlreadyQueued
-        )
+        input.admit(&handle).await,
+        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
     ));
-    assert!(handle.snapshot().await.pending_user_dispatch.is_none());
-    let replay = handle.enqueue(head.clone(), ctx.clone()).await;
-    assert!(!replay.enqueued);
-    assert_eq!(handle.snapshot().await.intervention_queue.len(), 1);
-    let next = handle.take_next_soft(ctx.clone()).await;
-    assert_eq!(next.intervention.unwrap().message_id, head.message_id);
+    #[cfg(unix)]
+    {
+        let (old, old_result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let previous = old.front().clone();
+        let front = previous.clone();
+        handle
+            .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
+            .await
+            .unwrap();
+        let (current, result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+        let granted = current.front().clone();
+        old.hold_before_submit("stale_claim").await;
+        assert!(old_result.await.unwrap().unwrap_err().proof().no_key());
+        assert_eq!(granted.1.message_id, previous.1.message_id);
+        assert_eq!(granted.1.queued_generation, previous.1.queued_generation);
+        current.complete_locally().await;
+        assert_eq!(result.await.unwrap(), Ok(()));
+    }
+    #[cfg(not(unix))]
+    {
+        handle
+            .v2_request(|slot| {
+                let owner = slot.as_mut().unwrap();
+                let original = owner.front().unwrap();
+                assert!(owner.grant_front(&original)?);
+                let old = owner.claim_turn(original.1.message_id, &original).unwrap();
+                let old_number = owner.claim_number();
+                owner.hold_front(&old)?;
+                assert!(owner.grant_front(&original)?);
+                let new = owner.claim_turn(original.1.message_id, &original).unwrap();
+                let new_number = owner.claim_number();
+                assert!(!owner.owns_claim(&old, old_number));
+                assert!(owner.owns_claim(&new, new_number));
+                assert_eq!(old.1.message_id, new.1.message_id);
+                assert_eq!(old.1.queued_generation, new.1.queued_generation);
+                assert!(
+                    owner
+                        .complete_claimed_locally((&old, old_number), 0)
+                        .is_err()
+                );
+                assert!(owner.owns_claim(&new, new_number));
+                assert!(
+                    owner
+                        .complete_claimed_locally((&new, new_number), 0)
+                        .is_ok()
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
     assert!(
         handle
-            .try_start_turn(
-                Arc::new(crate::services::provider::CancelToken::new()),
-                head.author_id,
-                head.message_id
-            )
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
             .await
+            .unwrap()
     );
-    handle.finish_turn(ctx.clone()).await;
-    assert!(handle.take_next_soft(ctx).await.intervention.is_none());
     shared.mailboxes.remove_fixture_for_test(channel);
-    shared.mailboxes.remove_fixture_for_test(other);
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_race_lost_input_is_queued_once_without_a_placeholder() {
-    use crate::services::discord::admin_host_guard::tests::Recorder;
-
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(root.path());
-    for (channel, reachable) in [(930_700_000_000_211, false), (930_700_000_000_201, true)] {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let recorder = Recorder::start().await;
-        let channel = ChannelId::new(channel);
-        let (owner, input) = (UserId::new(7), MessageId::new(channel.get() + 1));
-        if reachable {
-            let winner = Arc::new(crate::services::provider::CancelToken::new());
-            let mailbox = shared.mailbox(channel);
-            assert!(
-                mailbox
-                    .try_start_turn(winner, owner, MessageId::new(1))
-                    .await
-            );
-        } else {
-            shared.mailboxes.insert_unreachable_for_test(channel);
-        }
-        let result = handle_race_loss_enqueue(
-            &recorder.http,
-            &shared,
-            "test-token",
-            &ProviderKind::Claude,
-            channel,
-            owner,
-            input,
-            "race lost",
-            &None,
-            false,
-            false,
-            &[],
-            false,
-            false,
-            QueuedIntakeCause::RaceLoss,
-            crate::services::turn_orchestrator::QueuedRoute {
-                target: channel,
-                parent: None,
-                role: None,
-            },
-        )
-        .await;
-
-        let calls = recorder.take();
-        let posts = calls
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(930_700_000_000_201);
+    let handle = shared.mailbox(channel);
+    let context = shared.queue_persistence_context(&ProviderKind::Claude);
+    handle.v2_ensure_channel(&context, channel).await.unwrap();
+    let original = user_intervention(channel.get() + 1, "race lost");
+    let input = crate::services::discord::queue_io::input_owner::ingress::original(
+        &ProviderKind::Claude,
+        channel,
+        None,
+        &original,
+    )
+    .unwrap();
+    assert!(matches!(
+        input.admit(&handle).await,
+        crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+    ));
+    let (owner, result) = OwnerTurn::claimed_for_test(&shared, channel).await;
+    owner.hold_before_submit("turn_claim_lost").await;
+    assert!(result.await.unwrap().unwrap_err().proof().no_key());
+    let items = handle
+        .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].message_id, original.message_id.get());
+    assert_eq!(items[0].queued_generation, original.queued_generation);
+    assert!(
+        shared
+            .turn_view_reconciler
+            .ops()
             .iter()
-            .filter(|call| call.starts_with("POST "))
-            .count();
-        let deletes = calls
-            .iter()
-            .filter(|call| call.starts_with("DELETE "))
-            .count();
-        let ops = shared.turn_view_reconciler.ops();
-        let marks = ops.iter().filter(|op| op.add && op.emoji == '📬').count();
-        assert_eq!(result.is_ok(), reachable, "{result:?}");
-        assert_eq!((posts, deletes), (usize::from(!reachable), 0), "{calls:?}");
-        assert_eq!(marks, usize::from(reachable), "{ops:?}");
-        if reachable {
-            let queue = shared.mailbox(channel).snapshot().await.intervention_queue;
-            assert_eq!(
-                queue.iter().map(|item| item.message_id).collect::<Vec<_>>(),
-                [input]
-            );
-        } else {
-            assert!(
-                calls.iter().any(|call| call.contains("다시 보내")),
-                "{calls:?}"
-            );
-        }
-        shared.mailboxes.remove_fixture_for_test(channel);
-    }
+            .all(|op| !op.add || op.emoji != '✅')
+    );
+    shared.mailboxes.remove_fixture_for_test(channel);
 }

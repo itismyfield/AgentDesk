@@ -2135,6 +2135,12 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
         config.discord.decisions = serde_json::from_value(configured.clone()).unwrap();
         let serialized = json!(config.discord.decisions);
         crate::config_live_reload::install(config);
+        #[cfg(unix)]
+        let ready = {
+            use crate::services::discord::host_defer_gate::tests::map_channel;
+            map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
+            crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL)
+        };
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string(), "target": {"channel_id": target.to_string()}});
         let (status, asked) = rig.post_ask(named).await;
@@ -2223,6 +2229,8 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
                 .map(|(_, text)| text)
                 .collect::<Vec<_>>()
         );
+        #[cfg(unix)]
+        drop(ready);
         rig.close().await;
     }
 

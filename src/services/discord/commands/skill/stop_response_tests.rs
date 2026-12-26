@@ -77,22 +77,15 @@ fn discovered_agy_skill_remains_an_ordinary_slash_input() {
 
 #[tokio::test]
 async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() {
-    use crate::services::cluster::intake_turn::IntakeExecution;
     use crate::services::discord::commands::slash_skill_for_test;
-    use crate::services::discord::router::boot_probe::override_boot_effect_for_tests;
-    use std::sync::{Arc, Mutex};
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let submitted = Arc::new(Mutex::new(Vec::new()));
-    let seen = submitted.clone();
-    let _effect = override_boot_effect_for_tests(move |request| {
-        seen.lock().unwrap().push(request.user_text.clone());
-        Ok(IntakeExecution::Executed)
-    });
-    let mut expected = Vec::new();
+    let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
+    let previous = set_owner_wake_for_tests(channel, Some(std::sync::Arc::new(|| {})));
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        std::sync::Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
         shared.settings.write().await.owner_user_id = Some(1);
-        let channel = serenity::ChannelId::new(discord_mock::CHANNEL_ID);
         shared.core.lock().await.sessions.insert(
             channel,
             crate::services::discord::DiscordSession {
@@ -125,7 +118,9 @@ async fn unlisted_skill_reaches_claude_and_codex_as_the_provider_skill_prompt() 
             false,
         )
         .await;
-        expected.push(build_provider_skill_prompt(&provider, "custody-check", "").unwrap());
+        let prompt = build_provider_skill_prompt(&provider, "custody-check", "").unwrap();
+        let accepted = crate::services::discord::health::queue_texts(&data.shared, channel.get());
+        assert_eq!(accepted.await, [prompt]);
     }
-    assert_eq!(*submitted.lock().unwrap(), expected);
+    set_owner_wake_for_tests(channel, previous);
 }

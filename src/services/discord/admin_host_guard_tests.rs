@@ -422,7 +422,6 @@ fn intake_request(
         channel_id: channel,
         user_msg_id: message,
         source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: message,
         request_owner: poise::serenity_prelude::UserId::new(4350),
         request_owner_name: "p9b1-entry".to_string(),
         user_text: text.to_string(),
@@ -453,6 +452,53 @@ fn assert_refusal_notice(calls: &[String], channel: u64) {
     );
 }
 
+async fn refused_start_keeps(
+    shared: &crate::services::discord::SharedData,
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+) -> crate::services::turn_orchestrator::PendingQueueItem {
+    use crate::services::discord::router::message_handler::OwnerTurn;
+    let mailbox = shared.mailbox(channel);
+    let refused = async {
+        loop {
+            let refused = OwnerTurn::drive_results(channel.get())
+                .iter()
+                .any(|result| result.starts_with("Err("));
+            let kept = mailbox.v2_request(move |slot| {
+                let owner = slot.as_ref().ok_or("no owner")?;
+                let retired = owner.snapshot.retained_inputs.first();
+                let withdrawn =
+                    owner.last_grant_number_for_test() > 0 && !owner.front_outstanding();
+                let waiting = owner
+                    .snapshot
+                    .items
+                    .first()
+                    .filter(|_| refused || withdrawn);
+                Ok(retired
+                    .map(|kept| (true, kept.input.original.clone()))
+                    .or(waiting.map(|item| (false, item.clone()))))
+            });
+            if let Some((retired, item)) = kept.await.unwrap() {
+                let told: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM message_outbox
+                     WHERE source = 'retained_input_notice' AND target = $1",
+                )
+                .bind(format!("channel:{channel}"))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if told == i64::from(retired) {
+                    return item;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(10);
+    let kept = tokio::time::timeout(limit, refused).await;
+    kept.expect("a refused start leaves its input at the front, or retires it with one notice")
+}
+
 #[tokio::test]
 async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -467,6 +513,10 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     let (db, pool) = postgres().await;
     let shared = shared_on(&pool).await;
     let api = Recorder::start().await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    (shared.http.cached_bot_token)
+        .set("test-token".into())
+        .unwrap();
     let workdir = tempfile::tempdir().unwrap();
     let base = 1_479_671_303_256_000_000;
     let (unready, ready) = (base, base + 1);
@@ -481,16 +531,20 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         (unready, "o_writer_not_ready"),
         (ready, "executor_not_wired"),
         (base + 2, "host_unconfigured"),
+        (base + 3, "no_terminal"),
     ];
     for (channel, refusal) in cases {
         let channel = ChannelId::new(channel);
         let name = stored_session(&shared, &pool, channel, workdir.path()).await;
-        let _hosts = (refusal != "host_unconfigured").then(|| {
+        let _hosts = [unready, ready].contains(&channel.get()).then(|| {
             crate::config::session_hosts::force_for_test(
                 Some("mac-mini"),
                 &[(channel.get(), "mac-mini")],
             )
         });
+        let queued = refusal != "no_terminal";
+        let _hosting = (!queued)
+            .then(|| crate::services::provider_hosting::ForcedHosting::non_terminal("claude"));
         tmux.take_calls();
         api.take();
 
@@ -500,17 +554,24 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         intake(&api.http, &shared, "test-token", request, preloaded)
             .await
             .expect("intake");
+        let returned = if queued {
+            let kept = refused_start_keeps(&shared, &pool, channel).await;
+            assert_eq!(kept.text, "hello", "{refusal}");
+            assert_eq!(kept.pending_uploads, ["preloaded-upload"], "{refusal}");
+            &["taken-upload"][..]
+        } else {
+            assert_refusal_notice(&api.take(), channel.get());
+            &["taken-upload", "preloaded-upload"][..]
+        };
 
         assert_untouched(&tmux, &name);
         let core = shared.core.lock().await;
         let session = &core.sessions[&channel];
         assert_eq!(session.session_id.as_deref(), Some("sid"), "{refusal}");
-        let uploads = &session.pending_uploads;
-        assert_eq!(uploads, &["taken-upload", "preloaded-upload"], "{refusal}");
+        assert_eq!(session.pending_uploads, returned, "{refusal}");
         assert!(session.cleared, "{refusal}: the clear flag returns");
         drop(core);
         assert!(!shared.mailbox(channel).has_active_turn().await.unwrap());
-        assert_refusal_notice(&api.take(), channel.get());
     }
     db.drop().await;
 }
@@ -532,6 +593,10 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         ChannelId::new(1_479_671_303_340_000_000),
     );
     let api = Recorder::start_with(dispatch_api(thread, parent)).await;
+    let _rest = crate::services::discord::shared_state::test_rest::install(api.http.clone());
+    (shared.http.cached_bot_token)
+        .set("test-token".into())
+        .unwrap();
     crate::services::discord::internal_api::init(api.port, None);
     let name = ProviderKind::Claude.build_tmux_session_name("p4c2-dispatch");
     map_channel(&shared, thread, "p4c2-dispatch").await;
@@ -553,14 +618,15 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     let stopped = crate::services::herdr_admission::Admission::new(false, None);
     let _off = crate::services::herdr_admission::force_for_test(stopped);
     tmux.take_calls();
-    api.take();
 
     let intake = crate::services::discord::execute_intake_turn_core;
     let request = intake_request(thread, "DISPATCH:p9b1-dispatch-1 implement it");
     intake(&api.http, &shared, "test-token", request, Vec::new())
         .await
         .expect("intake");
+    let kept = refused_start_keeps(&shared, &pool, thread).await;
 
+    assert_eq!(kept.text, "DISPATCH:p9b1-dispatch-1 implement it");
     assert!(core.untouched(), "the running execution is kept");
     let kills: Vec<_> = tmux
         .take_calls()
@@ -573,7 +639,6 @@ async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
         "the provider session is kept"
     );
     assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-    assert_refusal_notice(&api.take(), thread.get());
     db.drop().await;
 }
 
@@ -639,27 +704,27 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
         let refused = HeadlessTurnStartError::InvalidTarget(format!("herdr turn refused: {code}"));
         assert_eq!(started, Err(refused.clone()));
         let reservation = reserve_headless_turn().http_start();
-        let http = crate::services::discord::OWNER_ADOPTS_FOR_TEST
-            .scope(false, start(reservation))
-            .await;
+        let http = start(reservation).await;
         assert_untouched(&tmux, &name);
         if !configured {
             assert_eq!(http, Err(refused));
             let snapshot = shared.mailbox(channel).snapshot().await;
-            assert!(snapshot.intervention_queue.is_empty());
+            assert!(!snapshot.holds_input());
             continue;
         }
         let queued = http.unwrap();
-        assert_eq!(queued.status.as_str(), "queued");
+        assert_eq!(queued.status.as_str(), "accepted");
         assert_eq!(queued.turn_id, reservation.turn_id(channel));
-        let snapshot = shared.mailbox(channel).snapshot().await;
+        let mailbox = shared.mailbox(channel);
+        let snapshot = mailbox.snapshot().await;
         assert!(snapshot.cancel_token.is_none());
-        assert_eq!(snapshot.intervention_queue.len(), 1);
-        assert_eq!(
-            snapshot.intervention_queue[0].message_id,
-            reservation.user_msg_id()
-        );
-        assert_eq!(snapshot.intervention_queue[0].text, "status");
+        assert_eq!(snapshot.queue_depth(), 1);
+        let queue = mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().snapshot.items.clone()))
+            .await
+            .unwrap();
+        assert_eq!(queue[0].message_id, reservation.user_msg_id().get());
+        assert_eq!(queue[0].text, "status");
     }
     db.drop().await;
 }
@@ -669,6 +734,7 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     use crate::services::cluster::attachment_transfer::*;
     use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let _hosting = crate::services::provider_hosting::ForcedHosting::non_terminal("claude");
     let (db, pool) = postgres().await;
     let agent = "INSERT INTO agents (id, name, provider, discord_channel_id) \
                  VALUES ('agent-h', 'Test', 'claude', 'unused')";

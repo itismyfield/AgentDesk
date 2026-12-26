@@ -434,6 +434,7 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
     for (state, ends) in [
         ("closing", "failed"),
         ("failed", "failed"),
+        ("delivered", "delivered"),
         ("unknown_closed", "unknown_closed"),
         ("may_have_sent", "unknown_closed"),
     ] {

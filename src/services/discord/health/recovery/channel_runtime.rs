@@ -1,6 +1,5 @@
 use super::*;
 
-use crate::services::turn_orchestrator::HydratePendingQueueResult;
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -85,11 +84,26 @@ async fn snapshot_pending_queue_state_for_shared(
     provider: &ProviderKind,
     channel_id: ChannelId,
 ) -> Option<PendingQueueSnapshot> {
-    let snapshot = shared.mailbox(channel_id).try_snapshot().await.ok()?;
-    let queue_depth = snapshot.queue_depth();
-    let message_ids = (snapshot.intervention_queue.iter())
-        .map(|intervention| intervention.message_id.get())
-        .collect();
+    let mailbox = shared.mailbox(channel_id);
+    let (queue_depth, message_ids) = mailbox
+        .v2_request(|slot| {
+            Ok(slot.as_ref().map_or_else(
+                || (0, Vec::new()),
+                |owner| {
+                    (
+                        owner.waiting(),
+                        owner
+                            .snapshot
+                            .items
+                            .iter()
+                            .map(|item| item.message_id)
+                            .collect(),
+                    )
+                },
+            ))
+        })
+        .await
+        .ok()?;
     let disk_path = discord::runtime_store::discord_pending_queue_root().map(|root| {
         root.join(provider.as_str())
             .join(&shared.token_hash)
@@ -121,20 +135,26 @@ pub async fn schedule_pending_queue_drain_after_cancel(
         return PostCancelDrainOutcome::skipped();
     };
     let post_depth = if snapshot.disk_present != Some(false) {
-        match hydrate_pending_queue_from_disk(&shared, &provider, channel_id).await {
-            Ok(result) => result.queue_len_after,
-            Err(refusal) => {
-                let diagnostic = legacy_restitution_refusal(refusal).persistence_error;
-                tracing::warn!(
-                    target: "agentdesk::services::discord::health::recovery",
-                    channel_id = channel_id.get(),
-                    ?refusal,
-                    ?diagnostic,
-                    "pending queue hydration refused"
-                );
-                return PostCancelDrainOutcome::skipped();
+        #[cfg(unix)]
+        {
+            match discord::queue_io::waiting_inputs::adopt_waiting_queue(
+                &shared, &provider, channel_id,
+            )
+            .await
+            {
+                Ok((mailbox, true)) => match mailbox.try_snapshot().await {
+                    Ok(snapshot) => snapshot.queue_depth(),
+                    Err(_) => return PostCancelDrainOutcome::skipped(),
+                },
+                Ok((_, false)) => return PostCancelDrainOutcome::skipped(),
+                Err(error) => {
+                    tracing::warn!(channel_id = channel_id.get(), %error, "pending queue owner unavailable");
+                    return PostCancelDrainOutcome::skipped();
+                }
             }
         }
+        #[cfg(not(unix))]
+        return PostCancelDrainOutcome::skipped();
     } else {
         snapshot.queue_depth
     };
@@ -144,12 +164,4 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     PostCancelDrainOutcome {
         queue_depth_after: Some(post_depth),
     }
-}
-
-pub(super) async fn hydrate_pending_queue_from_disk(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Result<HydratePendingQueueResult, MailboxRefusal> {
-    discord::mailbox_hydrate_pending_queue_from_disk(shared, provider, channel_id).await
 }

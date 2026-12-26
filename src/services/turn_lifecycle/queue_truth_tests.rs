@@ -20,12 +20,15 @@ async fn queue_truth_lost_actor_is_not_a_measured_empty_queue() {
         };
         let handle = mailboxes.handle(channel);
         let item = ChannelMailboxRegistry::queued_for_test(42);
-        handle
-            .replace_queue(
-                vec![item],
-                QueuePersistenceContext::new(&ProviderKind::Claude, token, None),
-            )
-            .await;
+        let persistence = QueuePersistenceContext::new(&ProviderKind::Claude, token, None);
+        crate::services::turn_orchestrator::test_support::admit_v2_fixture(
+            &handle,
+            channel,
+            item,
+            &persistence,
+        )
+        .await
+        .unwrap();
         let pre =
             crate::services::turn_lifecycle::pending_queue_pre_snapshot(Some(&registry), &target)
                 .await

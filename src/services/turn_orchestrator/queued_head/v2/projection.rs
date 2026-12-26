@@ -2,12 +2,11 @@ use super::*;
 #[cfg(unix)]
 use crate::services::turn_orchestrator::checked_purge::V2PurgeStop as PurgeStop;
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::turn_orchestrator::pending_queue_persistence::{
-    load_channel_pending_dispatch_marker_checked, pending_queue_file_path,
-    queued_recovery::read_catalog,
-};
+use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::turn_orchestrator::{ChannelMailboxRegistry, QueuePersistenceContext};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxRegistry, QueuePersistenceContext, read_catalog,
+};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, ChannelMailboxState};
 #[cfg(any(test, feature = "test-support"))]
 use poise::serenity_prelude::ChannelId;
@@ -17,7 +16,6 @@ use poise::serenity_prelude::ChannelId;
 pub enum Phase {
     Queue,
     Inflight,
-    Marker,
     Placeholder,
 }
 
@@ -27,7 +25,6 @@ pub enum Step {
     Adopt(ChannelId),
     Hold(ChannelId, String),
     Inflight(ChannelId, QueueIdentity),
-    Marker(ChannelId),
     Placeholder(ChannelId, Vec<QueueIdentity>),
 }
 
@@ -37,7 +34,6 @@ impl Step {
         match self {
             Self::Adopt(_) | Self::Hold(..) => Phase::Queue,
             Self::Inflight(..) => Phase::Inflight,
-            Self::Marker(_) => Phase::Marker,
             Self::Placeholder(..) => Phase::Placeholder,
         }
     }
@@ -45,7 +41,7 @@ impl Step {
     fn channel(&self) -> ChannelId {
         match self {
             Self::Adopt(c) | Self::Hold(c, _) | Self::Inflight(c, _) => *c,
-            Self::Marker(c) | Self::Placeholder(c, _) => *c,
+            Self::Placeholder(c, _) => *c,
         }
     }
 }
@@ -77,12 +73,6 @@ pub fn plan(persistence: &QueuePersistenceContext, namespace: &str) -> Result<Ve
         steps.push(Step::Adopt(channel));
         if let Some(head) = snapshot.head_injection {
             steps.push(Step::Inflight(channel, head.identity));
-        }
-        if !matches!(
-            load_channel_pending_dispatch_marker_checked(provider, token_hash, channel),
-            Ok(None)
-        ) {
-            steps.push(Step::Marker(channel));
         }
         let owed: Vec<QueueIdentity> = (snapshot.retained_inputs.into_iter())
             .filter(|entry| !entry.notice.enqueued)
@@ -126,7 +116,7 @@ impl Owner {
         serde_json::to_string(&self.snapshot).map_err(|e| e.to_string())
     }
 
-    pub(crate) fn waiting(&self) -> usize {
+    pub fn waiting(&self) -> usize {
         (self.snapshot.items.len()).saturating_sub(control::attempted(self))
     }
 }
@@ -139,6 +129,12 @@ impl ChannelMailboxState {
     pub(crate) fn v2_queue(&self) -> Option<(usize, bool)> {
         let owner = self.queued_head.v2.as_ref()?;
         Some((self.v2_len()?, owner.snapshot.holds_input()))
+    }
+
+    pub(crate) fn v2_front_is(&self, message: Option<poise::serenity_prelude::MessageId>) -> bool {
+        let owner = self.queued_head.v2.as_ref();
+        let front = owner.and_then(|owner| owner.snapshot.items.first());
+        front.map(|front| front.message_id) == message.map(|message| message.get())
     }
 
     #[cfg(unix)]

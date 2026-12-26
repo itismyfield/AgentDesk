@@ -1,3 +1,29 @@
+#[tokio::test]
+async fn expiry_accepts_only_its_current_uncancelled_token() {
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::sync::{Arc, atomic::Ordering};
+    let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(42));
+    let current = Arc::new(CancelToken::new());
+    let other = Arc::new(CancelToken::new());
+    assert!(super::ExpiryTurn::quiet_input(
+        &mailbox.snapshot().await,
+        None
+    ));
+    assert!(
+        mailbox
+            .try_start_turn(current.clone(), UserId::new(7), MessageId::new(42))
+            .await
+    );
+    let observed = mailbox.snapshot().await;
+    assert!(!super::ExpiryTurn::quiet_input(&observed, None));
+    assert!(!super::ExpiryTurn::quiet_input(&observed, Some(&other)));
+    assert!(super::ExpiryTurn::quiet_input(&observed, Some(&current)));
+    current.cancelled.store(true, Ordering::Release);
+    assert!(!super::ExpiryTurn::quiet_input(&observed, Some(&current)));
+}
+
 #[test]
 fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     use crate::db::dispatched_sessions::hosted_execution::{
@@ -39,35 +65,6 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     assert!(!permits_cold_dispatch(&TurnHost::Refused(
         HerdrRefusal::HostUnconfigured
     )));
-}
-
-#[test]
-fn expiry_only_accepts_the_reserved_head_with_its_live_lease_and_all_sources() {
-    use super::{Arc, ExpiryTurn, MessageId};
-    use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
-
-    let [first, head] = [2, 3].map(MessageId::new);
-    let queued = (head, Arc::<[MessageId]>::from([first, head]));
-    let mut snapshot = ChannelMailboxSnapshot {
-        pending_user_dispatch: Some(head),
-        pending_user_dispatch_source_ids: vec![first, head],
-        pending_user_dispatch_lease_held_by_caller: true,
-        ..Default::default()
-    };
-    let accepts = |s: &ChannelMailboxSnapshot| ExpiryTurn::quiet_input(s, None, Some(&queued));
-    assert!(accepts(&snapshot));
-    assert!(!ExpiryTurn::quiet_input(&snapshot, None, None));
-    snapshot.active_user_message_id = Some(first);
-    assert!(!accepts(&snapshot));
-    snapshot.active_user_message_id = None;
-    snapshot.pending_user_dispatch_lease_held_by_caller = false;
-    assert!(!accepts(&snapshot));
-    snapshot.pending_user_dispatch_lease_held_by_caller = true;
-    snapshot.pending_user_dispatch = Some(first);
-    assert!(!accepts(&snapshot));
-    snapshot.pending_user_dispatch = Some(head);
-    snapshot.pending_user_dispatch_source_ids = vec![head];
-    assert!(!accepts(&snapshot));
 }
 
 #[cfg(unix)]
@@ -194,7 +191,6 @@ async fn expiry_preparation_expires_only_old_native_sessions() {
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
@@ -273,7 +269,6 @@ async fn expiry_ignores_foreign_rows_but_rejects_a_replaced_selector_pg() -> any
                 logical: Some(&logical),
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         )
@@ -652,7 +647,6 @@ async fn an_old_agy_conversation_is_handed_over_and_never_resumed_pg() -> anyhow
                 logical: None,
                 transition: &transition,
                 current: None,
-                queued: None,
             },
             (&mut session, &mut memento, &mut reason),
         );
@@ -797,7 +791,6 @@ async fn expiry_hands_the_ended_session_to_the_next_first_prompt_pg() -> anyhow:
                     logical: (provider != ProviderKind::Antigravity).then_some(logical.as_str()),
                     transition: &transition,
                     current: None,
-                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )

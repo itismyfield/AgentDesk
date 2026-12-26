@@ -1,5 +1,4 @@
-use super::{AbortOnDrop, CHANNEL_ID, RelayE2eHarness, discord_mock::USER_ID};
-use crate::services::discord::router::message_handler::{IntakeRequest, execute_intake_turn_core};
+use super::{CHANNEL_ID, RelayE2eHarness, discord_mock::USER_ID};
 use crate::services::discord::{self, SharedData, turn_view_reconciler as view};
 use crate::services::provider::CancelToken;
 use poise::serenity_prelude::{MessageId, UserId};
@@ -80,49 +79,50 @@ fn observe(h: &RelayE2eHarness, hold_channel: bool) -> Arc<EffectProbe> {
     probe
 }
 
-fn intake(h: &RelayE2eHarness) -> AbortOnDrop<Result<(), discord::Error>> {
-    intake_with(h, MESSAGE, "admission effect boundary", false)
-}
-
-fn intake_with(
-    h: &RelayE2eHarness,
-    message: u64,
-    text: &str,
-    merge_consecutive: bool,
-) -> AbortOnDrop<Result<(), discord::Error>> {
-    let (shared, http) = (h.shared.clone(), h.ctx.http.clone());
-    let request = IntakeRequest {
-        intake_outbox_id: None,
-        channel_id: h.channel_id,
-        user_msg_id: MessageId::new(message),
-        source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: MessageId::new(message),
-        request_owner: UserId::new(USER_ID),
-        request_owner_name: "fixture".into(),
-        user_text: text.into(),
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
-        merge_consecutive,
-        reply_context: None,
-        has_reply_boundary: false,
-        dm_hint: Some(false),
-        turn_kind: discord::TurnKind::Foreground,
-        prompt_origin: crate::services::cluster::intake_turn::IntakePromptOrigin::Unknown,
-        preserve_on_cancel: false,
+async fn start_waiting(h: &RelayE2eHarness, message: u64, text: &str) -> impl Sized {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::router::{
+        IntakeDeps, message_handler::OwnerTurn, start_owner_front,
     };
-    AbortOnDrop(Some(tokio::spawn(async move {
-        execute_intake_turn_core(&http, &shared, "test-token", request, Vec::new())
-            .await
-            .map(|_| ())
-    })))
-}
-
-async fn finish(task: &mut AbortOnDrop<Result<(), discord::Error>>) -> Result<(), discord::Error> {
-    tokio::time::timeout(DEADLINE, task.0.as_mut().unwrap())
+    let (shared, channel, provider) = (&h.shared, h.channel_id, &h.data.provider);
+    set_owner_wake_for_tests(channel, Some(Arc::new(|| {})));
+    let mailbox = shared.mailbox(channel);
+    let queue = discord::queue_persistence_context(shared, provider, channel);
+    mailbox.v2_ensure_channel(&queue, channel).await.unwrap();
+    mailbox.clear_or_refused(queue).await.unwrap();
+    let input = serde_json::from_value(serde_json::json!({
+        "author_id": USER_ID, "message_id": message, "channel_id": channel.get(),
+        "queued_generation": 1, "text": text
+    }))
+    .unwrap();
+    let ticket = message.to_string();
+    mailbox.v2_admit_ticket(input, ticket).await.unwrap();
+    let (owner, settled) = OwnerTurn::claimed_for_test(shared, channel).await;
+    let input = crate::services::turn_orchestrator::pending_queue_item_to_intervention(
+        owner.front().1.clone(),
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+    );
+    let deps = IntakeDeps {
+        http: &h.ctx.http,
+        cache: None,
+        ctx_for_chained_dispatch: Some(&h.ctx),
+        shared,
+        token: "test-token",
+    };
+    let at = (provider.clone(), channel);
+    let start = Box::pin(start_owner_front(
+        &deps,
+        at,
+        &input,
+        "fixture".into(),
+        owner,
+    ));
+    tokio::time::timeout(DEADLINE, start)
         .await
-        .expect("intake deadline")
-        .expect("intake task")
+        .expect("start deadline")
+        .unwrap();
+    settled
 }
 
 async fn claim(h: &RelayE2eHarness, message: u64) {
@@ -164,8 +164,7 @@ async fn accepted_claim_emits_one_pending_then_a_refused_launch_releases_pg() {
     .await;
     let _herdr = h.host_ready().await;
     let probe = observe(&h, false);
-    let mut task = intake(&h);
-    finish(&mut task).await.unwrap();
+    let _settled = start_waiting(&h, MESSAGE, "admission effect boundary").await;
     let released = super::wait_until(DEADLINE, {
         let shared = h.shared.clone();
         let channel = h.channel_id;
@@ -245,8 +244,7 @@ async fn only_a_new_thread_session_reads_the_message_that_opened_the_thread_pg()
         }
         probe.message_reads.lock().unwrap().clear();
         probe.history.lock().unwrap().clear();
-        let mut task = intake_with(&h, MESSAGE + turn as u64, "fix this", false);
-        finish(&mut task).await.unwrap();
+        let _settled = start_waiting(&h, MESSAGE + turn as u64, "fix this").await;
         let released = super::wait_until(DEADLINE, {
             let shared = h.shared.clone();
             move || {

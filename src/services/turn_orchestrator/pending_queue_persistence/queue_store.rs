@@ -12,3 +12,14 @@ pub(in crate::services::turn_orchestrator) fn read<T>(
         Err(error) => Err(format!("read {}: {error}", path.display())),
     }
 }
+
+pub(in crate::services::turn_orchestrator) fn refuse_dispatch_marker(
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let marker = path.with_extension("dispatch");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(_) => Err(format!("unsupported dispatch marker {}", marker.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("read {}: {error}", marker.display())),
+    }
+}

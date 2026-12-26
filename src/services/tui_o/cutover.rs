@@ -270,12 +270,6 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-pub fn turn_selected(channel: u64) -> bool {
-    test_override::with_channels(|snapshot| {
-        snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))
-    })
-}
-
 pub fn writer_policy_channel(channel: u64) -> u64 {
     test_override::with_channels(|snapshot| {
         snapshot.map_or(channel, |s| s.writer_policy_channel(channel))

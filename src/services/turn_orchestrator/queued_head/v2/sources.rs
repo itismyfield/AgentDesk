@@ -47,6 +47,28 @@ impl Owner {
 
     pub(super) fn fenced(&self, item: &PendingQueueItem) -> bool {
         let wanted = identity(item);
+        let provider = self
+            .snapshot
+            .namespace
+            .as_deref()
+            .and_then(|namespace| namespace.split_once('/'))
+            .and_then(|(provider, _)| {
+                crate::services::provider::ProviderKind::from_str(provider)
+                    .filter(|kind| kind.as_str() == provider)
+            });
+        if let Some(provider) = provider
+            && wanted.sources.iter().any(|source| {
+                crate::services::tui_input::input_key::is_discord_key(source.message_id)
+                    && crate::services::tui_prompt_dedupe::terminal_sources::terminal(
+                        Some(&provider),
+                        poise::serenity_prelude::MessageId::new(source.message_id),
+                        std::time::Instant::now(),
+                    )
+                    .is_some()
+            })
+        {
+            return true;
+        }
         let mut known = self
             .snapshot
             .items
@@ -79,12 +101,7 @@ impl Owner {
 }
 
 pub(crate) fn restore(raw: &str, namespace: &str) -> Result<SnapshotV2, String> {
-    let mut snapshot = match super::super::compat::inspect(raw)? {
-        super::super::compat::SnapshotRead::ReadOnlyV2(snapshot) => *snapshot,
-        super::super::compat::SnapshotRead::Legacy(items, meta) => {
-            super::migration::legacy(items, meta)
-        }
-    };
+    let mut snapshot = super::super::compat::inspect(raw)?;
     if snapshot
         .namespace
         .as_deref()
