@@ -793,7 +793,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X POST http://localhost:8791/api/agents -H 'Content-Type: application/json' -d '{\"id\":\"pm-planner\",\"name\":\"PM Planner\"}'",
-    "description": "Create an agent record. An existing ID returns 409 already_exists without updating the record. Use PATCH /api/agents/{id} for changes.",
+    "description": "Create an agent definition in agentdesk.yaml and its agents row together. If the config cannot be written, the request fails and neither changes. An existing ID returns 409 already_exists without updating it. Use PATCH /api/agents/{id} for changes.",
     "error_example": {
       "request": {
         "body": {
@@ -901,7 +901,7 @@
   {
     "category": "agents",
     "curl_example": "curl -X PATCH http://localhost:8791/api/agents/project-agentdesk -H 'Content-Type: application/json' -d '{\"name\":\"AgentDesk\"}'",
-    "description": "Explicitly update supplied agent metadata and prompt content. Does not create a missing agent.",
+    "description": "Explicitly update supplied agent metadata and prompt content. Name, name_ko, provider, avatar and channels are saved to agentdesk.yaml, so they survive a restart; if the config cannot be written, the metadata change fails and the agents row stays as it was. An unknown provider returns 400. Does not create a missing agent.",
     "error_example": {
       "request": {
         "body": {

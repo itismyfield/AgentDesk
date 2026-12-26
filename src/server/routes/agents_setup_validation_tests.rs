@@ -447,3 +447,63 @@ async fn agents_read_omits_retired_departments_pg() {
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
 }
+
+#[tokio::test]
+async fn an_edited_agent_survives_restarts_and_a_failed_config_write_changes_nothing_pg() {
+    use super::super::agents_crud::{create_agent, update_agent};
+    use crate::db::postgres::sync_agents_from_config_pg;
+    let root = TestRuntimeRootGuard::with_isolated_config();
+    let config_path = crate::runtime_layout::config_file_path(root.path());
+    let db = await_within(
+        DispatchPostgresTestDb::create("agent_definition", "agent definition"),
+        WAIT_CAP,
+    )
+    .await;
+    let pool = await_within(db.connect_and_migrate(), WAIT_CAP).await;
+    let state = pg_route_state(pool.clone(), None);
+    let create =
+        json!({"id": AGENT, "name": "Wizard", "provider": "claude", "discord_channel_id": CHANNEL});
+    let create = create_agent(
+        State(state.clone()),
+        Json(serde_json::from_value(create).unwrap()),
+    );
+    assert!(await_within(create, WAIT_CAP).await.is_ok());
+    let patch = |body: Value| {
+        update_agent(
+            State(state.clone()),
+            axum::extract::Path(AGENT.to_owned()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+    };
+    let edit = json!({"name": "Edited", "name_ko": "고친 이름", "provider": "codex", "description": "kept", "sprite_number": 7});
+    assert!(await_within(patch(edit), WAIT_CAP).await.is_ok());
+    let stored = async || -> Vec<Value> {
+        let rows = sqlx::query_scalar(
+            "SELECT jsonb_build_array(name, name_ko, provider, description, sprite_number, status) FROM agents",
+        );
+        await_within(rows.fetch_all(&pool), WAIT_CAP).await.unwrap()
+    };
+    let expected = [json!(["Edited", "고친 이름", "codex", "kept", 7, "idle"])];
+    assert_eq!(stored().await, expected);
+    for _ in 0..2 {
+        let config = crate::config::load_from_path(&config_path).unwrap();
+        let sync = sync_agents_from_config_pg(&pool, &config.agents);
+        assert_eq!(await_within(sync, WAIT_CAP).await, Ok(1));
+        assert_eq!(stored().await, expected);
+    }
+
+    let mut yaml: serde_yaml::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    yaml["agents"][0]["channels"]["future"]["model"] = "only the file has this".into();
+    let saved = serde_yaml::to_string(&yaml).unwrap();
+    std::fs::write(&config_path, &saved).unwrap();
+    assert!(
+        await_within(patch(json!({"name": "Lost"})), WAIT_CAP)
+            .await
+            .is_err()
+    );
+    assert_eq!(stored().await, expected);
+    assert_eq!(std::fs::read_to_string(&config_path).unwrap(), saved);
+    await_within(pool.close(), WAIT_CAP).await;
+    await_within(db.drop(), WAIT_CAP).await;
+}
