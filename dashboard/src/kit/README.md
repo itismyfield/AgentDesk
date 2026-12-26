@@ -10,3 +10,4 @@
 - `pro/token-budget.tsx` vendored from `764099e82b` (`itismyfield/agentdesk-ui-kit` `main`).
 - `free/dialog-clean.tsx` and `free/select-clean.tsx` carry the upstream fixes from `11fee972e6` (Escape in an open list closes only that list; lists never scroll sideways).
 - `pro/workflow-run-timeline.tsx` is the clean-room component copied verbatim from `agentdesk-ui-kit` at `11fee972e6`.
+- `pro/workflow-canvas.tsx` and `pro/workflow-settings.tsx` copied verbatim from `itismyfield/agentdesk-ui-kit` at `d8a98a95382dfeed2a9dc5ae97da88ddd7ca9379`.
