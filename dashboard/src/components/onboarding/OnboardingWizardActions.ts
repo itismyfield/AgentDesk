@@ -1,4 +1,4 @@
-import { useCallback, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useRef, type Dispatch, type SetStateAction } from "react";
 import {
   clearOnboardingDraft,
   type AgentDef,
@@ -200,7 +200,9 @@ export function useOnboardingWizardActions({
     validateBotToken,
   ]);
 
+  const providerCheck = useRef(0);
   const checkProviders = useCallback(async () => {
+    const current = ++providerCheck.current;
     setCheckingProviders(true);
     const providers = [...new Set(providerBots.map((bot) => bot.provider))];
     const statuses: Record<string, ProviderStatus> = {};
@@ -212,6 +214,7 @@ export function useOnboardingWizardActions({
         statuses[provider] = { installed: false, logged_in: false };
       }
     }
+    if (current !== providerCheck.current) return;
     setProviderStatuses(statuses);
     setCheckingProviders(false);
   }, [providerBots, setCheckingProviders, setProviderStatuses]);
@@ -355,7 +358,7 @@ export function useOnboardingWizardActions({
         template: selectedTemplate || null,
         rerun_policy: hasExistingSetup && confirmRerunOverwrite ? "replace_existing" : "reuse_existing",
         channels: channelAssignments.map((assignment) => ({
-          channel_id: assignment.channelId || assignment.channelName,
+          channel_id: assignment.channelId,
           channel_name: assignment.channelName,
           role_id: assignment.agentId,
           description: agents.find((agent) => agent.id === assignment.agentId)?.description || null,
