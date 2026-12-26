@@ -11,7 +11,7 @@ use crate::config::Config;
 use crate::db::projects::Control;
 use crate::db::projects::runs::{self, Open};
 use crate::db::turns;
-use crate::domain::pipeline::{Candidate, Kind, Outcome, Run, State};
+use crate::domain::pipeline::{Candidate, Executor, Kind, Outcome, Run, State};
 use crate::services::discord::internal_api;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use crate::services::routines::provider_choice::{
@@ -231,7 +231,12 @@ impl Engine {
         .await
     }
 
-    async fn refused(&self, config: &Config, run: &Run, error: anyhow::Error) -> Result<()> {
+    pub(super) async fn refused(
+        &self,
+        config: &Config,
+        run: &Run,
+        error: anyhow::Error,
+    ) -> Result<()> {
         let since = run.evidence["error_at"].as_str();
         let since = since.and_then(|at| at.parse::<DateTime<Utc>>().ok());
         let why = error.to_string();
@@ -239,7 +244,7 @@ impl Engine {
             return end(&self.pool, config, run, Outcome::Errored, &why).await;
         }
         mark(&self.pool, config, run, |run, now| {
-            if run.state != State::Reserved {
+            if run.state != State::Reserved || run.executor == Executor::Decision {
                 run.evidence["error"] = json!(why);
                 if run.evidence["error_at"].is_null() {
                     run.evidence["error_at"] = json!(now);
