@@ -157,7 +157,7 @@ impl HealthRegistry {
     ) -> Option<HumanInputDelivery> {
         use crate::services::agy_acp::recorded_steering::{SteeringOffer, active};
         use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-        use crate::services::discord::router::input_payload::steering_frame;
+        use crate::services::discord::router::{input_payload::steering_frame, offer_seat};
         use std::sync::atomic::Ordering;
 
         if request.provider != super::ProviderKind::Antigravity
@@ -194,7 +194,7 @@ impl HealthRegistry {
         let turn_id = Some(crate::db::turns::discord_turn_id(channel, message));
         let name = format!("{}:{}", request.source, request.author_id);
         let input = steering_frame(&request.source, request.author_id, &name, &request.text);
-        match seat.offer(pool, &shared.token_hash, message, input).await {
+        match offer_seat(shared, &seat, pool, message, input).await {
             SteeringOffer::Joined => Some(HumanInputDelivery::Injected { turn_id }),
             SteeringOffer::Held => Some(HumanInputDelivery::Unconfirmed {
                 turn_id,
