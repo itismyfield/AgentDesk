@@ -101,7 +101,6 @@ async fn local_retry_http_uses_the_ledger_payload_and_spends_only_one_additional
         let mut writer = open();
         let item = Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key: unit(channel, 99),
             index: 0,
             payload: PAYLOAD.into(),
@@ -242,7 +241,6 @@ async fn a_card_blocked_by_429_is_posted_once_after_the_block_ends() {
         key.native_key = "call:0#card".into();
         let item = Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key: key.clone(),
             index: 0,
             payload: PAYLOAD.into(),

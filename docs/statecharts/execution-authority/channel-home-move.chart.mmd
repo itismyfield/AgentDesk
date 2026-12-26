@@ -6,6 +6,8 @@ stateDiagram-v2
     state "부모 설정 상속" as parent
     state "비선호 agy 설정 차단" as invalid
     state "전환 중 · 입력 보류" as held
+    state "워커가 가져간 미시작 입력" as spawned
+    state "현재 세대에서 실행 시작" as started
     state "옛 노드 차단" as retired
     state "새 세대 인수" as install
     state "현재 세션에 입력 허용" as admitted
@@ -23,8 +25,14 @@ stateDiagram-v2
     channel --> held: 다음 메시지
     agent --> held: 다음 메시지
     parent --> held: 스레드 ID 유지
+    fallback --> spawned: 되돌리기
+    channel --> spawned: 미시작 글과 함께 이동
+    agent --> spawned: 미시작 글과 함께 이동
+    parent --> spawned: 스레드 ID 유지
+    spawned --> retired: 같은 글의 실행 권한 이전
     held --> retired: 옛 실행 권한 회수
     retired --> install: 세대 증가
     install --> admitted: 새 세션 연결
-    admitted --> answered: 본문 게시
+    admitted --> started: 현재 소유자가 한 번만 시작
+    started --> answered: 본문 게시
     answered --> [*]

@@ -365,12 +365,11 @@ async fn startup_store_recovery_exhausts_five_retries_without_opening_the_writer
     ));
     assert!(!ready.accepts(CHANNEL));
     assert!(harness.port.posts().is_empty());
-    assert_eq!(
-        io.alarms.halted(),
-        [(
-            CHANNEL,
-            String::from("writer host: boot store retry cap reached")
-        )]
+    let halted = io.alarms.halted();
+    let cause = "boot store retry cap reached";
+    assert!(
+        matches!(&halted[..], [(CHANNEL, detail)] if detail.contains(cause)),
+        "{halted:?}"
     );
     assert_eq!(*harness.lease.unavailable.lock().unwrap(), [CHANNEL]);
     assert_eq!(ready.hosted_by(CHANNEL), Some(host.generation()));

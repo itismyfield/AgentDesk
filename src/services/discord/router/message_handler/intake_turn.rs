@@ -22,7 +22,7 @@ mod retry_prompt;
 #[cfg(unix)]
 use replay_start::SetupError;
 pub(in crate::services::discord) mod session_preparation;
-mod worker_entry;
+pub(super) mod worker_entry;
 
 pub(crate) use {
     self::worker_entry::execute_intake_turn_core,

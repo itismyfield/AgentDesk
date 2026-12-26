@@ -33,7 +33,6 @@ fn pending_at(ledger: &LedgerState, serial: u64) -> Option<Pending> {
         root_serial: serial,
         piece: PieceWork {
             tool_card_members: root.tool_card_members.clone(),
-            output_origin: ledger.output_origin(serial).cloned(),
             unit_key: root.unit_key.clone(),
             index: root.piece_index,
             payload: root.payload.clone(),

@@ -149,30 +149,29 @@ async fn find_direct_channel_shared(
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<Option<(Arc<SharedData>, bool)>, String> {
+    use crate::services::discord::provider_handles_channel;
     let provider_name = owner_provider.as_str();
     let mut matches = Vec::new();
+    let parent = crate::services::tui_o::cutover::writer_policy_channel(channel_id.get());
     let mut probes = Vec::new();
     for (_, shared) in shared_candidates {
         let settings = shared.settings.read().await;
         if settings.allowed_channel_ids.contains(&channel_id.get()) {
             matches.push(shared);
-        } else if matches.is_empty()
-            && let Some(ctx) = shared.http.cached_serenity_ctx.get()
-        {
-            probes.push((shared, ctx, settings.clone()));
+        } else if matches.is_empty() {
+            probes.push((shared, settings.clone()));
         }
     }
     let explicit = !matches.is_empty();
     if !explicit {
-        for (shared, ctx, settings) in probes {
-            if crate::services::discord::provider_handles_channel(
-                ctx,
-                owner_provider,
-                &settings,
-                channel_id,
-            )
-            .await
-            {
+        for (shared, settings) in probes {
+            let owns = match shared.http.cached_serenity_ctx.get() {
+                Some(ctx) => {
+                    provider_handles_channel(ctx, owner_provider, &settings, channel_id).await
+                }
+                None => settings.allowed_channel_ids.contains(&parent),
+            };
+            if owns {
                 matches.push(shared);
             }
         }
@@ -183,10 +182,9 @@ async fn find_direct_channel_shared(
         } else {
             "can handle"
         };
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!("multiple runtimes {action} channel {} for provider {provider_name}", channel_id.get()),
-        }).to_string());
+        return Err(runtime_error(format!(
+            "multiple runtimes {action} channel {channel_id} for provider {provider_name}"
+        )));
     }
     if let Some(shared) = matches.pop() {
         return Ok(Some((shared.clone(), false)));
@@ -200,34 +198,25 @@ async fn find_direct_channel_shared(
     Ok(None)
 }
 
+fn runtime_error(error: String) -> String {
+    serde_json::json!({"ok": false,"error": error}).to_string()
+}
+
 pub(super) async fn select_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,
 ) -> Result<(Arc<SharedData>, bool), String> {
     let provider_name = owner_provider.as_str();
-    if shared_candidates.is_empty() {
-        return Err(serde_json::json!({
-            "ok": false,
-            "error": format!("provider runtime not registered: {}", provider_name),
+    let selected =
+        find_direct_channel_shared(shared_candidates, channel_id, owner_provider).await?;
+    selected.ok_or_else(|| {
+        runtime_error(if shared_candidates.is_empty() {
+            format!("provider runtime not registered: {provider_name}")
+        } else {
+            format!("could not resolve a unique runtime for provider {provider_name} on channel {channel_id}")
         })
-        .to_string());
-    }
-    if let Some(selected) =
-        find_direct_channel_shared(shared_candidates, channel_id, owner_provider).await?
-    {
-        return Ok(selected);
-    }
-
-    Err(serde_json::json!({
-        "ok": false,
-        "error": format!(
-            "could not resolve a unique runtime for provider {} on channel {}",
-            provider_name,
-            channel_id.get()
-        ),
     })
-    .to_string())
 }
 
 pub(super) async fn resolve_direct_channel_runtime(
@@ -239,26 +228,17 @@ pub(super) async fn resolve_direct_channel_runtime(
     let shared_candidates = collect_provider_runtimes(registry, provider_name).await;
     let (shared, unbound_fallback) =
         select_direct_channel_shared(&shared_candidates, channel_id, owner_provider).await?;
-    if unbound_fallback {
-        if let Some(http) = shared.serenity_http_or_token_fallback() {
-            return Ok((http, shared));
-        }
-        let http = resolve_bot_http(registry, provider_name)
+    let http = match shared.serenity_http_or_token_fallback() {
+        Some(http) => http,
+        None if unbound_fallback => resolve_bot_http(registry, provider_name)
             .await
-            .map_err(|(_, body)| body)?;
-        return Ok((http, shared));
-    }
-    let http = shared.serenity_http_or_token_fallback().ok_or_else(|| {
-        serde_json::json!({
-            "ok": false,
-            "error": format!(
-                "matched runtime is not ready for provider {} on channel {}",
-                provider_name,
-                channel_id.get()
-            ),
-        })
-        .to_string()
-    })?;
+            .map_err(|(_, body)| body)?,
+        None => {
+            return Err(runtime_error(format!(
+                "matched runtime is not ready for provider {provider_name} on channel {channel_id}"
+            )));
+        }
+    };
     Ok((http, shared))
 }
 

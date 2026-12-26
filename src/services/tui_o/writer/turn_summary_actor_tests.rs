@@ -614,7 +614,6 @@ async fn boot_excludes_stale_progress_when_claude_binding_session_id_is_empty() 
     let answer = "answer while the restart witness stays unreadable";
     let footer = Derived::Piece(PieceWork {
         tool_card_members: Vec::new(),
-        output_origin: None,
         unit_key: UnitKey {
             channel_id: harness.channel_id,
             provider: ShadowProvider::Claude,
@@ -667,7 +666,6 @@ async fn boot_hold_keeps_a_posted_thinking_blocks_retried_piece_after_restart() 
     let thinking = |index: u32, payload: &str| {
         Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
-            output_origin: None,
             unit_key: unit("thought-tail:0"),
             index,
             payload: payload.into(),

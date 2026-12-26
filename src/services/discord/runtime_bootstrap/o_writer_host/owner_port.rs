@@ -78,6 +78,7 @@ pub(super) async fn open(
     let port = GatewayPort::new(http, bot).with_owner_scope(Scope {
         pool: permit.pool.clone(),
         provider: permit.identity.provider().into(),
+        execution: Some((permit.executor.clone(), permit.generation)),
     });
     Ok(Arc::new(port))
 }

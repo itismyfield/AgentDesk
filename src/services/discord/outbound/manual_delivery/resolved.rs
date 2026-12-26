@@ -70,6 +70,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
         (Some(pool), Some(origin)) => Some(output::Scope {
             pool: pool.clone(),
             provider: origin.provider().into(),
+            execution: None,
         }),
         _ => None,
     };
