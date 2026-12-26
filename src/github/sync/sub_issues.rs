@@ -505,8 +505,7 @@ async fn follow(
                         || control::answer(conn, workspaces, item.uid, (OLD_UNLISTED, "go"), ACTOR)
                             .await?)
                 {
-                    control::repin_synced(&mut *conn, workspaces, at, None, ACTOR, REOPENED)
-                        .await?;
+                    control::repin(&mut *conn, workspaces, at, None, ACTOR, REOPENED).await?;
                 }
                 continue;
             }
@@ -638,7 +637,7 @@ async fn restart(
     }
     let at = (&*item.project_id, &*item.id);
     if !unlisted(item, child, own) {
-        control::repin_synced(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
+        control::repin(conn, workspaces, at, Some(&redo), ACTOR, REOPENED).await?;
     } else if project.live() {
         control::act(&mut *conn, workspaces, at, &redo, ACTOR).await?;
         runs::ask_person(conn, workspaces, item.uid, UNLISTED.to_owned(), ACTOR).await?;
