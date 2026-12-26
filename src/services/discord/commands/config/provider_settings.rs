@@ -150,7 +150,7 @@ impl ProviderSettingsExt for SharedData {
         channel: serenity::ChannelId,
         provider: &ProviderKind,
     ) -> ProviderKind {
-        effective_provider_for_channel(self, channel, provider, None).await
+        channel_target(self, channel, provider, None).await.0
     }
 
     async fn feature_settings_channel_id(
