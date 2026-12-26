@@ -709,6 +709,7 @@ pub async fn forward_json_response(
                 Json(json!({
                     "error": "session forwarding request failed",
                     "code": "session_forward_failed",
+                    "may_have_delivered": !error.is_connect(),
                     "owner_instance_id": target.owner_instance_id(),
                 })),
             );

@@ -302,6 +302,7 @@ describe("dashboard bootstrap", () => {
     }
     for (const [result, text] of [
       [Response.json({ ok: true, resume_status: "failed" }), "전달하지 못했어요"],
+      [Response.json({ ok: true, resume_status: "unconfirmed" }), "확인할 수 없어요"],
       [new Response(null, { status: 503 }), "확인할 수 없어요"],
     ] as const) {
       await mount();
