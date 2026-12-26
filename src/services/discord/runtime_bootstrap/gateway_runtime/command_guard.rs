@@ -340,26 +340,51 @@ fn guidance(ctx: Context<'_>, target: Option<ProviderKind>) -> String {
 
 pub(super) async fn on_error(error: poise::FrameworkError<'_, Data, Error>) {
     let (ctx, content) = match error {
-        poise::FrameworkError::Command { ctx, .. } => {
-            tracing::error!(command = %ctx.command().name, "Discord command failed");
-            (ctx, "명령 처리에 실패했습니다.")
+        poise::FrameworkError::Command { ctx, error, .. } => {
+            let mut content = error.to_string();
+            let mut source = error.source();
+            while let Some(cause) = source {
+                content.push_str(": ");
+                content.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            tracing::error!(%content, "Discord command failed");
+            (ctx, content)
         }
-        poise::FrameworkError::ArgumentParse { ctx, .. } => (ctx, "명령 인자를 확인해 주세요."),
-        poise::FrameworkError::CommandCheckFailed { .. } => return,
-        _ => {
-            tracing::warn!("Discord framework error");
+        poise::FrameworkError::ArgumentParse {
+            ctx, input, error, ..
+        } => {
+            let usage = ctx
+                .command()
+                .help_text
+                .as_deref()
+                .unwrap_or("Please check the help menu for usage information");
+            let message = match input {
+                Some(input) => format!("**Cannot parse `{input}` as argument: {error}**\n{usage}"),
+                None => format!("**{error}**\n{usage}"),
+            };
+            (ctx, message)
+        }
+        other => {
+            if let Err(error) = poise::builtins::on_error(other).await {
+                tracing::error!(%error, "Discord framework error response failed");
+            }
             return;
         }
     };
-    if text_reply::send(
+    let mentions = serenity::CreateAllowedMentions::new()
+        .everyone(false)
+        .all_roles(false)
+        .all_users(false);
+    if let Err(error) = text_reply::send(
         ctx,
         poise::CreateReply::default()
             .content(content)
+            .allowed_mentions(mentions)
             .ephemeral(true),
     )
     .await
-    .is_err()
     {
-        tracing::error!("Discord command error response failed");
+        tracing::error!(%error, "Discord command error response failed");
     }
 }
