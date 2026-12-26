@@ -218,7 +218,7 @@ echo "§6 the primary re-judges a peer keep-new with the peer's own baseline"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 export DEPLOY_PEER_VERDICT_TIMEOUT_SECS=0 DEPLOY_PEER_VERDICT_POLL_INTERVAL_SECS=1
-PEER_MARKER=success PEER_HEAD=target-head PEER_BODY="$KNOWN" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B"
+PEER_MARKER=success PEER_HEAD=target-head PEER_BODY="$KNOWN" PEER_BASELINE="$SCHEMA_A,$SCHEMA_B"
 PEER_READERS="" PEER_SMOKE=""
 _probe_peer_deploy_state() {
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$PEER_MARKER" fixture-marker "$PEER_HEAD" read \
@@ -247,18 +247,18 @@ expect_peer "a peer whose server went down fails" fail
 PEER_BODY="$KNOWN" PEER_HEAD=other-head
 expect_peer "a peer on another target SHA fails" fail
 PEER_HEAD=target-head PEER_BASELINE=none
-expect_peer "a peer log without its keep-new baseline fails" fail
+expect_peer "a peer log without its pre-restart baseline fails" fail
 PEER_BASELINE=""
 expect_peer "a probe without the baseline field fails" fail
 PRIMARY_BASELINE="$SCHEMA_A,$SCHEMA_B" PEER_BASELINE=none
 expect_peer "the primary's own baseline is never applied to the peer" fail
-PRIMARY_BASELINE="" PEER_BASELINE="kept:$SCHEMA_A,$SCHEMA_B" PEER_MARKER=running
+PRIMARY_BASELINE="" PEER_BASELINE="$SCHEMA_A,$SCHEMA_B" PEER_MARKER=running
 expect_peer "a peer without its success marker is not verified" fail
 
 echo "§6b the peer's own reader exemptions go with its baseline; the primary's never do"
 READER_A='tui_o:too_many_readers:222'
 PEER_MARKER=success PEER_HEAD=target-head PRIMARY_BASELINE=""
-PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\"]") PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='readers:222'
+PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\"]") PEER_BASELINE="$SCHEMA_A" PEER_READERS='readers:222'
 expect_peer "known schema_blocked plus the peer's own pre-existing reader alarm verifies" ok
 PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\",\"tui_o:too_many_readers:333\"]")
 expect_peer "a new reader alarm on the peer fails" fail
@@ -276,7 +276,7 @@ DEPLOY_PREEXISTING_READER_CHANNEL_IDS=""
 PEER_READERS='readers:222' PEER_BASELINE=none
 expect_peer "reader exemptions alone do not verify a peer without a keep-new baseline" fail
 
-PEER_BASELINE="kept:$SCHEMA_A" PEER_READERS='readers:222' PEER_SMOKE='smoke:333'
+PEER_BASELINE="$SCHEMA_A" PEER_READERS='readers:222' PEER_SMOKE='smoke:333'
 PEER_BODY=$(body "[\"$SCHEMA_A\",\"$READER_A\",\"tui_o:boundary_pending:333\"]")
 expect_peer "keep-new applies both peer lists before comparing the remaining blocker" ok
 PEER_SMOKE="" DEPLOY_E2E_SMOKE_CHANNEL_IDS=333
@@ -284,23 +284,31 @@ expect_peer "primary-only smoke cannot remove a blocker from the peer's keep-new
 DEPLOY_E2E_SMOKE_CHANNEL_IDS=""
 
 echo "§7 the peer probe binds the baseline to the deploy log that carries the marker"
-# shellcheck source=/dev/null
-. "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
 export DEPLOY_SSH_CONNECT_TIMEOUT=1
 ssh() { local command="${*: -1}"; eval "${command/bash -lc/bash -c}"; }
 probe_baseline() {
+    # shellcheck source=/dev/null
+    . "$REPO_ROOT/scripts/lib/deploy_peer_verdict.sh"
     printf '%s\n' "$@" > "$TMP_ROOT/peer-deploy.log"
     printf '{"repo_head":"target-head"}' > "$TMP_ROOT/peer-manifest.json"
     _probe_peer_deploy_state fixture-peer "$TMP_ROOT/peer-deploy.log" "$TMP_ROOT/peer-manifest.json" 1 \
         | awk -F '\t' -v field="${PROBE_FIELD:-8}" '{ print $field }'
 }
+PRESENCE='turn_presence_unknown:agy:~:binding_unreadable:none:1'
+CURL_FIXTURE_BODY=$(body "[\"tui_o:halted:222\",\"$PRESENCE:897\"]")
+SNAPSHOT=$(REL_PORT=1; eval "$(sed -n '/^_capture_deploy_preexisting_reader_alarms$/ { p; n; p; }' "$DEPLOY")")
+expect_keep "the peer passes its first health check" "" '{"ok":true,"db":true,"server_up":true,"dashboard":true,"status":"healthy"}'
+PEER_BASELINE=$(probe_baseline "$SNAPSHOT" "$(cat "$TMP_ROOT/gate.log")" '═══ Deploy Complete ═══')
+PEER_BODY=$(body "[\"tui_o:halted:222\",\"$PRESENCE:942\"]")
+expect_peer "old blockers returning after an immediately healthy gate verify despite elapsed seconds" ok
+PEER_BODY=$(body "[\"tui_o:halted:222\",\"$PRESENCE:942\",\"tui_o:halted:223\"]")
+expect_peer "one new halted channel beside returning blockers fails" fail
 KEEP_LINE="▸ [rollback-verdict] keep-new blocking=<$SCHEMA_A> before=<$SCHEMA_A,$SCHEMA_B> new=<none>"
-expect_equal "a keep-new line yields the peer's own baseline" \
-    "$(probe_baseline "$KEEP_LINE" '═══ Deploy Complete ═══')" "kept:$SCHEMA_A,$SCHEMA_B"
+expect_equal "a keep-new line alone cannot supply a missing snapshot" "$(probe_baseline "$KEEP_LINE")" none
 expect_equal "a later rollback verdict clears the baseline" \
-    "$(probe_baseline "$KEEP_LINE" "▸ [rollback-verdict] rollback blocking=<x> before=<none> new=<x>")" none
-expect_equal "an empty keep-new baseline yields none" \
-    "$(probe_baseline "▸ [rollback-verdict] keep-new blocking=<x> before=<none> new=<none>")" none
+    "$(probe_baseline "$SNAPSHOT" "▸ [rollback-verdict] rollback blocking=<x> before=<none> new=<x>")" none
+expect_equal "a keep-new verdict preserves the snapshot" \
+    "$(probe_baseline "$SNAPSHOT" "$KEEP_LINE")" "tui_o:halted:222,$PRESENCE:897"
 expect_equal "a log without a verdict yields none" "$(probe_baseline '═══ Deploy Complete ═══')" none
 READER_LINE='▸ Pre-existing reader-count alarms (non-blocking after deploy): '
 expect_equal "the peer log's reader exemptions travel after the baseline" \
