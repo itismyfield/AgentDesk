@@ -14,10 +14,7 @@ pub enum FallbackUsed {
 pub struct DeliveredMessage {
     pub(crate) channel_id: OutboundChannelId,
     pub(crate) message_id: OutboundMessageId,
-    #[cfg(any(test, feature = "test-support"))]
     pub raw_message_id: String,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) raw_message_id: String,
 }
 
 impl DeliveredMessage {

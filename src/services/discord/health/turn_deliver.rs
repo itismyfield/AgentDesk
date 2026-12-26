@@ -27,11 +27,11 @@ use serenity::{ChannelId, UserId};
 use super::HealthRegistry;
 use super::runtime_resolve::resolve_direct_channel_shared;
 use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
+use crate::domain::provider::ProviderKind;
 pub use crate::services::discord::queue_io::human_input::HumanInputRequest;
 use crate::services::discord::{SharedData, router};
 use crate::services::imsg_reply::agy_input::{self, ADMITTED_DELIVERY};
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
-use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{
     Intervention, InterventionMode, SourceMessageQueuedGeneration,
 };

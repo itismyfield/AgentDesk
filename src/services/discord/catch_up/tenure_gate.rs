@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::domain::provider::ProviderKind;
 pub(in crate::services::discord) use crate::services::discord::gateway_tenure::*;
 use crate::services::discord::{ChannelId, SharedData};
-use crate::services::provider::ProviderKind;
 
 pub(in crate::services::discord) async fn boot_catch_up<R: Future>(
     http: &Arc<poise::serenity_prelude::Http>,

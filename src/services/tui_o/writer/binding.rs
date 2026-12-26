@@ -234,9 +234,7 @@ pub struct BindingLog;
 
 impl BindingLog {
     fn read(channel: u64, after: u64) -> Result<Vec<BindingEvent>, String> {
-        let Some(history) = p5::binding_judgments(channel).map_err(|e| e.to_string())? else {
-            return Ok(Vec::new());
-        };
+        let history = p5::binding_judgments(channel).map_err(|e| e.to_string())?;
         history
             .since(after)
             .map(|(event, reclaims)| judged_from_p5(event, reclaims))
@@ -256,8 +254,9 @@ impl BindingEvents for BindingLog {
     #[cfg(unix)]
     fn binding_events_snapshot(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
         let projection = p5::project_binding_history(channel, |history| {
-            let events = || history.iter().flat_map(|history| history.since(0));
-            let foreign_channel = events().any(|(event, _)| event.channel_id != channel);
+            let foreign_channel = history
+                .since(0)
+                .any(|(event, _)| event.channel_id != channel);
             Ok(BindingProjection {
                 foreign_channel,
                 history,
@@ -279,7 +278,7 @@ impl BindingEvents for BindingLog {
 
 #[cfg(unix)]
 struct BindingProjection {
-    history: Option<Arc<p5::claude_fold::JudgedHistory>>,
+    history: Arc<p5::claude_fold::JudgedHistory>,
     foreign_channel: bool,
     index: Mutex<Option<Arc<NativeBindings>>>,
 }
@@ -287,12 +286,11 @@ struct BindingProjection {
 #[cfg(unix)]
 impl BindingProjection {
     fn index(&self, channel: u64) -> Result<Arc<NativeBindings>, String> {
-        let rows = || self.history.iter().flat_map(|history| history.since(0));
         let mut cached = self.index.lock().unwrap_or_else(|error| error.into_inner());
         if let Some(index) = &*cached {
             return Ok(index.clone());
         }
-        let events = rows()
+        let events = (self.history.since(0))
             .map(|(event, reclaims)| judged_from_p5(event, reclaims))
             .collect::<Result<_, _>>()?;
         static REVISION: AtomicU64 = AtomicU64::new(0);

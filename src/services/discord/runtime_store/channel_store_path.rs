@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use crate::services::provider::ProviderKind;
+use crate::domain::provider::ProviderKind;
 
 pub fn provider_dir_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> PathBuf {
     root.join(provider.as_str()).join(token_hash)

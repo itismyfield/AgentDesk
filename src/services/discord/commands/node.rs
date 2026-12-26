@@ -6,12 +6,12 @@ use std::time::{Duration, Instant};
 use poise::CreateReply;
 use poise::serenity_prelude as serenity;
 
+use crate::domain::provider::ProviderKind;
 use crate::services::channel_roles::config_projection::inherited_settings_parent;
 use crate::services::cluster::intake_router_hook::{
     EffectiveIntakeRoutingConfig, effective_intake_routing_config,
 };
 use crate::services::cluster::node_registry::node_supports_intake_provider;
-use crate::services::provider::ProviderKind;
 
 use super::super::picker_components::{ephemeral_reply, selected_string_value};
 use super::super::{Context, Data, Error, SharedData, check_auth};

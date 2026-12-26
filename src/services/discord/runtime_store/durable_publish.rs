@@ -50,10 +50,8 @@ mod publish_outcome {
     }
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-pub(crate) use publish_outcome::{PrePublishError, PrePublishStage, Published};
-#[cfg(any(test, feature = "test-support"))]
-pub use publish_outcome::{PrePublishError, PrePublishStage, Published};
+pub use publish_outcome::PrePublishStage;
+pub(crate) use publish_outcome::{PrePublishError, Published};
 
 impl std::fmt::Display for PrePublishError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -23,18 +23,6 @@ impl ReadOutputFailure {
             source_changed,
         }
     }
-
-    pub fn recover_followup(
-        self,
-        fallback: impl FnOnce(Self) -> Result<crate::services::provider::FollowupResult, String>,
-    ) -> Result<crate::services::provider::FollowupResult, String> {
-        if self.source_changed {
-            return Ok(crate::services::provider::FollowupResult::RecreateSession {
-                error: self.error,
-            });
-        }
-        fallback(self)
-    }
 }
 
 #[cfg(unix)]
@@ -153,6 +141,20 @@ mod stream_tail_guard_tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+
+    impl ReadOutputFailure {
+        fn recover_followup(
+            self,
+            fallback: impl FnOnce(Self) -> Result<crate::services::provider::FollowupResult, String>,
+        ) -> Result<crate::services::provider::FollowupResult, String> {
+            if self.source_changed {
+                return Ok(crate::services::provider::FollowupResult::RecreateSession {
+                    error: self.error,
+                });
+            }
+            fallback(self)
+        }
+    }
 
     #[test]
     fn larger_path_rotation_returns_recoverable_failure_without_foreign_terminal() {

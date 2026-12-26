@@ -1,4 +1,9 @@
 use sqlx::PgPool;
+use sqlx::postgres::PgQueryResult;
+use sqlx::types::Json;
+
+use super::hosted_execution::record::HostedExecution;
+use crate::domain::provider::ProviderKind;
 
 #[derive(sqlx::FromRow)]
 pub struct ProviderSessionIds {
@@ -79,4 +84,165 @@ pub struct SelectorClear {
     pub token: Option<String>,
     pub shared: Option<String>,
     pub raw: Option<String>,
+}
+
+impl ProviderSessionIds {
+    pub async fn save_channel_cwd_pg(
+        &self,
+        pool: &PgPool,
+        provider: &ProviderKind,
+        channel_id: &str,
+        cwd: &str,
+    ) -> Result<PgQueryResult, sqlx::Error> {
+        sqlx::query(
+            "UPDATE sessions SET cwd = $1, channel_id = $2
+             WHERE session_key = $3 AND (channel_id = $2 OR channel_id IS NULL) AND provider = $4
+               AND cwd IS NOT DISTINCT FROM $5
+               AND claude_session_id IS NOT DISTINCT FROM $6 AND raw_provider_session_id IS NOT DISTINCT FROM $7",
+        )
+        .bind(cwd)
+        .bind(channel_id)
+        .bind(&self.resolved_session_key)
+        .bind(provider.as_str())
+        .bind(&self.cwd)
+        .bind(&self.claude_session_id)
+        .bind(&self.raw_provider_session_id)
+        .execute(pool)
+        .await
+    }
+
+    pub async fn save_hosted_cwd_pg(
+        &self,
+        pool: &PgPool,
+        (session_id, session_key): (i64, &str),
+        (provider, channel_id, token_hash): (&ProviderKind, &str, &str),
+        hosted: &serde_json::Value,
+        cwd: &str,
+    ) -> Result<PgQueryResult, sqlx::Error> {
+        sqlx::query(
+            "UPDATE sessions SET cwd = $1
+             WHERE id = $2 AND session_key = $3 AND channel_id = $4
+               AND provider = $5 AND discord_token_hash = $6
+               AND hosted_execution = $7 AND cwd IS NOT DISTINCT FROM $8
+               AND claude_session_id IS NOT DISTINCT FROM $9
+               AND raw_provider_session_id IS NOT DISTINCT FROM $10",
+        )
+        .bind(cwd)
+        .bind(session_id)
+        .bind(session_key)
+        .bind(channel_id)
+        .bind(provider.as_str())
+        .bind(token_hash)
+        .bind(hosted)
+        .bind(&self.cwd)
+        .bind(&self.claude_session_id)
+        .bind(&self.raw_provider_session_id)
+        .execute(pool)
+        .await
+    }
+}
+
+impl HostedExecution {
+    pub async fn claim_turn_pg(
+        &self,
+        pool: &PgPool,
+        turn_nonce: Option<String>,
+    ) -> Result<bool, sqlx::Error> {
+        let owner = &self.owner;
+        sqlx::query_scalar(
+            "WITH owned AS (SELECT id FROM sessions WHERE provider=$1 AND identity_kind='discord_channel' AND channel_id=$2
+                AND discord_token_hash=$3 AND instance_id=$4 AND hosted_execution=$5 FOR UPDATE),
+             claimed AS (UPDATE sessions s SET status='turn_active',active_turn_nonce=$6,last_heartbeat=NOW()
+                WHERE id=(SELECT id FROM owned) AND $6::text IS NOT NULL
+                  AND (active_turn_nonce IS NULL OR active_turn_nonce=$6) AND NOT replay_session_held(current_replay_receipt_id,active_dispatch_id)
+                RETURNING id)
+             SELECT EXISTS(SELECT id FROM claimed UNION ALL SELECT id FROM owned WHERE $6::text IS NULL)",
+        )
+        .bind(&owner.provider)
+        .bind(&owner.channel_id)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.owner_node)
+        .bind(Json(self))
+        .bind(turn_nonce)
+        .fetch_one(pool)
+        .await
+    }
+
+    pub async fn discard_selector_pg(
+        &self,
+        pool: &PgPool,
+        selector: &str,
+        turn_nonce: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let owner = &self.owner;
+        sqlx::query(
+            "UPDATE sessions SET raw_provider_session_id=NULL
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND hosted_execution=$4 AND raw_provider_session_id=$5
+                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(Json(self))
+        .bind(selector)
+        .bind(turn_nonce)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() == 1)
+    }
+
+    pub async fn bind_selector_pg(
+        &self,
+        pool: &PgPool,
+        selector: &str,
+        previous: Option<&str>,
+        turn_nonce: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let owner = &self.owner;
+        sqlx::query(
+            "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
+                    active_turn_nonce=$7, last_heartbeat=NOW()
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$2 AND channel_id=$3 AND instance_id=$4
+                 AND hosted_execution=$5 AND (raw_provider_session_id IS NOT DISTINCT FROM $6 OR raw_provider_session_id=$1)
+                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$7 OR status IN ('idle','disconnected'))",
+        )
+        .bind(selector)
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(Json(self))
+        .bind(previous)
+        .bind(turn_nonce)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() == 1)
+    }
+
+    pub async fn heartbeat_turn_pg(
+        &self,
+        pool: &PgPool,
+        selector: Option<&str>,
+        turn_nonce: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let owner = &self.owner;
+        sqlx::query(
+            "UPDATE sessions SET last_heartbeat=NOW()
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND hosted_execution=$4 AND raw_provider_session_id=$5
+                 AND active_turn_nonce=$6 AND status='turn_active'",
+        )
+        .bind(&owner.discord_token_hash)
+        .bind(&owner.channel_id)
+        .bind(&owner.owner_node)
+        .bind(Json(self))
+        .bind(selector)
+        .bind(turn_nonce)
+        .execute(pool)
+        .await
+        .map(|result| result.rows_affected() == 1)
+    }
 }

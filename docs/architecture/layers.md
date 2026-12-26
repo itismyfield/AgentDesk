@@ -89,11 +89,18 @@ allowlist로 덮지 않는다. 구조 경고는 기존 수치와 문구를 유�
 | 규칙 | 판정 | 증가 판단 |
 |---|---|---|
 | 순환 | error | 두 개 이상 모듈의 SCC 안에 속하게 된 새 방향 edge를 차단한다. |
+| 여러 영역이 쓰는 표 | error | 제품 SQL 문자열의 `INSERT`·`UPDATE`·`DELETE`·`MERGE`·`TRUNCATE` 대상 표 가운데 두 영역 이상이 쓰는 표의 수가 늘면 차단한다. 영역은 `src/` 바로 아래 이름이고 `services`는 그 아래 이름까지 본다. |
+| `SharedData` 인자 | error | 매개변수 목록에 `SharedData`가 있는 제품 함수의 수가 늘면 차단한다. |
+| 잠금 전역 | error | 타입에 `Mutex`·`RwLock`·`ReentrantMutex`·`DashMap`·`DashSet`이 직접 적힌 전역 static의 수가 늘면 차단한다. 구조체 안에 숨은 잠금은 세지 않는다. |
+| 가장 큰 순환 | error | 가장 큰 SCC에 든 고유 파일의 수가 늘면 차단한다. |
 | 허브 | warning | `config`, `services::discord`, `services::provider`, `services::session_host`의 각 크레이트 인스턴스에서 직접 및 두 단계 이내의 고유 인접 모듈을 유입·유출별로 잰다. 재수출 경유 이름은 허브 측정에도 반영한다. |
 | 공개 표면 | warning | `src/`의 크레이트 루트, 공개 최상위 모듈 및 핵심 경계 모듈별로 제한 없는 `pub` 선언과 재수출을 센다. 해석되는 glob은 전이 대상을 센다. 테스트 전용·제한 공개는 제외한다. 매크로가 생성하는 API까지 컴파일해서 확인하는 검사는 아니다. |
 | 미해석 공개 glob | error | base에 없던 미해석 공개 glob은 공개 심볼 수가 늘지 않아도 차단한다. |
 | 거대 파일 | warning | base에서 기존 giant가 아닌 파일이 프로덕션 모듈 그래프에 연결되며 제품 코드 1,000줄 이상이면 경고한다. 파일 이름이 시험처럼 보여도 프로덕션에 연결되면 잰다. 기존 1,000줄 이상 파일은 #6930의 경고·등록 정책을 그대로 따른다. |
 
+네 합계는 `structure.totals`에 있고 base 트리를 후보의 측정 코드로 다시 재서 비교하므로 커밋된 기준값 파일이 없다.
+여러 크레이트가 같은 파일을 포함해도 파일·함수·static은 한 번만 센다. `structure.discord_two_hop`은 Discord 모듈마다
+유입·유출을 합친 두 단계 이웃의 모듈 수와 제품 줄 수의 중앙값이며 기록만 한다.
 구조의 후보 측정은 `extra.measurement.structure`, 비교값은 `extra.base_structure`에 있다.
 거대 파일은 기존 감사와 같은 제품/시험 줄 계산을 사용하며, `giant_file_ratchet`의 기존 경고는 유지한다.
 
@@ -476,7 +483,7 @@ section이 달라도 같은 목적지를 중복 지정할 수 없다. 이동은 
 재현 명령·archive/source/tool SHA256·검색 원문·graph는 캠페인 보고서의 증거 목록에 있다.
 
 `domain::provider`가 ProviderKind enum과 정적 catalog·이름·별칭·CLI 순서·counterpart·공개 serde 값을 소유한다. 준비 조각, 추출 미완료 — runtime 책임은 S04가 adapter 경계로 전환한다. 기존 services::provider 경로는 같은 타입을 재수출하며 config·auth·cache·registry resolver와 runtime inherent impl은 adapter에 유지한다.
-`domain::file_sync`는 parent directory fsync·flush 판정과 시험 probe의 adapter 소유자이며, Discord runtime_store는 같은 함수를 재수출한다. S07의 13 consumer 파일만 정본 경로를 사용하고 syscall 순서·오류·Windows의 unflushed 성공·상위 ENOSPC 관측은 유지한다.
+`domain::file_sync`는 parent directory fsync·flush 판정의 adapter 소유자이며, Discord runtime_store는 같은 함수를 재수출한다. S07의 13 consumer 파일만 정본 경로를 사용하고 syscall 순서·오류·Windows의 unflushed 성공·상위 ENOSPC 관측은 유지한다.
 `domain::tool_text`는 foundation에서 민감값 마스킹과 allowed-tools 정규화의 실제 구현·정적 tool catalog를 소유하며, 기존 Discord formatting 경로는 같은 함수·catalog를 재노출한다.
 `domain::dispatch_summary`가 dispatch result·context JSON의 상태별 요약 문구와 160자 절단을 실제 소유하며 foundation이다. `dispatch`는 재수출하지 않고 DB kanban·dispatch 조회·HTTP 소비자가 정본 경로를 직접 쓴다.
 유틸리티 `utils::bridge_deadline`이 thread-local deadline의 저장·중첩 복원·잔여 시간 계산을 소유한다. PostgreSQL은 공유 풀에서 비동기로 실행하고, 기존 제한 시간이 있는 경계는 await 전에 읽은 마감시간을 작업에 넘긴다.

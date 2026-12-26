@@ -5,14 +5,16 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 
 use super::input_result::{
-    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, lookup, origin_channels,
-    resolve_channel, start_metadata_with_delegation, start_metadata_with_origin, terminal_details,
+    AnswerAbsenceReason, DelegatedChannel, InputResult, TerminalDetails, awaits_record, lookup,
+    origin_channels, resolve_channel, start_metadata_with_delegation, start_metadata_with_origin,
+    terminal_details,
 };
 use super::origin_metadata::{
     ORIGIN_PREFIX, REFERENCE_FIELD, REFERENCE_PREFIX, is_receipt_reference,
     metadata_receipt_origins,
 };
 use crate::config::Config;
+use crate::db::postgres::shared_config;
 use crate::db::turns::OriginReceipt;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::outbox::OutboxMessage;
@@ -29,7 +31,6 @@ const RESULT_ORIGIN_PATTERN: &str = r"^dlg:[1-9][0-9]{0,19}:[0-9a-f]{16}:[A-Za-z
 const RESULT_DEDUPE_PREFIX: &str = "delegation-result:";
 const PUBLISH_WINDOW_HOURS: i32 = 24;
 const PUBLISH_BATCH: i64 = 32;
-const RECORD_GRACE: chrono::Duration = chrono::Duration::seconds(120);
 const RECHECK_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 const LISTED_DAYS: i32 = 7;
 const TARGET_AUDIT_TYPE: &str = "delegation_target";
@@ -543,19 +544,12 @@ impl CallerRoute {
         tx: &mut Transaction<'_, Postgres>,
         reference: &str,
     ) -> Result<Option<Self>, sqlx::Error> {
-        let row: Option<sqlx::types::Json<Self>> = sqlx::query_scalar(
-            "INSERT INTO kv_meta (key, value) VALUES ($1, $2::JSONB::TEXT)
-             ON CONFLICT (key) DO UPDATE SET value = kv_meta.value
-              WHERE kv_meta.value::JSONB->>'origin_id' = $2::JSONB->>'origin_id'
-                AND kv_meta.value::JSONB->>'requester_agent' = $2::JSONB->>'requester_agent'
-                AND kv_meta.value::JSONB->>'worker_agent' = $2::JSONB->>'worker_agent'
-             RETURNING value::JSONB",
-        )
-        .bind(reference)
-        .bind(sqlx::types::Json(self))
-        .fetch_optional(&mut **tx)
-        .await?;
-        Ok(row.map(|row| row.0))
+        let encode = |error| sqlx::Error::Encode(Box::new(error));
+        let route = serde_json::to_value(self).map_err(encode)?;
+        let kept = shared_config::bind_delegation_route(&mut **tx, reference, route).await?;
+        kept.map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| sqlx::Error::Decode(Box::new(error)))
     }
 }
 
@@ -711,15 +705,13 @@ pub async fn keep_accept_card(
     let Some(caller_id) = origin.caller_id.as_deref() else {
         return Ok(());
     };
-    sqlx::query(
-        "UPDATE kv_meta SET value = (value::JSONB || jsonb_build_object(
-                'accept_card_message_id', $2::TEXT))::TEXT WHERE key = $1 AND NOT (value::JSONB ? 'accept_card_message_id')",
+    shared_config::merge_absent_kv_meta_field(
+        pool,
+        &receipt_reference(caller_id),
+        "accept_card_message_id",
+        message_id,
     )
-    .bind(receipt_reference(caller_id))
-    .bind(message_id)
-    .execute(pool)
     .await
-    .map(|_| ())
     .map_err(|error| format!("keep delegation accept card failed: {error}"))
 }
 
@@ -1237,11 +1229,6 @@ struct PublishedBatch {
     staged: usize,
     withheld: usize,
     awaiting_record: usize,
-}
-
-fn awaits_record(receipt: &OriginReceipt, details: &TerminalDetails) -> bool {
-    details.answer_absence == Some(AnswerAbsenceReason::RecordMissing)
-        && chrono::Utc::now() - receipt.terminal_confirmed_at < RECORD_GRACE
 }
 
 type DueCard = (

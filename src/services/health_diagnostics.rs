@@ -152,16 +152,12 @@ pub async fn mark_channel_sessions_disconnected(
 ) -> Result<usize, String> {
     let channel_id = channel_id.to_string();
     if let Some(pool) = pg_pool {
-        return sqlx::query(
-            "UPDATE sessions
-                SET status = 'disconnected'
-              WHERE thread_channel_id = $1
-                AND status IN ('turn_active', 'working')",
+        return crate::db::dispatched_sessions::termination::disconnect_channel_turns_pg(
+            pool,
+            &channel_id,
         )
-        .bind(&channel_id)
-        .execute(pool)
         .await
-        .map(|result| result.rows_affected() as usize)
+        .map(|changed| changed as usize)
         .map_err(|error| format!("mark postgres sessions disconnected: {error}"));
     }
     Err("postgres pool unavailable".to_string())

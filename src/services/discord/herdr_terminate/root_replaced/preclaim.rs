@@ -1,8 +1,8 @@
 use super::{Recovery, RootReplacedCandidate, candidate_for, current, local, remember_candidate};
 use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::recovery_engine::{herdr_reader, herdr_server_replaced as replaced};
 use crate::services::discord::{ChannelId, SharedData};
-use crate::services::provider::ProviderKind;
 use crate::services::session_host::{GrantedServer, herdr_endpoints};
 use std::sync::Arc;
 

@@ -11,9 +11,9 @@ use sqlx::PgPool;
 
 use super::{AppState, auth::is_tailnet_peer};
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::provider::ProviderKind;
 use crate::services::discord::external_adopt::{self, AdoptRequest, Refusal, UnbindCause};
 use crate::services::discord::herdr_terminate::{OperatorTerminate, terminate_registered_herdr};
-use crate::services::provider::ProviderKind;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, forward_json_response,
     forwarder_is_at, is_forwarded_request, resolve_forward_target, trusted_request,

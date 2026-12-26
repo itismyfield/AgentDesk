@@ -5,6 +5,7 @@ use serde_json::json;
 use sqlx::PgPool;
 use tokio::sync::Notify;
 
+use crate::db::postgres::shared_config;
 use crate::db::session_transcripts::SESSION_ROTATION_PREFIX as PREFIX;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::server::single_flight::KeyedLocks;
@@ -61,18 +62,10 @@ impl Rotation {
         if !kept && !held {
             return Ok(false);
         }
-        sqlx::query(
-            "INSERT INTO kv_meta (key, value) VALUES ($1, $2)
-             ON CONFLICT (key) DO UPDATE SET value =
-                (kv_meta.value::jsonb || jsonb_build_object('attempts', 0, 'node', $3::text, 'round', $4::text))::text",
-        )
-        .bind(&key)
-        .bind(json!(self).to_string())
-        .bind(&self.node)
-        .bind(self.round.to_string())
-        .execute(pool)
-        .await
-        .map_err(|error| error.to_string())?;
+        let fields = json!({"attempts": 0, "node": self.node, "round": self.round.to_string()});
+        shared_config::put_or_merge_kv_meta(pool, &key, &json!(self).to_string(), fields)
+            .await
+            .map_err(|error| error.to_string())?;
         DEFERRED.notify_one();
         Ok(true)
     }
@@ -103,11 +96,7 @@ impl Rotation {
 }
 
 async fn patch(pool: &PgPool, key: &str, fields: serde_json::Value) -> Result<bool, String> {
-    sqlx::query("UPDATE kv_meta SET value = (value::jsonb || $2)::text WHERE key = $1")
-        .bind(key)
-        .bind(fields)
-        .execute(pool)
+    shared_config::merge_kv_meta(pool, key, fields)
         .await
-        .map(|updated| updated.rows_affected() == 1)
         .map_err(|error| error.to_string())
 }

@@ -1,5 +1,8 @@
 use sqlx::PgPool;
 
+use crate::db::dispatched_sessions::termination::release_failed_delivery_pg;
+use crate::db::message_outbox::{self, routine_incident::Lease};
+
 #[derive(Clone, Debug)]
 pub(in crate::server) struct PendingMessageOutboxRow {
     pub(in crate::server) id: i64,
@@ -16,6 +19,16 @@ pub(in crate::server) struct PendingMessageOutboxRow {
     >,
     pub(in crate::server) claim_owner: String,
     pub(in crate::server) claimed_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl PendingMessageOutboxRow {
+    pub(in crate::server) fn lease(&self) -> Lease<'_> {
+        Lease {
+            id: self.id,
+            claim_owner: &self.claim_owner,
+            claimed_at: self.claimed_at,
+        }
+    }
 }
 
 const MESSAGE_OUTBOX_RETRY_BACKOFF_SECS: [i64; 4] = [60, 300, 900, 3600];
@@ -60,33 +73,16 @@ pub(in crate::server) async fn settle_outbox_lease_pg(
             },
         )) => ("pending", Some(error), retry_count, Some(backoff_secs)),
     };
-    let result = sqlx::query(
-        "UPDATE message_outbox
-            SET status = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN 'held' ELSE $4 END,
-                dedupe_expires_at = CASE WHEN $4='failed' AND starts_with(reason_code,'remote_agent.') THEN NULL ELSE dedupe_expires_at END,
-                sent_at = CASE WHEN $4 = 'sent' THEN NOW() ELSE sent_at END,
-                attachment_filename = CASE WHEN $4 <> 'sent' THEN attachment_filename END,
-                attachment_content_type = CASE WHEN $4 <> 'sent' THEN attachment_content_type END,
-                attachment_data = CASE WHEN $4 <> 'sent' THEN attachment_data END,
-                error = $5,
-                retry_count = $6,
-                next_attempt_at = NOW() + ($7::bigint * INTERVAL '1 second'),
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE id = $1
-            AND claim_owner = $2
-            AND claimed_at = $3",
+    let result = message_outbox::settle(
+        pool,
+        row.lease(),
+        status,
+        error_text,
+        retry_count,
+        backoff_secs,
     )
-    .bind(row.id)
-    .bind(&row.claim_owner)
-    .bind(row.claimed_at)
-    .bind(status)
-    .bind(error_text)
-    .bind(retry_count)
-    .bind(backoff_secs)
-    .execute(pool)
     .await;
-    let held = matches!(&result, Ok(done) if done.rows_affected() > 0);
+    let held = matches!(result, Ok(true));
     if !held {
         tracing::warn!(
             outbox_id = row.id,
@@ -111,20 +107,20 @@ pub(in crate::server) async fn release_session(
     let Some(channel_id_str) = row.target.strip_prefix("channel:") else {
         return;
     };
-    let released_sessions =
-        match release_session_for_terminal_outbox_failure(pg_pool, channel_id_str, row.id).await {
-            Ok(count) => count,
-            Err(error) => {
-                tracing::warn!(
-                    target: "agentdesk::server",
-                    "[outbox] failed to release session for channel {} after msg {} failure: {}",
-                    channel_id_str,
-                    row.id,
-                    error,
-                );
-                0
-            }
-        };
+    let released_sessions = match release_failed_delivery_pg(pg_pool, channel_id_str, row.id).await
+    {
+        Ok(count) => count,
+        Err(error) => {
+            tracing::warn!(
+                target: "agentdesk::server",
+                "[outbox] failed to release session for channel {} after msg {} failure: {}",
+                channel_id_str,
+                row.id,
+                error,
+            );
+            0
+        }
+    };
     tracing::warn!(
         target: "agentdesk::server",
         "[outbox] ❌ permanent delivery failure for channel {} (msg {}, released_sessions={}): {}",
@@ -137,39 +133,4 @@ pub(in crate::server) async fn release_session(
 
 pub(in crate::server) fn is_terminal_turn_delivery_outbox_source(source: &str) -> bool {
     matches!(source, "headless_turn" | "turn_bridge_tmux_handoff")
-}
-
-async fn release_session_for_terminal_outbox_failure(
-    pg_pool: &PgPool,
-    channel_id_str: &str,
-    outbox_id: i64,
-) -> Result<u64, sqlx::Error> {
-    let result = sqlx::query(
-        "WITH lock_guard AS (
-            SELECT pg_advisory_xact_lock(1752, hashtext($1))
-         ),
-         failed_outbox AS (
-            SELECT id, session_key
-              FROM message_outbox
-             WHERE id = $2
-         )
-         UPDATE sessions
-            SET status = 'idle',
-                active_turn_delivery_outbox_id = NULL
-           FROM failed_outbox, lock_guard
-          WHERE sessions.thread_channel_id = $1
-            AND sessions.status IN ('turn_active', 'working')
-            AND sessions.active_turn_delivery_outbox_id = failed_outbox.id
-            AND (
-                failed_outbox.session_key IS NULL
-                OR failed_outbox.session_key = ''
-                OR sessions.session_key = failed_outbox.session_key
-            )",
-    )
-    .bind(channel_id_str)
-    .bind(outbox_id)
-    .execute(pg_pool)
-    .await?;
-
-    Ok(result.rows_affected())
 }

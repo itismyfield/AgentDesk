@@ -19,10 +19,7 @@ pub struct OwnerPermit {
     pub identity: OwnerIdentity,
     pub executor: String,
     pub generation: i64,
-    #[cfg(any(test, feature = "test-support"))]
     pub session_ref: SessionRef,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) session_ref: SessionRef,
     gate: Arc<OwnershipGate>,
 }
 
@@ -82,10 +79,7 @@ impl OwnerPermit {
 #[derive(Clone, Debug)]
 pub struct View {
     pub permit: Result<Arc<OwnerPermit>, String>,
-    #[cfg(any(test, feature = "test-support"))]
     pub candidate: Candidate,
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(crate) candidate: Candidate,
     pub(crate) retained: Option<Arc<OwnerPermit>>,
     pub(crate) temporary: bool,
     pub(crate) remote_owner: Option<(String, bool)>,
