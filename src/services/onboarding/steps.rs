@@ -1,0 +1,641 @@
+use super::*;
+use crate::db::postgres;
+use serde_json::Value;
+
+pub type Reply = (i32, Value);
+
+fn issue(code: i32, field: &str, action: &str) -> Reply {
+    let state = match code {
+        1 => "check_failed",
+        2 => "invalid_input",
+        _ => "waiting",
+    };
+    (code, json!({"state":state,"field":field,"action":action}))
+}
+
+pub fn invalid(field: &str, action: &str) -> Reply {
+    issue(2, field, action)
+}
+pub fn failed(field: &str, action: &str) -> Reply {
+    issue(1, field, action)
+}
+pub fn waiting(field: &str, action: &str) -> Reply {
+    issue(3, field, action)
+}
+
+const DISCORD: &str = "Create bots at https://discord.com/developers/applications, enable Message Content and invite them to the guild. Resubmit tokens via --input";
+const RETRY: &str = "Check the runtime directory and retry the same input";
+const STORAGE: &str = "Check PostgreSQL credentials and connectivity, then retry";
+
+fn database_error(error: postgres::PgConnectFailure) -> Reply {
+    let message = error.to_string();
+    let reason = if message.contains("authentication failed") {
+        "Authentication failed"
+    } else if message.contains("does not exist") {
+        "Database or user does not exist"
+    } else if message.contains("refused") {
+        "Connection refused"
+    } else {
+        "Connection failed"
+    };
+    failed("database", &format!("{reason}. {STORAGE}"))
+}
+
+impl OnboardingDraft {
+    pub(super) fn required(&self) -> Vec<&'static str> {
+        let bots = &self.provider_bots;
+        let agents = &self.agents;
+        let channels = &self.channel_assignments;
+        let mut fields = Vec::new();
+        if bots.is_empty()
+            || bots.len() > 2
+            || bots
+                .iter()
+                .any(|b| b.token.trim().is_empty() || ProviderKind::from_str(&b.provider).is_none())
+        {
+            fields.push("provider_bots");
+        }
+        if self.command_token.trim().is_empty() {
+            fields.push("command_token");
+        }
+        if agents.is_empty()
+            || agents.iter().any(|a| {
+                crate::utils::input_validation::validate_agent_id(&a.id).is_err()
+                    || a.prompt.trim().is_empty()
+                    || a.secretary_answers
+                        .as_ref()
+                        .is_some_and(|v| v.len() > secretary::QUESTIONS.len())
+            })
+            || validate_unique_roles(agents.iter().map(|a| a.id.as_str())).is_err()
+        {
+            fields.push("agents");
+        }
+        if agents
+            .iter()
+            .any(|a| a.custom && a.description.trim().is_empty())
+        {
+            fields.push("description");
+        }
+        if self.selected_guild.parse::<std::num::NonZeroU64>().is_err() {
+            fields.push("selected_guild");
+        }
+        if channels.is_empty()
+            || (channels.len() != agents.len()
+                && !(agents.len() == 1 && self.selected_template.as_deref() == Some("solo")))
+            || agents
+                .iter()
+                .any(|a| !channels.iter().any(|c| c.agent_id == a.id))
+            || channels.iter().any(|c| {
+                !agents.iter().any(|a| c.agent_id == a.id)
+                    || if c.channel_id.is_empty() {
+                        c.channel_name.trim().is_empty()
+                    } else {
+                        c.channel_id.parse::<std::num::NonZeroU64>().is_err()
+                    }
+            })
+        {
+            fields.push("channel_assignments");
+        }
+        if self.has_existing_setup && !self.confirm_rerun_overwrite {
+            fields.push("confirm_rerun_overwrite");
+        }
+        fields
+    }
+
+    fn body(&self) -> CompleteBody {
+        let bot = &self.provider_bots[0];
+        let second = self.provider_bots.get(1);
+        CompleteBody {
+            token: bot.token.trim().into(),
+            provider: Some(bot.provider.clone()),
+            command_token: normalized_optional_text(Some(&self.command_token)),
+            notify_token: normalized_optional_text(Some(&self.notify_token)),
+            provider_token_2: second.map(|b| b.token.trim().into()),
+            provider_provider_2: second.map(|b| b.provider.clone()),
+            guild_id: self.selected_guild.clone(),
+            runtime_guild_id: None,
+            owner_id: normalized_optional_text(Some(&self.owner_id)),
+            engine: self.engine.clone(),
+            rerun_policy: self
+                .confirm_rerun_overwrite
+                .then(|| "replace_existing".into()),
+            template: self.selected_template.clone(),
+            database: None,
+            channels: self
+                .channel_assignments
+                .iter()
+                .map(|c| {
+                    let a = self.agents.iter().find(|a| a.id == c.agent_id).unwrap();
+                    ChannelMapping {
+                        channel_id: c.channel_id.clone(),
+                        channel_name: c.channel_name.clone(),
+                        role_id: a.id.clone(),
+                        kind: a.kind,
+                        description: normalized_optional_text(Some(&a.description)),
+                        system_prompt: Some(a.prompt.clone()),
+                        secretary_answers: a.secretary_answers.clone(),
+                        category: None,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+pub async fn environment(
+    pool: Option<&sqlx::PgPool>,
+) -> Result<engine::OnboardingEnginesResponse, String> {
+    let mut found = tokio::task::spawn_blocking(engine_status)
+        .await
+        .map_err(|_| "Check engine installation")?;
+    found.programs.push(dependencies::postgres_program(
+        dependencies::postgres_ready(pool).await,
+    ));
+    Ok(found)
+}
+
+pub(super) async fn check(
+    plan: &mut CompletionPlan,
+    pool: Option<&sqlx::PgPool>,
+) -> Result<Vec<ResolvedChannelMapping>, Reply> {
+    let found = environment(pool).await.map_err(|e| failed("engine", &e))?;
+    if found
+        .programs
+        .iter()
+        .any(|p| p.required && p.state != dependencies::ProgramState::Ready)
+    {
+        return Err(failed("database", &dependencies::postgres_guidance()));
+    }
+    let body = &mut plan.body;
+    if body.channels.is_empty() {
+        return Err(invalid("channel_assignments", "Select a text channel"));
+    }
+    let provider = &plan.ctx.provider;
+    require_provider(provider)
+        .await
+        .map_err(|e| waiting("provider", &e))?;
+    if body.provider_token_2.is_some() {
+        let second = secondary_provider(body, provider);
+        require_provider(&second)
+            .await
+            .map_err(|e| waiting("provider", &e))?;
+    }
+    if found.step == engine::EngineStep::Ask && body.engine.is_none() {
+        let mut reply = waiting("engine", "Select an engine for new channels");
+        reply.1["choices"] = json!(
+            found
+                .engines
+                .iter()
+                .filter(|e| e.usability
+                    == crate::services::session_host::registry::CoreEngineUsability::Usable)
+                .map(|e| e.engine)
+                .collect::<Vec<_>>()
+        );
+        return Err(reply);
+    }
+    body.engine = engine::require_ready(&found, body.engine.as_deref())
+        .map_err(|e| waiting("engine", &e))?
+        .map(str::to_owned);
+    let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
+    let conflict = || {
+        failed(
+            "checkpoint",
+            "Restore the interrupted channel plan and retry",
+        )
+    };
+    let state = load_existing_completion_for_request(&plan.ctx, &root, &plan.request_fingerprint)
+        .map_err(|_| conflict())?;
+    let prior = state
+        .as_ref()
+        .filter(|s| s.request_fingerprint == plan.request_fingerprint);
+    channel::targets(body, prior)
+        .await
+        .map_err(|e| failed("discord", &e))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Input {
+    draft: Option<serde_json::Map<String, Value>>,
+    database: Option<crate::config::DatabaseConfig>,
+    install: Option<String>,
+    memory: Option<memory::MemoryBody>,
+    apply: bool,
+    start: bool,
+}
+
+fn resume(
+    config: &crate::config::Config,
+    state: &OnboardingCompletionState,
+) -> Option<CompleteBody> {
+    let bot = config.discord.bots.get("provider")?;
+    let second = config.discord.bots.get("provider_2");
+    let allowed = bot.auth.allowed_channel_ids.as_ref()?;
+    if second
+        .is_some_and(|b| b.token.is_none() || b.auth.allowed_channel_ids.as_ref() != Some(allowed))
+        || bot.provider.as_ref() != Some(&state.provider)
+        || (config.onboarding.effective_guild_id(&config.discord) != Some(state.guild_id.as_str())
+            && config.discord.guild_id.as_ref() != Some(&state.guild_id))
+        || state.channels.len() != allowed.len()
+        || !state
+            .channels
+            .iter()
+            .all(|c| c.channel_id.parse().is_ok_and(|id| allowed.contains(&id)))
+    {
+        return None;
+    }
+    let utility = crate::credential::read_utility_bot_token;
+    Some(CompleteBody {
+        token: bot.token.clone()?,
+        provider: bot.provider.clone(),
+        command_token: Some(utility(UtilityBotRole::Command)?),
+        notify_token: utility(UtilityBotRole::Notify),
+        provider_token_2: second.and_then(|b| b.token.clone()),
+        provider_provider_2: second.and_then(|b| b.provider.clone()),
+        guild_id: state.guild_id.clone(),
+        runtime_guild_id: None,
+        owner_id: config.discord.owner_id.map(|v| v.to_string()),
+        engine: crate::config::session_hosts::onboarding_default(config).map(str::to_owned),
+        database: None,
+        rerun_policy: None,
+        template: state
+            .channels
+            .iter()
+            .all(|c| c.role_id == state.channels[0].role_id)
+            .then(|| "solo".into()),
+        channels: state
+            .channels
+            .iter()
+            .map(|c| ChannelMapping {
+                channel_id: c.channel_id.clone(),
+                channel_name: c.channel_name.clone(),
+                role_id: c.role_id.clone(),
+                description: None,
+                system_prompt: None,
+                secretary_answers: None,
+                kind: None,
+                category: None,
+            })
+            .collect(),
+    })
+}
+
+pub async fn run(input: Option<Value>) -> Result<(String, bool), Reply> {
+    let executing = input.is_some();
+    if input.as_ref().is_some_and(|v| !v.is_object()) {
+        return Err(invalid("input", "Provide a JSON object"));
+    }
+    let Input {
+        draft: patch,
+        database,
+        install,
+        memory,
+        apply,
+        start,
+    } = serde_json::from_value(input.unwrap_or_else(|| json!({})))
+        .map_err(|_| invalid("input", "Check JSON types with agentdesk guide onboarding"))?;
+    let root = crate::config::runtime_root().ok_or_else(|| failed("root", RETRY))?;
+    let disk = |_: String| failed("config", RETRY);
+    let mut config = saved_config().map_err(disk)?;
+    let checkpoint = load_onboarding_completion_state(&root).map_err(disk)?;
+    let saved = checkpoint
+        .as_ref()
+        .filter(|s| s.stage == OnboardingCompletionStage::Completed);
+    let previous = load_onboarding_draft(&root)
+        .map_err(disk)?
+        .filter(|d| saved.is_none_or(|s| d.updated_at_ms > s.updated_at_ms));
+    if let Some(ref id) = install {
+        if apply || start || memory.is_some() || patch.is_some() || database.is_some() {
+            return Err(invalid("install", "Submit only one installation request"));
+        }
+        if engine::install(id).error.is_some() {
+            return Err(failed(
+                "install",
+                "Check the selected installer and OS permissions",
+            ));
+        }
+    }
+    let restoring = patch.is_none() && previous.is_none() && saved.is_some();
+    if let Some(db) = database.as_ref() {
+        if db.pool_max < 2
+            || db.port == 0
+            || [&db.dbname, &db.host, &db.user]
+                .iter()
+                .any(|s| s.trim().is_empty())
+        {
+            return Err(invalid(
+                "database",
+                "Provide a host, nonzero port, dbname, user and pool_max >= 2",
+            ));
+        }
+    }
+    let mut body = if restoring {
+        if database.is_some() || apply {
+            return Err(invalid(
+                "draft",
+                "Supply a new draft before replacing settings",
+            ));
+        }
+        resume(&config, saved.unwrap()).ok_or_else(|| {
+            failed(
+                "config",
+                "Restore the saved configuration or submit a new draft",
+            )
+        })?
+    } else {
+        if memory.is_some() || start {
+            return Err(invalid(
+                "draft",
+                "Finish setup before choosing memory or starting the service",
+            ));
+        }
+        let mut data = json!(previous.unwrap_or_default().redact_secrets());
+        data["version"] = json!(ONBOARDING_DRAFT_VERSION);
+        data["updated_at_ms"] = json!(now_unix_ms());
+
+        for (key, value) in patch.unwrap_or_default() {
+            if !matches!(
+                key.as_str(),
+                "provider_bots"
+                    | "command_token"
+                    | "notify_token"
+                    | "engine"
+                    | "selected_template"
+                    | "agents"
+                    | "selected_guild"
+                    | "channel_assignments"
+                    | "owner_id"
+                    | "confirm_rerun_overwrite"
+            ) {
+                return Err(invalid("draft", "Use fields in agentdesk guide onboarding"));
+            }
+            data[key] = value;
+        }
+        let mut draft: OnboardingDraft =
+            serde_json::from_value(data).map_err(|_| invalid("draft", "Check field types"))?;
+        draft.has_existing_setup = init::has_existing_configuration(&root)
+            && !checkpoint
+                .as_ref()
+                .is_some_and(|s| s.partial_apply && s.rerun_policy == "reuse_existing");
+        if parse_owner_id(Some(&draft.owner_id)).is_err() {
+            return Err(invalid(
+                "owner_id",
+                "Provide a Discord user ID with 17–20 digits",
+            ));
+        }
+        let draft = draft
+            .normalize()
+            .map_err(|_| invalid("draft", "Check owner_id (17–20 digits), counts and size"))?;
+        let mut required = draft.required();
+        if database.is_none() && !config.database.enabled {
+            required.push("database");
+        }
+        if executing && (!apply || required.is_empty()) && install.is_none() {
+            save_onboarding_draft(&root, &draft.clone().redact_secrets()).map_err(disk)?;
+        }
+        if let Some(field) = required.first() {
+            let guidance = match *field {
+                "provider_bots" | "command_token" => DISCORD,
+                "database" => STORAGE,
+                "selected_guild" => "Use a numeric Discord server ID",
+                "agents" => "Provide unique agent IDs and non-empty prompts",
+                "description" => "Describe each custom agent",
+                "channel_assignments" => {
+                    "Match every agent to a text channel ID or new channel name"
+                }
+                _ => "Review the change and explicitly approve confirm_rerun_overwrite",
+            };
+            let mut reply = if executing && install.is_none() {
+                invalid(field, guidance)
+            } else {
+                waiting(field, guidance)
+            };
+            if !executing {
+                reply.1["stage"] = json!(if onboarding_draft_path(&root).exists() {
+                    "checking"
+                } else {
+                    "none"
+                });
+            }
+            if !draft.command_token.trim().is_empty()
+                && (required.contains(&"selected_guild")
+                    || required.contains(&"channel_assignments"))
+            {
+                let token = Some(draft.command_token);
+                let (_, Json(list)) = channels_post(ChannelsBody { token })
+                    .await
+                    .map_err(|_| failed("command_token", DISCORD))?;
+                if list.error.is_some() {
+                    return Err(failed("command_token", DISCORD));
+                }
+                reply.1["discord"] = json!(list);
+            }
+            reply.1["reason"] = json!("Required input missing or invalid");
+            reply.1["required"] = json!(required);
+            reply.1["programs"] = json!(dependencies::optional_statuses().await);
+            return Err(reply);
+        }
+        draft.body()
+    };
+    if let Some(db) = database {
+        config.database = db;
+        config.database.enabled = true;
+    }
+    if !restoring {
+        body.database = Some(config.database.clone());
+    }
+    let mut plan = plan_completion(&config, &body).map_err(|_| {
+        invalid(
+            "channel_assignments",
+            "Check channel IDs, agent names, duplicates and solo template",
+        )
+    })?;
+    if postgres::database_summary(&config) == "env:DATABASE_URL" {
+        return Err(invalid(
+            "database",
+            "Unset DATABASE_URL before testing and applying the supplied database",
+        ));
+    }
+    let pool = postgres::connect_for_bootstrap(&config)
+        .await
+        .map_err(database_error)?
+        .ok_or_else(|| waiting("database", &dependencies::postgres_guidance()))?;
+    let targets = check(&mut plan, Some(&pool)).await?;
+    let channel = if restoring {
+        let db = status_pg(&pool)
+            .await
+            .map_err(|_| failed("database", STORAGE))?;
+        if db.guild_id.as_deref() != Some(body.guild_id.as_str())
+            || db.bot_providers.provider != body.provider
+            || db.owner_id != body.owner_id
+            || db.bot_providers.provider2 != body.provider_provider_2
+            || !bindings_intact(&root, &targets)
+        {
+            return Err(failed(
+                "config",
+                "Restore the saved guild, owner, prompts and channel bindings",
+            ));
+        }
+        for target in representatives(&targets) {
+            let bound = config
+                .agents
+                .iter()
+                .find(|a| a.id == target.role_id)
+                .and_then(|a| {
+                    let binding=a.channels.get(&plan.ctx.provider)?;
+                    let role=crate::services::channel_roles::config_projection::role_projection_from_channel(a,&plan.ctx.provider,binding);
+                    Path::new(&role.prompt_file).is_file().then_some(binding)
+                });
+            if bound.and_then(|b| b.id.as_ref()) != Some(&target.channel_id)
+                || !db.agents.iter().any(|a| {
+                    a.agent_id == target.role_id
+                        && a.channel_id.as_ref() == Some(&target.channel_id)
+                })
+            {
+                return Err(failed("bindings", "Restore the role and channel mappings"));
+            }
+        }
+        targets[0].channel_id.clone()
+    } else {
+        if !apply {
+            return Err(waiting(
+                "apply",
+                "Checks passed. Resubmit secrets with apply=true",
+            ));
+        }
+        postgres::with_startup_advisory_lock(&pool, || postgres::migrate(&pool))
+            .await
+            .map_err(|_| failed("database", STORAGE))?;
+        let (_, saved) = save_completion(&pool, plan, targets)
+            .await
+            .map_err(|(code, _)| {
+                if code == StatusCode::CONFLICT {
+                    invalid(
+                        "channel_assignments",
+                        "Check existing owners and replacement approval",
+                    )
+                } else {
+                    failed("save", RETRY)
+                }
+            })?;
+        saved.completion_state.as_ref().unwrap().channels[0]
+            .channel_id
+            .clone()
+    };
+    let memory_error = || failed("memory", "Verify memory URL, key and tools or choose skip");
+    if let Some(choice) = memory {
+        let result = memory::choose(choice).await;
+        if result.error.is_some() {
+            return Err(memory_error());
+        }
+        if let Some(message) = result.first_message {
+            return Err(waiting("first_message", message));
+        }
+    } else if let Some(memory) = config.memory {
+        if memory.backend == "memento" && !memory::status().await.connected {
+            return Err(memory_error());
+        }
+    } else {
+        let mut reply = waiting("memory", "Choose connect, agent or skip");
+        reply.1["stage"] = json!("saved");
+        return Err(reply);
+    }
+    Ok((channel, start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_init_postgres_failure_explains_the_cause_without_credentials() {
+        let secret = format!("private-{}", now_unix_ms());
+        for (cause, expected) in [
+            ("authentication failed", "Authentication failed"),
+            ("database does not exist", "does not exist"),
+        ] {
+            let (code, reply) = database_error(postgres::PgConnectFailure::other(format!(
+                "{cause} password={secret}"
+            )));
+            assert_eq!(code, 1);
+            assert!(reply["action"].as_str().unwrap().contains(expected));
+            assert!(!reply.to_string().contains(&secret));
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn solo_cli_and_web_preserve_one_primary_and_both_authorized_channels_pg() {
+        use std::fs;
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let draft:OnboardingDraft=serde_json::from_value(json!({
+            "version":1,"provider_bots":[{"provider":"codex","token":"bot"}],"command_token":"utility",
+            "agents":[{"id":"assistant","prompt":"Help"}],"selected_guild":"123","selected_template":"solo",
+            "channel_assignments":[{"agent_id":"assistant","channel_id":"101","channel_name":"help"},{"agent_id":"assistant","channel_id":"102","channel_name":"more"}]
+        })).unwrap();
+        assert!(draft.required().is_empty());
+        let mut cli = draft.body();
+        let web: CompleteBody=serde_json::from_value(json!({
+            "token":"bot","command_token":"utility","guild_id":"123","provider":"codex","template":"solo",
+            "channels":[{"role_id":"assistant","channel_id":"102","channel_name":"more","system_prompt":"Help"},{"role_id":"assistant","channel_id":"101","channel_name":"help","system_prompt":"Help"}]
+        })).unwrap();
+        let database = crate::config::DatabaseConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        cli.database = Some(database);
+        let paths = [
+            onboarding_config_path(root.path()),
+            crate::runtime_layout::org_schema_path(root.path()),
+            crate::runtime_layout::shared_prompt_path(root.path()),
+            root.path().join("docker-compose.postgres.yml"),
+            crate::runtime_layout::credential_token_path(root.path(), "command"),
+            crate::runtime_layout::managed_agents_root(root.path()).join("assistant/IDENTITY.md"),
+        ];
+        let snapshot = || {
+            paths
+                .each_ref()
+                .map(|p| (fs::read(p).unwrap(), fs::metadata(p).unwrap().permissions()))
+        };
+        let mut first = None;
+        for body in [cli, web] {
+            let plan = plan_completion(&saved_config().unwrap(), &body)
+                .unwrap_or_else(|_| panic!("valid solo request"));
+            let (_, reply) = save_existing_for_test(&pool, plan)
+                .await
+                .unwrap_or_else(|(_, reply)| panic!("{:?}", reply.error));
+            assert_eq!(reply.agents_created, Some(1));
+            let config = saved_config().unwrap();
+            assert_eq!(
+                config.discord.bots["provider"].auth.allowed_channel_ids,
+                Some(vec![101, 102])
+            );
+            let state = load_onboarding_completion_state(root.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.channels.len(), 2);
+            assert!(resume(&config, &state).is_some());
+            for id in [101, 102] {
+                let role = crate::services::channel_roles::direct_role_binding(
+                    poise::serenity_prelude::ChannelId::new(id),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(role.role_id, "assistant");
+                assert_eq!(role.provider, Some(ProviderKind::Codex));
+                assert!(Path::new(&role.prompt_file).is_file());
+            }
+            let agents = status_pg(&pool).await.unwrap().agents;
+            assert_eq!(agents.len(), 1);
+            assert_eq!(agents[0].channel_id.as_deref(), Some("101"));
+            if let Some(before) = &first {
+                assert_eq!(&snapshot(), before);
+            } else {
+                first = Some(snapshot());
+            }
+        }
+        pool.close().await;
+        fixture.drop().await;
+    }
+}
