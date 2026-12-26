@@ -59,15 +59,10 @@ gateway로 돌아올 때에는 기존 worker 세대 1과 gateway에 남은 세�
 | agy | 비선호 home | agy와 antigravity 설정 차단 | 부팅 검증과 시험 소스 |
 | 스레드 | 부모 상속 후 이동 | 옛 세대 응답 0개, 자식 ID 유지 | 부모 정책과 permit 검사 대조 |
 
-새 검증은 범주 ⑥ TLC 한 모델이다. WSL 풀은 Cargo 없는 스크립트를
-`POOL_REFUSED`로 거부했다(종료 64). TLC 실행 0건, 마지막 `STEP_RC=0` 미확인.
-`scripts/ci/statecharts_tlc.py:651–665`는 지정된 여섯 파일 외에
-`docs/statecharts/expected/execution-authority/ChannelHomeMove.tsv` 등록을 요구한다.
-미등록 상태에서는 CI가 cfg를 선택하지 않고 오류를 낸다. 필요한 행은 다음과 같다.
-
-```tsv
-execution-authority/ChannelHomeMove.cfg	ChannelHomeMove	-	-
-```
+새 검증은 범주 ⑥ TLC 한 모델이다. 기대 결과는
+`docs/statecharts/expected/execution-authority/ChannelHomeMove.tsv`에 모든 규칙 통과로 등록했다.
+`scripts/ci/statecharts_tlc.py`로 이 cfg만 골라 실행해 통과했다(`STEP_RC=0`, 서로 다른 상태 120개).
+아래 재현에서 `red.cfg`는 `NoOldReply`, `duplicate.cfg`는 `OneReply` 위반으로 끝났다(종료 12).
 
 재현은 `docs/statecharts/execution-authority`에서 이 모델만 대상으로 한다.
 첫 위반에서 멈추는 TLC의 특성상 두 답은 `OneReply`만 남겨 따로 관찰한다.
@@ -129,5 +124,5 @@ LEAN_CAP=0을 충족했다. Rust 포맷 대상은 없었고 `module_layer_gate.p
 ## 자체 점검
 
 - 모델의 시작 상태만 지정했다. 운영 상태나 원장을 직접 바꾸지 않았다.
-- 전이별 근거와 기존 시험 이름을 위에 적었다. TLC 통과와 실기 성공은 미확인이다.
+- 전이별 근거와 기존 시험 이름을 위에 적었다. TLC는 통과했고 실기 성공은 미확인이다.
 - Herdr·hc·rex와 스레드는 모델에 포함했다. tmux는 저장된 실행의 재채택 거부 시험과 대조했다.
