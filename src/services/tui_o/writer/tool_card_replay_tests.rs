@@ -742,3 +742,131 @@ async fn minimal_empty_poll_and_inner_call_settle_after_late_result() {
     assert_eq!(harness.port.posts(), ["-# ▸ REPL  ✓", "answer", "answer"]);
     assert_eq!(stream.tool_card_debt(), 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn dispatched_repl_keeps_one_line_until_its_own_eval_settles() {
+    use crate::services::tui_o::store::{ledger::tool_cards::CardEntry, tool_card_switch::Level};
+    let edited = |record: CapturedRecord, change: &dyn Fn(&mut serde_json::Value)| {
+        let mut value = serde_json::from_slice(&record.line).unwrap();
+        change(&mut value);
+        captured(value)
+    };
+    let bare = |id, name| {
+        edited(tool(id, name), &|value| {
+            value["message"]["content"][0]["input"] = serde_json::json!({});
+        })
+    };
+    let inner = |id: &str| {
+        let call = edited(tool(id, "Bash"), &|value| value["isVirtual"] = true.into());
+        [call, result(id)]
+    };
+    let settled = |outcome: &str| {
+        let event = format!(
+            "<system>nonces: n</system>\n<event nonce=\"n\" kind=\"repl-eval\" at=\"t\" eval=\"7\" ms=\"9\" status=\"settled\">\n{outcome}\n</event>"
+        );
+        edited(result("poll"), &|value| {
+            value["toolUseResult"] = serde_json::json!({"content": event, "eventCount": 1});
+        })
+    };
+    let repl_error = || {
+        let id = "repl-error-1";
+        let call = edited(bare("failure", "REPL"), &|value| {
+            value["isVirtual"] = true.into();
+            value["message"]["content"][0]["id"] = id.into();
+        });
+        let outcome = edited(result("failure"), &|value| {
+            value["isVirtual"] = true.into();
+            value["message"]["content"][0]["tool_use_id"] = id.into();
+            value["message"]["content"][0]["is_error"] = true.into();
+        });
+        [call, outcome]
+    };
+    let calls = || ["one", "two", "three"].into_iter().flat_map(inner);
+    let success = || [settled("<result>3</result>")].into_iter().chain(calls());
+    let cases: [(Level, bool, Vec<CapturedRecord>, &str, &str); 3] = [
+        (
+            Level::Minimal,
+            false,
+            success().collect(),
+            "-# ▸ REPL  ?",
+            "-# ▸ REPL  (Bash 3)  ✓",
+        ),
+        (
+            Level::Minimal,
+            true,
+            [settled("<log>x</log>\n<error>Error: planned</error>")]
+                .into_iter()
+                .chain(repl_error())
+                .collect(),
+            "-# ▸ REPL  ?",
+            "-# ▸ REPL  ✗",
+        ),
+        (
+            Level::Detail,
+            false,
+            [settled("<result>&lt;error&gt;</result>")].into(),
+            "-# ▸ REPL  ?\n-# ▸ Poll  ?",
+            "-# ▸ REPL  ✓",
+        ),
+    ];
+    for (level, restarted, outcome, waiting, finished) in cases {
+        let harness = Harness::new();
+        harness.gate.acquired();
+        let mut writer = harness.writer();
+        let start = |writer: &mut Writer| {
+            let ledger = writer.store().ledger();
+            UnitDeriver::new(CHANNEL, ShadowProvider::Claude).with_tool_cards(
+                pieces::ToolCardInputs {
+                    known: ledger.non_card_tool_keys(),
+                    recorded_cards: ledger.card_tool_keys(),
+                    switch: Arc::new(move || level),
+                },
+            )
+        };
+        let mut stream = start(&mut writer);
+        let records: Vec<_> = (0..3)
+            .map(|index| {
+                serde_json::json!({
+                    "tool_use_id": "tool-root", "inner_call_index": index, "tool_name": "Bash"
+                })
+            })
+            .collect();
+        for record in [
+            bare("root", "REPL"),
+            edited(result("root"), &|value| {
+                value["toolUseResult"] = serde_json::json!({"asyncDispatched": true, "evalId": 7});
+            }),
+            bare("poll", "Poll"),
+            captured(serde_json::json!({"type": "data-flow-records", "records": records})),
+        ] {
+            deliver_all(&mut writer, &stream.derive(&record)).await;
+        }
+        let cards = stream.cards.as_mut().unwrap();
+        let work = cards.close();
+        for rows in std::mem::take(&mut cards.closed) {
+            writer.record(CardEntry::Closed { rows }.into()).unwrap();
+        }
+        deliver_all(&mut writer, &work).await;
+        assert_eq!(harness.port.posts(), [waiting]);
+        if restarted {
+            drop(writer);
+            writer = harness.writer();
+            stream = start(&mut writer);
+            stream
+                .cards
+                .as_mut()
+                .unwrap()
+                .restore(writer.store().ledger());
+        }
+        for record in &outcome {
+            deliver_all(&mut writer, &stream.derive(record)).await;
+        }
+        let cards = stream.cards.as_mut().unwrap();
+        assert!(cards.close().is_empty(), "no second line");
+        let card = card_key("poll");
+        assert!(writer.edit_card(&card, cards.edits.edit(&card)).await);
+        let shown = harness.port.history.lock().unwrap().clone();
+        let shown: Vec<_> = shown.iter().map(|message| &message.content).collect();
+        assert_eq!(shown, [finished]);
+    }
+}
