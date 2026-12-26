@@ -3,22 +3,26 @@ use serde_json::json;
 
 #[test]
 fn status_all_orders_both_nodes_and_drops_offline_evidence() {
-    let local = json!({"1":["done", 10], "2":["working", 20], "4":["idle", 30]});
+    let local = json!({"1":["done", 10], "2":["working", null], "4":["idle", 30]});
     let mut node = json!({"instance_id":"mini","status":"online",
         "capabilities":{"channel_presence":{"3":["blocked", 40]}}});
-    let sessions = ["1", "2", "3", "4"].map(|id| {
+    let sessions = ["1", "2", "3", "4", "5"].map(|id| {
         (
             id,
             (
                 Some("2026-12-26 09:00:00"),
-                Some(if id == "3" { "mini" } else { "book" }),
+                Some(if matches!(id, "3" | "5") {
+                    "mini"
+                } else {
+                    "book"
+                }),
             ),
         )
     });
     let report = |node| render(HashMap::from(sessions), &[node], &local, Some("book"));
     assert_eq!(
         report(node.clone()),
-        "<#3> 답 기다림 <t:40:R>\n<#2> 작업 중 <t:20:R>\n<#1> 끝남 <t:10:R>\n쉬는 채널 1개"
+        "<#3> 답 기다림 <t:40:R>\n<#2> 작업 중\n<#1> 끝남 <t:10:R>\n쉬는 채널 1개, 확인 안 된 채널 1개"
     );
     node["status"] = json!("offline");
     let text = report(node);

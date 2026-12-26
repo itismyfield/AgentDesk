@@ -1117,6 +1117,7 @@ fn osc7501_supervisor_reads_quiet_work_and_completion_without_settling_input_pg(
                 if report != "error" {
                     assert_eq!(snapshot[id.to_string()][0], report);
                 }
+                assert_eq!(snapshot[id.to_string()][1].is_i64(), report != "working");
                 seen.push(json!([state["activity"], state["reason"]]));
                 now += LiveSupervisor::SUPERVISOR_TICK;
             }
