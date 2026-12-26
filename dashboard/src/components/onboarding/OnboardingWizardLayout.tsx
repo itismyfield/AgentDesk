@@ -178,6 +178,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           checkingProviders={checkingProviders}
+          engineSetup={props.engineSetup}
           providerBots={providerBots}
           goToStep={goToStep}
           isKo={isKo}

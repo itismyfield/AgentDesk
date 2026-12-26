@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "measured_at_sha": "ba0e607c3b84573ef8826208290f4cb72edbb75d",
+  "measured_at_sha": "890e849a6d45842799ed9878dbca958fd062b4d3",
   "comment": "These counts are a growth-blocking baseline, not proof of safety.",
   "categories": {
     "tmux_bounded_runner_outside_adapter": {
@@ -68,7 +68,6 @@
         "src/server/dashboard_provision.rs": 1,
         "src/server/routes/agents_setup.rs": 2,
         "src/services/claude/herdr_turn.rs": 1,
-        "src/services/claude/tui_session_launch/project_trust.rs": 1,
         "src/services/claude_tui/hook_relay.rs": 2,
         "src/services/claude_tui/hook_relay/ordered_queue.rs": 8,
         "src/services/claude_tui/hook_relay/queue_retention.rs": 5,
@@ -100,10 +99,10 @@
         "src/services/tui_o/store/durable.rs": 2,
         "src/services/tui_o/store/spool.rs": 3,
         "src/services/tui_prompt_dedupe/binding_context.rs": 3,
-        "src/services/tui_prompt_dedupe/handoff.rs": 1,
         "src/services/turn_orchestrator/clear_channel.rs": 1,
         "src/services/turn_orchestrator/pending_queue_persistence.rs": 3,
-        "src/services/turn_orchestrator/pending_queue_persistence/snapshot_io.rs": 1
+        "src/services/turn_orchestrator/pending_queue_persistence/snapshot_io.rs": 1,
+        "src/utils/secret_file.rs": 1
       }
     },
     "structural_candidate_apply": {

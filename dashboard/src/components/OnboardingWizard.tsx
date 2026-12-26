@@ -12,6 +12,7 @@ import {
 } from "./onboardingDraft";
 import { providerSuffix } from "./onboarding/providerConfig";
 import type { CompletionChecklistItem } from "./onboarding/OnboardingWizardSections";
+import { useEngineSetup } from "./onboarding/EngineSetup";
 import { useOnboardingWizardActions } from "./onboarding/OnboardingWizardActions";
 import { buildOnboardingWizardDerived } from "./onboarding/OnboardingWizardDerived";
 import { useOnboardingDraftLifecycle } from "./onboarding/useOnboardingDraftLifecycle";
@@ -89,6 +90,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
 
   const primaryProvider = providerBots[0]?.provider ?? "claude";
   const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
+  const engineSetup = useEngineSetup(step >= 2 && uniqueProviders.some((provider) => provider === "claude" || provider === "codex"));
   const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
   const providerBotsReady =
     providerBots.length > 0 &&
@@ -160,6 +162,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     customDescEn,
     customName,
     customNameEn,
+    engine: engineSetup?.engine ?? null,
     hasExistingSetup,
     notifyToken,
     onComplete,
@@ -355,6 +358,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       draftNoticeDetail={draftNoticeDetail}
       draftNoticeTitle={draftNoticeTitle}
       draftNoticeVisible={draftNoticeVisible}
+      engineSetup={engineSetup}
       error={error}
       expandedAgent={expandedAgent}
       chooseAgentKind={chooseAgentKind}

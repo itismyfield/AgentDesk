@@ -202,6 +202,29 @@ impl MementoBackend {
         })
     }
 
+    pub async fn verify_connection(endpoint: &str, access_key: &str) -> Result<String, String> {
+        let config = MementoRuntimeConfig {
+            endpoint: super::runtime_state::normalize_memento_endpoint(endpoint),
+            access_key: access_key.trim().to_owned(),
+            workspace_override: None,
+        };
+        let backend = Self::new(ResolvedMemorySettings::default());
+        let session = backend.initialize_session(&config).await?;
+        let request = (backend.mcp_request(&config)).header("MCP-Session-Id", session);
+        let body = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let sent = request.json(&body).send().await;
+        let response = sent.map_err(|err| format!("memento tools/list request failed: {err}"))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        let listed = serde_json::from_str::<Value>(&text)
+            .is_ok_and(|body| body.pointer("/result/tools/0").is_some());
+        if status.is_success() && listed {
+            return Ok(mcp_url(&config.endpoint));
+        }
+        let safe = redact_memento_secret(&text, &config.access_key);
+        Err(format!("memento tools/list failed with {status}: {safe}"))
+    }
+
     pub async fn ensure_session(&self, config: &MementoRuntimeConfig) -> Result<String, String> {
         if let Some(session_id) = self.cached_session_id(&config.endpoint) {
             return Ok(session_id);
