@@ -7,7 +7,7 @@ roles:
 stages:
   - id: sheet
     name: 의뢰서 정리
-    run: {agent: planner, brief: "일감을 읽고 꼭 보여야 할 요소, 피할 요소, 화면 비율, 기준 그림의 해시와 생성 지시문을 정리한다."}
+    run: {agent: planner, brief: "일감을 읽고 꼭 보여야 할 요소, 피할 요소, 화면 비율, 기준 그림의 해시와 생성 지시문을 정리한다. 이 예제는 3:4 전용이다. 의뢰한 비율이 다르면 그림을 만들기 전에 의뢰인에게 알린다."}
     outputs: {sheet: data}
     limit: 2
     timeout_min: 30
