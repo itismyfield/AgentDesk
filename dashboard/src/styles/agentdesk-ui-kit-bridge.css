@@ -1,14 +1,3 @@
-/* Optional bridge for AgentDesk dashboard/src/styles/main.css.
- * Import once after the host stylesheet. No host tokens or layout rules change.
- * The gallery does not import this file. Component fallbacks still paint light
- * and dark on their own. :where() keeps specificity at zero, so a host
- * variable wins and a missing host variable uses the fallback in this file.
- *
- * Default theme matches the dashboard: :root and [data-theme="dark"] are dark.
- * [data-theme="light"] is the only light set. .dark is included for hosts that
- * toggle with a class. data-theme="auto" is not a DOM value; the host resolves
- * it to light or dark before setting data-theme.
- */
 :where(:root) {
   --aui-r-sm: var(--r-sm, 0.625rem);
   --aui-r-md: var(--r-md, 0.875rem);

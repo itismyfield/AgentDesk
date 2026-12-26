@@ -88,7 +88,6 @@ describe("dashboard bootstrap", () => {
       agents: [],
       settings: DEFAULT_SETTINGS,
     });
-    // Never resolve sessions or stats during initial assertion
     fetchBootstrapSessions.mockReturnValue(new Promise(() => {}));
     fetchBootstrapStats.mockReturnValue(new Promise(() => {}));
     vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));

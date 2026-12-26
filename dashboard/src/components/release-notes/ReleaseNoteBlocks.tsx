@@ -1,6 +1,5 @@
 import { z } from "zod";
 
-// The generator's data_model is outside data: each block checks its own slice once and draws nothing when it is missing or malformed.
 function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T | null {
   if (value == null) return null;
   const result = schema.safeParse(value);
@@ -76,7 +75,6 @@ const DAY_MINUTES = 24 * 60;
 const HOUR_MARKS = [0, 6, 12, 18, 24];
 const ROW = "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 @min-[560px]:grid-cols-[96px_minmax(0,1fr)_112px]";
 
-/** KST calendar day and minute of day for an ISO instant, whatever offset it was written with. */
 function kst(iso: string) {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;

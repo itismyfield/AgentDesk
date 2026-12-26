@@ -21,7 +21,6 @@ export interface AppRouteEntry {
   labelEn: string;
   descriptionKo: string;
   descriptionEn: string;
-  /** Alt+key jump; menu routes only. */
   shortcutKey?: string;
 }
 
@@ -145,7 +144,6 @@ export function legacyRedirectTarget(to: string, search: string): string {
   return to.includes("?") ? to : `${to}${search}`;
 }
 
-/** Routes shown in the rail, tab bar, palette and shortcut help. */
 export const PRIMARY_ROUTES = APP_ROUTES;
 
 export const DEFAULT_ROUTE_PATH = "/home";

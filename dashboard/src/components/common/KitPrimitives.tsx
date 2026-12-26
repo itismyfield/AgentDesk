@@ -54,7 +54,6 @@ export const SELECTED_ROW_STYLE: CSSProperties = {
   background: "var(--accent-soft)",
 };
 
-/** Value color helper: only warning and error states leave the body text color. */
 export function toneText(tone: DotTone): string | undefined {
   return tone === "warn" || tone === "err" ? TONE_COLOR[tone] : undefined;
 }
@@ -83,7 +82,6 @@ export function KitCard({
   );
 }
 
-/** Flush section card with a title row, optional count, and trailing header slot. */
 export function SectionCard({
   title,
   count,
@@ -136,7 +134,6 @@ export function Well({
   );
 }
 
-/** Non-interactive hairline-separated row inside a card or well (`selected` is visual only; use `RowLink` or `RowButton` for interactive rows). */
 export function Row({
   as = "div",
   density = "md",
@@ -166,12 +163,10 @@ export function Row({
   );
 }
 
-/** A caller that passes `aria-current` at all (even `undefined`) owns it; otherwise `selected` means the current row. */
 function currentFor<T>(props: object, own: T, selected: boolean): T | "true" | undefined {
   return "aria-current" in props ? own : selected ? "true" : undefined;
 }
 
-/** Interactive router-link row with 44px minimum height and focus ring inside the row edge. */
 export function RowLink(props: LinkProps & { selected?: boolean }) {
   const { selected = false, "aria-current": ariaCurrent, className, style, ...rest } = props;
   return (
@@ -189,7 +184,6 @@ export function RowLink(props: LinkProps & { selected?: boolean }) {
   );
 }
 
-/** Interactive button row with 44px minimum height and optional selected accent bar. */
 export function RowButton(props: ButtonHTMLAttributes<HTMLButtonElement> & { selected?: boolean }) {
   const { selected = false, "aria-current": ariaCurrent, type = "button", className, style, ...rest } = props;
   return (
@@ -208,7 +202,6 @@ export function RowButton(props: ButtonHTMLAttributes<HTMLButtonElement> & { sel
   );
 }
 
-/** Padded inspector/body section separated by a top hairline (`padding: 14px 16px` on desktop). */
 export function InspSection({
   as = "div",
   className,
@@ -223,7 +216,6 @@ export function InspSection({
   );
 }
 
-/** Key-value line (`13px`), supporting `<dl>` (`dt`/`dd`) or `<span>` pairs, leading dots, and stale timestamps. */
 export function KeyValue({
   label,
   leading,
@@ -292,7 +284,6 @@ export function KeyValue({
   );
 }
 
-/** Inspector rule line: an 8px status dot aligned to the first line of text. */
 export function RuleItem({
   tone = "neutral",
   className,
@@ -346,7 +337,6 @@ export function Chip({
   );
 }
 
-/** 20px round numeric count badge built on the vendored kit `Badge`. */
 export function CountBadge({
   count,
   max = 99,
@@ -372,7 +362,6 @@ export function CountBadge({
   );
 }
 
-/** 6px single-value progress/usage meter bar (`0..1` ratio). */
 export function MeterBar({
   ratio,
   tone = "accent",
@@ -410,7 +399,6 @@ export function Num({ className, ...rest }: HTMLAttributes<HTMLSpanElement>) {
   return <span {...rest} className={cn("font-display tabular-nums", className)} />;
 }
 
-/** 44x44-safe header/inline navigation link styled with `--accent-fg`. */
 export function HeaderLink({ to, className, children }: { to: string; className?: string; children: ReactNode }) {
   return (
     <Link
@@ -425,7 +413,6 @@ export function HeaderLink({ to, className, children }: { to: string; className?
   );
 }
 
-/** Short empty, partial, or error note line inside a card. */
 export function CardNote({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div className={cn("border-t border-[var(--line-soft)] px-3 py-4 text-sm text-[var(--fg-muted)] sm:px-4 sm:py-5", className)}>
@@ -434,7 +421,6 @@ export function CardNote({ children, className }: { children: ReactNode; classNa
   );
 }
 
-/** Loading skeleton placeholder inside a flush card. */
 export function CardSkeleton({ label, rows = 3 }: { label: string; rows?: number }) {
   return (
     <Loading label={label} className="flex flex-col gap-3 border-t border-[var(--line-soft)] px-3 py-4 sm:px-4">

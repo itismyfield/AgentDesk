@@ -1,17 +1,3 @@
-/**
- * Pure helpers for the agent Setup Wizard.
- *
- * These utilities are kept in a standalone module so they can be unit tested
- * without pulling in React or the API client. The wizard component imports
- * them directly.
- *
- * Covers:
- *   - provider suffix auto-detection (channel name ends with -cc / -cdx / etc.)
- *   - per-step validation for the 6-step wizard
- *   - dry-run / confirm request body construction for /api/agents/setup
- *   - skills text parsing
- */
-
 import type { CliProvider } from "../../types";
 
 export type WizardStepId =
@@ -55,23 +41,12 @@ export interface ProviderSuffixDetection {
   source: "channelName" | "agentId" | null;
 }
 
-/** Channel suffixes the server routes by (provider/registry.rs `channel_suffix`). */
 export const PROVIDER_SUFFIX_MAP: Record<string, CliProvider> = {
   "-cc": "claude",
   "-cdx": "codex",
   "-ag": "antigravity",
 };
 
-/**
- * Detects the CLI provider from a Discord channel name or agent_id suffix.
- *
- * Rules (case-insensitive):
- *   channel `adk-cc`      → claude
- *   channel `agentdesk-cdx` → codex
- *   agent_id `research-cc` → claude (fallback)
- *
- * Returns `{ provider: null, suffix: null, source: null }` when nothing matches.
- */
 export function detectProviderSuffix(
   channelName: string | null | undefined,
   agentId: string | null | undefined,
@@ -96,7 +71,6 @@ export function detectProviderSuffix(
   return { provider: null, suffix: null, source: null };
 }
 
-/** Parses a user-entered skills string (comma- or newline-separated). */
 export function parseSkills(skillsText: string): string[] {
   return skillsText
     .split(/[\n,]/)
@@ -107,7 +81,6 @@ export function parseSkills(skillsText: string): string[] {
 export const AGENT_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
 export const CHANNEL_ID_RE = /^\d{10,32}$/;
 
-/** Per-step validator. Called for each step to compute the OK/-- indicator. */
 export function validateWizardStep(
   step: WizardStepId,
   draft: WizardDraft,
@@ -141,7 +114,6 @@ export function validateWizardStep(
       break;
     }
     case "workspace": {
-      // Skills / workspace fields are optional. Validation is informational only.
       break;
     }
     case "cron": {
@@ -154,7 +126,6 @@ export function validateWizardStep(
       break;
     }
     case "preview": {
-      // Preview aggregates earlier-step validation.
       const aggregate: WizardStepId[] = ["role", "discord", "prompt", "cron"];
       for (const prevStep of aggregate) {
         const result = validateWizardStep(prevStep, draft, mode);
@@ -167,7 +138,6 @@ export function validateWizardStep(
   return { valid: errors.length === 0, errors };
 }
 
-/** Convenience: validate every step, return array aligned to WIZARD_STEPS. */
 export function validateAllSteps(
   draft: WizardDraft,
   mode: "create" | "duplicate",
@@ -175,7 +145,6 @@ export function validateAllSteps(
   return WIZARD_STEPS.map((step) => validateWizardStep(step, draft, mode));
 }
 
-/** Body for the composite /api/agents/setup endpoint. */
 export interface SetupRequestBody {
   agent_id: string;
   channel_id: string;
@@ -185,7 +154,6 @@ export interface SetupRequestBody {
   dry_run: boolean;
 }
 
-/** Body for /api/agents/{id}/duplicate. */
 export interface DuplicateRequestBody {
   new_agent_id: string;
   channel_id: string;

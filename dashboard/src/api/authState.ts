@@ -1,5 +1,3 @@
-// Credentials live only in this tab's memory. Reloading requires authentication
-// again; neither browser storage nor WebSocket URLs contain the server token.
 type AuthPhase = "checking" | "authenticated" | "required" | "unavailable";
 type AuthSnapshot = {
   phase: AuthPhase;
@@ -50,8 +48,6 @@ export function resolveAuthentication(generation: number, authenticated: boolean
     requireAuthentication(token ? "서버 토큰을 확인해 주세요." : "서버 토큰으로 로그인해 주세요.");
     return;
   }
-  // A trusted loopback probe can authenticate without token entry. Discard
-  // old persisted responses on that first authenticated boot as well.
   if (authEnabled && snapshot.generation === 0) credentialListeners.forEach((listener) => listener());
   publish({ ...snapshot, phase: "authenticated", authEnabled, message: "" });
 }

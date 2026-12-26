@@ -4,7 +4,6 @@ import { useShellWindowFocused } from "./shellFocus";
 interface PageFrameProps {
   title: string;
   description?: ReactNode;
-  /** Beside the title on desktop and above the content on phones, e.g. tabs or filters. */
   actions?: ReactNode;
   children: ReactNode;
   testId?: string;

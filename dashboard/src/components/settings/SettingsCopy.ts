@@ -1,5 +1,3 @@
-// User-facing settings copy in one place: the catalog's categories and known-key notes, plus provider and connector words.
-
 type Tr = (ko: string, en: string) => string;
 
 export const SETTINGS_CATEGORIES = [
@@ -19,7 +17,6 @@ export interface RelatedSetting {
 
 export interface SettingKeyMeta {
   category: SettingsCategory;
-  /** Runtime keys and status rows only; config keys show the server's label_ko. */
   labelKo?: string;
   labelEn?: string;
   descKo?: string;
@@ -114,7 +111,6 @@ export function settingKeyMeta(key: string): SettingKeyMeta | undefined {
 
 const KEY_ORDER = Object.keys(SETTING_KEY_META);
 
-/** Position in the table above, so rows keep a reading order inside a category; unknown keys go last. */
 export function settingKeyOrder(key: string): number {
   const index = KEY_ORDER.indexOf(key);
   return index < 0 ? KEY_ORDER.length : index;
@@ -131,7 +127,6 @@ export function providerDisplayName(id: string): string {
   return PROVIDER_NAMES[id.toLowerCase()] ?? id;
 }
 
-/** "5h" → "5시간 한도", "7d Fable" / "7일 Fable" → "7일 한도 · 상위 모델 (Fable)". */
 export function usageBucketLabel(name: string, tr: Tr): string {
   const match = /^(\d+)\s*(?:([hd])\b|(시간|일))\s*(.*)$/i.exec(name.trim());
   if (!match) return name;
@@ -164,7 +159,6 @@ export function connectorReason(reason: string, tr: Tr): string {
 type ConnectorSetupInput = { id: string; state: string; reason: string | null; env_var: string; source: string | null; setup_actions: string[] };
 const OBSIDIAN_STUBS = "scripts/operator-init-portable.py --with-obsidian-stubs";
 
-/** Korean setup steps for the reason codes this screen knows. `translated` is false when the server's English steps are shown as they are. */
 export function connectorSetupSteps(connector: ConnectorSetupInput, isKo: boolean): { steps: string[]; translated: boolean } {
   const steps = isKo ? koreanSetupSteps(connector) : null;
   return steps ? { steps, translated: true } : { steps: connector.setup_actions, translated: false };

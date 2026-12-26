@@ -7,7 +7,6 @@ type BoundAgent = Pick<Agent, "id" | "cli_provider" | "discord_channel_id" | "di
 
 const bound = (value: string | null | undefined) => Boolean(value?.trim());
 
-/** Providers with a channel, read from the columns db/agents.rs resolves; a lone legacy channel belongs to the configured provider. */
 export function auditProviders(agent: BoundAgent): AuditProvider[] {
   const list: AuditProvider[] = [];
   if (bound(agent.discord_channel_cc)) list.push("claude");
@@ -19,13 +18,11 @@ export function auditProviders(agent: BoundAgent): AuditProvider[] {
   return list;
 }
 
-/** The agent's own provider when it has a channel, else the first bound one. */
 export function defaultAuditProvider(agent: BoundAgent): AuditProvider | null {
   const list = auditProviders(agent);
   return list.find((provider) => provider === agent.cli_provider) ?? list[0] ?? null;
 }
 
-/** E2E test harness agents (`e2e` in id or display name). */
 export function isAuditTestAgent(agent: Pick<Agent, "id"> & { name?: string | null; name_ko?: string | null }): boolean {
   return isTestAgent(agent) || /e2e/i.test(agent.id) || /e2e/i.test(agent.name ?? "") || /e2e/i.test(agent.name_ko ?? "");
 }
@@ -42,7 +39,6 @@ export function matchesAgent(agent: Pick<Agent, "id" | "name" | "name_ko">, quer
 
 export type AuditState = "loading" | "ready" | "unavailable" | "unbound" | "error";
 
-/** Screen state of one audit read: a failed last read wins over older data, and a missing binding is not an error. */
 export function auditState(error: unknown, origin: AuditOrigin | undefined): AuditState {
   if (error) return isAuditBindingMissing(error) ? "unbound" : "error";
   if (!origin) return "loading";
@@ -64,7 +60,6 @@ const SECTION_LABELS: Record<string, [string, string]> = {
   runtime: ["실행 정보", "Runtime context"],
 };
 
-/** A label per section in order; a label that repeats (the server sends `runtime` more than once) gets a number. */
 export function sectionLabels(sections: Pick<PromptSection, "name">[], tr: Tr): string[] {
   const labels = sections.map(({ name }) => (SECTION_LABELS[name] ? tr(...SECTION_LABELS[name]) : name));
   const seen = new Map<string, number>();
@@ -87,7 +82,6 @@ const SOURCE_LABELS: Record<PromptSource, [string, string]> = {
 
 export const sourceLabel = (source: PromptSource, tr: Tr) => tr(...SOURCE_LABELS[source]);
 
-/** Characters per source in a fixed order, with whole percentages of the prompt. */
 export function sourceShares(sections: Pick<PromptSection, "source" | "chars">[]) {
   const total = sections.reduce((sum, section) => sum + section.chars, 0);
   return PROMPT_SOURCES.map((source) => {
@@ -96,7 +90,6 @@ export function sourceShares(sections: Pick<PromptSection, "source" | "chars">[]
   });
 }
 
-/** Section texts in order; a blank line goes in only where two sections would otherwise run together. */
 export function fullPromptText(sections: Pick<PromptSection, "text">[]): string {
   return sections.reduce((all, { text }) => (!all || all.endsWith("\n") || text.startsWith("\n") ? all + text : `${all}\n\n${text}`), "");
 }

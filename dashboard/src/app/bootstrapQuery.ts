@@ -7,12 +7,9 @@ import type {
 } from "../types";
 import { DEFAULT_SETTINGS } from "../types";
 
-// Shell essentials that gate the first frame; heavy session/stats payloads stream in parallel without blocking AppShell.
 export interface BootstrapData {
   agents: Agent[] | null;
-  /** Present when supplied by a caller/mock; otherwise loaded in parallel via fetchBootstrapSessions. */
   sessions?: DispatchedSession[] | null;
-  /** Present when supplied by a caller/mock; otherwise loaded in parallel via fetchBootstrapStats. */
   stats?: DashboardStats | null;
   settings: CompanySettings;
 }

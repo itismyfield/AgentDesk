@@ -7,15 +7,11 @@ import { MAX_ATTEMPTS, RETRY_MS, installStaleChunkReload, lazyRoute } from "./st
 
 const indexHtml = (entry: string) => `<!doctype html><html><head><script type="module" crossorigin src="/assets/${entry}"></script></head></html>`;
 
-// Successive answers of /index.html: a build's entry file, "missing" while a deploy swaps dist, "offline", or "held"
-// (answers what the page releases it with, "missing" by default). The last answer repeats.
 let answers: string[] = [];
 const serve = (...next: string[]) => {
   answers = next;
 };
 
-// A page of a tab running `running`, with the handler installed as main.tsx does. `storage` is the tab's
-// sessionStorage, which survives reloads.
 function openPage(running: string, storage = new Map<string, string>()) {
   const reload = vi.fn();
   let release = (_answer: string) => {};
@@ -36,14 +32,11 @@ function openPage(running: string, storage = new Map<string, string>()) {
     },
   });
   installStaleChunkReload(win as unknown as Window);
-  // What Vite does when a lazy route's chunk is gone.
   const openMissingRoute = () => win.dispatchEvent(new Event("vite:preloadError"));
-  // A route chunk that stays gone; browsers that cache a failed module import also answer this way.
   const missingChunk = async () => {
     openMissingRoute();
     throw new TypeError("Failed to fetch dynamically imported module");
   };
-  // The stylesheet link Vite adds for a route's CSS fails to load.
   const failStylesheet = () => {
     const link = win.document.head.appendChild(win.document.createElement("link"));
     link.rel = "stylesheet";
@@ -54,7 +47,6 @@ function openPage(running: string, storage = new Map<string, string>()) {
 
 const mounted: Root[] = [];
 
-// Renders lazy routes under the route boundary as AppShell does, opening the first, and lets the build checks run out.
 async function showRoute(...loads: (() => Promise<{ default: ComponentType }>)[]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -286,7 +278,6 @@ describe("installStaleChunkReload", () => {
     expect(page.fetch).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     expect(page.reload).not.toHaveBeenCalled();
 
-    // Signed in again: the next route fails over the network, after the boundary mounted.
     await showRoute(() => Promise.resolve().then(page.missingChunk));
     expect(page.reload).toHaveBeenCalledTimes(1);
   });

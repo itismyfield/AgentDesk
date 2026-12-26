@@ -69,14 +69,18 @@ impl OwnerPermit {
     pub fn gate(&self) -> Arc<OwnershipGate> {
         Arc::clone(&self.gate)
     }
-    pub(crate) fn first_binding(&self, other: &Self) -> Option<Arc<Self>> {
-        if self.identity != other.identity
-            || self.executor != other.executor
-            || self.generation != other.generation
-            || !matches!(self.session_ref, SessionRef::Fresh)
-            || !matches!(other.session_ref, SessionRef::Bound(_))
-        {
+    fn same_owner(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.executor == other.executor
+            && self.generation == other.generation
+    }
+
+    pub(crate) fn refresh_binding(self: &Arc<Self>, other: &Self) -> Option<Arc<Self>> {
+        if !self.same_owner(other) {
             return None;
+        }
+        if self.session_ref == other.session_ref {
+            return Some(Arc::clone(self));
         }
         Some(Arc::new(Self {
             pool: other.pool.clone(),
@@ -89,14 +93,7 @@ impl OwnerPermit {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn same_execution_for_test(&self, other: &Self) -> bool {
-        self.same_execution(other)
-    }
-
-    pub(crate) fn same_execution(&self, other: &Self) -> bool {
-        self.identity == other.identity
-            && self.executor == other.executor
-            && self.generation == other.generation
-            && self.session_ref == other.session_ref
+        self.same_owner(other) && self.session_ref == other.session_ref
     }
 }
 

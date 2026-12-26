@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestUnchecked, SLOW_AGGREGATE_GET } from "./httpClient";
 import { getTokenAnalytics } from "./stats";
 
-// A fetch that answers after `delayMs`, or never, and rejects like the browser once aborted.
 function serverTaking(delayMs: number | null) {
   return vi.fn((_url: string, init: RequestInit = {}) => new Promise<Response>((resolve, reject) => {
     init.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
@@ -69,7 +68,6 @@ describe("slow aggregate GETs", () => {
     const fetchMock = serverTaking(null);
     vi.stubGlobal("fetch", fetchMock);
     const outcome = settled(requestUnchecked("/api/stats", { suppressErrorToast: true }));
-    // [elapsed ms, fetches sent by then]: a 15s timeout, then 500ms and 1000ms backoff before each retry.
     const schedule: Array<[number, number]> = [
       [14_999, 1], [15_499, 1], [15_500, 2], [30_499, 2], [31_499, 2], [31_500, 3], [46_499, 3],
     ];

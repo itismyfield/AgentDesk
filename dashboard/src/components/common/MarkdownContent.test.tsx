@@ -28,12 +28,10 @@ test("MarkdownContent renders links safely with target blank and noopener norefe
   expect(parsedHrefs).toContain("#details");
   expect(parsedHrefs).not.toContain("javascript:alert(1)");
 
-  // Authorized discord links should be preserved.
   expect(parsedHrefs).toContain("discord://discord.com/channels/1/2");
   expect(parsedHrefs).toContain("discord://discord.com/channels/1/2/3");
   expect(parsedHrefs).toContain("discord://discord.com/channels/@me/456");
 
-  // Unauthorized discord links should be stripped.
   expect(parsedHrefs).not.toContain("discord://evil.com/alert(1)");
   expect(parsedHrefs).not.toContain("discord:alert(1)");
   expect(parsedHrefs).not.toContain("DiScOrD://evil.com/alert(1)");

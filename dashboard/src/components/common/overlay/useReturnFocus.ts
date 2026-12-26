@@ -17,9 +17,6 @@ export function useReturnFocus(open: boolean) {
     return true;
   }, []);
 
-  // Capture before Radix/Vaul layout autofocus can move activeElement into
-  // the overlay. Capturing after that point can leave us trying to restore
-  // focus to an unmounted dialog node, which drops focus to <body>.
   useInsertionEffect(() => {
     if (typeof document === "undefined") return;
     const wasOpen = previousOpenRef.current;

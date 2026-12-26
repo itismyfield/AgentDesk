@@ -182,15 +182,11 @@ export function getAgentTurn(agentId: string, options?: RequestOptions): Promise
   return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, "AgentTurnResponse");
 }
 
-// ── Agent Skills ──
-
 export type { AgentSkillView as AgentSkill, AgentSkillsResponse } from "./generated/dashboardResponses";
 
 export function getAgentSkills(agentId: string) {
   return request(`/api/agents/${agentId}/skills`, undefined, "AgentSkillsResponse");
 }
-
-// ── Agent Timeline ──
 
 export type { AgentTimelineEvent as TimelineEvent };
 
@@ -200,8 +196,6 @@ export async function getAgentTimeline(agentId: string, limit = 30): Promise<Age
   );
   return data.events;
 }
-
-// ── Discord Bindings ──
 
 import type { DiscordBinding, DiscordChannelInfo } from "./generated/dashboardResponses";
 export type { DiscordBinding, DiscordChannelInfo };
@@ -215,7 +209,6 @@ export async function getDiscordBindings(opts?: RequestOptions): Promise<Discord
   return data.bindings;
 }
 
-/** Channels outside the role map answer 403; every caller falls back to the raw id, so no toast. */
 export async function getDiscordChannelInfo(
   channelId: string,
 ): Promise<DiscordChannelInfo> {

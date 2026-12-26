@@ -33,8 +33,6 @@ export async function patchSettingsConfig(
   }, "SettingsConfigPatchResponse");
 }
 
-// ── Runtime Config ──
-
 export type RuntimeConfigValue = number | string | boolean;
 export type RuntimeConfigMap = Record<string, RuntimeConfigValue>;
 
@@ -67,7 +65,6 @@ export async function getOnboardingConnectionStatus(): Promise<OnboardingConnect
   return request("/api/onboarding/status", { suppressErrorToast: true, maxRetries: 0 }, "OnboardingConnectionStatus");
 }
 
-/** Resolves a Discord channel ID to its name; a miss is shown inline, not as a toast. */
 export async function getSettingsChannelName(channelId: string): Promise<string | null> {
   const info = await request(`/api/discord/channels/${encodeURIComponent(channelId)}`, {
     suppressErrorToast: true,
@@ -75,8 +72,6 @@ export async function getSettingsChannelName(channelId: string): Promise<string 
   }, "DiscordChannelInfo");
   return info.name ?? null;
 }
-
-// ── Runtime Health ──
 
 import type { ProviderHealthSnapshot, DashboardHealthDetail, PublicHealthResponse } from "./generated/dashboardResponses";
 
@@ -114,7 +109,6 @@ function normalizeHealth(raw: unknown): HealthResponse {
   };
 }
 
-/** Detail health (providers, uptime, queues) where the server allows it, otherwise the public summary marked `publicOnly`. */
 export async function getHealthDetail(): Promise<HealthResponse> {
   let publicOnly: HealthResponse["publicOnly"] = "forbidden";
   if (!healthDetailBlocked()) {
@@ -133,7 +127,6 @@ export async function getHealthDetail(): Promise<HealthResponse> {
   };
 }
 
-/** Server build version from the public health summary, or null when it is unavailable. */
 export async function getServerVersion(): Promise<string | null> {
   const health = await request(
     "/api/health",
@@ -146,4 +139,3 @@ export async function getServerVersion(): Promise<string | null> {
 export async function getPromptManifestRetention(): Promise<PromptManifestRetentionStatus> {
   return request("/api/prompt-manifest/retention", undefined, "PromptManifestStorageStats");
 }
-// ── Stats ──

@@ -16,10 +16,8 @@ export interface AgentListFilter {
   search: string;
 }
 
-/** Synthetic session stand-in (`dispatched:<id>`); they have no agent detail. */
 export const isStandIn = (agent: Pick<Agent, "id">) => agent.id.startsWith("dispatched:");
 
-/** Roster input classified with live sessions so state counts match home. */
 export function classifyRoster(agents: Agent[], sessions: DispatchedSession[], sessionsFailed: boolean): HomeAgent[] {
   return classifyAgents([...agents, ...deriveDispatchedAsAgents(sessions)], sessions, sessionsFailed);
 }
@@ -47,7 +45,6 @@ export function compareAgents(
       return activity(right) - activity(left) || byName(left, right);
     }
     if (sortMode === "created") return (right.created_at ?? 0) - (left.created_at ?? 0);
-    // Home's order: state, then the Korean name.
     return AGENT_STATES.indexOf(leftState) - AGENT_STATES.indexOf(rightState)
       || agentName(left, true).localeCompare(agentName(right, true));
   };

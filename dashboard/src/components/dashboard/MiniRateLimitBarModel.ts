@@ -112,7 +112,6 @@ export function expectedRateLimitPct(
   return Math.min(100, Math.round((elapsedMs / windowMs) * 100));
 }
 
-/** "5h" / "7d Fable" bucket names read as "5시간" / "7일 Fable". */
 export function formatRateLimitWindowLabel(label: string, isKo: boolean): string {
   if (!isKo) return label;
   return label.replace(/^(\d+)\s*([mhd])\b/i, (_, value: string, unit: string) => {

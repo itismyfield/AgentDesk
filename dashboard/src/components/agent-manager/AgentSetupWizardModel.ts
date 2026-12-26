@@ -113,8 +113,6 @@ export function useAgentSetupWizardState({
     providerTouchedRef.current = false;
   }, [open, sourceAgent]);
 
-  // Debounced Discord channel lookup. A resolved channel name lets provider
-  // suffix detection use visible channel naming before falling back to role_id.
   useEffect(() => {
     if (!open) return;
     const channelId = draft.channelId.trim();

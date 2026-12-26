@@ -17,7 +17,6 @@ export interface SignalCard {
 }
 
 export interface BottleneckRow {
-  /** Stable id (metric key or raw degraded reason); shown as the tooltip. */
   kind: string;
   label: string;
   count: number;
@@ -84,7 +83,6 @@ export function formatDurationCompact(seconds: number, isKo = false): string {
   return isKo ? `${safe}초` : `${safe}s`;
 }
 
-/** Turns a runtime degraded-reason key into a short human label; callers keep the raw key as a tooltip. */
 export function describeDegradedReason(reason: string, isKo: boolean): string {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const provider = reason.match(/^provider:([^:]+):(.+)$/);
@@ -106,15 +104,12 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
   if (reason.startsWith("tui_o:boundary_pending")) return tr("TUI 출력 마무리 대기", "TUI output waiting to finish");
   if (reason.startsWith("tui_o:unresolved")) return tr("TUI 출력 확인 필요", "TUI output unresolved");
   if (reason.startsWith("tui_o:cleanup_retired")) return tr("끝난 TUI 출력 정리 대기", "Retired TUI output awaiting cleanup");
-  // Other TUI writer alarms share one readable title; the exact key stays in the tooltip.
   if (reason.startsWith("tui_o:")) return tr("TUI 출력 경보", "TUI output alarm");
   const presence = reason.match(/^turn_presence_unknown:([^:]+):([^:]+)/);
   if (presence) return tr(`${presence[2]} 응답 상태 확인 불가 (${presence[1]})`, `${presence[2]} turn state unknown (${presence[1]})`);
-  // Unknown keys: keep the leading segment and drop channel ids and counters.
   return reason.split(":")[0].replace(/_\d{6,}$/, "").replaceAll("_", " ");
 }
 
-/** Why detail-only health numbers are missing, or null when they are there. */
 export function publicOnlyHealthNote(health: HealthResponse | null | undefined, tr: (ko: string, en: string) => string): string | null {
   if (health?.publicOnly === "forbidden") return tr("자세한 지표는 서버가 도는 맥에서 열 때만 보여요.", "Detailed metrics show only on the Mac running the server.");
   if (health?.publicOnly === "failed") return tr("자세한 상태를 읽지 못해 요약만 보여요.", "Detailed health did not load; showing the summary.");
@@ -183,7 +178,6 @@ export function buildSignalCards(data: HealthResponse, isKo: boolean): SignalCar
   ];
 }
 
-// Metric rows already cover these reasons, so they are only listed when no metric row fired.
 const METRIC_REASON = /^provider:/;
 
 export function buildBottlenecks(data: HealthResponse, isKo: boolean): BottleneckRow[] {

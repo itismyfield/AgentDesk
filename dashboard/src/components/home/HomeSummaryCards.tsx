@@ -54,7 +54,6 @@ function HealthReasonList({ reasons, tr, loading }: { reasons: string[]; tr: Tr;
   );
 }
 
-/** Top 3-second triage + human to-do card. Collapses to a 1-line status banner when both alerts and to-dos are zero. */
 export function HomeTodoCard({
   items,
   alerts = [],

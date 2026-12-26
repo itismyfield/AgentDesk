@@ -39,7 +39,6 @@ export default function App() {
   useEffect(() => {
     const lastFired = new Map<string, number>();
     onApiError((url, error) => {
-      // Throttle per endpoint (query stripped) so one outage can't flood toasts.
       const throttleKey = url.replace(/\?.*$/, "");
       const now = Date.now();
       const last = lastFired.get(throttleKey) ?? 0;

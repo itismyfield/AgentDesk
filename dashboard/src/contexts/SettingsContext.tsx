@@ -4,15 +4,12 @@ import { I18nProvider, LANGUAGE_STORAGE_KEY, type UiLanguage } from "../i18n";
 import { writeLocalStorageValue } from "../lib/useLocalStorage";
 import * as api from "../api/client";
 
-// ── Context value ──
-
 interface SettingsContextValue {
   settings: CompanySettings;
   setSettings: React.Dispatch<React.SetStateAction<CompanySettings>>;
   stats: DashboardStats | null;
   initialStatsPending?: boolean;
   refreshStats: () => void;
-  /** True while stats refresh is in flight */
   refreshingStats: boolean;
   isKo: boolean;
   locale: UiLanguage;
@@ -20,8 +17,6 @@ interface SettingsContextValue {
 }
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
-
-// ── Provider ──
 
 interface SettingsProviderProps {
   initialSettings: CompanySettings;
@@ -71,8 +66,6 @@ export function SettingsProvider({ initialSettings, initialStats, initialStatsPe
     </SettingsContext.Provider>
   );
 }
-
-// ── Hook ──
 
 export function useSettings(): SettingsContextValue {
   const ctx = useContext(SettingsContext);

@@ -7,7 +7,6 @@ import type { DispatchedSession } from "../../types";
 import type { HomeTurn } from "../home/homeModel";
 import type { Translator } from "./types";
 
-// Same live set as home's `classifyAgents`; aborted and disconnected sessions are finished.
 export const LIVE_SESSION_STATUSES = new Set(["turn_active", "working", "awaiting_bg", "awaiting_user", "idle"]);
 const TURN_STATUSES = new Set(["turn_active", "working"]);
 
@@ -21,7 +20,6 @@ const STEP_KINDS: Array<[RegExp, AgentMonitorStepKind]> = [
 
 export const isTurnSession = (session: DispatchedSession) => TURN_STATUSES.has(session.status);
 
-/** Maps `GET /api/agents/{id}/turn` tool events to kit `AgentMonitorStep` items. */
 export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): AgentMonitorStep[] {
   const raw = turn?.tool_events;
   if (!Array.isArray(raw) || raw.length === 0) return [];
@@ -58,14 +56,12 @@ export async function stopAgentTurn(agentId: string): Promise<{ ok: boolean; mes
   }
 }
 
-/** The agent's live sessions, and the finished ones (listed only on request) with their count. */
 export function splitLinkedSessions(sessions: DispatchedSession[]): { live: DispatchedSession[]; finished: DispatchedSession[]; closed: number } {
   const live = sessions.filter((session) => LIVE_SESSION_STATUSES.has(session.status));
   const finished = sessions.filter((session) => !LIVE_SESSION_STATUSES.has(session.status));
   return { live, finished, closed: finished.length };
 }
 
-/** The agent's 30-day skill calls, most first. The server keys rows by agent id (`agents.id`), despite the field name. */
 export function agentSkillCalls(rows: SkillRankingByAgentRow[], agentId: string) {
   return rows
     .filter((row) => row.agent_role_id === agentId)

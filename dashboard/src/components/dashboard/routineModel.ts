@@ -614,7 +614,6 @@ export const KST_OFFSET_MS = 9 * 3_600_000;
 const kstDay = (time: number) => Math.floor((time + KST_OFFSET_MS) / DAY);
 const kstClock = (time: number) => new Date(time + KST_OFFSET_MS).toISOString().slice(11, 16);
 
-/** Today/tomorrow/yesterday, a short weekday within a week, otherwise month and day; then 24h HH:MM. */
 export function formatScheduleAbsolute(time: number, now: number, localeTag: string, t: TFunction): string {
   const date = new Date(time);
   const days = kstDay(time) - kstDay(now);

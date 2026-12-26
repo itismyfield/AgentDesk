@@ -9,7 +9,6 @@ function withoutKeys<T>(record: Record<string, T>, keys: string[]): Record<strin
   return next;
 }
 
-/** /api/settings/runtime-config draft with the saved snapshot kept for discard and change tracking. */
 export function useRuntimeConfigDraft() {
   const [saved, setSaved] = useState<{ values: RuntimeConfigMap; explicit: Set<string> }>({
     values: {},
@@ -43,7 +42,6 @@ export function useRuntimeConfigDraft() {
     for (const key of new Set([...Object.keys(values), ...Object.keys(saved.values)])) {
       if (values[key] !== saved.values[key]) keys.add(key);
     }
-    // Touching a value without changing it is not a change; dropping a saved override (reset to default) is.
     for (const key of saved.explicit) {
       if (!explicit.has(key)) keys.add(key);
     }
@@ -70,7 +68,6 @@ export function useRuntimeConfigDraft() {
     setExplicit(new Set(saved.explicit));
   }, [saved]);
 
-  // Drafts outside this save and edits typed while it was in flight go back on top of the new server values.
   const persist = useCallback(async (updates: RuntimeConfigMap, explicitByKey: Record<string, boolean>) => {
     const start = { values, explicit };
     const unsaved = new Set([...changedKeys].filter((key) => !(key in updates)));
@@ -105,7 +102,6 @@ export function useRuntimeConfigDraft() {
     Object.fromEntries([...changedKeys].map((key) => [key, explicit.has(key)])),
   ), [changedKeys, explicit, persist, values]);
 
-  /** Saves one key and leaves other unsaved drafts alone (the phone sheet). */
   const saveKey = useCallback(
     (key: string, value: RuntimeConfigValue, isExplicit: boolean) => persist({ [key]: value }, { [key]: isExplicit }),
     [persist],
@@ -127,7 +123,6 @@ export function useRuntimeConfigDraft() {
   };
 }
 
-/** /api/settings/config entries plus pending edits. */
 export function useConfigEntriesDraft() {
   const [entries, setEntries] = useState<ConfigEntry[]>([]);
   const [edits, setEdits] = useState<Record<string, ConfigEditValue>>({});
@@ -156,7 +151,6 @@ export function useConfigEntriesDraft() {
 
   const discard = useCallback(() => setEdits({}), []);
 
-  /** Saves the given edits; other pending edits stay pending. */
   const save = useCallback(async (pending: Record<string, ConfigEditValue>) => {
     const previous = entries;
     const keys = Object.keys(pending);

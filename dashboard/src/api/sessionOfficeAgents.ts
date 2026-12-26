@@ -19,15 +19,12 @@ function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent
   };
 }
 
-// Auth
 export async function getSession(): Promise<{
   ok: boolean;
   csrf_token: string;
 }> {
   return getDashboardSession();
 }
-
-// ── Agents ──
 
 export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
   const cached = readCachedSnapshot<AgentListResponse>("/api/agents");
@@ -117,8 +114,6 @@ export async function duplicateAgent(
     timeoutMs: 60_000,
   }, "AgentDuplicateResponse");
 }
-
-// ── Audit Logs ──
 
 export async function getAuditLogs(
   limit = 20,

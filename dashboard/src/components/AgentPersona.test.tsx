@@ -110,19 +110,16 @@ it("upgrades single-avatar rows on mouse hover and clears hover on leave, blur, 
   });
   expect(persona().getAttribute("data-persona-motion")).toBe("live");
 
-  // Moving off the avatar onto the sibling text inside the same 1-avatar button keeps it live.
   await act(async () => {
     persona().dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse", relatedTarget: nameEl }));
   });
   expect(persona().getAttribute("data-persona-motion")).toBe("live");
 
-  // Window blur (e.g. modal/tab switch) clears sticky hover.
   await act(async () => {
     window.dispatchEvent(new Event("blur"));
   });
   expect(persona().getAttribute("data-persona-motion")).toBe("blink");
 
-  // Re-hover then transition working -> idle cleans up hover without stuck live state.
   await act(async () => {
     button.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
   });

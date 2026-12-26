@@ -11,7 +11,6 @@ vi.mock("../../api/httpClient", () => ({ ApiRequestError: class extends Error {}
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 describe("home data", () => {
-  // A failed assertion must not leave fake timers or a never-answering request to the tests after it.
   afterEach(() => {
     vi.useRealTimers();
     vi.mocked(request).mockReset().mockImplementation(async () => ({ status: "working" }));

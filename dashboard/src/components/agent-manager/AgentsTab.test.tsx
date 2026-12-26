@@ -53,7 +53,6 @@ const AGENTS: Agent[] = [
   { ...base, id: "agent-luna", name: "Luna Ops", name_ko: "루나", status: "idle", cli_provider: "claude" },
   { ...base, id: "agent-nova", name: "Nova Watch", name_ko: "노바", status: "idle", cli_provider: "claude", visual_status_code: "stuck-suspect" } as Agent,
 ];
-// Unlinked sessions remain separate from the agent roster.
 const SESSIONS = [
   { id: "s1", linked_agent_id: "agent-luna", status: "idle", last_seen_at: 0 },
   { id: "s9", session_key: "s9", name: "adk-cc", linked_agent_id: null, status: "idle", last_seen_at: 0 },
@@ -246,10 +245,8 @@ describe("AgentsTab detail and filters", () => {
     await flush();
     const account = () => Array.from(detail().querySelectorAll('[role="combobox"]')).find((node) => node.getAttribute("aria-labelledby")?.split(" ").some((id) => document.getElementById(id)?.textContent === "Provider Account"))!;
     expect(account().textContent).toBe("work");
-    // Routes still unread: the summary leaves their count out instead of saying zero.
     expect(detail().querySelector('[data-testid="agent-detail-connections"]')!.textContent).not.toContain("Discord routes");
 
-    // The edit form moved Ada to Claude and a new agent arrived; the codex override stays on the server.
     const moved = AGENTS.map((agent) => (agent.id === "agent-ada" ? { ...agent, cli_provider: "claude" as const } : agent));
     render([...moved, { ...AGENTS[1], id: "agent-new", name: "New" }]);
     await flush();

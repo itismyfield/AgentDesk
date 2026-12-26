@@ -2,8 +2,6 @@ import type { SkillRankingResponse } from "../../api";
 import type { TokenAnalyticsResponse } from "../../types";
 import type { Period } from "./statsModel";
 
-// SWR persistence (#1250). sessionStorage so cross-tab leakage is avoided
-// and reload-after-deploy doesn't render the analytics empty.
 const ANALYTICS_STORAGE_PREFIX = "stats:token-analytics:";
 const SKILL_RANKING_STORAGE_PREFIX = "stats:skill-ranking:";
 
@@ -22,7 +20,6 @@ export function writePersistedAnalytics(period: Period, value: TokenAnalyticsRes
   try {
     sessionStorage.setItem(ANALYTICS_STORAGE_PREFIX + period, JSON.stringify(value));
   } catch {
-    // quota or serialization failures are fine; next fetch refills.
   }
 }
 
@@ -41,6 +38,5 @@ export function writePersistedSkillRanking(period: Period, value: SkillRankingRe
   try {
     sessionStorage.setItem(SKILL_RANKING_STORAGE_PREFIX + period, JSON.stringify(value));
   } catch {
-    // quota or serialization failures are fine; next fetch refills.
   }
 }

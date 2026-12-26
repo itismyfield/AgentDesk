@@ -7,7 +7,6 @@ const ranked = (name: string, calls: number) => ({ skill_name: name, skill_desc_
 
 describe("SkillCatalogModel", () => {
   it("matches English category terms as whole words", () => {
-    // "pr" used to catch "profiles" and "Prefer", filing both under GitHub.
     expect(categorizeSkill(skill("family-profile-probe", "Keep family profiles fresh without spamming"))).toBe("knowledge");
     expect(categorizeSkill(skill("playwright", "Drive a real browser. Prefer the CLI."))).toBe("workflow");
     expect(categorizeSkill(skill("create-issue", "에이전트가 GitHub Issue를 만들 때 써요"))).toBe("github");
@@ -39,7 +38,6 @@ describe("SkillCatalogModel", () => {
 
   it("reads a description as one plain line", () => {
     expect(plainSkillText("정책 버전: **v2.18**.\n> 🚨 `relay` 확인\n```bash\nrun")).toBe("정책 버전: v2.18. 🚨 relay 확인 run");
-    // A lone star is content, as in a tool pattern.
     expect(plainSkillText("allowed-tools: Bash(agent-browser:*)")).toBe("allowed-tools: Bash(agent-browser:*)");
   });
 });

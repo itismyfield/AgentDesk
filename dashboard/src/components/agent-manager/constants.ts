@@ -7,7 +7,6 @@ export const LEGACY_ONLY_PROVIDERS: CliProvider[] = [
   "api",
 ];
 
-/** Fallback list when the backend catalog is unavailable. */
 export const CLI_PROVIDERS: CliProvider[] = [
   "claude",
   "codex",

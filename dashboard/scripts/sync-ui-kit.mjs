@@ -104,7 +104,6 @@ function wrapStyleVariablesInKitLayer(source) {
 function applyKitFixes(relPath, source) {
   let next = source;
   if (relPath === "pro/command-menu.tsx") {
-    // #8369 P2-6: .aui-command-menu-search:focus-within already draws the search box ring.
     next = next.replace(
       ".aui-command-menu button:focus-visible,.aui-command-menu input:focus-visible{",
       ".aui-command-menu button:focus-visible{",
@@ -121,7 +120,6 @@ function applyKitFixes(relPath, source) {
     );
   }
   if (relPath === "pro/usage-meter.tsx") {
-    // Avoid initial mount 0% -> 60% -> 100% interpolation illusion; render true snapshot at mount and animate updates only.
     next = next.replace(
       "const [entered, setEntered] = useState(false);\n  const [numbers, setNumbers] = useState<NumericSnapshot>(() => Object.fromEntries(Object.keys(target).map((name) => [name, 0])));",
       "const [entered] = useState(true);\n  const [numbers, setNumbers] = useState<NumericSnapshot>(() => ({ ...target }));",

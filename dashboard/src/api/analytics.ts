@@ -5,8 +5,6 @@ import {
   type RequestOptions,
 } from "./httpClient";
 
-// ── Skill Ranking ──
-
 import type { AgentTimeSplitResponse, LatencyRangeResponse, SkillRankingResponse, ToolActivityResponse } from "./generated/dashboardResponses";
 export type { AgentTimeSplitResponse, LatencyRangeResponse, SkillRankingOverallRow, SkillRankingByAgentRow, SkillRankingResponse, ToolActivityResponse } from "./generated/dashboardResponses";
 

@@ -25,7 +25,6 @@ export type ConfigEntry = {
 };
 
 export type ConfigEditValue = string | boolean;
-/** A save held back until the operator confirms the dangerous keys it touches. */
 export type PendingDangerousSave = {
   keys: string[];
   run: () => void;
@@ -33,40 +32,32 @@ export type PendingDangerousSave = {
 export type SettingsNotificationType = "info" | "success" | "warning" | "error";
 export type StatusTone = "ok" | "warn" | "unknown";
 
-/** Read-only detail for a connection or status row: facts, server signals and setup steps. */
 export interface StatusDetail {
   tone: StatusTone;
   prefixWarning?: boolean;
-  /** Label, value and an optional note such as "진행 중 3 · 마무리 중 1". */
   facts: Array<[string, string, string?]>;
   notes?: Array<{ title: string; detail: string; tone: "warn" | "danger"; tooltip?: string; count?: number }>;
   steps?: { lines: string[]; translated: boolean };
-  /** Last successful fetch; failed means the newest fetch failed and the facts are from then. */
   updatedAt?: number;
   failed?: boolean;
   refresh?: { run: () => void; busy: boolean };
 }
 
-/** One row of the settings catalog: /api/settings/config, /api/settings/runtime-config, /api/settings ("app") or a status source. */
 export interface CatalogItem {
   key: string;
   source: "config" | "runtime" | "app" | "status";
   category: SettingsCategory;
   label: string;
-  /** Empty until the key's behavior is confirmed in code (server meta: #8249). */
   description: string;
   input: "toggle" | "number" | "text" | "choice" | "readonly" | "status";
   options?: Array<{ value: string; label: string }>;
-  /** Stored value as text; "" means none. */
   saved: string;
-  /** Unsaved value held by the page, or null. */
   draft: string | null;
   baseline: string | null;
   baselineSource: string | null;
   resetTo?: string | null;
   overridden: boolean;
   restartNeeded: boolean;
-  /** Server restart_behavior, or "config-file" for a config-file value that reloads live. */
   applies: string;
   min?: number;
   max?: number;
@@ -86,7 +77,6 @@ export interface CatalogFilter {
 
 export const SETTINGS_CATEGORY_QUERY_KEY = "category";
 
-// Tab ids from the previous settings page still arrive through bookmarks.
 const LEGACY_PANEL_CATEGORY: Record<string, SettingsCategory> = {
   ai: "usage", providers: "usage",
   connections: "connections", connectors: "connections", onboarding: "connections", machine: "system",
@@ -142,7 +132,6 @@ export interface RuntimeSnapshot {
   changedKeys: Set<string>;
 }
 
-/** Runtime keys carry no server label or restart note; a reset-on-restart server shows in its config entries. */
 export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, isKo: boolean): CatalogItem[] {
   return Object.keys(runtime.defaults).map((key) => {
     const meta = settingKeyMeta(key);
@@ -159,7 +148,6 @@ export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, 
       saved,
       draft: runtime.changedKeys.has(key) ? asText(runtime.draft[key]) : null,
       baseline,
-      // The API merges code and YAML defaults into one map, so the source is only "the server's default".
       baselineSource: "server-default",
       resetTo: baseline,
       overridden: baseline !== null && saved !== baseline,
@@ -173,7 +161,6 @@ export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, 
   });
 }
 
-/** Language and default theme from /api/settings; DEFAULT_SETTINGS fills what the server has not stored. */
 export function appItems(saved: { language: string; theme: string }, drafts: Record<string, string>, isKo: boolean): CatalogItem[] {
   const choices: Record<"language" | "theme", { baseline: string; options: Array<[string, string, string]> }> = {
     language: { baseline: "ko", options: [["ko", "한국어", "한국어"], ["en", "English", "English"], ["ja", "日本語", "日本語"], ["zh", "中文", "中文"]] },
@@ -204,7 +191,6 @@ export function appItems(saved: { language: string; theme: string }, drafts: Rec
   });
 }
 
-/** True when the server wipes live overrides on restart, read from any config entry's restart note. */
 export function resetsOnRestart(entries: ConfigEntry[]): boolean {
   return entries.some((entry) => entry.restart_behavior === "reset-to-baseline" || entry.restart_behavior === "clear-on-restart");
 }
@@ -295,7 +281,6 @@ export function rowNote(item: CatalogItem, tr: Tr): string | null {
   return tr(`기본값과 다름 (${value})`, `Differs from default (${value})`);
 }
 
-/** Why a draft cannot be saved, or null. Every number key is an integer on the server; config numbers may be empty. */
 export function draftProblem(item: CatalogItem, text: string, tr: Tr): string | null {
   if (item.input !== "number") return null;
   if (text.trim() === "") return item.source === "runtime" ? tr("숫자를 넣어 주세요.", "Enter a number.") : null;
@@ -312,19 +297,16 @@ export function draftProblem(item: CatalogItem, text: string, tr: Tr): string | 
     : tr("숫자를 넣어 주세요.", "Enter a number.");
 }
 
-/** Config wire value: numbers go out as plain decimal text ("1e2" → "100"), the way the server parses u64. */
 export function configValue(item: CatalogItem, text: string): string {
   return item.input === "number" && text.trim() !== "" ? String(Number(text)) : text;
 }
 
-/** Typed runtime value; a half-typed number stays text so the field can be cleared (draftProblem blocks saving it). */
 export function runtimeValue(item: CatalogItem, text: string): RuntimeConfigValue {
   if (item.input === "toggle") return text === "true";
   if (item.input === "number" && text.trim() !== "" && Number.isFinite(Number(text))) return Number(text);
   return text;
 }
 
-/** Appends 으로/로 the way the value reads aloud: "3으로", "10으로", "1로", "켜짐으로". */
 export function withRo(word: string): string {
   const last = word.trim().slice(-1);
   if (/\d/.test(last)) return `${word}${"1245789".includes(last) ? "로" : "으로"}`;

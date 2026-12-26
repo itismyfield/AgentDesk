@@ -16,7 +16,6 @@ import { monitorView, type HomeAgentState, type HomeTurn } from "../home/homeMod
 import { useAgentTurns } from "../home/useHomeData";
 import type { Translator } from "./types";
 
-/** Prefers live session/agent provider over Postgres sessions.provider DEFAULT 'claude' when no -cc channel exists. */
 export function resolveActiveAgentProvider(
   agent: Pick<Agent, "cli_provider" | "discord_channel_cc"> & { provider?: string | null },
   workingSessions: readonly Pick<DispatchedSession, "provider">[],

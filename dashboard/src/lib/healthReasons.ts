@@ -1,5 +1,3 @@
-// Shared humanizer and aggregator for server `degraded_reasons` / `startup_degraded_reasons` across Home and Settings.
-
 export interface AggregatedHealthReason {
   groupKey: string;
   label: string;
@@ -20,7 +18,6 @@ function stripSnowflakes(value: string): string {
   return value.replace(SNOWFLAKE_RE, "").replace(/[:_-]{2,}/g, ":").replace(/^[:_\s-]+|[:_\s-]+$/g, "");
 }
 
-/** Humanizes one raw degraded-reason key without leaking Discord channel snowflakes into primary copy. */
 export function describeDegradedReason(reason: string, isKo: boolean): string {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const trimmed = reason.trim();
@@ -89,7 +86,6 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
   return leading || tr("기타 주의 신호", "Other health signal");
 }
 
-/** Collapses repeated degraded-reason keys by kind/provider or humanized label while preserving raw keys for tooltips. */
 export function aggregateDegradedReasons(reasons: ReadonlyArray<string>, isKo: boolean): AggregatedHealthReason[] {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const uniqueRaw = [...new Set(reasons.map((item) => item.trim()).filter(Boolean))];

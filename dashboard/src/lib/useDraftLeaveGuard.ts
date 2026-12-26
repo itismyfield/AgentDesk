@@ -7,7 +7,6 @@ export interface DraftLeaveGuard {
   cancelLeave: () => void;
 }
 
-/** Guards unsaved drafts with `beforeunload` and provides state for an in-app leave confirmation dialog. */
 export function useDraftLeaveGuard(dirty: boolean): DraftLeaveGuard {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const dirtyRef = useRef(dirty);

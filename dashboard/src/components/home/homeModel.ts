@@ -25,10 +25,7 @@ export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
 const DISPLAY_PROVIDERS = ["claude", "codex", "copilot", "antigravity", "api"] as const;
 
-// ── Agents & Unlinked Sessions ──
-
 export type HomeAgentState = "working" | "background" | "resting" | "noSession" | "unknown";
-/** Display and sort order. `unknown` only appears when the session list failed to load. */
 export const AGENT_STATES: HomeAgentState[] = ["working", "background", "resting", "noSession", "unknown"];
 
 export const STALE_ACTIVE_TURN_MS = 6 * 60 * 60 * 1_000;
@@ -36,12 +33,9 @@ export const STALE_ACTIVE_TURN_MS = 6 * 60 * 60 * 1_000;
 export interface HomeAgent {
   agent: Agent;
   state: HomeAgentState;
-  /** Newest session signal: the live one for resting agents, the last one for agents without a session. */
   seenAt: number | null;
-  /** Underlying unlinked session when this entry represents a session without `linked_agent_id`. */
   unlinkedSession?: DispatchedSession;
   stalled?: boolean;
-  /** Activity timestamp used for recency sorting within the same state bucket. */
   activityAt?: number | null;
 }
 
@@ -72,7 +66,6 @@ function newestSession(sessions: DispatchedSession[]): DispatchedSession | null 
   return sessions.reduce<DispatchedSession | null>((best, session) => (best && seen(best) >= seen(session) ? best : session), null);
 }
 
-/** Human-friendly label for an unlinked session (`#adk-cc-*`, `#게임-ag`, etc.). */
 export function unlinkedSessionTitle(session: DispatchedSession): string {
   const [parent] = session.session_key.split(":child:");
   const normalized = parent.replace(/^([^:]+):tmux:/, "$1:");
@@ -113,7 +106,6 @@ function compareHomeAgents(left: HomeAgent, right: HomeAgent): number {
   return agentName(left.agent, true).localeCompare(agentName(right.agent, true));
 }
 
-/** One state per agent, sorted working -> background/stalled -> recent activity -> name. */
 export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], sessionsFailed: boolean): HomeAgent[] {
   const normalizedSessions = withInferredLinkedAgents(sessions);
   const byAgent = new Map<string, DispatchedSession[]>();
@@ -172,7 +164,6 @@ export function classifyAgents(agents: Agent[], sessions: DispatchedSession[], s
     .sort(compareHomeAgents);
 }
 
-/** Full home roster: real agents plus active or stalled unlinked sessions. */
 export function buildHomeAgents(
   agents: Agent[],
   sessions: DispatchedSession[],
@@ -235,7 +226,6 @@ export function agentLine({ state, seenAt, unlinkedSession, stalled }: HomeAgent
   return join(agentStateLabel(state, tr), when);
 }
 
-/** The part of `GET /api/agents/{id}/turn` the home monitor reads. */
 export interface HomeTurn {
   status: string;
   started_at: string | null;
@@ -320,7 +310,6 @@ function resolveMonitorRole(entry: HomeAgent, turn?: HomeTurn): string | null {
   return agentProvider ?? turn?.provider ?? entry.unlinkedSession?.provider ?? entry.agent.cli_provider ?? null;
 }
 
-/** A working agent's live turn for the kit monitor, with a compact fallback when turn details have not arrived. */
 export function monitorView(turn: HomeTurn | undefined, entry: HomeAgent, tr: Tr, now = Date.now()): MonitorView | null {
   if (entry.state !== "working") return null;
   const role = resolveMonitorRole(entry, turn);
@@ -361,7 +350,6 @@ export function unlinkedMonitorView(entry: HomeAgent, tr: Tr, now = Date.now()):
   };
 }
 
-/** Shared builder for the top-bar `RunningNow` badge across all screens. */
 export function buildRunningNowTasks({
   agents,
   sessions,
@@ -414,8 +402,6 @@ export function buildRunningNowTasks({
 
   return tasks;
 }
-
-// ── To do & 3-Second Triage ──
 
 export interface TodoItem {
   key: string;
@@ -497,7 +483,6 @@ export function buildTodoItems({ decisions, waiting, tr, isKo }: {
   return items;
 }
 
-/** Formats epoch ms explicitly in KST (`Asia/Seoul`, +9). */
 export function formatKstReset(resetAtMs: number | null | undefined, tr: Tr): string | null {
   if (resetAtMs == null || !Number.isFinite(resetAtMs) || resetAtMs <= 0) return null;
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -513,7 +498,6 @@ export function formatKstReset(resetAtMs: number | null | undefined, tr: Tr): st
   return tr(`${text} 초기화`, `Resets ${text}`);
 }
 
-/** Human-readable, aggregated explanation of why `/api/health/detail` reports degraded or unhealthy. */
 export function describeHealthReasons(health: HomeHealth | null | undefined, tr: Tr): string[] {
   if (!health) return [];
   const isKo = tr("ko", "en") === "ko";
@@ -558,7 +542,6 @@ export function todoHeaderLink(
   return { to: "/decisions", label: tr("결정에서 보기", "Open decisions") };
 }
 
-/** Promoted 3-second triage alerts: quota danger/warning, degraded server, stalled linked agents, and stalled unlinked sessions. */
 export function buildTriageAlerts({
   usageRows,
   rule,
@@ -672,17 +655,13 @@ export function buildTriageAlerts({
   return alerts;
 }
 
-/** `partial`: the source answered but left part of its to-dos unread. */
 export type SourceState = "loading" | "ok" | "partial" | "failed";
 
-/** The to-do list is empty only when every source answered in full; a failed or partial source leaves it partial. */
 export function todoStatus(count: number, sources: SourceState[]): "loading" | "empty" | "partial" | "ready" {
   if (sources.some((source) => source === "failed" || source === "partial")) return "partial";
   if (count > 0) return "ready";
   return sources.includes("loading") ? "loading" : "empty";
 }
-
-// ── System ──
 
 export type HomeHealth = HealthResponse & {
   mailbox_observation_failures?: unknown[];
@@ -790,8 +769,6 @@ export function buildProjectRows({ projects, tr, limit }: { projects: ReadonlyAr
   return { rows, shown: Math.max(limit, rows.filter((row) => row.live).length) };
 }
 
-// ── Today's routines ──
-
 export interface RoutineRow {
   key: string;
   at: number;
@@ -830,8 +807,6 @@ export function buildTodayRoutines(routines: RoutineRecord[], now: number, tr: T
   }
   return rows.sort((left, right) => left.at - right.at);
 }
-
-// ── Usage ──
 
 export type RawUsageProvider = RawRLProvider & { fetched_at?: number | null; source_profile_id?: string | null };
 

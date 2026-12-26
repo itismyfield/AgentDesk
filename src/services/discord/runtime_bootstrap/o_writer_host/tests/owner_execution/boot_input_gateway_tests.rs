@@ -751,7 +751,7 @@ async fn boot_input_recovery_clears_writer_starting_notice_pg() {
 
     const CASE: &str =
         "boot_input_gateway_tests::boot_input_recovery_clears_writer_starting_notice_pg";
-    const HELD: &str = "서버를 다시 켜는 중이라 잠시 뒤에 전달할게요.";
+    const HELD: &str = "세션을 준비하는 중이에요. 준비되면 이 글을 바로 처리할게요.";
     if !cutover::test_override::isolated_binding_case(&format!(
         "{}::{CASE}",
         module_path!().rsplit_once("::").unwrap().0,
@@ -1218,13 +1218,17 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 if after_activation {
                     use crate::services::tui_o::writer::activation::test_hook::{self, Step};
                     std::fs::remove_dir_all(&store).unwrap();
-                    cutover::boot_snapshot().unwrap().install_execution(f.channel, None);
+                    cutover::boot_snapshot()
+                        .unwrap()
+                        .install_execution(f.channel, None);
                     crate::services::discord::runtime_bootstrap::owner_execution::prepare(
                         &ProviderKind::Claude,
                         f.shared.pg_pool.as_ref(),
-                    ).await;
+                    )
+                    .await;
                     test_hook::set(f.channel, Step::AfterWrite, move || {
-                        std::fs::remove_file(store.join(ERA_FILE)).map_err(|error| error.to_string())
+                        std::fs::remove_file(store.join(ERA_FILE))
+                            .map_err(|error| error.to_string())
                     });
                 } else {
                     std::fs::remove_file(store.join(ERA_FILE)).unwrap();
@@ -1232,32 +1236,61 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 let event = gateway_message(f);
                 let channel = serenity::ChannelId::new(f.channel);
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
-                let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+                let _generation =
+                    runtime_store::allocate_and_publish_process_generation_for_tests(true);
                 async {
                     assert_eq!(
                         ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                         Ok(true),
                     );
                     deliver_gateway(f, &event).await;
-                }.await;
+                }
+                .await;
                 let before = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
                 assert!(before.v2_queue.is_some());
                 assert_eq!(before.queue_depth(), 1);
-                assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .all(|text| !text.starts_with("⛔"))
+                );
                 let posted = {
                     use crate::services::turn_orchestrator::pending_queue_file_path;
                     let input = serenity::MessageId::new(f.message);
-                    if let Some(watch) = router::abort_transient_watch_for_test(&f.shared, channel, input) {
-                        crate::test_support::wait::poll_within(async || {
-                            watch.is_finished().then_some(()).ok_or_else(|| "old watch is running".into())
-                        }, Duration::from_secs(5), "stop the former runtime's watch").await.unwrap();
+                    if let Some(watch) =
+                        router::abort_transient_watch_for_test(&f.shared, channel, input)
+                    {
+                        crate::test_support::wait::poll_within(
+                            async || {
+                                watch
+                                    .is_finished()
+                                    .then_some(())
+                                    .ok_or_else(|| "old watch is running".into())
+                            },
+                            Duration::from_secs(5),
+                            "stop the former runtime's watch",
+                        )
+                        .await
+                        .unwrap();
                     }
-                    let path = pending_queue_file_path(&ProviderKind::Claude, &f.shared.token_hash, channel)
-                        .unwrap().with_extension("custody-notices").join(format!("{input}.json"));
+                    let path = pending_queue_file_path(
+                        &ProviderKind::Claude,
+                        &f.shared.token_hash,
+                        channel,
+                    )
+                    .unwrap()
+                    .with_extension("custody-notices")
+                    .join(format!("{input}.json"));
                     let posted = f.message + 100;
-                    f.gateway_posts.seed_message(posted, "custody notice from prior process");
+                    f.gateway_posts
+                        .seed_message(posted, "custody notice from prior process");
                     let lock = runtime_store::record_lock::lock_record_path(&path).unwrap();
-                    std::fs::write(path, json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string()).unwrap();
+                    std::fs::write(
+                        path,
+                        json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
+                    )
+                    .unwrap();
                     drop(lock);
                     posted
                 };
@@ -1293,34 +1326,62 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 .await
                 .unwrap();
                 if after_activation {
-                    assert_eq!(host::channel_startup_failure(f.channel).as_deref(), Some("no writer era"));
+                    assert_eq!(
+                        host::channel_startup_failure(f.channel).as_deref(),
+                        Some("no writer era")
+                    );
                 }
-                let held_notice = "⛔ 실행 조건을 확인할 수 없습니다. writer 저장소를 복구해야 합니다. 보관했던 입력은 실행하지 않았습니다.";
-                crate::test_support::wait::poll_within(async || {
-                    let snapshot = crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
-                    if f.gateway_posts.post_count(f.channel, held_notice) == 1
-                        && !snapshot.holds_input()
-                    {
-                        Ok(())
-                    } else {
-                        Err(format!("confirmed store damage has not settled: queued={} posts={:?}",
-                            snapshot.queue_depth(), f.gateway_posts.written_texts()))
-                    }
-                }, Duration::from_secs(7), "held input must be refused and released").await.unwrap();
-                crate::test_support::wait::poll_within(async || {
-                    f.gateway_posts.deleted().contains(&posted).then_some(())
-                        .ok_or_else(|| "prior custody notice still visible".into())
-                }, Duration::from_secs(6), "delete prior custody notice after V2 refusal").await.unwrap();
+                let held_notice = "⛔ 세션을 준비하지 못해 보관해 둔 글을 처리하지 못했어요.";
+                crate::test_support::wait::poll_within(
+                    async || {
+                        let snapshot =
+                            crate::services::discord::mailbox_snapshot(&f.shared, channel).await;
+                        if f.gateway_posts.post_count(f.channel, held_notice) == 1
+                            && !snapshot.holds_input()
+                        {
+                            Ok(())
+                        } else {
+                            Err(format!(
+                                "confirmed store damage has not settled: queued={} posts={:?}",
+                                snapshot.queue_depth(),
+                                f.gateway_posts.written_texts()
+                            ))
+                        }
+                    },
+                    Duration::from_secs(7),
+                    "held input must be refused and released",
+                )
+                .await
+                .unwrap();
+                crate::test_support::wait::poll_within(
+                    async || {
+                        f.gateway_posts
+                            .deleted()
+                            .contains(&posted)
+                            .then_some(())
+                            .ok_or_else(|| "prior custody notice still visible".into())
+                    },
+                    Duration::from_secs(6),
+                    "delete prior custody notice after V2 refusal",
+                )
+                .await
+                .unwrap();
                 deliver_gateway(f, &event).await;
                 assert_eq!(f.gateway_posts.post_count(f.channel, held_notice), 1);
                 f.message += 1;
                 deliver_gateway(f, &gateway_message(f)).await;
-                assert!(f.gateway_posts.written_texts().iter().any(|text| {
-                    text.starts_with("⛔") && text.as_str() != held_notice && !text.contains("/o_store/")
-                }), "new input gets immediate refusal without revealing the store path");
+                assert!(
+                    f.gateway_posts.written_texts().iter().any(|text| {
+                        text.starts_with("⛔")
+                            && text.as_str() != held_notice
+                            && !text.contains("/o_store/")
+                    }),
+                    "new input gets immediate refusal without revealing the store path"
+                );
                 assert_eq!(f.effects.load(Ordering::SeqCst), 0);
             })
-        }).await;
+        })
+        .await;
     }
 }
 

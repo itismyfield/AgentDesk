@@ -85,7 +85,6 @@ function extractSessionNamespace(sessionKey: string | null | undefined): string 
   return nonEmpty(normalized.slice(0, colonIdx).toLowerCase());
 }
 
-/** Server-explicit agent ID only (`null` when `inferred_linked_agent` is true). */
 export function explicitSessionAgentId(
   session: Pick<DispatchedSession, "linked_agent_id" | "agent_id" | "inferred_linked_agent">,
 ): string | null {
@@ -142,7 +141,6 @@ function mergeTwoRawEntries(left: RawSessionInput, right: RawSessionInput): RawS
   const expL = explicitSessionAgentId(left);
   const expR = explicitSessionAgentId(right);
 
-  // Resolve explicit owner using its own provenance so unattributed copies never inflate stale owner timestamps.
   let resolvedExplicit: string | null = null;
   let resolvedOwnerSeq: number | undefined;
   let resolvedOwnerTs: number | undefined;
@@ -253,7 +251,6 @@ function compareRawForCanonicalFold(a: RawSessionInput, b: RawSessionInput): num
   return infoA === infoB ? 0 : infoA < infoB ? -1 : 1;
 }
 
-/** Order-independent raw session merge unifying `by id` and `by session_key`; explicit `linked_agent_id` wins over null. */
 export function mergeRawSessions(sessions: readonly RawSessionInput[]): DispatchedSession[] {
   if (sessions.length === 0) return [];
   const slots: Array<RawSessionInput | null> = [];
@@ -376,7 +373,6 @@ export function extractParentChannelSlugFromThreadSessionKey(sessionKey: string 
   return match?.[1] ?? null;
 }
 
-/** Resolves explicit or namespace-scoped parent-channel-inferred agent IDs for ad-hoc Discord thread sessions. */
 export function buildEffectiveSessionAgentMap(
   sessions: readonly DispatchedSession[],
   bindings?: ReadonlyArray<SessionAgentBindingHint> | null,
@@ -454,7 +450,6 @@ export function buildEffectiveSessionAgentMap(
   return resolved;
 }
 
-/** Pure derived projection: merges raw sessions first, then infers `linked_agent_id` ONLY when missing (`inferred_linked_agent: true`). */
 export function withInferredLinkedAgents(
   sessions: readonly RawSessionInput[],
   bindings?: ReadonlyArray<SessionAgentBindingHint> | null,
@@ -480,8 +475,6 @@ export function deriveDispatchedAsAgents(_sessions: DispatchedSession[]): Agent[
   return [];
 }
 
-/** The server sends agent_status after each of the agent's session changes, without its visual status, so the
- * agent list's snapshot of that status is dropped rather than kept stale. */
 export function mergeAgentStatus(agents: Agent[], update: Agent): Agent[] {
   return agents.map((agent) => (agent.id === update.id ? { ...agent, ...update, visual_status_code: undefined } : agent));
 }
@@ -503,8 +496,6 @@ export function applySessionOverlay(baseAgents: Agent[], sessions: DispatchedSes
 
     const ts = coerceTimestampMs(session.last_seen_at) ?? coerceTimestampMs(session.connected_at) ?? 0;
     const prev = overlay.get(agentId);
-    // Always keep the most recent session's values by comparing timestamps,
-    // regardless of array ordering (bootstrap: old→new, WS prepend: new→old).
     const prevIsNewer = prev && prev.newestTs > ts;
     overlay.set(agentId, {
       workingCount: (prev?.workingCount ?? 0) + 1,

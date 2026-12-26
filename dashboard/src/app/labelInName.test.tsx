@@ -16,7 +16,6 @@ import { APP_ROUTES, findRouteByPath } from "./routes";
 const primaryRoutes = APP_ROUTES.slice(0, 4);
 const moreRoutes = APP_ROUTES.slice(4);
 
-/** Extracts text visible to assistive technology (ignoring aria-hidden="true" subtrees). */
 function accessibleTextContent(root: Element): string {
   const parts: string[] = [];
   const walk = (node: Node) => {

@@ -57,7 +57,6 @@ describe("EmojiPicker", () => {
     await act(async () => {
       button.click();
     });
-    // Flush lazy component Suspense resolution
     await act(async () => {
       await new Promise((resolve) => window.setTimeout(resolve, 0));
     });
@@ -129,7 +128,6 @@ describe("EmojiPicker", () => {
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
 
-    // Forward Tab from last focusable wraps to first inside dialog
     last.focus();
     await act(async () => {
       last.dispatchEvent(
@@ -139,7 +137,6 @@ describe("EmojiPicker", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(document.activeElement).toBe(first);
 
-    // Shift+Tab from first focusable wraps to last inside dialog
     first.focus();
     await act(async () => {
       first.dispatchEvent(

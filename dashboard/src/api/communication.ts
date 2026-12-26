@@ -5,8 +5,6 @@ readCachedSnapshot, type CachedApiSnapshot,
 type RequestOptions
 } from "./httpClient";
 
-// ── Skill Catalog ──
-
 const SKILL_CATALOG_TIMEOUT_MS = 60_000;
 
 export async function getSkillCatalog(

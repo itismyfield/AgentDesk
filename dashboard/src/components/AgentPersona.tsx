@@ -12,14 +12,8 @@ type PersonaAgent = Pick<Agent, "id" | "name"> &
 
 interface AgentPersonaProps {
   agent: PersonaAgent | undefined;
-  /** Overrides the state derived from `agent.status` (e.g. waiting for review). */
   state?: PersonaState;
   size?: number;
-  /**
-   * `true` forces the live 3D scene (profile headers); `false` forces a static still.
-   * When omitted, hybrid mode runs: visible `working` and pointer-hovered avatars mount the
-   * live 3D scene, resting avatars blink via zero-JS SVG CSS, and `offline`/reduced-motion stays still.
-   */
   animated?: boolean;
   className?: string;
 }
@@ -58,7 +52,6 @@ export function personaStateFromAgent(status: Agent["status"] | undefined): Pers
   return "idle";
 }
 
-/** Circle persona: the agent's bot avatar on a tint of its color, with a status dot. */
 export default function AgentPersona({ agent, state, size = 32, animated, className = "" }: AgentPersonaProps) {
   const rootRef = useRef<HTMLSpanElement>(null);
   const [hovered, setHovered] = useState(false);
@@ -81,7 +74,6 @@ export default function AgentPersona({ agent, state, size = 32, animated, classN
     const el = rootRef.current;
     if (!el) return;
     const ancestor = el.closest<HTMLElement>("button, a, [role='button'], [role='option']");
-    // Multi-avatar buttons only wake the hovered avatar itself.
     const singleInAncestor = () => Boolean(ancestor && ancestor.querySelectorAll("[data-bot-avatar]").length <= 1);
     const onSelfEnter = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;

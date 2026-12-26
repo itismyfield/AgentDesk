@@ -30,7 +30,8 @@ mod retry {
     use super::{ProviderKind, intake_route, ownership, queue_io};
     use crate::services::discord::{SharedData, task_supervisor};
 
-    const STARTING_NOTICE_TEXT: &str = "서버를 다시 켜는 중이라 잠시 뒤에 전달할게요.";
+    const STARTING_NOTICE_TEXT: &str =
+        "세션을 준비하는 중이에요. 준비되면 이 글을 바로 처리할게요.";
     const NOTICE_TEXT: &str =
         "잠시 연결이 불안정해 입력을 보관했어요. 연결이 돌아오면 이어서 처리할게요.";
     pub(in crate::services::discord::router) const RECHECK: Duration = Duration::from_secs(2);

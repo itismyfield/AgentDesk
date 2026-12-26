@@ -18,7 +18,6 @@ import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 type Tr = (ko: string, en: string) => string;
 type Setter<T> = Dispatch<SetStateAction<T>>;
 
-// Provider probes, prompt generation and Discord setup run server-side for a long time.
 const ONBOARDING_ACTION_TIMEOUT_MS = 5 * 60_000;
 
 export function postOptions(body: unknown) {

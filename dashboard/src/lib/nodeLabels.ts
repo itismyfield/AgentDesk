@@ -1,6 +1,5 @@
 type Translator = (ko: string, en: string) => string;
 
-// Presentation labels are independent of the persisted role/profile identifiers.
 export function nodeRoleLabel(role: string | null | undefined, tr: Translator): string {
   switch (role) {
     case "hub":

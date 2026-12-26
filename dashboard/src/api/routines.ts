@@ -63,12 +63,10 @@ export async function getRoutineRunArchive(from: string, to: string, date: strin
 
 const ROUTINE_MUTATION = { method: "POST", maxRetries: 0, suppressErrorToast: true } as const;
 
-/** Stops automatic runs of an enabled routine (404 when it is not enabled). */
 export async function pauseRoutine(routineId: string): Promise<RoutineLifecycleResult> {
   return request(`/api/routines/${encodeURIComponent(routineId)}/pause`, ROUTINE_MUTATION, "RoutineLifecycleResult");
 }
 
-/** Resumes a paused routine; an empty body keeps its stored next_due_at. */
 export async function resumeRoutine(routineId: string): Promise<RoutineLifecycleResult> {
   return request(`/api/routines/${encodeURIComponent(routineId)}/resume`, { ...ROUTINE_MUTATION, body: "{}" }, "RoutineLifecycleResult");
 }

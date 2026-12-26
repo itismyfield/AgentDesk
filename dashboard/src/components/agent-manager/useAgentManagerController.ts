@@ -28,7 +28,6 @@ const agentToForm = (agent: Agent | null): FormData => ({
   auto_commit: false,
 });
 
-/** Opens a dialog on `agent`, pending until its detail is read; the answer is dropped once the dialog has moved on. */
 function openWithDetail<S extends { pending?: DetailPending }>(agent: Agent, opened: (agent: Agent) => S, set: Dispatch<SetStateAction<S>>) {
   const loading: S = { ...opened(agent), pending: "loading" };
   set(loading);
@@ -47,10 +46,8 @@ interface UseAgentManagerControllerParams {
   agents: Agent[];
   language: UiLanguage;
   onAgentsChange: () => void;
-  /** Every workspace session; states come from them as on home. */
   sessions: DispatchedSession[];
   sessionsFailed: boolean;
-  /** Keeps the shell's tab in step; the page reads its tab from the URL. */
   onTabChange?: (tab: AgentManagerTab) => void;
 }
 

@@ -4,7 +4,6 @@ export interface StatusTone {
   text: string;
 }
 
-// Labels follow the active theme; fixed accents remain usable for alpha borders and dots.
 export const SYSTEM_HEALTH_TONES = {
   healthy: {
     accent: "#22c55e",

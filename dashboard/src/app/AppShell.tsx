@@ -307,7 +307,6 @@ export default function AppShell({
     if (currentRoute?.id !== "home" && currentRoute?.id !== "stats") return;
     const opening = !sawShellRoute.current;
     sawShellRoute.current = true;
-    // Bootstrap already loaded (or is loading) stats for the first paint. Refresh on later visits.
     if (opening && statsOnArrival.current) return;
     refreshStats();
   }, [currentRoute?.id, refreshStats]);

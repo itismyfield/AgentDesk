@@ -14,7 +14,6 @@ const toneFrom = (token: string) => ({
   dot: token,
 });
 
-/** Theme-token colors per event tone, so bars and tiles follow light and dark. */
 export const TONE_STYLE: Record<TranscriptTone, { bar: string; border: string; text: string; dot: string }> = {
   assistant: toneFrom("var(--ok)"),
   thinking: toneFrom("var(--accent-violet)"),
@@ -64,7 +63,6 @@ const EVENT_STATUS_LABELS: Record<string, [string, string]> = {
   fail: ["실패", "Failed"],
 };
 
-/** Maps raw timeline/transcript status keys to localized display labels. */
 export function formatEventStatus(
   status: string | null | undefined,
   tr: TranscriptTranslator,
@@ -273,7 +271,6 @@ export function shouldRefreshAgent(event: Event, agentId: string): boolean {
   return false;
 }
 
-/** What the event body is: a tool call carries its input, an error its message, everything else output. */
 export function eventBodyLabel(event: api.SessionTranscriptEvent, tr: TranscriptTranslator): string {
   if (event.kind === "tool_use") return tr("입력", "Input");
   if (eventTone(event) === "error") return tr("오류", "Error");
@@ -282,16 +279,10 @@ export function eventBodyLabel(event: api.SessionTranscriptEvent, tr: Transcript
 
 export interface TurnSpan {
   transcript: api.SessionTranscript;
-  /** Seconds from the earliest turn start. */
   start: number;
-  /** Seconds; null when the server did not record a duration. */
   duration: number | null;
 }
 
-/**
- * Places turns on one time axis. A transcript is written when its turn ends, so the start is created_at minus the duration.
- * Turns without a readable time keep their list order at the axis start.
- */
 export function turnSpans(transcripts: api.SessionTranscript[]): { spans: TurnSpan[]; total: number } {
   const timed = transcripts.map((transcript) => {
     const end = parseTranscriptDate(transcript.created_at)?.getTime() ?? null;
@@ -314,7 +305,6 @@ export function turnSpans(transcripts: api.SessionTranscript[]): { spans: TurnSp
 
 const AXIS_STEPS = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
 
-/** About six ticks: the first step at least a sixth of the span, the range rounded up past an 8% margin. */
 export function timeAxis(totalSeconds: number): { range: number; ticks: number[] } {
   const span = Math.max(1, totalSeconds);
   const target = span / 6;
@@ -325,7 +315,6 @@ export function timeAxis(totalSeconds: number): { range: number; ticks: number[]
   return { range, ticks };
 }
 
-/** Offset from the axis start: seconds under a minute, then minutes, hours and days; exact multiples drop the lower unit. */
 export function formatAxisOffset(seconds: number, isKo: boolean): string {
   const unit = (ko: string, en: string) => (isKo ? ko : en);
   if (seconds < 60) return `${Number(seconds.toFixed(1))}${unit("초", "s")}`;
@@ -344,7 +333,6 @@ export function formatAxisOffset(seconds: number, isKo: boolean): string {
   return h ? `${d}${unit("일", "d")} ${h}${unit("시간", "h")}` : `${d}${unit("일", "d")}`;
 }
 
-/** Event numbers for the order axis: the first, the last and up to three evenly spaced in between. */
 export function orderTicks(count: number): number[] {
   if (count <= 0) return [];
   if (count <= 5) return Array.from({ length: count }, (_, index) => index + 1);
