@@ -10,7 +10,7 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 use poise::serenity_prelude as serenity;
 
-use crate::services::cluster::intake_router_hook::owner_record::custody as routed;
+use crate::services::cluster::intake_router_hook::owner_record::input_start as routed;
 
 mod admission;
 pub(in crate::services::discord::router) use admission::turn_mode_uploads;
@@ -91,6 +91,7 @@ pub(crate) struct IntakeSubmission {
 
 #[derive(Debug)]
 pub(crate) struct LocalAdmissionPermit {
+    delivery: Option<i64>,
     admission: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
     channel_id: serenity::ChannelId,
     request_owner: serenity::UserId,
@@ -100,6 +101,7 @@ pub(crate) struct LocalAdmissionPermit {
 impl LocalAdmissionPermit {
     fn for_submission(submission: &IntakeSubmission) -> Self {
         Self {
+            delivery: None,
             admission: None,
             channel_id: submission.request.channel_id,
             request_owner: submission.request.request_owner,
