@@ -151,10 +151,9 @@ pub(super) async fn deliver(
     {
         return match routing_notice::deliver_owned(registry, pg_pool, row).await {
             Ok(message) => message.into(),
-            Err(_) => DeliveryAttempt::Attempted(
-                "503 Service Unavailable".into(),
-                "mailbox delivery unconfirmed".into(),
-            ),
+            Err(error) => {
+                DeliveryAttempt::Attempted("503 Service Unavailable".into(), error.to_string())
+            }
         };
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {

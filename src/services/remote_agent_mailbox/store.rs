@@ -348,8 +348,11 @@ pub(super) async fn publish(
         .await?;
     let (existing, reserved): (Option<String>, i64) = sqlx::query_as(
         "SELECT (SELECT digest FROM remote_agent_delivery_batches WHERE publication_id=$1),
-          COALESCE(sum(part_count),0) FROM remote_agent_delivery_batches WHERE publication_id IS NOT NULL
-          AND (cardinality(confirmed)<part_count OR greatest(confirmed_at,accepted_at)>statement_timestamp()-interval '1 hour')",
+          COALESCE(sum(b.part_count),0) FROM remote_agent_delivery_batches b
+          LEFT JOIN remote_agent_delivery_batches notice ON notice.notice_for=b.publication_id
+          WHERE b.publication_id IS NOT NULL AND
+            CASE WHEN cardinality(b.confirmed)=b.part_count THEN greatest(b.confirmed_at,b.accepted_at)
+                 ELSE coalesce(notice.accepted_at,'infinity'::timestamptz) END > statement_timestamp()-interval '1 hour'",
     ).bind(id).fetch_one(&mut *tx).await?;
     if let Some(existing) = existing {
         return (existing == hash).then_some(()).ok_or(Error::Conflict);
@@ -373,6 +376,44 @@ pub(super) async fn publish(
         .bind(outbox).bind(id).bind(channel).bind(target.guild_id.to_string()).bind(bot).bind(hash).bind(count)
         .execute(&mut *tx).await?;
     tx.commit().await?;
+    Ok(())
+}
+
+pub async fn publication_unknown(
+    tx: &mut Transaction<'_, Postgres>,
+    outbox: i64,
+) -> Result<(), Error> {
+    let owner: Option<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT publication_id,channel,guild,bot FROM remote_agent_delivery_batches
+         WHERE outbox_id=$1 AND publication_id IS NOT NULL",
+    )
+    .bind(outbox)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((id, channel, guild, bot)) = owner else {
+        return Ok(());
+    };
+    let text = format!("게시 여부를 확인하지 못했습니다. 게시 번호 {id}");
+    let notice = queue(
+        tx,
+        (&channel, &bot),
+        &format!("publication:{id}"),
+        "remote_agent.delivery_unknown",
+        &text,
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO remote_agent_delivery_batches
+        (outbox_id,notice_for,channel,guild,bot,digest,part_count) VALUES ($1,$2,$3,$4,$5,$6,1)",
+    )
+    .bind(notice)
+    .bind(id)
+    .bind(channel)
+    .bind(guild)
+    .bind(bot)
+    .bind(digest(&text))
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -503,7 +544,9 @@ pub async fn destination(
         return Ok(None);
     };
     let expected: String = owner.try_get("digest")?;
-    let publication: Option<Uuid> = owner.try_get("publication_id")?;
+    let publication: Option<Uuid> = owner
+        .try_get::<Option<Uuid>, _>("publication_id")?
+        .or(owner.try_get("notice_for")?);
     let request = publication
         .or(owner.try_get("request_id")?)
         .ok_or(Error::Storage)?;

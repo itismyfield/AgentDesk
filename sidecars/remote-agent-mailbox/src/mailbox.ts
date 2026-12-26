@@ -77,10 +77,11 @@ export class Mailbox {
     }
     if (notify ? status >= 200 && status < 300 : status === 204) return this.finish(j, 204, false)
     const timedOut = status === 0 || (notify && status === 408)
-    const retry = timedOut || (notify ? status >= 500 && status < 600 : status === 503)
+    const quota = publish && status === 429 && j.tries > 0
+    const retry = quota || timedOut || (notify ? status >= 500 && status < 600 : status === 503)
     if (retry && (!notify || j.tries < delays.length) && this.hooks.now() < expires) {
       this.s.atom(() => {
-        this.s.run(`UPDATE ${table} SET due=? WHERE id=?`, Math.min(expires, this.hooks.now() + wait), id)
+        this.s.run(`UPDATE ${table} SET due=? WHERE id=?`, Math.min(expires, this.hooks.now() + (quota ? 3_600_000 : wait)), id)
         if (notify && timedOut) this.notice(j.rid)
       })
       return 202

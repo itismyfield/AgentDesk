@@ -4,7 +4,7 @@ use crate::services::cluster::intake_router_hook::owner_record::event as routing
 
 const ORDERED: &str = " AND NOT EXISTS (
     SELECT 1 FROM message_outbox prior WHERE message_outbox.session_key LIKE 'remote-request:%'
-      AND prior.id < message_outbox.id AND prior.status <> 'sent'
+      AND prior.id < message_outbox.id AND prior.status IN ('pending','processing')
       AND prior.session_key LIKE 'remote-request:%'
       AND split_part(prior.session_key, ':', 2)=split_part(message_outbox.session_key, ':', 2))";
 

@@ -36,7 +36,7 @@ Subscribe to `mailbox.requested` with empty arguments. The sidecar verifies the 
 
 ## Independent publication
 
-Only `mailbox:publish` grants `publish_message`. The server must also confirm the shared credential and a configured [Dot binding](../../docs/remote-agent-mailbox.md#optional-publication-by-dot). Pass only `publication_id` (a UUID) and `text`. Reuse that UUID for retries. A 202 records a pending encrypted intent. A 204 acknowledges the AgentDesk commit. Neither confirms Discord display. A 429 refuses the whole publication. No subscription or open question is needed.
+Only `mailbox:publish` grants `publish_message`. The server must also confirm the shared credential and a configured [Dot binding](../../docs/remote-agent-mailbox.md#optional-publication-by-dot). Pass only `publication_id` (a UUID) and `text`. Reuse that UUID for retries. A 202 records a pending encrypted intent. A 204 acknowledges the AgentDesk commit. Neither confirms Discord display. An immediate 429 refuses the whole publication. If AgentDesk returns 429 after a 202, the sidecar keeps the encrypted text and retries the same ID after an hour. No subscription or open question is needed.
 
 The sidecar queries the fixed loopback `/capabilities` endpoint. A legacy or unavailable server leaves replies at 1,600 UTF-16 units with no publication tool. A compatible server allows 8,000 units, even without publication. New long writes, their ordered successors and publications use separate SQLite storage. An old sidecar cannot dispatch them as short replies. Restore both upgraded components to resume pending work. Request deadlines still apply. A pending publication can survive downtime without a request deadline.
 

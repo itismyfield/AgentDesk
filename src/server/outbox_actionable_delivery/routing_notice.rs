@@ -92,47 +92,68 @@ pub(super) async fn deliver_owned(
     row: &PendingMessageOutboxRow,
 ) -> anyhow::Result<(String, String)> {
     use crate::services::discord::outbound::send_gate;
-    use adk_runtime::services::remote_agent_mailbox::destination;
-    use anyhow::{Context, ensure};
-    let mut owner = destination(pool, row.id, &row.content)
-        .await?
-        .context("missing owner")?;
-    ensure!(
-        row.target == format!("channel:{}", owner.channel)
-            && row.bot == owner.bot.to_string()
-            && matches!(&row.attachment, Ok(None))
-    );
+    use adk_runtime::services::remote_agent_mailbox::{Error, destination};
+    use anyhow::Context;
+    let refused = |reason: &str| Ok(("422 Unprocessable Entity".into(), reason.to_owned()));
+    let mut owner = match destination(pool, row.id, &row.content).await {
+        Ok(Some(owner)) => owner,
+        Ok(None) => return refused("missing mailbox owner"),
+        Err(Error::Conflict) => return refused("mailbox digest or part count mismatch"),
+        Err(error) => return Err(error.into()),
+    };
+    if row.target != format!("channel:{}", owner.channel)
+        || row.bot != owner.bot.to_string()
+        || !matches!(&row.attachment, Ok(None))
+    {
+        return refused("mailbox destination or attachment mismatch");
+    }
     if owner.publication {
         use crate::config::remote_agents::{binding, publication};
-        let p = publication().context("publication disabled")?;
+        let Some(p) = publication() else {
+            return refused("publication disabled");
+        };
+        if (owner.channel, owner.guild, owner.bot)
+            != (p.channel_id, p.guild_id, p.reply_bot_user_id)
+        {
+            return refused("publication destination mismatch");
+        }
         let name = binding(owner.channel).and_then(|b| b.reply_bot.as_deref());
-        ensure!(
-            (owner.channel, owner.guild, owner.bot)
-                == (p.channel_id, p.guild_id, p.reply_bot_user_id)
-                && registry.reply_bot_identity(name).await == Ok(Some(owner.bot))
-        );
+        if registry
+            .reply_bot_identity(name)
+            .await
+            .map_err(anyhow::Error::msg)?
+            != Some(owner.bot)
+        {
+            return refused("publication bot identity mismatch");
+        }
     }
     let parts = crate::domain::message_split::mailbox_parts(&row.content);
     for (index, part) in parts.into_iter().enumerate().skip(owner.confirmed.len()) {
-        let http = send_gate::resolve_original_bot_http(
+        let http = match send_gate::resolve_original_bot_http(
             registry,
             (owner.channel, owner.guild, owner.bot),
             owner.publication,
         )
         .await
-        .map_err(anyhow::Error::msg)?;
+        {
+            Ok(http) => http,
+            Err((status, reason)) => return Ok((status.into(), reason)),
+        };
         let nonce = format!("{}{index}", owner.nonce);
         let content = crate::domain::outbound::alert_origin::mailbox_content(part, &nonce);
         let started = owner.started.take();
         if started.is_none() {
             checkpoint(pool, row, index, None).await?;
         }
-        let message = tokio::time::timeout(
+        let message = match tokio::time::timeout(
             std::time::Duration::from_secs(5),
             send_gate::mailbox_receipt(http, (owner.channel, owner.bot), &content, &nonce, started),
         )
         .await?
-        .context("missing receipt")?;
+        {
+            Ok(id) => id,
+            Err((status, reason)) => return Ok((status.into(), reason)),
+        };
         checkpoint(pool, row, index, Some(&message)).await?;
         owner.confirmed.push(message);
     }
