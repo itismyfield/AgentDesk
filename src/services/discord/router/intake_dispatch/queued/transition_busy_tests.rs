@@ -452,22 +452,30 @@ async fn an_unreadable_turn_record_does_not_keep_a_waiting_input_from_starting_p
 }
 
 async fn stage_routed(f: &Fixture, sender: &str) -> i64 {
-    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
     let pool = f.shared.pg_pool.as_ref().unwrap();
-    let provider = f.provider.as_str();
     sqlx::query("INSERT INTO agents(id,name,provider) VALUES('custody-agent','fixture',$1)")
-        .bind(provider)
+        .bind(f.provider.as_str())
         .execute(pool)
         .await
         .unwrap();
-    let mut payload = output::tests::payload(&f.channel.to_string(), "8092801", sender);
-    payload.provider = provider.into();
+    stage_message(f, sender, "8092801", None).await
+}
+
+async fn stage_message(
+    f: &Fixture,
+    sender: &str,
+    message: &str,
+    wait_generation: Option<i64>,
+) -> i64 {
+    use crate::services::cluster::intake_router_hook::owner_record::{custody, output};
+    let mut payload = output::tests::payload(&f.channel.to_string(), message, sender);
+    payload.provider = f.provider.as_str().into();
     custody::stage(
-        pool,
+        f.shared.pg_pool.as_ref().unwrap(),
         custody::StageRequest {
             payload: &payload,
             home_revision: 0,
-            wait_generation: None,
+            wait_generation,
             grace_seconds: 0,
         },
     )
@@ -494,9 +502,8 @@ async fn promote_and_receive(f: &Fixture, id: i64) -> crate::db::intake_outbox::
     row
 }
 
-async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
+async fn spawn_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
     use crate::db::intake_outbox as outbox;
-    use crate::services::cluster::intake_worker::test_executor::request;
     let pool = f.shared.pg_pool.as_ref().unwrap();
     let row = outbox::claim_pending_for_target(pool, local, f.provider.as_str(), "worker")
         .await
@@ -505,19 +512,30 @@ async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::
     let id = row.id;
     assert!(outbox::mark_accepted(pool, id, "worker").await.unwrap());
     assert!(outbox::mark_spawned(pool, id, "worker").await.unwrap());
-    let run = || {
-        discord::router::execute_intake_turn_core(
-            &f.http,
-            &f.shared,
-            "fixture",
-            request(&row),
-            vec![],
-        )
-    };
-    assert!(matches!(run().await.unwrap(), IntakeExecution::Executed));
-    assert!(outbox::mark_done(pool, id, "worker").await.unwrap());
+    row
+}
+
+async fn run_worker(
+    f: &Fixture,
+    row: &crate::db::intake_outbox::IntakeOutboxRow,
+) -> IntakeExecution {
+    use crate::services::cluster::intake_worker::test_executor::request;
+    discord::router::execute_intake_turn_core(&f.http, &f.shared, "fixture", request(row), vec![])
+        .await
+        .unwrap()
+}
+
+async fn receive_pending(f: &Fixture, local: &str) -> crate::db::intake_outbox::IntakeOutboxRow {
+    use crate::db::intake_outbox as outbox;
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let row = spawn_pending(f, local).await;
     assert!(matches!(
-        run().await.unwrap(),
+        run_worker(f, &row).await,
+        IntakeExecution::Executed
+    ));
+    assert!(outbox::mark_done(pool, row.id, "worker").await.unwrap());
+    assert!(matches!(
+        run_worker(f, &row).await,
         IntakeExecution::ConsumedProtected
     ));
     row
@@ -635,6 +653,62 @@ async fn routed_owner_cannot_start_after_its_generation_moves_pg() {
     }
 }
 
+fn routed_original() -> Intervention {
+    let mut raw = item(8_092_801);
+    raw.author_id = UserId::new(100);
+    raw.text = "original 8092801".into();
+    raw.source_text_segments.clear();
+    raw
+}
+
+#[tokio::test]
+async fn front_start_before_the_worker_proof_leaves_no_open_delivery_pg() {
+    use crate::services::cluster::intake_router_hook::owner_record::custody;
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let f = Fixture::new(8_093_200).await;
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let mut starts = discord::router::boot_probe::observe_turn_starts();
+    let raw = routed_original();
+    f.enqueue(raw.clone()).await;
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let id = stage_routed(&f, &local).await;
+    let pool = f.shared.pg_pool.as_ref().unwrap();
+    let wait = custody::SwitchReadiness::Wait;
+    assert!(
+        custody::promote(pool, id, &local, None, wait)
+            .await
+            .unwrap()
+    );
+    let row = spawn_pending(&f, &local).await;
+
+    let (owner, settled) = OwnerTurn::claimed_for_test(&f.shared, f.channel).await;
+    let at = (f.provider.clone(), f.channel);
+    start_owner_front(&f.deps(), at, &raw, "operator".into(), owner)
+        .await
+        .unwrap();
+    assert_eq!(settled.await.unwrap(), Ok(()));
+    assert_eq!(
+        starts.try_recv().ok(),
+        Some((f.channel.get(), raw.message_id.get(), true))
+    );
+
+    let followup = MessageId::new(8_092_802);
+    let next = stage_message(&f, &local, &followup.to_string(), row.owner_generation).await;
+    let expected = Some((local.as_str(), row.owner_generation.unwrap()));
+    assert!(
+        custody::promote(pool, next, &local, expected, wait)
+            .await
+            .unwrap()
+    );
+    run_worker(&f, &row).await;
+    assert_eq!(receive_pending(&f, &local).await.id, next);
+    let queued: Vec<_> = f.items().await.iter().map(|item| item.message_id).collect();
+    assert_eq!(queued, [followup]);
+    assert!(starts.try_recv().is_err());
+    f.shared.mailboxes.remove_fixture_for_test(f.channel);
+}
+
 #[tokio::test]
 async fn queued_before_self_delivery_starts_once_after_a_busy_turn_pg() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -642,10 +716,7 @@ async fn queued_before_self_delivery_starts_once_after_a_busy_turn_pg() {
     let _generation =
         discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
     let mut starts = discord::router::boot_probe::observe_turn_starts();
-    let mut raw = item(8_092_801);
-    raw.author_id = UserId::new(100);
-    raw.text = "original 8092801".into();
-    raw.source_text_segments.clear();
+    let raw = routed_original();
     f.enqueue(raw.clone()).await;
     let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
     let id = stage_routed(&f, &local).await;
