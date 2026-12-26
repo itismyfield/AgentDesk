@@ -45,13 +45,15 @@ pub async fn store_provider_selector_pg(
     let cleared: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM channel_session_clear_boundaries
                         WHERE channel_id = $1 AND (cleared_at >= $2 OR
-                            (recent_context ? 'native_clear_request'
+                            (recent_context->>'native_clear_request' =
+                                 (SELECT provider_resume_fence->>'token' FROM sessions WHERE id = $4)
                              AND recent_context #>> '{previous_session,provider}' = 'codex'
                              AND recent_context #>> '{previous_session,session_id}' = $3)))",
     )
     .bind(channel_id)
     .bind(started)
     .bind(session)
+    .bind(id)
     .fetch_one(&mut *tx)
     .await
     .map_err(failed)?;

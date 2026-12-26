@@ -671,6 +671,13 @@ impl WatcherToolState {
             .is_some_and(|tools| tools.observe_record(record))
     }
 
+    pub(in crate::services::discord) fn native_codex_started_at(&self) -> Option<DateTime<Utc>> {
+        self.native_run
+            .as_ref()
+            .filter(|_| self.native_codex_enabled)?
+            .started_at
+    }
+
     pub(in crate::services::discord) fn native_claude_through(&self) -> Option<DateTime<Utc>> {
         self.native_run.as_ref()?.claude.as_ref()?.through
     }

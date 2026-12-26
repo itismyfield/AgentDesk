@@ -212,6 +212,7 @@ pub async fn load_for_owner_pg(
     decode(session_row_id, raw)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn load_by_resolved_key_pg(
     pool: &PgPool,
     resolved_key: &str,
