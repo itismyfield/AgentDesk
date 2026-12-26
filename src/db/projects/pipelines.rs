@@ -176,7 +176,7 @@ pub async fn proposals(db: &mut PgConnection, base: &Revision, edits: &Value) ->
                CASE WHEN val='null' THEN $1 #- path ELSE jsonb_set($1,path,val) END,
                CASE WHEN brief THEN (
                   SELECT ARRAY[(payload->>'bad')::bigint-(payload->>'false_pass')::bigint,
-                               (payload->>'false_fail')::bigint]
+                               (payload->>'false_fail')::bigint, (payload->>'samples')::bigint]
                   FROM project_events WHERE project_id=$4 AND kind='rule_evaluated'
                     AND payload->>'batch'=edit->>'batch' AND payload->>'unanswered'='0')
                WHEN edit->>'path' ~ '^/stages/[0-9]+/pass/[0-9]+/value$'

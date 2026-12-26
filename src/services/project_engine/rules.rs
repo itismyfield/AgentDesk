@@ -125,7 +125,7 @@ pub async fn prepare(
         return Err(bad());
     }
     let improved = |counts: &Option<Vec<i64>>| match counts.as_deref() {
-        Some([n, 0]) if *n > 0 => Some(*n),
+        Some([n, 0] | [n, 0, _]) if *n > 0 => Some(*n),
         _ => None,
     };
     edits.sort_by_key(|(_, _, counts)| improved(counts).is_none());
@@ -146,15 +146,14 @@ pub async fn prepare(
             ready.push((edit, def, String::new()));
             continue;
         }
+        let samples = proof.as_ref().and_then(|counts| counts.get(2));
+        let prefix = samples.map_or_else(String::new, |n| format!("{n}건 비교 · "));
+        let summary = |n, lost| format!("{prefix}잘못된 통과 {n}건 차단, 정상 통과 손실 {lost}건");
         let result = match improved(&proof) {
-            Some(n) if brief || ready.is_empty() => {
-                format!("잘못된 통과 {n}건 차단, 정상 통과 손실 0건")
-            }
+            Some(n) if brief || ready.is_empty() => summary(n, 0),
             _ if brief => {
                 let result = match proof.as_deref() {
-                    Some([n, lost]) => {
-                        format!("개선 없음 · 잘못된 통과 {n}건 차단, 정상 통과 손실 {lost}건")
-                    }
+                    Some([n, lost, _]) => format!("개선 없음 · {}", summary(*n, *lost)),
                     _ => "비교하지 못함".to_owned(),
                 };
                 let reason = format!("{result} · {}", edit["reason"].as_str().ok_or_else(bad)?);

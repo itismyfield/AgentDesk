@@ -112,16 +112,19 @@ pub async fn replay(
     base: &pipelines::Revision,
     edit: &Value,
 ) -> Result<Option<Uuid>> {
-    let sql = format!("{}, history AS (
+    let sql = format!("{}, ranked AS (
+        SELECT r.*, first_value(executor) OVER priority AS chosen, row_number() OVER priority AS pos
+        FROM passed r WHERE stage_id=$2 AND executor->>'type'='agent'
+        WINDOW priority AS (ORDER BY bad DESC, settled_at DESC NULLS LAST, id)), history AS (
         SELECT r.executor-'type' AS candidate, encode(r.input_digest,'hex') AS digest, jsonb_build_object(
             'item',i.pinned_spec || jsonb_build_object('title',i.title,'repo',i.repo,'issue_number',i.issue_number),
             'expected',CASE WHEN r.bad THEN 'fail' ELSE 'pass' END,
             'reports',(SELECT jsonb_object_agg(m.stage_id,m.verdict->'report')
                 FROM jsonb_array_elements(r.input->'refs') f JOIN stage_runs m ON m.id=(f->>'run_id')::uuid)
-        ) AS sample FROM passed r JOIN project_items i ON i.uid=r.item_uid
-        WHERE r.stage_id=$2 AND r.executor->>'type'='agent' ORDER BY r.settled_at DESC LIMIT 9)
+        ) AS sample FROM ranked r JOIN project_items i ON i.uid=r.item_uid
+        WHERE r.executor=r.chosen ORDER BY r.pos LIMIT 8)
         SELECT jsonb_build_object('stage',$2::text,'candidate',candidate,'samples',jsonb_agg(sample ORDER BY digest)), array_agg(digest ORDER BY digest)
-        FROM history GROUP BY candidate HAVING count(*)=(SELECT count(*) FROM history) AND count(*)<=8",
+        FROM history GROUP BY candidate",
         pipelines::PASSED);
     let row: Option<(Value, Vec<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(&base.definition)
