@@ -23,6 +23,7 @@ const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "Stop",
     "StopFailure",
     "PreToolUse",
+    "PermissionRequest",
     "PostToolUse",
     "PreCompact",
     "PostCompact",
@@ -49,7 +50,7 @@ pub fn render_claude_hook_settings(config: &HookBundleConfig) -> Value {
             "command": hook_relay_command(config, event),
             "timeout": 5
         });
-        let matcher = if matches!(*event, "PreToolUse" | "PostToolUse") {
+        let matcher = if matches!(*event, "PreToolUse" | "PermissionRequest" | "PostToolUse") {
             json!({
                 "matcher": "*",
                 "hooks": [hook]
@@ -188,7 +189,8 @@ mod tests {
         for event in CLAUDE_HOOK_EVENTS {
             assert!(hooks.contains_key(*event), "missing {event}");
         }
-        assert_eq!(hooks.len(), 10);
+        assert_eq!(hooks.len(), 11);
+        assert_eq!(hooks["PermissionRequest"][0]["matcher"], "*");
         assert_eq!(hooks["PreToolUse"][0]["matcher"], "*");
         assert_eq!(hooks["PostToolUse"][0]["matcher"], "*");
         assert!(hooks["Stop"][0]["matcher"].is_null());
