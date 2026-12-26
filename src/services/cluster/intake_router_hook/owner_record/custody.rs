@@ -268,27 +268,6 @@ async fn announce_on_tx(
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-pub struct StoredDelivery {
-    pub id: i64,
-    pub routing_state: String,
-    pub target_instance_id: String,
-    matches_input: bool,
-}
-
-pub async fn lookup_source(
-    pool: &PgPool,
-    input: &write::CanonicalInput,
-) -> Result<Option<StoredDelivery>, sqlx::Error> {
-    let stored: Option<StoredDelivery> = sqlx::query_as("SELECT d.id,d.routing_state,d.target_instance_id,(r.replay_source_message_ids=$2 AND r.user_text=$3 AND r.provider=$4 AND r.channel_id=$5) AS matches_input FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE r.replay_request_key=$1")
-        .bind(&input.request_key).bind(&input.sources).bind(&input.original_text)
-        .bind(&input.provider).bind(&input.channel).fetch_optional(pool).await?;
-    if stored.as_ref().is_some_and(|row| !row.matches_input) {
-        return Err(invalid("routed input source or body changed"));
-    }
-    Ok(stored)
-}
-
 async fn retire_open_on_tx(
     tx: &mut Transaction<'_, Postgres>,
     id: &OwnerIdentity,
