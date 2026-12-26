@@ -2169,7 +2169,7 @@ mod tests {
             mailbox_finish::mailbox_clear_channel, queue_io::mailbox_try_start_turn_behind_queue,
             turn_view_reconciler::note_intake_turn_started_current,
         };
-        use crate::services::turn_orchestrator::queued_head::v2::actor::InputLocation;
+        use crate::services::turn_orchestrator::queued_head::v2_types::InputLocation;
         let message = MessageId::new(100_000_009_307_064);
         let queued = waiting_input(&shared, message, "discarded V2 input".into());
         let input = original(&provider, channel, None, &queued).unwrap();

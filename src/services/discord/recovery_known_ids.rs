@@ -1,6 +1,3 @@
-use poise::serenity_prelude as serenity;
-use serenity::MessageId;
-
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +45,8 @@ pub fn recovery_known_arms_and_ids(
 #[cfg(test)]
 mod recovery_known_message_ids_tests {
     use super::*;
+    use poise::serenity_prelude::MessageId;
+
     const ACTIVE: u64 = 1_567_184_533_400_000_014;
     const ABSORBED: u64 = 1_567_184_533_400_000_000;
 

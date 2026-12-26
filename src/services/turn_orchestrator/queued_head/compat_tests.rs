@@ -114,8 +114,6 @@ fn shared_ownership_cases() -> Vec<(Value, Value)> {
 #[cfg(unix)]
 #[test]
 fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
-    use super::super::pending_queue_persistence as persistence;
-
     let _root = TestRuntimeRootGuard::new();
     let ctx = context();
     let mut expected = Vec::new();
@@ -160,7 +158,6 @@ fn v2_boot_recovery_uses_shared_retained_ownership_cases() {
 #[cfg(unix)]
 #[test]
 fn expired_unattempted_legacy_opaque_recovers_only_with_exact_terminal_proof() {
-    use super::super::pending_queue_persistence as persistence;
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
 
     let _root = TestRuntimeRootGuard::new();
@@ -280,8 +277,6 @@ fn v2_writer_golden_remains_inspectable_as_read_only_and_new_fields_default() {
 
 #[test]
 fn ownerless_v2_queue_keeps_a_new_input_and_its_retained_record() {
-    use super::super::pending_queue_persistence as persistence;
-
     let _root = TestRuntimeRootGuard::new();
     let agy = QueuePersistenceContext::new(&ProviderKind::Antigravity, "v2-compat", None);
     let channel = ChannelId::new(7_299_010);

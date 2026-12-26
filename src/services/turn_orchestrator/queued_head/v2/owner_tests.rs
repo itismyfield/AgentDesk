@@ -1,6 +1,6 @@
 use crate::config::TestRuntimeRootGuard;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::queued_head::{self, HeadPhase, v2::Owner, v2_types::*};
+use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2::Owner, v2_types::*};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, PendingQueueItem, QueuePersistenceContext,
     pending_queue_file_path,
