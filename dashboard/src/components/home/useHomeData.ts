@@ -14,9 +14,7 @@ import type { HomeHealth, HomeMementoStatus, HomeTurn, RawUsageProvider } from "
 
 export interface Loaded<T> {
   data: T | null;
-  /** The latest read failed; `data` still holds the last answer, if any. */
   failed: boolean;
-  /** Wall-clock ms of the last successful read. */
   at: number | null;
 }
 
@@ -115,7 +113,6 @@ export async function loadHomeHealth(): Promise<HomeHealth> {
   return { ...(await readHealth("/api/health")), publicOnly: "forbidden" };
 }
 
-/** Explicit fresh read of `GET /api/health/detail` when the operator expands degraded server reasons. */
 export async function loadHealthDetailOnDemand(): Promise<HomeHealth> {
   try {
     return await readHealth("/api/health/detail");
@@ -179,7 +176,6 @@ export async function cleanupStaleIdleSession(
 
 export { stopAgentTurn, type StopAgentTurnResponse } from "../../api/agentActivity";
 
-/** Live turns of the given agents; an agent whose read fails is left out and keeps its plain cell. */
 export async function loadAgentTurns(ids: string[]): Promise<Map<string, HomeTurn>> {
   const reads = await Promise.allSettled(ids.map((id) => getAgentTurn(id, { suppressErrorToast: true })));
   return new Map(reads.flatMap((read, index) => (read.status === "fulfilled" ? [[ids[index], read.value] as const] : [])));
@@ -273,7 +269,6 @@ export function loadRuntimeConfig(): Promise<RuntimeConfigResponse> {
   return request("/api/settings/runtime-config", { suppressErrorToast: true }, "RuntimeConfigResponse");
 }
 
-/** Reads live Memento backend status via anchor audit snapshot or operator connectors. */
 export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promise<HomeMementoStatus | null> {
   const targets = auditAgents(agents.filter((agent) => !agent.id.startsWith("dispatched:"))).slice(0, 2);
   for (const target of targets) {
@@ -287,7 +282,6 @@ export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promis
       if (status === "unconfigured") return { connected: false, status: "unconfigured" };
       if (status === "unknown") return null;
     } catch {
-      // Try next bound target or fall back to operator connectors.
     }
   }
   try {
