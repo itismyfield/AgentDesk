@@ -2127,7 +2127,7 @@ fn recover_receipted_join(name: &str, clear: bool) {
             TerminationResult::Retired
         );
         node.registry = Arc::new(HealthRegistry::new());
-        node.shared = stored.restart(node.shared);
+        node.shared = stored.restart(node.shared).await;
         install_owner(&node).await;
         let snapshot = node
             .shared
@@ -2152,7 +2152,10 @@ fn recover_receipted_join(name: &str, clear: bool) {
             assert!(writer_check(&node).await);
         }
         assert!(retained(&node).await.is_empty());
-        node.shared = stored.restart(node.shared);
+        let held = node.shared.clone();
+        let release = tokio::spawn(async move { drop(held) });
+        node.shared = stored.restart(node.shared).await;
+        release.await.unwrap();
         install_owner(&node).await;
         let owners = node.shared.restart.native_channel_owners.get().unwrap();
         let owner = owners.channel(CHANNEL).await.unwrap();
@@ -2520,7 +2523,7 @@ fn recover_terminal(test: &str, recovery: Recovery) {
             use crate::services::session_host::terminal_switch::restore_choices;
             end_switch(CHANNEL, false);
             node.registry = Arc::new(HealthRegistry::new());
-            node.shared = stored.restart(node.shared);
+            node.shared = stored.restart(node.shared).await;
             assert_ne!(runtime_store::allocate_process_generation(), 0);
             restore_choices(&node.pool).await.unwrap();
             assert!(owner_recover(&node.shared, channel()).await);
@@ -3026,7 +3029,7 @@ fn global_stop_ends_busy_executions_and_returns_inputs_once_after_resume_pg() {
 
         node.registry = Arc::new(HealthRegistry::new());
         exit_process(&node).await;
-        node.shared = stored.restart(node.shared);
+        node.shared = stored.restart(node.shared).await;
         node.shared.settings.write().await.provider = provider.clone();
         *marker_runtime.lock().unwrap() = Arc::downgrade(&node.shared);
         node.shared

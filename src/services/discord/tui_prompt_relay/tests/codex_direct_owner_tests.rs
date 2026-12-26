@@ -235,7 +235,7 @@ async fn a_restarted_codex_channel_announces_typed_input_but_not_its_recorded_di
     stored.attach(&before);
     reserve_busy_input(&before, channel, pane, &sent).await;
 
-    let mut shared = stored.restart(before);
+    let mut shared = stored.restart(before).await;
     Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
     shared.settings.write().await.allowed_channel_ids = vec![channel.get()];
     registry.register("codex".into(), shared.clone()).await;
