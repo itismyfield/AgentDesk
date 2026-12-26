@@ -457,15 +457,23 @@ async fn refused_start_keeps(
     pool: &sqlx::PgPool,
     channel: ChannelId,
 ) -> crate::services::turn_orchestrator::PendingQueueItem {
+    use crate::services::discord::router::message_handler::OwnerTurn;
     let mailbox = shared.mailbox(channel);
     let refused = async {
         loop {
-            let kept = mailbox.v2_request(|slot| {
+            let refused = OwnerTurn::drive_results(channel.get())
+                .iter()
+                .any(|result| result.starts_with("Err("));
+            let kept = mailbox.v2_request(move |slot| {
                 let owner = slot.as_ref().ok_or("no owner")?;
                 let retired = owner.snapshot.retained_inputs.first();
                 let withdrawn =
                     owner.last_grant_number_for_test() > 0 && !owner.front_outstanding();
-                let waiting = owner.snapshot.items.first().filter(|_| withdrawn);
+                let waiting = owner
+                    .snapshot
+                    .items
+                    .first()
+                    .filter(|_| refused || withdrawn);
                 Ok(retired
                     .map(|kept| (true, kept.input.original.clone()))
                     .or(waiting.map(|item| (false, item.clone()))))

@@ -2087,7 +2087,11 @@ print(json.dumps(runpy.run_path("scripts/decision_ask.py")["prepare"](json.loads
     async fn decision_recipient_is_mentioned_and_each_answer_enters_the_session_once_pg() {
         let rig = Rig::new().await;
         #[cfg(unix)]
-        let ready = crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL);
+        let ready = {
+            use crate::services::discord::host_defer_gate::tests::map_channel;
+            map_channel(&rig.shared, serenity::ChannelId::new(CHANNEL), "asker").await;
+            crate::services::discord::health::HerdrReadyChannel::claude(CHANNEL)
+        };
         rig.allow(&[RECIPIENT, LISTED]).await;
         let named = json!({"recipient": RECIPIENT.to_string()});
         let (status, asked) = rig.post_ask(named).await;

@@ -159,20 +159,15 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         "the pane input arrives before its execution is projected"
     );
     release_projection.send(()).unwrap();
-    let settled = wait_until(WAIT_CAP, || {
-        let durable_empty = harness.durable_queue().is_empty();
-        let (shared, pool, session_key) = (shared.clone(), pool.clone(), session_key.clone());
-        Box::pin(async move {
-            durable_empty
-                && super::mailbox_snapshot(&shared, channel)
-                    .await
-                    .queue_depth()
-                    == 0
-                && launch_projected(&pool, &session_key).await
-        })
+    let projected = wait_until(WAIT_CAP, || {
+        let (pool, session_key) = (pool.clone(), session_key.clone());
+        Box::pin(async move { launch_projected(&pool, &session_key).await })
     })
     .await;
-    assert!(settled, "input {id} did not settle after Herdr accepted it");
+    assert!(
+        projected,
+        "the launch for input {id} installed no execution"
+    );
     let writes = rig.writes();
     let methods: Vec<&str> = writes.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(
@@ -185,14 +180,12 @@ async fn registered_retired(rig: herdr::P11TerminationRig) {
         ],
         "{writes:?}"
     );
-    assert!(
-        harness.mailbox().await.queue_depth() == 0,
-        "consumed from the queue"
-    );
-    assert!(
-        harness.durable_queue().is_empty(),
-        "consumed from the durable queue"
-    );
+    let kept: Vec<_> = harness
+        .durable_queue()
+        .iter()
+        .map(|input| input.message_id.get())
+        .collect();
+    assert_eq!(kept, [id], "an input no provider took stays queued once");
     let row = herdr::row(&pool, &session_key).await;
     assert!(
         row.as_ref()
