@@ -9,9 +9,17 @@ use crate::domain::host_observation::HostKind;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionHostsConfig {
-    #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "crate::config::ignore_retired"
+    )]
     pub herdr: (),
-    #[serde(default, skip_serializing, deserialize_with = "super::ignore_retired")]
+    #[serde(
+        default,
+        skip_serializing,
+        deserialize_with = "crate::config::ignore_retired"
+    )]
     pub default_endpoint: (),
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub herdr_core: CoreSection,

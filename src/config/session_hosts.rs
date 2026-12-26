@@ -27,16 +27,6 @@ pub use boot::{
     local_cores, local_node, with_boot,
 };
 
-pub(crate) fn ignore_retired<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
-    <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
-    static NOTICE: std::sync::Once = std::sync::Once::new();
-    if tracing::enabled!(tracing::Level::WARN) {
-        NOTICE
-            .call_once(|| tracing::warn!("Ignoring retired terminal settings. Select hc or rex."));
-    }
-    Ok(())
-}
-
 impl BootSessionHosts {
     pub fn from_config(config: &Config) -> Result<Self> {
         test_instance_validation::validate_session_hosts(config).map_err(anyhow::Error::msg)?;

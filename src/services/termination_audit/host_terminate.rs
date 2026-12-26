@@ -5,7 +5,7 @@ pub use contract::CloseAuthority;
 pub use contract::RetireFailure;
 
 #[cfg(unix)]
-pub struct ExpiredBound(());
+use contract::ExpiredBound;
 
 impl CloseAuthority {
     #[cfg(all(unix, any(test, feature = "test-support")))]

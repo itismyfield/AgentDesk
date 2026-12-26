@@ -4,6 +4,16 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+fn ignore_retired<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
+    static NOTICE: std::sync::Once = std::sync::Once::new();
+    if tracing::enabled!(tracing::Level::WARN) {
+        NOTICE
+            .call_once(|| tracing::warn!("Ignoring retired terminal settings. Select hc or rex."));
+    }
+    Ok(())
+}
+
 pub mod decision_gate;
 pub mod decisions;
 mod runtime_settings;

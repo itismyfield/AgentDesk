@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use super::ExpiredBound;
+pub struct ExpiredBound(pub(super) ());
 #[cfg(unix)]
 use crate::services::codex::hosted_turn::ChangedOptions;
 

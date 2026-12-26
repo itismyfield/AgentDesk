@@ -1,3 +1,4 @@
+use super::model::HostKind;
 use super::resolve::HostWitness;
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 
@@ -7,7 +8,7 @@ pub fn session_record_witness(lookup: &HostedLookup) -> HostWitness {
             HostedRecord::Legacy => HostWitness::LegacyRow,
             HostedRecord::Known(record) => {
                 let at = record.location.as_ref();
-                let kind = match super::thread_launch::host_of(record) {
+                let kind = match HostKind::from_persisted(record.persisted_host()) {
                     Some(kind) => kind,
                     None => return HostWitness::Unrecognized(format!("{at:?}")),
                 };
@@ -42,7 +43,6 @@ mod tests {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookupKey, HostedState, load_hosted_execution_pg,
     };
-    use crate::services::session_host::HostKind;
 
     async fn seed(pool: &PgPool, key: &str, channel_id: &str, raw: Option<Value>) {
         let params = HookSessionUpsert {

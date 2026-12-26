@@ -1,4 +1,3 @@
-use super::session_hosts::ignore_retired;
 use super::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
