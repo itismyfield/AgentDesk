@@ -6,6 +6,7 @@ pub mod evals;
 pub mod events;
 pub mod items;
 pub mod moving;
+mod phases;
 pub mod pipelines;
 pub mod runs;
 #[cfg(test)]
@@ -342,6 +343,23 @@ async fn write(conn: &mut PgConnection, project: &Project) -> Result<()> {
     Ok(())
 }
 
+async fn write_transition(conn: &mut PgConnection, project: &Project) -> Result<()> {
+    let ids = sqlx::query_scalar(
+        "SELECT uid FROM project_items WHERE project_id = $1
+         AND status IN ('ready','running','needs_decision') ORDER BY uid FOR UPDATE",
+    )
+    .bind(&project.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if ids.is_empty() {
+        return write(conn, project).await;
+    }
+    let clock = phases::PhaseClock::read(conn, ids).await?;
+    write(conn, project).await?;
+    clock.sync(conn).await?;
+    Ok(())
+}
+
 async fn revise(
     conn: &mut PgConnection,
     project: &Project,
@@ -527,7 +545,11 @@ pub async fn patch(
     next.repo = next.repo.map(|repo| repo.to_lowercase());
     admit(&mut tx, &next, Some(&project)).await?;
     next.revision += 1;
-    write(&mut tx, &next).await?;
+    if next.status != project.status {
+        write_transition(&mut tx, &next).await?;
+    } else {
+        write(&mut tx, &next).await?;
+    }
     record(&mut tx, next.at(), "project_changed", actor, changes).await?;
     tx.commit().await?;
     Ok(next)
