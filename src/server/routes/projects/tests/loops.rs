@@ -309,6 +309,49 @@ fn code_agent(mut candidate: Value) -> Value {
 }
 
 #[tokio::test]
+async fn ready_item_starts_implementation_within_600_seconds_pg() {
+    let mut world = World::open().await;
+    let _repo = world.repository();
+    world
+        .shaped("code", thread(), |body| {
+            world::commits(body);
+            let stages = &mut body["pipeline"]["stages"];
+            stages[0]["needs"] = json!(["design"]);
+            let design = json!({"id":"design","name":"설계","optional":true,
+                "run":{"agent":"writer","brief":"설계한다"},"outputs":{"doc":"data"}});
+            stages.as_array_mut().unwrap().insert(0, design);
+        })
+        .await;
+    let server = world.serve(FALLBACK);
+    let item = json!({"id":"fix","title":"수리","priority":"1","skip":["design"],
+        "acceptance":[{"id":"done","text":"고친다"}]});
+    world.site.done("POST", "/projects/code/items", item).await;
+    let turn = world.turn().await;
+    assert!(turn.session.is_some());
+    let run = world
+        .until(&turn.run(), "run", |r| r["state"] == "started")
+        .await;
+    assert_eq!(run["stage_id"], "make");
+    let events =
+        crate::db::projects::events::list(&world.site.pool, "code", Some("item_status"), 0)
+            .await
+            .unwrap();
+    let ready = events
+        .iter()
+        .find(|event| {
+            json!(event.item_uid) == run["item_uid"] && event.payload["status"] == "ready"
+        })
+        .unwrap();
+    let started: DateTime<Utc> = run["started_at"].as_str().unwrap().parse().unwrap();
+    let elapsed = started - ready.created_at;
+    assert!(
+        (chrono::TimeDelta::zero()..=chrono::TimeDelta::seconds(600)).contains(&elapsed),
+        "{elapsed}"
+    );
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn commit_threads_resume_once_and_review_the_submitted_tree_pg() {
     use crate::services::maintenance::jobs::worktree_orphan_sweep::{
         fetch_resumable_cwds, sweep_with_owners,

@@ -120,6 +120,63 @@ async fn manual_limits() -> World {
 }
 
 #[tokio::test]
+async fn failure_limit_before_implementation_stays_with_the_agent_pg() {
+    let mut world = World::with(|s| s["projects"]["max_agent_runs"] = json!(1)).await;
+    world.auto_limit.store(false, Ordering::SeqCst);
+    let server = world.serve(FALLBACK);
+    world.shaped("code", headless(), |body| {
+        strict(body);
+        let stages = &mut body["pipeline"]["stages"];
+        stages[0]["name"] = json!("설계");
+        stages[3] = json!({"id":"approve","name":"승인","judges":"land",
+            "run":{"decision":{"ask":"구현할까요?","options":[
+                {"key":"yes","label":"승인","result":"pass"},
+                {"key":"again","label":"다시","result":"fail"}]}}});
+        stages.as_array_mut().unwrap().push(json!({"id":"implement","name":"구현",
+            "needs":["land"],"run":{"agent":"writer","brief":"구현한다"},"outputs":{"commit":"commit"}}));
+    }).await;
+    world.answers(
+        "lane-draft",
+        &json!({"status":"ok","outputs":{"doc":{"text":"초안"}}}),
+    );
+    world.add("code", "draft", "제목").await;
+    let first = world.turn().await;
+    world.answer_limit(&first, "retry").await;
+    let next = world.turn().await;
+    let result = answer_limit(&world.site.pool, &next, "escalate", "lab-agent").await;
+    assert_eq!(
+        result.unwrap_err().context["reason"],
+        "implementation_pending"
+    );
+    world.leave(&next).await;
+    let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM decision_requests")
+        .fetch_one(&world.site.pool)
+        .await
+        .unwrap();
+    assert_eq!(requests, 0);
+
+    world.add("code", "ready", "초안").await;
+    let approval = world.turn().await;
+    world.answer_limit(&approval, "escalate").await;
+    assert_eq!(world.question("code", "ready").await["stage_id"], "approve");
+    let item = world.status("code", "draft", "needs_decision").await;
+    assert_eq!(item["pending"]["text"], "담당 에이전트의 판단을 기다려요");
+
+    world
+        .shaped("built", headless(), |body| {
+            strict(body);
+            world::commits(body);
+        })
+        .await;
+    world.answers("lane-change", &world::built());
+    world.add("built", "change", "제목").await;
+    let limit = world.turn().await;
+    world.answer_limit(&limit, "escalate").await;
+    assert_eq!(world.question("built", "change").await["kind"], "limit");
+    world.close(server).await;
+}
+
+#[tokio::test]
 async fn repeated_failure_asks_assigned_agent_before_retry_or_escalation_pg() {
     let mut world = manual_limits().await;
     let server = world.serve(SOON);
