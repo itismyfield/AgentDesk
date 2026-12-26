@@ -1245,6 +1245,7 @@ async fn codex_exit_mid_turn(status_written: bool, core: Option<&FakeCore>) {
     let at = record.location.as_ref().unwrap();
     let launch = launch_of_for_test(
         &CodexHerdrTurn {
+            session_id: None,
             pool: &pool,
             owner: record.owner.clone(),
             channel_id: channel,

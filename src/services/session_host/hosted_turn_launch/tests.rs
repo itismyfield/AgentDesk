@@ -306,7 +306,7 @@ impl Rig {
             starts.start(session);
             stop.cancelled.store(true, Ordering::Relaxed);
         }));
-        let stopped = self.turn_with(cancel);
+        let stopped = self.turn_with(cancel, None);
         self.answers();
         let left = self.record();
         let placed = left.location.is_some();
@@ -320,14 +320,14 @@ impl Rig {
     }
 
     pub fn turn(&self) -> Result<(), String> {
-        self.turn_with(Arc::new(CancelToken::new()))
+        self.turn_with(Arc::new(CancelToken::new()), None)
     }
 
     pub fn greeting(&self) -> Result<(), String> {
         restart_intent::scope(Some("restart-operation".into()), || self.turn())
     }
 
-    fn turn_with(&self, cancel: Arc<CancelToken>) -> Result<(), String> {
+    fn turn_with(&self, cancel: Arc<CancelToken>, session_id: Option<&str>) -> Result<(), String> {
         let key = self.session_key();
         let (provider, mode) = (&self.provider, ExecutionMode::Interactive);
         let judge =
@@ -357,7 +357,7 @@ impl Rig {
             ChildLaunchPlan::issue(&self.owner, &endpoint, *parent, &row, None, |_| None, ready)
                 .unwrap()
         });
-        let (sender, _received) = mpsc::channel();
+        let (sender, received) = mpsc::channel();
         let (pool, owner, channel_id) = (&self.pool, self.owner.clone(), self.channel);
         let working_dir = self.home.to_str().unwrap();
         let claude_turn = HerdrTurn {
@@ -378,6 +378,7 @@ impl Rig {
             cancel: Some(Arc::clone(&cancel)),
         };
         let codex_turn = CodexHerdrTurn {
+            session_id,
             pool,
             owner,
             channel_id,
@@ -397,7 +398,20 @@ impl Rig {
         block_in_place(|| match self.provider {
             ProviderKind::Codex => codex(codex_turn, kind, child, self, sender),
             _ => claude(claude_turn, kind, child, self, sender),
-        })
+        })?;
+        if let Some(id) = session_id {
+            let replies = received.try_iter().filter_map(|message| match message {
+                StreamMessage::CodexTuiTerminalDone {
+                    result, session_id, ..
+                } => Some((result, session_id)),
+                _ => None,
+            });
+            assert_eq!(
+                replies.collect::<Vec<_>>(),
+                [("답".to_string(), Some(id.to_string()))]
+            );
+        }
+        Ok(())
     }
 }
 
@@ -770,6 +784,10 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
             let case = format!("{kind:?} {provider:?} under {parent:?}");
             let rig = Rig::open(kind, provider.clone(), channel, parent).await;
             let title = remember_destination(channel, parent);
+            let _node = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_INSTANCE_ID",
+                NODE.as_ref(),
+            );
             rig.answers();
             assert_eq!(rig.turn(), Ok(()), "{case}");
             let record = rig.record();
@@ -820,12 +838,34 @@ async fn red_hosted_turn_and_child_thread_launch_uses_registry() {
             }
             assert_eq!(rig.turn(), Ok(()), "{case}: a later prompt");
             assert_eq!(rig.record().execution_nonce, record.execution_nonce);
-            let world = rig.core(kind).world();
-            assert_eq!(
-                (taken(&world), creates(&world)),
-                (vec![(true, 2)], 1),
-                "{case}"
-            );
+            {
+                let world = rig.core(kind).world();
+                assert_eq!(
+                    (taken(&world), creates(&world)),
+                    (vec![(true, 2)], 1),
+                    "{case}"
+                );
+            }
+            if provider == ProviderKind::Codex {
+                let native = rig.conversation();
+                rig.end(kind);
+                let ids = rig
+                    .row()
+                    .provider_session_ids(&rig.pool)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let selected = ids.raw_provider_session_id.as_deref();
+                assert_eq!(selected, Some(native.as_str()), "{case}");
+                rig.turn_with(Arc::new(CancelToken::new()), selected)
+                    .unwrap();
+                assert_eq!(rig.conversation(), native, "{case}");
+                assert_eq!(
+                    taken(&rig.core(kind).world()),
+                    [(false, 2), (true, 1)],
+                    "{case}"
+                );
+            }
         }
     }
 }
