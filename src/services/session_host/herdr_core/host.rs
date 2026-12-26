@@ -213,13 +213,11 @@ impl InteractiveSessionHost for HerdrCoreHost {
 
     fn sessions(&self) -> Result<Vec<String>, HostError> {
         let reply = self.socket.call("terminal.list", json!({}), READ_WAIT)?;
-        let listed = reply["terminals"].as_array().map(|all| {
+        let listed = reply["terminals"].as_array().and_then(|all| {
             let live = all.iter().filter(|record| record["state"] == "live");
             live.map(|record| Some(created(record)?.handle)).collect()
         });
-        listed
-            .flatten()
-            .ok_or_else(|| HostError::Protocol("terminal.list named no terminals".into()))
+        listed.ok_or_else(|| HostError::Protocol("terminal.list named no terminals".into()))
     }
 
     fn processes(
