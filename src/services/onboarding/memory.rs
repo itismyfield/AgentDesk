@@ -9,6 +9,7 @@ use crate::services::memory::MementoBackend;
 use super::init::onboarding_config_path;
 
 const CREDENTIAL_PREFIX: &str = "anchormind-";
+const CREDENTIAL_RANDOM_LEN: usize = 16;
 const AGENT_INSTALL_PROMPT: &str = include_str!("../../../docs/data/anchormind-install.txt");
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -94,7 +95,7 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
         crate::runtime_layout::ensure_credential_layout(&root)?;
         let mut file = tempfile::Builder::new()
             .prefix(CREDENTIAL_PREFIX)
-            .rand_bytes(16)
+            .rand_bytes(CREDENTIAL_RANDOM_LEN)
             .tempfile_in(crate::runtime_layout::credential_dir(&root))
             .map_err(|_| "Cannot create memory credential")?;
         file.write_all(body.key.trim().as_bytes())
@@ -136,8 +137,9 @@ async fn apply(body: MemoryBody) -> Result<(), String> {
     };
     if let Some(reference) = replaced.filter(|reference| !in_use(reference))
         && let Some(file) = reference.strip_prefix("file:")
-        && file.starts_with(CREDENTIAL_PREFIX)
-        && crate::utils::secret_file::is_valid_bot_name(file)
+        && let Some(random) = file.strip_prefix(CREDENTIAL_PREFIX)
+        && random.len() == CREDENTIAL_RANDOM_LEN
+        && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
     {
         let _ = std::fs::remove_file(crate::runtime_layout::credential_dir(&root).join(file));
     }
