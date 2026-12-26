@@ -1,6 +1,42 @@
 use super::*;
 use capture::{Capture, Frame, adk_capture_pixels};
 
+#[test]
+fn handoff_done_requires_exact_acknowledgement_and_marks_unknown_delivery() {
+    let channel = json!("1016005");
+    let classify = |status, reply: &Value, channel: &Value| {
+        resume_status((status, Json(reply.clone())), channel)
+    };
+    let ok = json!({"ok":true,"delivery":"queued","channel_id":channel});
+    assert_eq!(classify(StatusCode::OK, &ok, &channel).0, "delivered");
+    for (status, body) in [
+        (
+            StatusCode::OK,
+            json!({"ok":true,"delivery":"unconfirmed","channel_id":channel}),
+        ),
+        (
+            StatusCode::OK,
+            json!({"ok":true,"delivery":"started","channel_id":"1016006"}),
+        ),
+        (StatusCode::ACCEPTED, json!({"error":"admission_pending"})),
+        (
+            StatusCode::BAD_GATEWAY,
+            json!({"code":"session_forward_failed","may_have_delivered":true}),
+        ),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"admission_settlement_failed"}),
+        ),
+    ] {
+        assert_eq!(classify(status, &body, &channel).0, "unconfirmed");
+    }
+    let refused = json!({"code":"session_forward_failed","may_have_delivered":false});
+    assert_eq!(
+        classify(StatusCode::BAD_GATEWAY, &refused, &channel).0,
+        "failed"
+    );
+}
+
 fn drag(ms: u64) -> Input {
     Input::Drag {
         start_x: 0.2,
