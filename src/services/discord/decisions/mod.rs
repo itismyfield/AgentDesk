@@ -113,8 +113,8 @@ pub(crate) async fn store(
     let mut tx = pool.begin().await.map_err(AskError::Storage)?;
     let stored = store_on(&mut tx, ask, scope, capability_sha256).await?;
     tx.commit().await.map_err(AskError::Storage)?;
-    if stored.1 {
-        recommendation::fill(pool, stored.0, ask).await;
+    if stored.1 && !ask.multiple {
+        recommendation::fill(pool, stored.0, (&ask.title, &ask.context), &ask.options).await;
     }
     Ok(stored)
 }

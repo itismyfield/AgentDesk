@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::db::decisions::requests::fill_recommendation;
+use crate::domain::decision_options::AskOption;
 use crate::services::decision_gate::{
     DecisionRequest, DecisionResult, Feature, NoAnswerReason, OffReason, Question, Scope, installed,
 };
@@ -12,16 +13,20 @@ use crate::services::decision_gate::{
 const FIRST_POST_GRACE: Duration = Duration::from_millis(250);
 const RETRY_PAUSE: Duration = Duration::from_millis(100);
 
-pub(super) async fn fill(pool: &PgPool, id: Uuid, new: &super::Ask) {
-    if new.multiple || (new.options.iter()).any(|o| o.recommendation_percent.is_some()) {
+pub(super) async fn fill(
+    pool: &PgPool,
+    id: Uuid,
+    (title, context): (&str, &str),
+    options: &[AskOption],
+) {
+    if options.iter().any(|o| o.recommendation_percent.is_some()) {
         return;
     }
     let Some(gate) = installed() else {
         tracing::warn!(%id, reason = OffReason::NotInstalled.as_str(), "decision recommendation unavailable");
         return;
     };
-    let options = new
-        .options
+    let options = options
         .iter()
         .enumerate()
         .map(|(i, o)| (format!("o{}", i + 1), format!("{}: {}", o.label, o.detail)))
@@ -31,7 +36,7 @@ pub(super) async fn fill(pool: &PgPool, id: Uuid, new: &super::Ask) {
             feature: Feature::Api,
         },
         template_version: "decision-forum-v1".into(),
-        input_text: format!("{}\n\n{}", new.title, new.context),
+        input_text: format!("{title}\n\n{context}"),
         question: Question::Choice {
             instructions: "사용자에게 추천할 선택지는 무엇인가?".into(),
             options,

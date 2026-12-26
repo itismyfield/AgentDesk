@@ -171,7 +171,7 @@ async fn finish(
 ) -> Result<(), ProjectError> {
     tx.commit().await?;
     if let Some((id, ask)) = created {
-        recommendation::fill(pool, id, &ask).await;
+        recommendation::fill(pool, id, (&ask.title, &ask.context), &ask.options).await;
         runtime::wake();
     }
     Ok(())

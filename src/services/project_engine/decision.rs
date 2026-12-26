@@ -12,9 +12,7 @@ use crate::domain::agent_handoff::InterruptPolicy;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
 use crate::domain::outbound::outbox::OutboxMessage;
-use crate::domain::pipeline::digest;
-use crate::domain::pipeline::{Kind, Outcome, Run};
-use crate::services::discord::internal_api;
+use crate::domain::pipeline::{Kind, Outcome, Run, digest};
 use crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_ttl;
 use crate::services::routines::discord_port::{RoutineInputClaim, RoutineTurnStartRequest};
 use crate::services::routines::provider_choice::ProviderRouteError;
@@ -28,23 +26,16 @@ pub fn asker<'a>(config: &'a Config, project: &'a Project) -> &'a str {
         .unwrap_or_default()
 }
 
-fn owner_first(run: &Run) -> bool {
-    run.kind == Kind::Limit
-        && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
-}
-
 pub(super) fn owner_review(run: &Run) -> bool {
     let review = &run.evidence["limit_review"];
     review["origin"].is_string() && review["escalation"].is_null()
 }
 
 pub fn can_retry(open: &Open, run: &Run) -> bool {
-    owner_first(run)
-        && !open
-            .case
-            .runs
-            .iter()
-            .any(|by| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry"))
+    let retried = |by: &Run| owner_review(by) && by.ended(Outcome::Granted) && by.chose("retry");
+    run.kind == Kind::Limit
+        && matches!(&run.input.ask, Some(by) if by.targets.is_none() && by.caps.is_empty())
+        && !open.case.runs.iter().any(retried)
 }
 
 impl Engine {
