@@ -567,7 +567,7 @@ class RestartObserveOnly(unittest.TestCase):
         self.mark = Path(self.temp) / "mark.json"
         self.lease_dir = Path(self.temp) / "leases"
         self.lease_dir.mkdir()
-        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude-herdr.lease"
+        self.lease_file = self.lease_dir / "agentdesk-e2e-relay.claude.lease"
         self.enterContext(patch.object(driver.lease, "DEFAULT_LEASE_DIR", self.lease_dir))
         self.args = arguments("--herdr-restart-observe-only", "mark", "--herdr-restart-mark", str(self.mark), "--output", self.temp)
         self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("offline only")))

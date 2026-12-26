@@ -38,7 +38,7 @@ DEFAULT_CONFIG = Path.home() / ".adk" / "release" / "config" / "agentdesk.yaml"
 DEFAULT_SCENARIOS = Path("tests/e2e/tui_relay/scenarios")
 DEFAULT_OUTPUT_ROOT = Path("out/e2e/post_deploy_relay_continuity")
 DEFAULT_BASE_URL = "http://127.0.0.1:8791"
-TUI_CELLS = ("claude-herdr", "codex-herdr")
+RESTART_CELLS = ("claude-herdr", "codex-herdr")
 REQUIRED_SCENARIO_IDS = ("E-9", "E-19")
 DEFAULT_FILTER = ",".join(REQUIRED_SCENARIO_IDS)
 IDLE_RELAY_STALL_STATES = {"", "healthy"}
@@ -139,7 +139,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL)
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
     parser.add_argument("--scenarios", default=str(DEFAULT_SCENARIOS))
-    parser.add_argument("--cell", default="claude-herdr", choices=TUI_CELLS)
+    parser.add_argument("--cell", default="claude-herdr", choices=RESTART_CELLS)
     parser.add_argument(
         "--channel-id",
         default=None,
@@ -239,32 +239,6 @@ def _channel_id_from_config(config: Any, cell: str, path: Path) -> str:
             )
         return str(channel_id)
     raise SmokeConfigError(f"{path} agent {agent_id!r} not found")
-
-
-def _herdr_endpoint(config: Any, config_path: Path, cell: str, channel_id: str) -> str | None:
-    if _channel_id_from_config(config, cell, config_path) != str(channel_id):
-        raise SmokeConfigError("cell channel changed during smoke: outside configured E2E allowlist")
-    hosts = config.get("session_hosts", {})
-    herdr = hosts.get("herdr", {}) if isinstance(hosts, dict) else None
-    channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
-    if not isinstance(channels, dict):
-        raise SmokeConfigError("Herdr channels mapping unreadable")
-    if not cell_driver.channel_reset.configured_channel(channel_id, [str(key) for key in channels]):
-        default = herdr.get("default_endpoint")
-        return default.strip() if isinstance(default, str) and default.strip() else None
-    matches = [endpoint for key, endpoint in channels.items() if str(key) == str(channel_id)]
-    if len(matches) != 1 or not isinstance(matches[0], str) or not matches[0].strip():
-        raise SmokeConfigError("Herdr endpoint mapping invalid or ambiguous")
-    return matches[0]
-
-
-def cell_herdr_endpoint(config_path: Path, cell: str, channel_id: str) -> str | None:
-    with config_path.expanduser().open(encoding="utf-8") as handle:
-        return _herdr_endpoint(yaml.safe_load(handle), config_path, cell, channel_id)
-
-
-def channel_is_herdr(config_path: Path, cell: str, channel_id: str) -> bool:
-    return cell_herdr_endpoint(config_path, cell, channel_id) is not None
 
 
 def resolve_channel_id(args: argparse.Namespace) -> str:
@@ -408,7 +382,7 @@ def run_self_check(
     _check(
         checks,
         "cell",
-        args.cell in TUI_CELLS,
+        args.cell in RESTART_CELLS,
         f"cell={args.cell}",
         fatal=True,
     )
@@ -610,7 +584,7 @@ def _continuity_violations(scope: dict[str, Any], proof: dict[str, Any]) -> list
         return ["Herdr restart continuity evidence missing"]
     cell = scope.get("cell")
     channel = scope.get("channel_id")
-    if cell not in TUI_CELLS or not str(channel).isdecimal():
+    if cell not in RESTART_CELLS or not str(channel).isdecimal():
         return ["Herdr restart continuity target missing"]
     try:
         cell_driver.herdr.validate_restart_continuity(

@@ -1,30 +1,13 @@
 #!/usr/bin/env python3
-"""Post-deploy smoke verdicts for the ``!clear`` transition + continuous-turn scenarios.
-
-``cell-reset`` clears configured TUI cells once, before the smoke's first preflight.
-``cell-path`` names the session host the configured cell channel really runs on.
-``gateway-ready`` waits, up to a deadline, until the gateway can take Discord input.
-``quota`` names the cell provider's quota bucket that ``/api/rate-limits`` reports exhausted.
-``preflight`` proves the E2E cell idle, with its O writer accepting, before the deploy smoke posts prompts.
-``judge`` folds one ``run_tui_relay.py`` report and the dcserver log bytes
-written during that run into one smoke line. Only a fully evidenced clean run
-passes; missing or unreadable evidence is a FAIL, never a PASS.
-
-Exit codes: 0 pass/idle/ready/quota exhausted, 1 fail/busy/not ready/quota available, 2 unreadable input, 3 foreign reset lease,
-4 failed reset state, 5 confirmed log rotation eligible for one retry.
-"""
-
 from __future__ import annotations
 
 import argparse
 import json
 import os
-import re
 import sys
 import time
-from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 import yaml  # type: ignore[import-untyped]
 
@@ -33,73 +16,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import provider_quota
 import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
-    SmokeConfigError, cell_herdr_endpoint, channel_is_herdr, load_channel_id_from_config,
+    SmokeConfigError, load_channel_id_from_config,
 )
-from tui_relay import mailbox_evidence, preflight_evidence  # noqa: E402
+from tui_relay import channel_reset, mailbox_evidence, preflight_evidence  # noqa: E402
 
-ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
-# codex_tui/input.rs readiness timeout detail, carried by the fallback WARN.
-COMPOSER_NOT_DETECTED = "reason=composer_not_detected"
-# codex_tui/warm_followup.rs log_fallback message.
-COLD_RESUME_FALLBACK = "warm follow-up falling back to one cold resume launch"
-# The same WARN names a launch-options mismatch kind and, when known, the changed fields.
-LAUNCH_OPTIONS_MISMATCH = re.compile(r'launch_options_mismatch="(\w+)"')
-CHANGED_FIELDS = re.compile(r'changed_fields="([^"]*)"')
+DEPLOY_CELLS = (*cell_driver.SMOKE_CELLS, "antigravity-acp")
 AFTER_CLEAR_LABEL = "AFTER_CLEAR"
-LOG_COUNTERS = ("composer_not_detected", "cold_resume")
 
 
-def scan_log(
-    lines: Iterable[str],
-    *,
-    session: str,
-    channel_id: str,
-    launch_options: list[str] | None = None,
-) -> dict[str, int]:
-    """Count warm follow-up failure evidence that names this cell's session or channel.
-
-    Each launch-options fallback is appended to ``launch_options`` as ``kind`` or ``kind(fields)``.
-    """
-
-    # The cell session or one of its thread sessions, never a longer sibling name.
-    own_session = re.compile(rf"(?<![\w-]){re.escape(session)}(?:-t\d+)?(?![\w-])")
-    own_channel = re.compile(rf"(?<!\d){re.escape(channel_id)}(?!\d)")
-    counts = dict.fromkeys(LOG_COUNTERS, 0)
-    counts["cell_lines"] = 0
-    for raw in lines:
-        line = ANSI_ESCAPE.sub("", raw).rstrip("\n")
-        if not own_session.search(line) and not own_channel.search(line):
-            continue
-        counts["cell_lines"] += 1
-        if COMPOSER_NOT_DETECTED in line:
-            counts["composer_not_detected"] += 1
-        if COLD_RESUME_FALLBACK in line:
-            counts["cold_resume"] += 1
-            mismatch = LAUNCH_OPTIONS_MISMATCH.search(line)
-            if mismatch and launch_options is not None:
-                fields = CHANGED_FIELDS.search(line)
-                fields_text = fields.group(1) if fields else ""
-                kind = mismatch.group(1)
-                launch_options.append(f"{kind}({fields_text})" if fields_text else kind)
-    return counts
-
-
-def _scenario_evidence(
-    scenarios_dir: Path, scenario_id: str, run_id: str, cell: str | None = None,
-) -> tuple[list[str], list[dict[str, Any]]]:
+def expected_markers(scenarios_dir: Path, scenario_id: str, run_id: str, cell: str | None = None) -> list[str]:
     for path in sorted(scenarios_dir.glob("*.yaml")):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and str(data.get("id")) == scenario_id:
             expand = cell_driver.wait_timeout.expand_markers
-            markers = [expand(str(marker), run_id).replace("{run_id}", run_id)
-                       for marker in data.get("report_marker_counts") or []]
-            planned = cell_driver.clear_fresh_session.plan(data, cell=cell) if cell else {}
-            return markers, expand(planned.get("assertions") or [], run_id)
-    return [], []
-
-
-def expected_markers(scenarios_dir: Path, scenario_id: str, run_id: str, cell: str | None = None) -> list[str]:
-    return _scenario_evidence(scenarios_dir, scenario_id, run_id, cell)[0]
+            return [expand(str(marker), run_id).replace("{run_id}", run_id)
+                    for marker in data.get("report_marker_counts") or []]
+    return []
 
 
 def _label(marker: str) -> str:
@@ -111,9 +43,7 @@ def _judge(
     report: dict[str, Any] | None,
     scenario_id: str,
     markers: list[str] | tuple[str, ...],
-    log_counts: dict[str, int] | None,
     driver_rc: int,
-    launch_options: Iterable[str] = (),
     cell: str | None = None,
     channel_id: str | None = None,
 ) -> tuple[str, str]:
@@ -159,42 +89,25 @@ def _judge(
             findings.append(f"{label} invalid delivery count ({hits})")
 
     observed_cell = cell or (result or {}).get("cell") or (report or {}).get("cell", "")
-    missing_excerpt = False
-    if ((observed_cell.endswith("-herdr") or scenario_id in cell_driver.CLEAR_TURN_SCENARIOS)
+    if (scenario_id in cell_driver.CLEAR_TURN_SCENARIOS
             and sorted(_label(marker) for marker in markers) != ["AFTER_CLEAR", "T1", "T2"]):
         findings.append("smoke requires T1, T2 and AFTER_CLEAR delivery counts")
-    if observed_cell.endswith("-herdr"):
-        log_part = "herdr=detail+CLI"
-        observations = (result or {}).get("herdr_observations")
+    if observed_cell in cell_driver.SMOKE_CELLS:
+        log_part = "session-evidence"
+        captures = (result or {}).get("clear_provider_sessions") or {}
         try:
-            if not isinstance(observations, list) or len(observations) < 2:
-                raise ValueError("preflight/post-turn observations missing")
-            expected_channel = channel_id or (report or {}).get("channel_id") or (result or {}).get("channel_id")
-            if not expected_channel:
-                raise ValueError("target channel missing")
-            if not all(cell_driver.herdr.measured_turn(evidence, channel=expected_channel) for evidence in observations):
-                raise ValueError("detail/CLI evidence incomplete")
             provider = cell_driver.cell_provider(observed_cell)
-            cell_driver.herdr.execution_identity(observations[-1], channel=expected_channel, provider=provider)
-            cell_driver.herdr.validate_warm_turn_lineage((result or {}).get("herdr_turn_lineage"),
-                                                          channel=expected_channel, provider=provider)
-        except (ValueError, TypeError, AttributeError, cell_driver.assertions.AssertionError) as error:
-            findings.append(f"Herdr observation unavailable: {error}")
-    elif observed_cell.endswith("-acp"):
-        log_part = "log=not_applicable"
-    elif log_counts is None:
-        log_part = "log=unavailable"
-        missing_excerpt = True
+            for label in ("first_turn", "before_clear", "after_clear"):
+                if captures[label]["provider"] != provider or not captures[label]["session_id"]:
+                    raise ValueError(f"{label} identity missing or mismatched")
+            cell_driver.clear_fresh_session.assert_changed(
+                {"before": "before_clear", "after": "after_clear"}, record=result)
+        except (KeyError, TypeError, ValueError, cell_driver.assertions.AssertionError) as error:
+            findings.append(f"session evidence invalid: {error}")
     else:
-        log_part = " ".join(f"{key}={log_counts.get(key, 0)}" for key in LOG_COUNTERS)
-        launch_option_parts = list(launch_options)
-        if launch_option_parts:
-            log_part += " launch_options=" + ";".join(launch_option_parts)
-        if any(log_counts.get(key, 0) for key in LOG_COUNTERS):
-            findings.append("warm follow-up readiness timeout/cold resume in dcserver log")
-        # Every turn logs its channel; none means the excerpt is not this server's run.
-        if not log_counts.get("cell_lines", 0):
-            findings.append("dcserver log excerpt has no line for this cell")
+        log_part = "log=not_applicable"
+        if observed_cell != "antigravity-acp":
+            findings.append("unknown smoke cell")
 
     status = (result or {}).get("status")
     if status != "pass":
@@ -207,9 +120,7 @@ def _judge(
 
     detail = f"deliveries {' '.join(marker_parts) or 'none'} {log_part}"
     steps = f"steps: {cell_driver.format_step_timings((result or {}).get('step_timings'))}"
-    verdict = "FAIL" if findings else ("MISSING_LOG" if missing_excerpt else "PASS")
-    if missing_excerpt:
-        findings.append("dcserver log excerpt unavailable")
+    verdict = "FAIL" if findings else "PASS"
     if findings:
         detail += "; " + "; ".join(findings) + ";"
     return verdict, f"{detail} {steps}"
@@ -223,8 +134,6 @@ def judge(**evidence: Any) -> tuple[bool, str]:
 def classify(
     *, report: dict[str, Any] | None, scenario_id: str, cell: str, channel_id: str,
     run_id: str, driver_rc: int, markers: list[str] | tuple[str, ...] = (),
-    log_counts: dict[str, int] | None = None, launch_options: Iterable[str] = (), log_attempt: str | None = None,
-    assertion_specs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Bind the report to this run, cell and channel, then judge what the user saw; unbound fails."""
     outcome = {"classification": "FAIL", "observed_reason": "evidence incomplete"}
@@ -242,40 +151,23 @@ def classify(
     if (not isinstance(violations, list) or violations or row.get("teardown_error")
             or row.get("dirty_active_residue")):
         return outcome
-    verdict, detail = _judge(report=report, scenario_id=scenario_id, markers=markers, log_counts=log_counts,
-                             driver_rc=driver_rc, cell=cell, channel_id=channel_id, launch_options=launch_options)
-    if log_attempt and (verdict == "MISSING_LOG" or (log_attempt == "retry" and verdict == "PASS")):
-        idle, checks = row.get("post_scenario_idle"), row.get("assertions")
-        observed = ([check.get("spec") for check in checks if isinstance(check, dict) and check.get("passed") is True]
-                    if isinstance(checks, list) else [])
-        if (not isinstance(idle, dict) or idle.get("status") != "idle" or idle.get("queue_files_clear") is not True
-                or str(idle.get("channel_id")) != str(channel_id) or idle.get("provider") != cell_driver.cell_provider(cell)
-                or row.get("clear_refusal") or row.get("failure_attribution")
-                or not assertion_specs or not observed or len(observed) != len(checks)
-                or any(spec not in observed for spec in [*assertion_specs, {"post_scenario_cell_idle": True}])):
-            return {"classification": "FAIL", "observed_reason": f"{detail}; assertions or cleanup unproven"}
-        if verdict == "MISSING_LOG" and log_attempt == "rotated":
-            return {"classification": "RETRY", "observed_reason": f"{detail}; log fingerprint changed"}
+    verdict, detail = _judge(report=report, scenario_id=scenario_id, markers=markers,
+                             driver_rc=driver_rc, cell=cell, channel_id=channel_id)
     outcome.update(classification="PASS" if verdict == "PASS" else "FAIL", observed_reason=detail)
     return outcome
 
 
-def cell_path(config_path: Path, cell: str, channel_id: str) -> str:
-    """The session host the configured cell channel runs on: ``herdr`` when Herdr owns it."""
-    if channel_is_herdr(config_path, cell, channel_id):
-        return "herdr"
-    if cell_driver.cell_runtime(cell) == "herdr":
-        raise SmokeConfigError("Herdr cell has no configured local endpoint binding")
-    return cell_driver.cell_runtime(cell)
+def check_channel(config_path: Path, cell: str, channel_id: str) -> None:
+    if load_channel_id_from_config(config_path, cell) != str(channel_id):
+        raise SmokeConfigError("cell channel changed during smoke: outside configured E2E allowlist")
 
 
-def cell_endpoint(config_path: Path, cell: str, channel_id: str) -> str:
-    if cell_driver.cell_runtime(cell) != "herdr":
-        return ""
-    endpoint = cell_herdr_endpoint(config_path, cell, channel_id)
-    if not endpoint:
-        raise SmokeConfigError("Herdr cell endpoint is not configured")
-    return endpoint
+def cell_path(args: argparse.Namespace) -> str:
+    check_channel(Path(args.config), args.cell, args.channel_id)
+    if args.cell in cell_driver.SMOKE_CELLS:
+        detail = json.loads(Path(args.health_detail).read_text(encoding="utf-8"))
+        channel_reset.hc_endpoint(detail, cell_driver.cell_provider(args.cell), args.channel_id)
+    return cell_driver.cell_runtime(args.cell)
 
 
 def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str | None:
@@ -295,7 +187,7 @@ def gateway_observation(detail: Any, *, provider: str, channel_id: str) -> str |
 
 
 def _target_writer_observation(detail: dict[str, Any], *, provider: str, channel_id: str) -> str | None:
-    target = cell_driver._target_writer_rows(detail, provider=provider, channel_id=channel_id)  # noqa: SLF001
+    target = channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id)
     if target is None:
         return "target writer readiness unavailable"
     if len(target) != 1:
@@ -307,7 +199,7 @@ def _target_writer_observation(detail: dict[str, Any], *, provider: str, channel
 
 def writer_not_ready(detail: Any, *, provider: str, channel_id: str) -> str | None:
     """Why the target's O writer refuses input now; None when it accepts or no O writer owns it."""
-    rows = cell_driver._target_writer_rows(detail, provider=provider, channel_id=channel_id)  # noqa: SLF001
+    rows = channel_reset.target_writer_rows(detail, provider=provider, channel_id=channel_id)
     if rows is None:
         return "target writer readiness unavailable"
     if len(rows) > 1:
@@ -371,18 +263,25 @@ def cell_session_busy_reasons(*, cell: str, channel_id: str, sessions_payload: A
         if not isinstance(session, dict):
             continue
         status = str(session.get("status") or "").lower()
-        if status not in {"turn_active", "turn_busy", "active"}:
-            continue
         key = str(session.get("session_key") or "")
         channel = str(session.get("channel_id") or session.get("channelId") or "")
         agent = cell_driver.cell_default_agent(cell)
         target = channel == str(channel_id) if channel else session.get("agent_id") == agent
         if session.get("provider") not in (None, cell_driver.cell_provider(cell)):
             continue
+        if target and cell in cell_driver.SMOKE_CELLS and (session.get("owner") or {}).get("scope") == "foreign":
+            raise channel_reset.ForeignOwner(f"channel={channel_id} session owned by another node")
+        if status not in {"turn_active", "turn_busy", "active"}:
+            continue
+        if target and cell in cell_driver.SMOKE_CELLS and base_url and status != "turn_active":
+            raise channel_reset.ForeignOwner(f"channel={channel_id} session in use")
         if target and status == "turn_active" and base_url:
             code, turn = cell_driver._read_api_json(base_url, f"/api/agents/{agent}/turn")
             presence = turn.get("turn_presence") if code == 200 and isinstance(turn, dict) else None
-            if isinstance(presence, dict) and presence.get("activity") == "idle":
+            activity = presence.get("activity") if isinstance(presence, dict) else None
+            if activity == "busy" and cell in cell_driver.SMOKE_CELLS:
+                raise channel_reset.ForeignOwner(f"channel={channel_id} active provider turn")
+            if activity == "idle":
                 raise StuckTurn(f"{cell} channel={channel_id} status=turn_active turn_presence=idle")
         if target:
             busy.append(f"session {key or channel or '<unknown>'} status={status}")
@@ -405,6 +304,9 @@ def _cell_guard(args: argparse.Namespace) -> int:
                 if (reasons := cell_driver._mailbox_busy_reasons(box))]  # noqa: SLF001
         busy.extend(cell_session_busy_reasons(cell=args.cell, channel_id=args.channel_id, sessions_payload=sessions,
                                               base_url=args.base_url))
+    except channel_reset.ForeignOwner as error:
+        print(error)
+        return 3
     except StuckTurn as error:
         print(error)
         return 4
@@ -418,30 +320,11 @@ def _cell_guard(args: argparse.Namespace) -> int:
 
 
 def preflight_busy_reasons(
-    *, base_url: str, cell: str, channel_id: str, runtime_root: Path | None = None,
-    herdr_endpoint: str | None = None, herdr_status_bin: str = "agentdesk", capture_failure: bool = False,
+    *, detail: dict, cell: str, channel_id: str, runtime_root: Path,
 ) -> list[str]:
-    """Busy reasons for the cell; an absent mailbox is idle, as the E-1 guard treats it."""
-
-    if cell_driver.cell_runtime(cell) == "herdr":
-        args = argparse.Namespace(base_url=base_url, cell=cell, channel_id=channel_id,
-                                  herdr_endpoint=herdr_endpoint, herdr_status_bin=herdr_status_bin,
-                                  capture_preflight_failure=capture_failure, measure_target_mailbox=True)
-        observed = cell_driver.herdr.observe(cell_driver, args, cold=True)
-        return observed["target_mailbox_busy_reasons"]
-    if runtime_root is None:
-        raise ValueError("legacy preflight requires --queue-runtime-root")
     provider = cell_driver.cell_provider(cell)
-    detail = cell_driver._read_health_detail(base_url)  # noqa: SLF001
-    mailboxes = detail.get("mailboxes")
-    if not isinstance(mailboxes, list):
-        raise ValueError("/api/health/detail mailboxes is not a list")
-    targets = [
-        mailbox for mailbox in mailboxes
-        if isinstance(mailbox, dict)
-        and cell_driver._mailbox_channel_id(mailbox) == str(channel_id)  # noqa: SLF001
-        and cell_driver._mailbox_provider(mailbox) == provider  # noqa: SLF001
-    ]
+    target = cell_driver.observed_target_mailbox(detail, channel_id, provider)
+    targets = [target] if target else []
     busy = [
         f"mailbox {provider}:{channel_id} {reason}"
         for mailbox in targets
@@ -456,9 +339,9 @@ def preflight_busy_reasons(
     return busy
 
 
-def _preflight_failed(args, rc, text, *, stage, detail=None, observation=None, http_status=None):
+def _preflight_failed(args, rc, text, *, stage, detail=None, http_status=None):
     if args.failure_json:
-        observation = observation or preflight_evidence.capture(stage, detail, channel=args.channel_id, http_status=http_status)
+        observation = preflight_evidence.capture(stage, detail, channel=args.channel_id, http_status=http_status)
         print(json.dumps(observation))
     else:
         print(text)
@@ -473,72 +356,36 @@ def _load_report(path: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-class CellResetBusy(RuntimeError):
-    """Another E2E driver owns the cell; reset must yield without HTTP traffic."""
-
-
 def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
-               runtime_root: Path | None = None) -> None:
-    """Reset only an idle dedicated cell and verify its acknowledgment."""
-    target = f"cell={cell} channel={channel_id}"
-
+               runtime_root: Path) -> None:
     def log(action: str) -> None:
-        print(f"cell-reset {target} {action}", flush=True)
+        print(f"cell-reset cell={cell} channel={channel_id} {action}", flush=True)
 
-    if cell not in {"claude-herdr", "codex-herdr"}:
-        log("skipped: reset only supports dedicated Herdr smoke cells")
-        return
-    # The smoke resolver binds these fixed E2E agent IDs, never a caller-selected agent.
-    endpoint = cell_herdr_endpoint(config_path, cell, channel_id)
-    if endpoint is None:
-        raise ValueError("dedicated cell has no Herdr channel binding")
+    check_channel(config_path, cell, channel_id)
+    if cell not in cell_driver.SMOKE_CELLS:
+        raise SmokeConfigError("채널의 엔진이 hc 가 아님")
     log("allowlist accepted: configured E2E cell channel")
-    with ExitStack() as held:
-        try:
-            held.enter_context(cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell))
-        except RuntimeError as error:
-            if str(error).startswith("existing lease at "):
-                raise CellResetBusy(f"skipped: foreign active turn on cell ({error})") from error
-            raise
-        log("cell lease acquired: exclude concurrent E2E drivers through clear ACK")
-        held.callback(log, "cell lease releasing: reset finished or refused")
-        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, endpoint=endpoint,
-                         runtime_root=runtime_root, log=log)
+    with cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell):
+        _reset_cell_turn(base_url=base_url, cell=cell, channel_id=channel_id, runtime_root=runtime_root, log=log)
 
 
-def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, endpoint: str, runtime_root: Path | None,
+def _reset_cell_turn(*, base_url: str, cell: str, channel_id: str, runtime_root: Path,
                      log: Callable[[str], None]) -> None:
     provider = cell_driver.cell_provider(cell)
     status, detail = cell_driver._read_api_json(base_url, "/api/health/detail")
     if status != 200 or not isinstance(detail, dict):
         raise ValueError(f"health detail unavailable HTTP {status}; !clear refused")
-    herdr = detail.get("herdr")
-    if (not cell_driver.herdr.hosts_channel(detail, channel_id)
-            or cell_driver.herdr.local_channel_endpoint(herdr, channel_id) != endpoint):
-        raise ValueError("dedicated cell has no booted Herdr channel or endpoint binding")
-    if herdr.get("admission") != "open":
-        raise ValueError("Herdr admission closed; !clear refused")
-    boxes = detail.get("mailboxes")
-    if not isinstance(boxes, list):
-        raise ValueError("mailbox evidence unavailable")
-    targets = [box for box in boxes if isinstance(box, dict)
-               and cell_driver._mailbox_channel_id(box) == str(channel_id)
-               and cell_driver._mailbox_provider(box) == provider]
-    if len(targets) != 1 or targets[0].get("has_cancel_token") is not False or (
-            targets[0].get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
-            or targets[0].get("queue_depth") != 0 or type(targets[0].get("queue_holds_input")) is not bool):
-        raise ValueError("active or unobserved mailbox; !clear refused")
-    reasons = cell_driver._mailbox_busy_reasons(targets[0])
-    if runtime_root is not None:
-        reasons.extend(cell_driver._runtime_queue_violations(
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
-            persisted_queues=detail.get("persisted_queues"),
-        ))
-    clearable = {"queue_holds_input=true"}
-    if any(reason.removeprefix(f"mailbox {provider}:{channel_id} ") not in clearable for reason in reasons):
-        raise ValueError("live work or unreadable queue; !clear refused")
+    channel_reset.hc_endpoint(detail, provider, channel_id)
     sessions = cell_driver._read_api_json(base_url, "/api/sessions")[1]
     active = cell_session_busy_reasons(cell=cell, channel_id=channel_id, sessions_payload=sessions, base_url=base_url)
+    target = cell_driver.observed_target_mailbox(detail, channel_id, provider)
+    if (not target or target.get("has_cancel_token") is not False
+            or target.get("agent_turn_status") not in mailbox_evidence.IDLE_MAILBOX_STATUSES
+            or target.get("queue_depth") != 0 or type(target.get("queue_holds_input")) is not bool):
+        raise ValueError("active or unobserved mailbox; !clear refused")
+    reasons = preflight_busy_reasons(detail=detail, cell=cell, channel_id=channel_id, runtime_root=runtime_root)
+    if any(reason != f"mailbox {provider}:{channel_id} queue_holds_input=true" for reason in reasons):
+        raise ValueError("live work or unreadable queue; !clear refused")
     if not reasons and not active:
         log("reset not needed: preserve warm session")
         return
@@ -566,17 +413,15 @@ def _reset_smoke_cells(args: argparse.Namespace) -> int:
     for cell in dict.fromkeys(args.cell):
         channel = None
         try:
-            if cell not in {"claude-herdr", "codex-herdr"}:
-                print(f"cell-reset cell={cell} skipped: not a Herdr cell", flush=True)
-            else:
+            if cell != "antigravity-acp":
                 channel = load_channel_id_from_config(Path(args.config), cell)
                 cell_reset(base_url=args.base_url, cell=cell, channel_id=channel, config_path=Path(args.config),
-                           runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None)
+                           runtime_root=Path(args.queue_runtime_root))
             results[cell] = {"status": "ready", "channel_id": channel, "reason": "reset complete or unnecessary"}
         except StuckTurn as error:
             results[cell] = {"status": "failed", "channel_id": channel, "reason": str(error), "stuck": True}
-        except CellResetBusy as error:
-            results[cell] = {"status": "skipped", "channel_id": channel, "reason": str(error)}
+        except (cell_driver.lease.LeaseBusy, channel_reset.ForeignOwner) as error:
+            results[cell] = {"status": "skipped", "channel_id": channel, "reason": f"foreign active turn on cell ({error})"}
         except SmokeConfigError as error:
             status = "skipped" if channel is None and cell != args.cell[0] else "failed"
             reason = f"E2E allowlist unavailable: {error}" if channel is None else str(error)
@@ -616,84 +461,85 @@ def reset_status(path: Path, cell: str, channel_id: str) -> tuple[int, str]:
             raise ValueError("reset channel changed")
         if status == "failed" and record.get("relay") is True and not record.get("stuck"):
             return 1, f"skipped: blocked by E-1 FAIL ({reason})"
-        return {"ready": 0, "skipped": 1, "failed": 4}[status], f"cell-reset cell={cell} {status}: {reason}"
+        return {"ready": 0, "skipped": 3, "failed": 4}[status], f"cell-reset cell={cell} {status}: {reason}"
     except (OSError, ValueError, KeyError, TypeError) as error:
         return 4, f"cell-reset state unavailable for {cell}: {error}"
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     guard = sub.add_parser("cell-guard")
     guard.add_argument("--health-detail", required=True)
     guard.add_argument("--sessions", required=True)
     guard.add_argument("--base-url", required=True)
-    guard.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    guard.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     guard.add_argument("--channel-id", required=True)
     reset = sub.add_parser("cell-reset")
     reset.add_argument("--base-url", required=True)
     reset.add_argument("--config", required=True)
-    reset.add_argument("--cell", required=True, action="append", choices=cell_driver.SUPPORTED_CELLS)
+    reset.add_argument("--cell", required=True, action="append", choices=DEPLOY_CELLS)
     reset.add_argument("--health-detail-output")
     reset.add_argument("--sessions-output")
-    reset.add_argument("--queue-runtime-root")
+    reset.add_argument("--queue-runtime-root", required=True)
     reset.add_argument("--state-output")
     status = sub.add_parser("reset-status")
     status.add_argument("--reset-state", required=True)
-    status.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    status.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     status.add_argument("--channel-id", required=True)
-    for name in ("cell-path", "cell-endpoint"):
-        lookup = sub.add_parser(name)
-        lookup.add_argument("--config", required=True)
-        lookup.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
-        lookup.add_argument("--channel-id", required=True)
+    lookup = sub.add_parser("cell-path")
+    lookup.add_argument("--config", required=True)
+    lookup.add_argument("--sessions")
+    lookup.add_argument("--health-detail", required=True)
+    lookup.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
+    lookup.add_argument("--channel-id", required=True)
     quota = sub.add_parser("quota")
     quota.add_argument("--base-url", required=True)
     quota.add_argument("--channel-id", required=True)
-    quota.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    quota.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     ready = sub.add_parser("gateway-ready")
     ready.add_argument("--base-url", required=True)
-    ready.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    ready.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     ready.add_argument("--channel-id", required=True)
     ready.add_argument("--deadline-s", type=float, required=True)
     pre = sub.add_parser("preflight")
     pre.add_argument("--base-url", required=True)
-    pre.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    pre.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     pre.add_argument("--channel-id", required=True)
-    pre.add_argument("--queue-runtime-root")
-    pre.add_argument("--herdr-endpoint", default=os.environ.get("AGENTDESK_E2E_HERDR_ENDPOINT"))
-    pre.add_argument("--herdr-status-bin", default=os.environ.get("AGENTDESK_E2E_HERDR_STATUS_BIN", "agentdesk"))
+    pre.add_argument("--queue-runtime-root", required=True)
     pre.add_argument("--reset-state")
     pre.add_argument("--require-writer-ready", action="store_true",
                      help="require exactly one accepting writer for the target channel")
     pre.add_argument("--failure-json", action="store_true")
     jud = sub.add_parser("judge")
-    jud.add_argument("--config")
-    jud.add_argument("--run-id")
+    jud.add_argument("--config", required=True)
+    jud.add_argument("--run-id", required=True)
     jud.add_argument("--report", required=True)
     jud.add_argument("--scenarios", required=True)
     jud.add_argument("--scenario", required=True)
-    jud.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
+    jud.add_argument("--cell", required=True, choices=DEPLOY_CELLS)
     jud.add_argument("--channel-id", required=True)
-    jud.add_argument("--log-excerpt", default="")
-    jud.add_argument("--log-attempt", choices=("rotated", "retry"))
+    jud.add_argument("--health-detail", required=True)
     jud.add_argument("--driver-rc", type=int, required=True)
     args = parser.parse_args(argv)
-    if args.command == "judge" and args.log_attempt and not args.config:
-        jud.error("--log-attempt requires --config")
-
     if args.command == "cell-guard":
         return _cell_guard(args)
 
     if args.command == "cell-reset":
         return _reset_smoke_cells(args)
 
-    if args.command in ("cell-path", "cell-endpoint"):
-        lookup_cell = cell_path if args.command == "cell-path" else cell_endpoint
+    if args.command == "cell-path":
         try:
-            print(lookup_cell(Path(args.config), args.cell, args.channel_id))
-        except (OSError, ValueError, yaml.YAMLError) as error:
-            print(f"{type(error).__name__}: {error}", file=sys.stderr)
+            host = cell_path(args)
+            if args.sessions:
+                cell_session_busy_reasons(cell=args.cell, channel_id=args.channel_id,
+                                          sessions_payload=json.loads(Path(args.sessions).read_text(encoding="utf-8")))
+            print(host)
+        except channel_reset.ForeignOwner as error:
+            print(error, file=sys.stderr)
+            return 3
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+            print(error, file=sys.stderr)
             return 2
         return 0
 
@@ -727,31 +573,31 @@ def main(argv: list[str] | None = None) -> int:
             if http_status != 200 or not isinstance(detail, dict):
                 return _preflight_failed(args, 2, f"health detail unavailable HTTP {http_status}",
                                          stage="detail_readiness", detail=detail, http_status=http_status)
-            require_writer = args.require_writer_ready or cell_driver.cell_runtime(args.cell) == "herdr"
+            provider = cell_driver.cell_provider(args.cell)
+            if args.cell in cell_driver.SMOKE_CELLS and channel_reset.target_writer_rows(
+                    detail, provider=provider, channel_id=args.channel_id):
+                channel_reset.hc_endpoint(detail, provider, args.channel_id)
+            require_writer = args.require_writer_ready or args.cell in cell_driver.SMOKE_CELLS
             observe_writer = _target_writer_observation if require_writer else writer_not_ready
-            writer = observe_writer(detail, provider=cell_driver.cell_provider(args.cell), channel_id=args.channel_id)
+            writer = observe_writer(detail, provider=provider, channel_id=args.channel_id)
             active = cell_session_busy_reasons(
                 cell=args.cell, channel_id=args.channel_id, base_url=args.base_url,
                 sessions_payload=cell_driver._read_api_json(args.base_url, "/api/sessions")[1],
             )
             busy = []
             if writer is None or not require_writer:
-                busy = preflight_busy_reasons(
-                    base_url=args.base_url,
-                    cell=args.cell,
-                    channel_id=args.channel_id,
-                    runtime_root=Path(args.queue_runtime_root) if args.queue_runtime_root else None,
-                    herdr_endpoint=args.herdr_endpoint, herdr_status_bin=args.herdr_status_bin,
-                    capture_failure=args.failure_json,
-                )
+                busy = preflight_busy_reasons(detail=detail, cell=args.cell, channel_id=args.channel_id,
+                                              runtime_root=Path(args.queue_runtime_root))
                 if not busy:
                     busy.extend(active)
+        except channel_reset.ForeignOwner as error:
+            return _preflight_failed(args, 3, str(error), stage="busy", detail=detail, http_status=http_status)
         except StuckTurn as error:
             return _preflight_failed(args, 4, str(error), stage="preflight", detail=detail, http_status=http_status)
         except Exception as error:  # noqa: BLE001 - any unreadable snapshot is "not proven idle"
-            return _preflight_failed(args, 2, f"unreadable: {type(error).__name__}: {error}",
+            return _preflight_failed(args, 4 if args.cell in cell_driver.SMOKE_CELLS else 2, f"unreadable: {type(error).__name__}: {error}",
                                      stage="health_read" if detail is None else "preflight", detail=detail,
-                                     observation=getattr(error, "herdr_preflight_failure", None), http_status=http_status)
+                                     http_status=http_status)
         # A refusing writer is the cause even when its held input also leaves the queue busy.
         if writer:
             return _preflight_failed(args, 1, "writer not ready: " + "; ".join([writer, *busy]),
@@ -762,38 +608,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     report = _load_report(Path(args.report))
-    run_id = str((report or {}).get("run_id") or "")
-    markers, specs = _scenario_evidence(Path(args.scenarios), args.scenario, run_id,
-                                       args.cell if args.log_attempt else None) if run_id else ([], [])
-    log_counts = None
-    launch_options: list[str] = []
-    if args.log_excerpt and cell_driver.cell_runtime(args.cell) not in {"herdr", "acp"}:
-        try:
-            with open(args.log_excerpt, encoding="utf-8", errors="replace") as handle:
-                log_counts = scan_log(
-                    handle,
-                    session=cell_driver.cell_session_name(args.cell),
-                    channel_id=str(args.channel_id),
-                    launch_options=launch_options,
-                )
-        except OSError:
-            log_counts = None
-    evidence = dict(report=report, scenario_id=args.scenario, markers=markers, log_counts=log_counts,
-                    driver_rc=args.driver_rc, launch_options=launch_options, cell=args.cell, channel_id=args.channel_id)
-    path_part = ""
-    if args.config:
-        outcome = classify(**evidence, run_id=args.run_id or "", log_attempt=args.log_attempt, assertion_specs=specs)
-        verdict, detail = outcome["classification"], outcome["observed_reason"]
-        try:
-            path_part = f" path={cell_path(Path(args.config), args.cell, args.channel_id)}"
-        except (OSError, ValueError, yaml.YAMLError) as error:
-            path_part, verdict = " path=unreadable", "FAIL"
-            detail += f"; configured session host unreadable: {type(error).__name__}: {error}"
-    else:
-        passed, detail = judge(**evidence)
-        verdict = "PASS" if passed else "FAIL"
+    markers = expected_markers(Path(args.scenarios), args.scenario, args.run_id)
+    outcome = classify(report=report, scenario_id=args.scenario, markers=markers, run_id=args.run_id,
+                       driver_rc=args.driver_rc, cell=args.cell, channel_id=args.channel_id)
+    verdict, detail = outcome["classification"], outcome["observed_reason"]
+    try:
+        path_part = f" path={cell_path(args)}"
+    except (OSError, ValueError, KeyError, TypeError, channel_reset.ForeignOwner, yaml.YAMLError) as error:
+        path_part, verdict = " path=unreadable", "FAIL"
+        detail += f"; configured session host unreadable: {type(error).__name__}: {error}"
     print(f"relay {args.scenario} cell={args.cell} result={'pass' if verdict == 'PASS' else verdict}{path_part} {detail}")
-    return {"PASS": 0, "FAIL": 1, "RETRY": 5}[verdict]
+    return int(verdict != "PASS")
 
 
 if __name__ == "__main__":

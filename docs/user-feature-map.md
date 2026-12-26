@@ -191,8 +191,8 @@ needs_live: `true`
 - 기존 시험 정의: `scripts/e2e/tui_relay/test_herdr_observe.py::HerdrTextClear.test_clear_completion_shares_the_refusal_boundary`
 - 기존 시험 정의: `src/services/discord/commands/control/clear_end_tests.rs::a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg`
 - 기존 시험 정의: `src/services/discord/commands/control/herdr_recovery_tests.rs::live_clear_forgets_the_retired_selector_pg`
-- 부분 시나리오 `E-50` (needs_live): Claude Herdr 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. pipe 칸은 기존 전달 검사만 유지한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
-- 부분 시나리오 `E-51` (needs_live): Codex Herdr 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다. pipe 칸은 기존 전달 검사만 유지한다.
+- 부분 시나리오 `E-50` (needs_live): Claude hc와 수동 Herdr 칸은 fresh_session_after_clear의 새 native 세션·새 세션 첫 프롬프트·직전 대화 복원 단언을 실제 평가한다. !clear 자동 경로이며 실제 Discord slash 상호작용은 별도 Rust action 시험과 배포 뒤 사람의 /clear로 검증한다.
+- 부분 시나리오 `E-51` (needs_live): Codex hc와 수동 Herdr 칸은 새 native 세션의 첫 프롬프트에서 직전 대화 복원과 이전 세션 ID·파일 경로를 확인한다.
 
 | 적용 조합·qualifier/source | 필수 단언 | live 명세 | 상태 |
 | --- | --- | --- | --- |
