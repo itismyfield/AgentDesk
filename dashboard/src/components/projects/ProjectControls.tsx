@@ -101,8 +101,8 @@ export default function ProjectControls({ project, tr, connected, stale, observe
       show(tr("상태를 복사했어요.", "Status copied."));
     } catch { show(tr("복사할 수 없어요.", "Could not copy.")); }
   };
-  return (
-    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, onToggle: () => setOpen(!open) }}>
+  return <>
+    <AgentDetailSection title={tr("프로젝트 제어", "Project controls")} fold={{ foldable: true, open, keepMounted: true, onToggle: () => setOpen(!open) }}>
       <div className="grid min-w-0 gap-2 text-[13px] [overflow-wrap:anywhere]">
         <div className="flex flex-wrap items-center gap-2">
           <select className={inputClass + " w-full sm:w-72"} aria-label={tr("일감 편집", "Edit item")} name="task" value={selection} disabled={busy} onChange={(e) => { select(e.target.value); show(""); }}>
@@ -127,7 +127,6 @@ export default function ProjectControls({ project, tr, connected, stale, observe
         {connected && online && stale && <span>{tr("최신 상태를 확인하기 전까지 변경을 잠갔어요.", "Changes are locked until the latest state is confirmed.")}</span>}
         {facts.edit_denied && <span>{tr("세션과 실행이 모두 끝난 뒤 편집하고 재개할 수 있어요.", "Editing and resuming require all sessions and runs to settle.")}</span>}
         {selection === "+" ? <ProjectItemForm {...props} /> : task && <ExistingItem key={task.id} {...props} task={task} />}
-        {message && <span role="status">{message}</span>}
         {connecting && <ConnectDeviceDialog tr={tr} followUp={tr("변경 전 상태를 다시 확인해요.", "The project will be checked again.")} onClose={() => connect(undefined)} onConnected={async () => {
           const latest = await refresh();
           connect(undefined);
@@ -136,5 +135,6 @@ export default function ProjectControls({ project, tr, connected, stale, observe
         }} />}
       </div>
     </AgentDetailSection>
-  );
+    {message && <span role="status" className="text-[13px] [overflow-wrap:anywhere]">{message}</span>}
+  </>;
 }

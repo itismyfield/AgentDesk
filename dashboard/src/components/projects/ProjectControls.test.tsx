@@ -137,6 +137,21 @@ it("keeps focus, draft, current values and successors on conflict, and locks off
   expect(field("title").value).toBe("내 초안");
 });
 
+it.each([
+  ["a new item", { id: "n1", title: "새 제목", priority: "0", issue_number: "7", acceptance: "첫째\n둘째" }],
+  ["an edited item", { title: "고친 제목", priority: "0", issue_number: "7", acceptance: "첫째\n둘째" }],
+])("keeps what was typed for %s while the controls are folded", async (_, typed) => {
+  project.controls.tasks = [task("a")];
+  await show();
+  await ("id" in typed ? click("일감 추가") : fill("task", "a"));
+  for (const [name, value] of Object.entries(typed)) await fill(name, value);
+  await click("프로젝트 제어");
+  expect([...el.querySelectorAll("form")].every((form) => form.closest("[hidden]"))).toBe(true);
+  await click("프로젝트 제어");
+  expect(field("title").closest("[hidden]")).toBeNull();
+  expect(Object.fromEntries(Object.keys(typed).map((name) => [name, field(name).value]))).toEqual(typed);
+});
+
 it("keeps typing through a background refresh and saves the complete draft afterwards", async () => {
   project.status = "active";
   project.controls.tasks = [task("a")];
@@ -269,7 +284,9 @@ it("shows validation and server cycle paths while protecting pinned criteria and
   expect(button("일감 저장").disabled).toBe(true);
   await fill("depends_on", "b");
   await click("일감 저장");
-  expect(el.textContent).toContain("a → b → a");
+  await click("프로젝트 제어");
+  const refused = [...el.querySelectorAll("[role=status]")].find((line) => line.textContent!.includes("a → b → a"));
+  expect(refused!.closest("[hidden]")).toBeNull();
   expect(sent).toEqual([{ expected_revision: 1, depends_on: ["b"] }]);
 });
 
