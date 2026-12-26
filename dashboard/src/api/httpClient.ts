@@ -4,8 +4,6 @@ import { credentialScope, onCredentialChange, requireAuthentication } from "./au
 
 const BASE = "";
 const REQUEST_TIMEOUT_MS = 15_000;
-// Receipt and token-analytics GETs aggregate on the server for up to ~80s. A retry would only
-// start the same aggregation again, so these wait once, long enough, and never retry.
 export const SLOW_AGGREGATE_GET: Readonly<Pick<RequestOptions, "timeoutMs" | "maxRetries">> = {
   timeoutMs: 120_000,
   maxRetries: 0,
@@ -19,20 +17,14 @@ export interface Parser<T> {
 
 export type WireInput<Schema extends z.ZodType, Response extends z.input<Schema>> = Response;
 
-// ── GET deduplication ──
 const inflightGets = new Map<string, Promise<unknown>>();
 export interface CachedGetEntry<T = unknown> {
   data: T;
   fetchedAt: number;
 }
-// #2050 P3 finding 12 — bound response cache (insertion-order LRU) + TTL on
-// read so a long-lived SPA tab stops leaking memory linearly with unique
-// query strings.
 const CACHED_GET_MAX_ENTRIES = 200;
 const CACHED_GET_TTL_MS = 60_000;
 const cachedGets = new Map<string, CachedGetEntry>();
-// Last ETag and body per GET, in memory only: authenticated requests use
-// no-store, so the browser never revalidates for us.
 const ETAG_MAX_ENTRIES = 200;
 const etagBodies = new Map<string, { etag: string; payload: unknown }>();
 onCredentialChange(() => {
@@ -41,8 +33,6 @@ onCredentialChange(() => {
   etagBodies.clear();
 });
 
-// #2050 P3 finding 17 — strip `fresh=1` from cache key so forceRefresh
-// updates the same slot non-fresh callers look up.
 function cacheKeyForUrl(url: string): string {
   if (!url.includes("fresh=1")) return url;
   return url
@@ -76,20 +66,16 @@ function rememberEtagBody(url: string, etag: string | null, payload: unknown): v
   etagBodies.set(url, { etag, payload });
 }
 
-// ── Global error listener for toast integration ──
 type ApiErrorListener = (url: string, error: Error) => void;
 let apiErrorListener: ApiErrorListener | null = null;
 export function onApiError(listener: ApiErrorListener | null): void {
   apiErrorListener = listener;
 }
 
-// #2050 P2 finding 9 — typed API error carrying status + server `code` so
-// the previously-dead isApiRequestError guard has real fields to branch on.
 export class ApiRequestError extends Error {
   readonly code: string;
   readonly status: number;
   readonly serverCode?: string;
-  /** Parsed JSON error payload, for callers that render server-specific fields. */
   readonly body?: unknown;
   constructor(
     message: string,
@@ -108,7 +94,6 @@ export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
   maxRetries?: number;
   suppressErrorToast?: boolean;
-  /** false sends a new GET even while the same URL is already in flight. */
   shareInflight?: boolean;
 }
 
@@ -155,7 +140,6 @@ function isAbortError(error: Error): boolean {
 }
 
 export function readCachedGet<T>(url: string): CachedGetEntry<T> | null {
-  // #2050 P3 finding 12/17 — normalize fresh=1 + expire stale entries on read.
   const key = cacheKeyForUrl(url);
   const cached = cachedGets.get(key);
   if (!cached) return null;
@@ -255,8 +239,6 @@ async function send<T>(
           const err = (body ?? { error: "unknown" }) as { error?: string; code?: unknown; error_code?: unknown };
           auth.signal.throwIfAborted();
           if (res.status === 401) requireAuthentication("로그인이 풀렸거나 토큰이 바뀌었어요. 다시 로그인해 주세요.");
-          // #2050 P2 finding 9 — throw typed ApiRequestError with status +
-          // server-supplied code so isApiRequestError has a real field.
           const serverCode =
             typeof err.code === "string"
               ? err.code
@@ -277,7 +259,6 @@ async function send<T>(
         auth.signal.throwIfAborted();
         const payload = parser ? parser.parse(rawPayload) : (rawPayload as T);
         if (isGet) {
-          // Only validated payloads reach this cache when a parser is supplied.
           storeCachedGet(url, payload);
           rememberEtagBody(url, res.headers?.get("ETag") ?? null, payload);
         }
@@ -308,10 +289,6 @@ async function send<T>(
     throw lastError ?? new Error(`Request failed: ${url}`);
   };
 
-  // #2050 P2 finding 11 — wire apiErrorListener into the deduplicated promise
-  // so concurrent callers sharing the same in-flight GET observe consistent
-  // error reporting. Previously only the *first* caller's outer .catch
-  // triggered the toast; B/C/etc got the rejection silently.
   const decorated = execute()
     .catch((error) => {
       const resolvedError =
@@ -330,10 +307,6 @@ async function send<T>(
   return decorated;
 }
 
-/**
- * For handlers that answer failures with a JSON body the caller renders as data
- * (onboarding). 401 still goes through the shared re-login flow and rejects.
- */
 export async function requestOnboardingCompleteWithErrorBody(opts: RequestOptions): Promise<Partial<DashboardResponses["OnboardingCompleteResponse"]>> {
   try {
     return await request("/api/onboarding/complete", { ...opts, suppressErrorToast: true }, "OnboardingCompleteResponse");
