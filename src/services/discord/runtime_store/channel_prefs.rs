@@ -38,7 +38,7 @@ pub(super) async fn change(
 }
 
 const TERMINAL: &str = "channel_pref:terminal:";
-const MOVE: &str = "channel_pref:terminal_move:";
+pub(crate) const MOVE: &str = "channel_pref:terminal_move:";
 
 async fn by_channel(pool: &PgPool, prefix: &str) -> Result<HashMap<u64, String>, String> {
     let rows: Vec<(String, String)> =
@@ -73,13 +73,13 @@ pub async fn terminal_moves(pool: &PgPool) -> Result<Vec<(u64, TerminalMove)>, S
     saved.map(read).collect()
 }
 
-pub async fn begin_terminal_move(
-    pool: &PgPool,
+pub async fn begin_terminal_move<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     channel: u64,
     moved: &TerminalMove,
 ) -> Result<(), String> {
     let value = serde_json::to_string(moved).map_err(|error| error.to_string())?;
-    let put = put_kv_meta(pool, &format!("{MOVE}{channel}"), &value).await;
+    let put = put_kv_meta(db, &format!("{MOVE}{channel}"), &value).await;
     put.map_err(|error| error.to_string())
 }
 
@@ -92,6 +92,9 @@ pub async fn end_terminal_move(
     let mut tx = pool.begin().await.map_err(text)?;
     if let Some(host) = saved {
         put_kv_meta(&mut *tx, &format!("{TERMINAL}{channel}"), host)
+            .await
+            .map_err(text)?;
+        crate::db::dispatched_sessions::hosted_execution::external::mark_managed(&mut *tx, channel)
             .await
             .map_err(text)?;
     }

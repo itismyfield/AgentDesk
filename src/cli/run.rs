@@ -144,11 +144,15 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::CodexHookRelay(_)
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
+        | Commands::Bind { .. }
+        | Commands::Unbind { .. }
+        | Commands::Bindings
         | Commands::Herdr(..)
         | Commands::O(..) => false,
     }
 }
 
+use super::{client::cmd_api, herdr::ADOPT_ROUTE};
 pub(crate) fn execute(
     command: Commands,
     json: bool,
@@ -474,6 +478,19 @@ pub(crate) fn execute(
         Commands::ReleaseMigratePostgres => exit_for_cli(super::direct::run_async(
             super::direct::cmd_release_migrate_postgres(),
         )),
+        Commands::Bind { channel } => {
+            let body = serde_json::json!({"pid":std::process::id(),"parent_channel_id":channel});
+            exit_for_cli(cmd_api("POST", ADOPT_ROUTE, Some(&body.to_string()), None))
+        }
+        Commands::Unbind { thread } => {
+            let id = thread.map_or_else(
+                || format!("self?pid={}", std::process::id()),
+                |id| id.to_string(),
+            );
+            let path = format!("{}/{id}", super::herdr::ADOPT_ROUTE);
+            exit_for_cli(super::client::cmd_api("DELETE", &path, None, None))
+        }
+        Commands::Bindings => exit_for_cli(cmd_api("GET", ADOPT_ROUTE, None, None)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::Project(command) => {

@@ -179,6 +179,16 @@ impl HostIo for GatewayHost {
             ShadowProvider::Claude => ProviderKind::Claude,
             ShadowProvider::Codex => ProviderKind::Codex,
         };
+        #[cfg(unix)]
+        if crate::services::session_host::thread_host::registration(channel).is_some() {
+            use crate::services::session_host::herdr::external_probe;
+            return external_probe::available(channel, provider.as_str())
+                .await
+                .then_some(ProducerObservation {
+                    presence: ProducerPresence::Absent,
+                    incarnation: None,
+                });
+        }
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let reading =

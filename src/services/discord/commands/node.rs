@@ -278,11 +278,12 @@ pub(in crate::services::discord) async fn cmd_node(ctx: Context<'_>) -> Result<(
     let revision = preference.as_ref().map_or(0, |row| row.revision);
     let selected = preference.and_then(|row| row.home_instance_id);
     let current = selected.as_deref().unwrap_or("기본 라우팅");
+    let count = nodes.len();
     let components = build_node_picker_components(&nodes, selected.as_deref());
     let posted = text_reply::send(
         ctx,
         CreateReply::default()
-            .content(format!("현재 선택: `{current}`\n선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."))
+            .content(format!("현재 선택: `{current}` · 노드 {count}개\n선택하면 현재 채널과 스레드의 대화를 비우고 다음 글부터 새 세션을 엽니다."))
             .components(components),
     )
     .await?

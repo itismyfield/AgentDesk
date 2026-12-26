@@ -88,6 +88,7 @@ discord:
   message_read_channel_ids: []
   decisions:
     forums_by_category: {}
+    quiet_categories: []
   secretary_channels: []
   bots:
     provider:
@@ -157,7 +158,6 @@ agents:
         reasoning_effort: null
         peer_agents: null
         thread_inherit: true
-        a2ui_enabled: false
         dispatch_profile: null
         isolate_override: null
         name: "td-cc"

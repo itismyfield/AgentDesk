@@ -317,8 +317,18 @@ impl<'a> Place<'a> {
             idempotency_key: &nonce,
             labels: &labels,
         };
+        let proceed = self.runtime.block_on(async {
+            use super::{herdr::external_probe::available, thread_host::registration};
+            use crate::db::dispatched_sessions::hosted_execution::external::detached;
+            !detached(self.pool, &self.owner.channel_id)
+                .await
+                .unwrap_or(true)
+                && (registration(self.channel).is_none()
+                    || available(self.channel, &self.owner.provider).await)
+        });
         let made = match reserved.checked.begin_effect() {
-            Ok(_permit) => make(host, &spec),
+            Ok(_permit) if proceed => make(host, &spec),
+            Ok(_) => Made::Nothing("the registered conversation is unavailable".into()),
             Err(why) => Made::Nothing(why),
         };
         let unclear = |detail: String| {
@@ -443,6 +453,9 @@ impl<'a> Place<'a> {
             return;
         }
         let committed = match state {
+            HostedState::Retired if super::thread_host::registration(self.channel).is_some() => {
+                return;
+            }
             HostedState::Retired => false,
             HostedState::Bound if self.holds(record) && self.carried(record) => true,
             HostedState::Bound | HostedState::Pending => return,

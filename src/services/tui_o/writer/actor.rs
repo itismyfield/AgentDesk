@@ -47,6 +47,7 @@ pub type Unsettled = watch::Sender<Option<usize>>;
 /// read it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undelivered {
+    pub unresolved: usize,
     /// Derived items and pending local retries not delivered yet.
     pub owed: usize,
     /// Input notices included in `owed`, counting queued work and durable evidence once.
@@ -237,7 +238,6 @@ mod notice_settlement;
 pub mod notice_work;
 
 pub(in crate::services::tui_o::writer) mod automatic_age;
-pub mod codex_retention;
 // Test seams for the actor tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 mod test_access;
@@ -692,6 +692,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .retired_lineage_pending(store, &source_key(&link.source))
         });
         Some(Undelivered {
+            unresolved: store.ledger().unresolved_count(),
             owed,
             notice_owed,
             prepared,
