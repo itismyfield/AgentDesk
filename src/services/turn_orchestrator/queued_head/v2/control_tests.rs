@@ -10,7 +10,7 @@ use crate::services::turn_orchestrator::{
     ActiveTurnKind, ChannelMailboxHandle, ChannelMailboxRegistry, QueuePersistenceContext,
     TurnAdmissionOrder,
 };
-use poise::serenity_prelude::UserId;
+use poise::serenity_prelude::{ChannelId, UserId};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -670,6 +670,6 @@ fn a_boot_item_cleared_before_the_merge_stays_cleared() {
             retry,
             Ok(Admitted::Duplicate) | Err(AdmitError::SourceAlreadyKnown)
         ));
-        assert_eq!(ids(&v2(&handle).await), []);
+        assert!(ids(&v2(&handle).await).is_empty());
     });
 }

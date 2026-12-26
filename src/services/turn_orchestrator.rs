@@ -944,7 +944,7 @@ fn input_mailbox_step(
     let Some(msg) = registry_purge::gate_closed_arm(&state, channel_id, msg) else {
         return state;
     };
-    let Some(msg) = queued_head::route_v2(&mut state, channel_id, msg) else {
+    let Some(msg) = queued_head::route_v2(&mut state, msg) else {
         return state;
     };
     match msg {
@@ -2232,7 +2232,7 @@ mod enqueue_refusal_reason_tests {
             handle.v2_adopt(path, namespace).await.unwrap();
             for (id, path) in [(74, "one.png"), (75, "two.png")] {
                 let mut input = human(id, 7, "");
-                input.pending_uploads = vec![format!("[File uploaded] {path}")];
+                input.pending_uploads = vec![format!("[File uploaded] {path}").into()];
                 assert_eq!(
                     handle
                         .v2_admit_ticket(item(channel, &input), format!("upload-{id}"))

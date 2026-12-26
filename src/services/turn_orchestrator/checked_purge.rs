@@ -102,7 +102,7 @@ mod herdr {
             "PurgeQueueIfUnchanged"
         }
 
-        pub(in crate::services::turn_orchestrator) fn run_v2(
+        pub(in crate::services::turn_orchestrator) fn run(
             self,
             state: &mut ChannelMailboxState,
             channel_id: ChannelId,

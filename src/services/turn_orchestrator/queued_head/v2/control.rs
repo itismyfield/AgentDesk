@@ -7,12 +7,11 @@ use crate::services::turn_orchestrator::{
     HasPendingSoftQueueResult, QueuedCancelTarget, RestartDrainResult,
     pending_queue_persistence::pending_queue_item_to_intervention,
 };
-use poise::serenity_prelude::{ChannelId, MessageId};
+use poise::serenity_prelude::MessageId;
 use std::time::{Instant, SystemTime};
 
 pub(in crate::services::turn_orchestrator) fn route(
     state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
     msg: M,
 ) -> Option<M> {
     let Some(owner) = state.queued_head.v2.as_mut() else {
@@ -38,7 +37,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::PurgeQueue { .. }
         | M::Clear { .. } => return Some(msg),
         #[cfg(unix)]
-        M::PurgeQueueIfUnchanged(request) => request.run_v2(state, channel_id),
+        M::PurgeQueueIfUnchanged(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::HardStop { .. } | M::TurnFixture(_) | M::AgeActiveTurnForTest { .. } => {
             return Some(msg);

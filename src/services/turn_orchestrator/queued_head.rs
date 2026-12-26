@@ -202,10 +202,9 @@ impl HeadLedger {
 
 pub(super) fn route_v2(
     state: &mut ChannelMailboxState,
-    channel_id: ChannelId,
     msg: super::ChannelMailboxMsg,
 ) -> Option<super::ChannelMailboxMsg> {
-    v2::control::route(state, channel_id, msg)
+    v2::control::route(state, msg)
 }
 
 /// A turn claim never starts ahead of a reserved or unresolved head, nor over an unreadable record.
@@ -254,11 +253,12 @@ mod claim {
     }
 
     impl HeadMsg {
-        pub(in crate::services::turn_orchestrator) fn refuse(self, error: String) {
+        pub(in crate::services::turn_orchestrator) fn refuse(self, error: String) -> &'static str {
             match self {
                 Self::V2(msg) => msg.refuse(),
                 Self::AgyQueue(check) => check.refuse(error),
             }
+            "QueuedHead"
         }
     }
 
