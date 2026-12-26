@@ -516,10 +516,13 @@ fn explained(reason: &str) -> AppResult<&str> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stop {
     mode: StopMode,
-    #[serde(flatten)]
-    command: control::Command,
+    reason: String,
+    expected_control_epoch: Option<i64>,
+    expected_pipeline_revision: Option<i64>,
+    expected_revision: Option<i64>,
 }
 
 pub async fn stop(
@@ -529,17 +532,15 @@ pub async fn stop(
     body: Body<Stop>,
 ) -> AppResult<Json<ProjectStopResponse>> {
     let body = strict_body(body)?;
-    explained(&body.command.reason)?;
+    explained(&body.reason)?;
+    let command = control::Command {
+        reason: body.reason,
+        expected_control_epoch: body.expected_control_epoch,
+        expected_pipeline_revision: body.expected_pipeline_revision,
+        expected_revision: body.expected_revision,
+    };
     let workspaces = &scope.config.workspaces;
-    let stopped = control::stop(
-        &scope.pool,
-        workspaces,
-        &id,
-        body.mode,
-        &actor,
-        body.command,
-    )
-    .await;
+    let stopped = control::stop(&scope.pool, workspaces, &id, body.mode, &actor, command).await;
     let (_, cancel) = stopped.map_err(error)?;
     let project = scope.card(&id).await?;
     Ok(Json(ProjectStopResponse { project, cancel }))

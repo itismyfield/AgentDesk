@@ -180,17 +180,13 @@ impl Project {
         Ok(())
     }
 
-    async fn edit_at(&self, conn: &mut PgConnection) -> Result<()> {
-        self.editable()?;
-        if self.control == Control::Stopped {
-            Activity::read(conn, &self.id).await?.quiet()?;
+    async fn edit_at(&self, conn: &mut PgConnection, touches_runs: bool) -> Result<()> {
+        if !touches_runs && self.control != Control::Stopped {
+            return self.editable();
         }
-        Ok(())
-    }
-
-    async fn graph_editable(&self, conn: &mut PgConnection, touches_runs: bool) -> Result<()> {
-        let activity = Activity::read(conn, &self.id).await?;
-        activity.graph(self, touches_runs)
+        Activity::read(conn, &self.id)
+            .await?
+            .edit(self, touches_runs)
     }
 
     fn check_version(&self, epoch: Option<i64>, definition: Option<i64>) -> Result<()> {
@@ -206,11 +202,13 @@ impl Project {
         Ok(())
     }
 
-    fn allows_stop(&self, mode: StopMode) -> bool {
-        self.control == Control::Running
-            || (self.control == Control::Stopping
-                && self.stop_mode == Some(StopMode::Finish)
-                && mode == StopMode::Immediate)
+    fn allows_stop(&self, mode: StopMode, has_sessions: bool) -> bool {
+        let immediate = mode == StopMode::Immediate;
+        match self.control {
+            Control::Running => true,
+            Control::Stopping => immediate && self.stop_mode == Some(StopMode::Finish),
+            Control::Stopped => immediate && has_sessions,
+        }
     }
 
     pub fn live(&self) -> bool {
@@ -252,25 +250,27 @@ impl Activity {
     }
 
     fn quiet(&self) -> Result<()> {
-        if self.sessions > 0 || self.unsettled > 0 {
-            return Err(conflict(
-                "project_busy",
-                "세션과 실행이 끝날 때까지 기다려 주세요.",
-            ));
+        match (self.sessions, self.unsettled) {
+            (0, 0) => Ok(()),
+            (0, _) => Err(conflict("project_busy", "실행이 끝나야 합니다.")),
+            _ => Err(Self::session_live()),
         }
-        Ok(())
     }
 
-    fn graph(&self, project: &Project, touches_runs: bool) -> Result<()> {
+    fn session_live() -> ProjectError {
+        conflict(
+            "project_session_live",
+            "작업이나 리뷰 세션을 먼저 끝내세요.",
+        )
+    }
+
+    fn edit(&self, project: &Project, touches_runs: bool) -> Result<()> {
         project.editable()?;
-        if touches_runs && (self.working || self.sessions > 0) {
-            return Err(conflict(
-                "project_session_live",
-                "작업이나 리뷰 세션을 끝낸 뒤에 의존 관계를 고치세요.",
-            ));
+        if project.control == Control::Stopped {
+            return self.quiet();
         }
-        if project.control == Control::Stopped || self.external > 0 || self.unknown > 0 {
-            self.quiet()?;
+        if touches_runs && (self.working || self.sessions > 0) {
+            return Err(Self::session_live());
         }
         Ok(())
     }
@@ -496,7 +496,7 @@ pub async fn patch(
 ) -> Result<Project> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, id).await?;
-    project.edit_at(&mut tx).await?;
+    project.edit_at(&mut tx, false).await?;
     let mut version = |field| {
         patch
             .remove(field)

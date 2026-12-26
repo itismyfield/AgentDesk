@@ -45,7 +45,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
   const changed = draft && (draft.revision !== item?.revision || JSON.stringify(base) !== JSON.stringify(now));
   const controls = project.controls!;
   const pinned = item?.pipeline_revision_id != null || !!item?.pinned_spec;
-  const dependenciesLocked = pinned ? !!controls.graph_denied : controls.unknown > 0 || controls.external > 0;
+  const dependenciesLocked = pinned && !!controls.graph_denied;
   const block = locked || Boolean(controls.edit_denied);
   const readOnly = (key: Field) => !!controls.edit_denied || (key === "id" && !!item) || (key === "depends_on" && dependenciesLocked)
     || (pinned && (key === "repo" || key === "acceptance"));
@@ -78,7 +78,7 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
       return { id: item?.acceptance[index]?.id ?? "criterion-" + n++, text };
     });
   }
-  const disabled = block || !!invalid || busy || changed || !Object.keys(fields).length || (dependenciesLocked && !!fields.depends_on && (!!item || !!needs.length));
+  const disabled = block || !!invalid || busy || changed || !Object.keys(fields).length || (dependenciesLocked && !!fields.depends_on);
   const followers = controls.tasks.filter((t) => t.depends_on.includes(task?.id ?? ""));
   return (
     <form className="grid gap-2 rounded-[var(--r-md)] border border-[var(--line-soft)] bg-[var(--bg-2)] p-3" onSubmit={(e) => {
@@ -93,14 +93,14 @@ export function ProjectItemForm({ project, item, task, locked, busy, run, tr }: 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {(Object.keys(names) as Field[]).map((key) => {
           const props = {
-            name: key, value: data[key], className: inputClass, disabled: readOnly(key) || (key === "priority" && (locked || busy)),
+            name: key, value: data[key], className: inputClass, disabled: readOnly(key) || (key === "priority" && busy),
             onChange: (e: { target: { value: string } }) => setDraft({ base, revision: draft?.revision ?? item?.revision, fields: { ...draft?.fields, [key]: e.target.value } }),
           };
           return <label key={key} className={`grid min-w-0 content-start gap-1 ${key === "acceptance" ? "col-span-full" : ""}`}>
             {names[key]}
-            {key === "acceptance" ? <textarea {...props} readOnly={locked || busy} rows={2} /> : key === "priority"
+            {key === "acceptance" ? <textarea {...props} readOnly={busy} rows={2} /> : key === "priority"
               ? <select {...props}>{["", "0", "0'", "1", "2"].map((p) => <option key={p} value={p}>{p || "—"}</option>)}</select>
-              : <input {...props} readOnly={locked || busy} inputMode={key === "issue_number" ? "numeric" : "text"} />}
+              : <input {...props} readOnly={busy} inputMode={key === "issue_number" ? "numeric" : "text"} />}
             {changed && base[key] !== now[key] && <span className="whitespace-pre-wrap text-[var(--warn-fg)]">{tr("서버 값", "Server value")} · {now[key] || "—"}</span>}
           </label>;
         })}

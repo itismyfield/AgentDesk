@@ -83,7 +83,7 @@ pub async fn save(
 ) -> Result<Saved> {
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, project).await?;
-    project.graph_editable(&mut tx, true).await?;
+    project.edit_at(&mut tx, true).await?;
     if expected != project.pipeline_revision {
         let current = get(&mut tx, &project.id, project.pipeline_revision).await?;
         let changed = conflict(

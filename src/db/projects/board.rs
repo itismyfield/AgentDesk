@@ -395,8 +395,7 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
     let project = super::find(conn, id).await?;
     let activity = Activity::read(conn, id).await?;
     let quiet = activity.quiet().is_ok();
-    let stopped = project.control == Control::Stopped;
-    let can_resume = stopped && quiet;
+    let can_resume = project.control == Control::Stopped && quiet;
     let event_seq =
         sqlx::query_scalar("SELECT COALESCE(MAX(seq),0) FROM project_events WHERE project_id=$1")
             .bind(id)
@@ -435,19 +434,16 @@ async fn controls(conn: &mut PgConnection, id: &str) -> super::error::Result<Pro
         unsettled: activity.unsettled,
         unknown: activity.unknown,
         external: activity.external,
-        graph_denied: denied(activity.graph(&project, true)),
-        edit_denied: denied(
-            project
-                .editable()
-                .and_then(|_| if stopped { activity.quiet() } else { Ok(()) }),
-        ),
+        graph_denied: denied(activity.edit(&project, true)),
+        edit_denied: denied(activity.edit(&project, false)),
         can_start: project.status == ProjectStatus::Planned
             && project.control == Control::Running
             && quiet,
         can_resume,
         stop_modes: [StopMode::Immediate, StopMode::Finish]
             .into_iter()
-            .filter(|mode| project.status == ProjectStatus::Active && project.allows_stop(*mode))
+            .filter(|_| project.status == ProjectStatus::Active)
+            .filter(|mode| project.allows_stop(*mode, activity.sessions > 0))
             .collect(),
         tasks: rows.into_iter().map(|row| row.0).collect(),
     })

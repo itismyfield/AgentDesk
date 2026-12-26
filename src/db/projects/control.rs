@@ -54,7 +54,9 @@ pub async fn stop(
     let mut tx = pool.begin().await?;
     let mut project = lock(&mut tx, id).await?;
     let reason = command.into().check(&project)?;
-    if !project.allows_stop(mode) {
+    let revived =
+        project.control == Control::Stopped && !super::sessions(&mut tx, id).await?.is_empty();
+    if !project.allows_stop(mode, revived) {
         return Err(conflict(
             "already_stopping",
             "이미 멈추는 중이거나 멈췄습니다.",
@@ -89,7 +91,7 @@ pub async fn resume(
         return Err(conflict("not_stopped", "멈춘 프로젝트만 다시 시작합니다."));
     }
     let reason = command.into().check(&project)?;
-    project.edit_at(&mut tx).await?;
+    project.edit_at(&mut tx, false).await?;
     project.control = Control::Running;
     project.stop_mode = None;
     project.control_epoch += 1;
@@ -151,18 +153,18 @@ pub async fn patch<'a>(
 ) -> Result<Item> {
     let mut tx = pool.begin().await?;
     let project = lock(&mut tx, project).await?;
-    project.edit_at(&mut tx).await?;
     let uid = items::uid(&mut tx, &project.id, id).await?;
     let item = items::locked(&mut tx, &project.id, &[uid]).await?.remove(0);
+    let rewired = patch.contains_key("depends_on");
+    let pinned = item.pipeline_revision_id.is_some();
+    project.edit_at(&mut tx, rewired && pinned).await?;
     fresh("item", expected, item.revision)?;
     let changes = json!({"changes": patch, "pinned": item.pinned_spec.is_some()});
-    let rewired = patch.contains_key("depends_on");
     let (input, mut next): (ItemInput, Item) = overlaid(&item, patch)?;
     items::valid(&mut tx, &project, &input).await?;
     if input.id != item.id {
         return Err(invalid("item_invalid", "ID는 만든 뒤에 바꾸지 않습니다."));
     }
-    let pinned = item.pipeline_revision_id.is_some();
     if item.repo != next.repo && pinned {
         return Err(conflict(
             "item_repo_pinned",
@@ -171,7 +173,6 @@ pub async fn patch<'a>(
     }
     items::claim(&mut tx, &mut next, Some(&item)).await?;
     if rewired {
-        project.graph_editable(&mut tx, pinned).await?;
         items::depend(&mut tx, &item, true, &input.depends_on).await?;
     }
     next.revision += 1;
@@ -275,7 +276,7 @@ pub async fn act_at<'a>(
     let mut tx = pool.begin().await?;
     let uid = items::uid(&mut tx, project, item).await?;
     let mut opened = open(&mut tx, uid, false, workspaces).await?;
-    opened.project.edit_at(&mut tx).await?;
+    opened.project.edit_at(&mut tx, false).await?;
     if let Some(version) = expected {
         fresh("item", version.revision, opened.item.revision)?;
         opened
@@ -350,7 +351,7 @@ async fn repin_with_scope<'a>(
     let project = lock(&mut tx, project).await?;
     project.editable()?;
     if !synced {
-        project.graph_editable(&mut tx, true).await?;
+        project.edit_at(&mut tx, true).await?;
     }
     let uid = items::uid(&mut tx, &project.id, item).await?;
     if synced {
