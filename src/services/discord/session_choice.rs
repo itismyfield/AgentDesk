@@ -137,9 +137,9 @@ fn whole(text: &str) -> (String, bool) {
 }
 
 fn describe(window: &ChoiceWindow) -> Prompt {
-    let title = match window.record.kind {
-        Some(BlockedKind::Question) => "Claude가 질문했어요",
-        _ => "Claude가 권한을 요청했어요",
+    let (title, kind) = match window.record.kind {
+        Some(BlockedKind::Question) => ("Claude가 질문했어요", "질문"),
+        _ => ("Claude가 권한을 요청했어요", "권한 요청"),
     };
     let mut prompt = Prompt {
         title: title.into(),
@@ -148,10 +148,15 @@ fn describe(window: &ChoiceWindow) -> Prompt {
         request: None,
         choices: Vec::new(),
     };
-    let Some((seq, id, asked)) = choice_request(&window.nonce, |asked| asked_in(window, asked))
+    let Some((seq, id, asked, agent)) =
+        choice_request(&window.nonce, |asked| asked_in(window, asked))
     else {
         return prompt;
     };
+    if let Some(agent) = agent {
+        let who = format!("Claude의 서브에이전트 {}", collapsed(&whole(&agent).0));
+        prompt.title = format!("{} · {kind}", who.trim_end());
+    }
     prompt.request = Some((seq, id));
     match asked {
         ChoiceRequest::Permission(tool, target) => {
@@ -415,7 +420,8 @@ fn send(
     owner: impl FnOnce() -> Option<HostedExecution>,
     claim: impl FnOnce() -> bool,
 ) -> Sent {
-    let (Some((_, id)), Some(choice)) = (&card.prompt.request, card.prompt.choices.get(at)) else {
+    let (Some((seq, id)), Some(choice)) = (&card.prompt.request, card.prompt.choices.get(at))
+    else {
         return Sent::Changed;
     };
     let waiting = HostStatusObservation::Reported(window.record);
@@ -437,7 +443,7 @@ fn send(
             let windows = CHOICE_WINDOWS.borrow();
             windows.get(&card.channel).and_then(Option::as_ref) == Some(window)
                 && choice_request(&window.nonce, |asked| asked_in(window, asked))
-                    .map(|(seq, id, _)| (seq, id))
+                    .map(|(seq, id, ..)| (seq, id))
                     == card.prompt.request
         };
         match core.press_in(window.record, key, current) {
@@ -458,7 +464,7 @@ fn send(
             use HostStatusObservation::{Exited, Reported};
             released = seen != waiting && matches!(seen, Reported(_) | Exited);
         }
-        if released && let Some(answer) = choice_answer(&window.nonce, id) {
+        if released && let Some(answer) = choice_answer(&window.nonce, *seq, id) {
             match choice {
                 Answer::AllowOnce => return Sent::Confirmed("이번 한 번 허용했어요.".into()),
                 Answer::Deny => return Sent::Elsewhere,

@@ -645,6 +645,62 @@ pub(crate) mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
+    #[test]
+    fn choice_requests_keep_subagents_across_root_stop_and_prompt_changes() {
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let root = json!({"prompt_id":"root-1","tool_name":"Bash","tool_use_id":"root","tool_input":{"command":"make"}});
+        let child = json!({"agent_id":"child-a","agent_type":"Explore","tool_name":"Bash","tool_use_id":"child","tool_input":{"command":"make"}});
+        let hook = |kind, payload: &Value| note_choice_hook(&nonce, &kind, payload);
+        let matching = |request: &ChoiceRequest| matches!(request, ChoiceRequest::Permission(tool, target) if tool == "Bash" && target == "make");
+        for payload in [&root, &child] {
+            hook(HookEventKind::PreToolUse, payload);
+            let mut ask = payload.clone();
+            ask["tool_use_id"] = Value::Null;
+            ask.as_object_mut().unwrap().remove("agent_type");
+            hook(HookEventKind::PermissionRequest, &ask);
+        }
+        assert!(choice_request(&nonce, matching).is_none());
+        hook(HookEventKind::Stop, &json!({}));
+        let (seq, id, _, agent) = choice_request(&nonce, matching).unwrap();
+        assert_eq!((id.as_str(), agent.as_deref()), ("child", Some("Explore")));
+
+        let mut next_root = root.clone();
+        next_root["prompt_id"] = json!("root-2");
+        next_root["tool_input"]["command"] = json!("ls");
+        hook(HookEventKind::PreToolUse, &next_root);
+        assert_eq!(choice_request(&nonce, matching).unwrap().0, seq);
+        let mut sibling = child.clone();
+        sibling["agent_id"] = json!("child-b");
+        sibling["tool_input"]["command"] = json!("ls");
+        hook(HookEventKind::PreToolUse, &sibling);
+        assert!(choice_request(&nonce, matching).is_none());
+        hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-b"}));
+        assert_eq!(choice_request(&nonce, matching).unwrap().0, seq);
+
+        hook(HookEventKind::PostToolUseFailure, &sibling);
+        assert_eq!(choice_request(&nonce, matching).unwrap().0, seq);
+        let mut end = child.clone();
+        end.as_object_mut().unwrap().remove("agent_type");
+        hook(HookEventKind::PostToolUseFailure, &end);
+        assert!(choice_request(&nonce, matching).is_none());
+        assert_eq!(choice_answer(&nonce, seq, "child"), Some(Value::Null));
+        assert_eq!(choice_answer(&nonce, seq, "different"), None);
+        hook(HookEventKind::Stop, &json!({}));
+        assert_eq!(choice_answer(&nonce, seq, "child"), Some(Value::Null));
+        hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
+        assert_eq!(choice_answer(&nonce, seq, "child"), None);
+        let mut unnamed = child.clone();
+        unnamed["agent_type"] = json!("");
+        hook(HookEventKind::PreToolUse, &unnamed);
+        hook(HookEventKind::PermissionRequest, &unnamed);
+        assert_eq!(
+            choice_request(&nonce, matching).unwrap().3.as_deref(),
+            Some("")
+        );
+        hook(HookEventKind::SubagentStop, &json!({"agent_id":"child-a"}));
+        assert!(choice_request(&nonce, matching).is_none());
+    }
+
     #[tokio::test]
     async fn receiver_drops_empty_payload_for_non_stop_event() {
         for (uri, payload, expected, stop_session) in [
