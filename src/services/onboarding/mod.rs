@@ -1526,12 +1526,11 @@ fn write_agentdesk_config(
     }
     let config_path = onboarding_config_path(runtime_root);
     let mut config = load_onboarding_config(&config_path)?;
+    let existing = crate::config::session_hosts::tui_channels(&config);
     for mapping in resolved_channels {
-        let workspace = tilde_display_path(&runtime_root.join("workspaces").join(&mapping.role_id));
         let agent = onboarding_agent(&mut config, &mapping.role_id, provider, mapping.kind)?;
-        let mut channel =
-            onboarding_channel(agent, provider, &mapping.channel_id, &mapping.channel_name);
-        channel.workspace = Some(workspace);
+        let (id, name) = (&mapping.channel_id, &mapping.channel_name);
+        let channel = onboarding_channel(runtime_root, agent, provider, id, name)?;
         let role = role_projection_from_channel(agent, provider, &channel);
         let prompt = mapping.system_prompt.as_deref().unwrap_or_default();
         let answers = (mapping.secretary_answers.as_deref())
@@ -1548,15 +1547,11 @@ fn write_agentdesk_config(
     }
 
     apply_discord_config(&mut config, body, provider)?;
-    let fresh: Vec<u64> = resolved_channels
-        .iter()
-        .filter_map(|m| m.channel_id.parse().ok())
-        .collect();
     let engine = body.engine.as_deref().and_then(HostKind::from_label);
     let _ = crate::config::session_hosts::configure_onboarding_core(
         &mut config,
         provider,
-        (engine, &fresh),
+        (engine, &existing),
         crate::services::session_host::registry::onboarding_core,
     );
     crate::config::save_to_path(&config_path, &config)
@@ -1860,17 +1855,6 @@ fn persist_complete_filesystem_artifacts(
         )
     })?;
     let workspaces_dir = root.join("workspaces");
-    std::fs::create_dir_all(&workspaces_dir).map_err(|error| {
-        format!(
-            "failed to create workspaces dir {}: {error}",
-            workspaces_dir.display()
-        )
-    })?;
-    for mapping in resolved_channels {
-        let ws_dir = workspaces_dir.join(&mapping.role_id);
-        std::fs::create_dir_all(&ws_dir)
-            .map_err(|error| format!("failed to create workspace {}: {error}", ws_dir.display()))?;
-    }
     write_agentdesk_config(root, body, provider, resolved_channels)
         .map_err(|error| format!("failed to write agentdesk.yaml: {error}"))?;
     for (name, token) in [

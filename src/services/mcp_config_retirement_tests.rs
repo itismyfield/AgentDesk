@@ -1,4 +1,5 @@
 use super::*;
+use std::process::Command;
 
 pub(super) fn isolated(run: impl FnOnce(&Path)) {
     let name = std::thread::current().name().unwrap().to_string();

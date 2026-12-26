@@ -52,10 +52,21 @@ struct Registered {
     onboarding: Option<(&'static str, EngineInstall)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum EngineInstall {
     Run(&'static str),
     Open(&'static str),
+}
+
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub struct OnboardingEngine {
+    pub engine: &'static str,
+    pub note: &'static str,
+    pub usability: CoreEngineUsability,
+    pub install: EngineInstall,
 }
 
 const REX_INSTALL: EngineInstall = if cfg!(target_os = "macos") {
@@ -111,7 +122,9 @@ pub fn hosted_kinds() -> impl Iterator<Item = HostKind> {
     HOSTS.iter().map(|host| host.kind)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "state", content = "error", rename_all = "snake_case")]
 pub enum CoreEngineUsability {
     Absent,
     Usable,
@@ -226,35 +239,26 @@ fn run_bounded(mut command: Command, timeout: Duration, timed_out: &str) -> Resu
     Err(detail)
 }
 
-pub fn onboarding_engines() -> Vec<(HostKind, CoreEngineUsability, &'static str, EngineInstall)> {
+pub fn onboarding_engines() -> Vec<OnboardingEngine> {
     core_engine_usability(&[])
         .into_iter()
-        .filter_map(|(kind, state)| {
+        .filter_map(|(kind, usability)| {
             let (note, install) = registered(kind)?.onboarding?;
-            Some((kind, state, note, install))
+            Some(OnboardingEngine {
+                engine: kind.label(),
+                note,
+                usability,
+                install,
+            })
         })
         .collect()
 }
 
-pub fn preselected_engine(
-    engines: &[(HostKind, CoreEngineUsability, &'static str, EngineInstall)],
-    current: Option<HostKind>,
-) -> Option<HostKind> {
-    let usable: Vec<_> = (engines.iter())
-        .filter(|engine| engine.1 == CoreEngineUsability::Usable)
-        .map(|engine| engine.0)
-        .collect();
-    [current, Some(HostKind::HerdrCore)]
-        .into_iter()
-        .flatten()
-        .find(|kind| usable.contains(kind))
-        .or_else(|| usable.first().copied())
-}
-
-pub fn install_engine(kind: HostKind) -> Result<(), String> {
-    match registered(kind).and_then(|host| host.onboarding) {
+pub fn install_engine(label: &str) -> Result<(), String> {
+    let host = HostKind::from_label(label).and_then(registered);
+    match host.and_then(|host| host.onboarding) {
         Some((_, EngineInstall::Run(script))) => run_install(script, Duration::from_secs(600)),
-        _ => Err(format!("{} has no install command here", kind.label())),
+        _ => Err(format!("{label:?} has no install command here")),
     }
 }
 

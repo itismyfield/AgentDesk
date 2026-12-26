@@ -1,5 +1,4 @@
 use super::*;
-use serde_json::json;
 use std::time::Duration;
 
 const EXCLUDED_MEMENTO_TOOLS: &[&str] = &[
@@ -198,7 +197,10 @@ fn read_object(path: &Path) -> Result<Value, String> {
     Ok(value)
 }
 
-fn object_field<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Map<String, Value>, String> {
+pub(super) fn object_field<'a>(
+    root: &'a mut Value,
+    key: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
     root.as_object_mut()
         .ok_or("MCP configuration must be an object")?
         .entry(key)
@@ -207,7 +209,7 @@ fn object_field<'a>(root: &'a mut Value, key: &str) -> Result<&'a mut Map<String
         .ok_or_else(|| format!("MCP configuration field {key} must be an object"))
 }
 
-fn render(value: &Value) -> Result<String, String> {
+pub(super) fn render(value: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(value).map_err(|_| "Cannot serialize MCP configuration".into())
 }
 

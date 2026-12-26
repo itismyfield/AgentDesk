@@ -119,6 +119,7 @@ impl PrimaryBot<'_> {
     ) -> Result<PathBuf, String> {
         let path = onboarding_config_path(root);
         let mut config = load_onboarding_config(&path)?;
+        let existing = crate::config::session_hosts::tui_channels(&config);
         let mut allowed = Vec::with_capacity(channels.len());
         for channel in channels {
             crate::utils::input_validation::validate_agent_id(&channel.role)?;
@@ -142,7 +143,6 @@ impl PrimaryBot<'_> {
                 ));
             }
         }
-        let fresh = allowed.clone();
         self.apply(&mut config)?.auth.allowed_channel_ids =
             (!allowed.is_empty()).then_some(allowed);
         config.database = database.clone();
@@ -153,14 +153,14 @@ impl PrimaryBot<'_> {
             let agent = onboarding_agent(&mut config, role, self.provider, None)?;
             let bound = (agent.channels.get(self.provider)).and_then(|channel| channel.id.as_ref());
             if !channels.iter().any(|c| c.id != *id && bound == Some(&c.id)) {
-                let channel = onboarding_channel(agent, self.provider, id, name);
+                let channel = onboarding_channel(root, agent, self.provider, id, name)?;
                 agent.channels.insert(self.provider, channel);
             }
             if ProviderKind::from_str(self.provider) == Some(ProviderKind::Antigravity) {
                 connect_agy_channel(&mut config, id);
             }
         }
-        let chosen = (self.engine, fresh.as_slice());
+        let chosen = (self.engine, &existing);
         if configure_onboarding_core(&mut config, self.provider, chosen, onboarding_core).is_none()
         {
             eprintln!("Claude/Codex 턴을 받으려면 hc 또는 rex와 그 기본 소켓을 하나 정해 주세요.");
@@ -237,11 +237,19 @@ fn push_channel_alias(config: &mut crate::config::AgentChannelConfig, alias: Str
 }
 
 pub(super) fn onboarding_channel(
+    root: &Path,
     agent: &mut crate::config::AgentDef,
     provider: &str,
     id: &str,
     name: &str,
-) -> crate::config::AgentChannelConfig {
+) -> Result<crate::config::AgentChannelConfig, String> {
+    let workspace = root.join("workspaces").join(&agent.id);
+    fs::create_dir_all(&workspace).map_err(|error| {
+        format!(
+            "failed to create workspace {}: {error}",
+            workspace.display()
+        )
+    })?;
     agent.provider = provider.to_string();
     let mut channel = agent.channels.get(provider).cloned().unwrap_or_default();
     if let Some(existing) = channel.name.clone().filter(|existing| existing != name) {
@@ -255,7 +263,8 @@ pub(super) fn onboarding_channel(
         channel.prompt_file = channel.prompt_file.or(moved.prompt_file);
         channel.aliases.extend(moved.aliases);
     }
-    channel
+    channel.workspace = (channel.workspace).or_else(|| Some(super::tilde_display_path(&workspace)));
+    Ok(channel)
 }
 
 pub(super) fn connect_agy_channel(config: &mut crate::config::Config, channel_id: &str) {

@@ -1,40 +1,15 @@
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
+
+#[cfg(test)]
+pub(super) use crate::utils::secret_file::ConfigLock as ClaudeConfigLock;
 
 const CONFIG: &str = ".claude.json";
 const ACCEPTED: &str = "hasTrustDialogAccepted";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-const LOCK_RETRY: Duration = Duration::from_millis(10);
-
-pub(super) struct ClaudeConfigLock(PathBuf);
-
-impl ClaudeConfigLock {
-    pub(super) fn acquire(config: &Path, wait: Duration) -> io::Result<Self> {
-        let path = config.with_added_extension("lock");
-        let started = Instant::now();
-        loop {
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self(path)),
-                Err(error)
-                    if error.kind() == io::ErrorKind::AlreadyExists && started.elapsed() < wait =>
-                {
-                    std::thread::sleep(LOCK_RETRY);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Drop for ClaudeConfigLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.0);
-    }
-}
 
 pub(super) fn record_before_launch(claude_home: Option<&Path>, cwd: &Path, registered: &[String]) {
     let Some(home) = dirs::home_dir() else {
@@ -106,49 +81,20 @@ fn repository_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 pub(super) fn record(config: &Path, workspace: &str, wait: Duration) -> io::Result<bool> {
-    let file = crate::utils::secret_file::replacement_target(config)?;
-    let read = || -> io::Result<Value> {
-        match std::fs::read(&file) {
-            Ok(raw) => Ok(serde_json::from_slice(&raw)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(json!({})),
-            Err(error) => Err(error),
+    crate::utils::secret_file::update_private_config(config, wait, |raw| {
+        let mut value: Value = serde_json::from_str(if raw.is_empty() { "{}" } else { raw })?;
+        if value["projects"][workspace][ACCEPTED] == true {
+            return Ok(None);
         }
-    };
-    let trusted = |value: &Value| value["projects"][workspace][ACCEPTED] == true;
-    if trusted(&read()?) {
-        return Ok(false);
-    }
-    let _claude_lock = ClaudeConfigLock::acquire(config, wait)?;
-    let _target_lock = config
-        .is_symlink()
-        .then(|| ClaudeConfigLock::acquire(&file, wait))
-        .transpose()?;
-    let mut value = read()?;
-    if trusted(&value) {
-        return Ok(false);
-    }
-    ["projects", workspace]
-        .into_iter()
-        .try_fold(&mut value, |parent, field| {
-            let object = parent.as_object_mut()?;
-            Some(object.entry(field).or_insert_with(|| json!({})))
-        })
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| io::Error::other("unexpected Claude config shape"))?
-        .insert(ACCEPTED.into(), true.into());
-    let permissions = match std::fs::metadata(&file) {
-        Ok(metadata) => metadata.permissions(),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            std::fs::Permissions::from_mode(0o600)
-        }
-        Err(error) => return Err(error),
-    };
-    crate::domain::atomic_write::prepare_with_permissions(
-        &file,
-        &serde_json::to_string_pretty(&value)?,
-        permissions,
-    )
-    .and_then(|prepared| prepared.publish())
-    .map_err(|failure| failure.error)?;
-    Ok(true)
+        ["projects", workspace]
+            .into_iter()
+            .try_fold(&mut value, |parent, field| {
+                let object = parent.as_object_mut()?;
+                Some(object.entry(field).or_insert_with(|| json!({})))
+            })
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| io::Error::other("unexpected Claude config shape"))?
+            .insert(ACCEPTED.into(), true.into());
+        Ok(Some(serde_json::to_string_pretty(&value)?))
+    })
 }

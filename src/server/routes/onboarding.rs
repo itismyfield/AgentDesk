@@ -6,6 +6,10 @@ use crate::cluster_join::{PostgresTarget, tailnet_url, valid_id};
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::onboarding as service;
+use crate::services::onboarding::engine::{
+    InstallEngineBody, OnboardingEngineInstallResponse, OnboardingEnginesResponse,
+};
+use crate::services::onboarding::memory::{MemoryBody, OnboardingMemoryResponse};
 use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
 use serde::Serialize;
 
@@ -56,40 +60,29 @@ pub async fn check_provider(
     service::check_provider(body).await
 }
 
-pub async fn engines() -> Reply<service::engine::OnboardingEnginesResponse> {
-    let status = tokio::task::spawn_blocking(service::engine::engine_status).await;
-    (
-        axum::http::StatusCode::OK,
-        Json(status.unwrap_or_else(|_| service::engine::engine_status())),
-    )
+pub async fn engines() -> AppResult<Json<OnboardingEnginesResponse>> {
+    let status = tokio::task::spawn_blocking(service::engine::status).await;
+    Ok(Json(
+        status.map_err(|error| AppError::internal(error.to_string()))?,
+    ))
 }
 
 pub async fn install_engine(
-    Json(body): Json<service::engine::InstallEngineBody>,
-) -> Reply<service::engine::OnboardingEngineInstallResponse> {
-    let installed = tokio::task::spawn_blocking(move || service::engine::install(&body)).await;
-    let installed =
-        installed.unwrap_or_else(|error| service::engine::OnboardingEngineInstallResponse {
-            ok: false,
-            error: Some(error.to_string()),
-        });
-    (axum::http::StatusCode::OK, Json(installed))
+    Json(body): Json<InstallEngineBody>,
+) -> AppResult<Json<OnboardingEngineInstallResponse>> {
+    let run = move || service::engine::install(&body.engine);
+    let installed = tokio::task::spawn_blocking(run).await;
+    Ok(Json(
+        installed.map_err(|error| AppError::internal(error.to_string()))?,
+    ))
 }
 
-pub async fn memory_get() -> Reply<service::memory::OnboardingMemoryResponse> {
-    (
-        axum::http::StatusCode::OK,
-        Json(service::memory::status().await),
-    )
+pub async fn memory_get() -> Json<OnboardingMemoryResponse> {
+    Json(service::memory::status().await)
 }
 
-pub async fn memory_post(
-    Json(body): Json<service::memory::MemoryBody>,
-) -> Reply<service::memory::OnboardingMemoryResponse> {
-    (
-        axum::http::StatusCode::OK,
-        Json(service::memory::choose(body).await),
-    )
+pub async fn memory_post(Json(body): Json<MemoryBody>) -> Json<OnboardingMemoryResponse> {
+    Json(service::memory::choose(body).await)
 }
 
 pub async fn generate_prompt(

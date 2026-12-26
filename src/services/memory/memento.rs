@@ -202,7 +202,7 @@ impl MementoBackend {
         })
     }
 
-    pub async fn verify_connection(endpoint: &str, access_key: &str) -> Result<(), String> {
+    pub async fn verify_connection(endpoint: &str, access_key: &str) -> Result<String, String> {
         let config = MementoRuntimeConfig {
             endpoint: super::runtime_state::normalize_memento_endpoint(endpoint),
             access_key: access_key.trim().to_owned(),
@@ -224,7 +224,7 @@ impl MementoBackend {
             .as_ref()
             .and_then(|body| body.pointer("/result/tools")?.as_array());
         if status.is_success() && tools.is_some_and(|tools| !tools.is_empty()) {
-            return Ok(());
+            return Ok(mcp_url(&config.endpoint));
         }
         let safe = redact_memento_secret(&text, &config.access_key);
         Err(format!("memento tools/list failed with {status}: {safe}"))

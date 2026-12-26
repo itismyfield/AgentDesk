@@ -63,7 +63,7 @@ pub(crate) fn validate(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>
 pub fn configure_onboarding_core(
     config: &mut Config,
     provider: &str,
-    (choice, fresh): (Option<HostKind>, &[u64]),
+    (choice, existing): (Option<HostKind>, &BTreeSet<u64>),
     installed_core: impl FnOnce(Option<HostKind>) -> Option<(HostKind, PathBuf)>,
 ) -> Option<()> {
     if !matches!(provider, "claude" | "codex") || tui_binding_ids(config).flatten().next().is_none()
@@ -80,7 +80,7 @@ pub fn configure_onboarding_core(
     if let Some(old) = assigned.default.as_ref() {
         let kept = assigned.unassigned_tui_channels(&effective).into_iter();
         let kept = kept
-            .filter(|id| !fresh.contains(id))
+            .filter(|id| existing.contains(id))
             .map(|id| (id.to_string(), old.key.clone()));
         let hosts = &mut config.session_hosts;
         let (channels, default) = match old.host {
@@ -113,6 +113,10 @@ pub fn configure_onboarding_core(
     core.default_endpoint = Some(key);
     config.cluster.instance_id = Some(node);
     Some(())
+}
+
+pub fn tui_channels(config: &Config) -> BTreeSet<u64> {
+    tui_binding_ids(config).flatten().collect()
 }
 
 pub fn onboarding_default(config: &Config) -> Option<HostKind> {
