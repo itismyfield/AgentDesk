@@ -423,7 +423,8 @@ async fn failed_turn_with_quota(channel: u64, reset: Option<i64>) {
     use crate::services::claude_tui::hook_bundle::statusline::{record_dir, record_path};
     use crate::services::tui_o::store::restart_end::TurnFailure;
 
-    let _live = live_config_guard();
+    let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _live = crate::config_live_reload::test_live_guard(env_lock);
     let (harness, path, source) = switched_over_on(channel, &[]);
     let _scene = stale_scene(channel, &harness);
     harness.gate.acquired();
