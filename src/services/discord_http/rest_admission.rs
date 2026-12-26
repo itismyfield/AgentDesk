@@ -2,7 +2,7 @@ use poise::serenity_prelude as serenity;
 use reqwest::StatusCode;
 use serenity::http::{Ratelimit, Request};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::{Mutex, Semaphore};
@@ -13,7 +13,7 @@ const START_GAP: Duration = Duration::from_millis(25);
 
 static SLOTS: Semaphore = Semaphore::const_new(MAX_IN_FLIGHT);
 static BACKGROUND: Semaphore = Semaphore::const_new(MAX_IN_FLIGHT - 2);
-static LAST_START: Mutex<Option<Instant>> = Mutex::const_new(None);
+static LAST_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 
 #[derive(Default)]
 struct Requests {
@@ -25,6 +25,17 @@ tokio::task_local! {
     static REQUESTS: Arc<Requests>;
 }
 
+fn start_or_time_left() -> Option<Duration> {
+    let mut last = LAST_START.lock().unwrap_or_else(PoisonError::into_inner);
+    let left = last
+        .and_then(|at| START_GAP.checked_sub(at.elapsed()))
+        .filter(|left| !left.is_zero());
+    if left.is_none() {
+        *last = Some(Instant::now());
+    }
+    left
+}
+
 pub fn admitted<F: Future>(kind: &'static str, request: F) -> impl Future<Output = F::Output> {
     let request = Box::pin(request);
     async move {
@@ -34,15 +45,10 @@ pub fn admitted<F: Future>(kind: &'static str, request: F) -> impl Future<Output
             "post" | "command" | "thread" => None,
             _ => Some(BACKGROUND.acquire().await),
         };
-        let mut last = LAST_START.lock().await;
-        if let Some(at) = *last
-            && let Some(left) = START_GAP.checked_sub(at.elapsed())
-        {
+        let _slot = SLOTS.acquire().await;
+        while let Some(left) = start_or_time_left() {
             tokio::time::sleep(left).await;
         }
-        let _slot = SLOTS.acquire().await;
-        *last = Some(Instant::now());
-        drop(last);
         let wait_ms = since.elapsed().as_millis();
         if wait_ms > 1000 {
             tracing::warn!(kind = %kind, wait_ms, "Discord REST queue");
