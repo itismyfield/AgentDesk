@@ -1815,6 +1815,23 @@ async fn a_run_past_its_time_is_questioned_once_and_may_still_finish_pg() {
     let turn = world.turn().await;
     let started = |run: &Value| run["state"] == "started";
     let run = world.until(&turn.run(), "run", started).await;
+    drop(server);
+    world.sql(OVERDUE, &run).await;
+    let engine = tick_engine(&world, Some(world.bots()));
+    let slept = crate::db::projects::runs::suspended_ms().unwrap() + 1_800_000;
+    engine
+        .tick_with_sleep(&world.site.config, Some(slept))
+        .await
+        .unwrap();
+    let server = world.serve(SOON);
+    world.pass("code", "awake").await;
+    world.status("code", "fix", "running").await;
+    assert!(
+        item_runs(&world, "code", "fix")
+            .await
+            .iter()
+            .all(|r| r["kind"] != "triage")
+    );
     world.sql(OVERDUE, &run).await;
     let question = world.question("code", "fix").await;
     assert_eq!(
