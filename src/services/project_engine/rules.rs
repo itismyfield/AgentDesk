@@ -60,7 +60,8 @@ impl Engine {
                 answer["error"] = json!("pipeline_revision_conflict");
             } else if edits[0].is_object() {
                 let p = &mut project;
-                let (ready, left) = prepare(pool, &mut tx, config, p, edits, selected).await?;
+                let (ready, left) =
+                    prepare(pool, &mut tx, config, p, edits, Some(selected)).await?;
                 anyhow::ensure!(left.is_empty(), "unapproved changes");
                 for (_, def, why) in ready {
                     let at = (p.pipeline_revision, false);
@@ -87,7 +88,7 @@ impl Engine {
         let task = format!(
             r#"단계 정의를 점검하세요. 모든 제출에 "rule_review":"{project_id}"를 넣으세요. 독립 수정안은 최대 4개, 한 곳씩 교체하고 삭제는 null로 적으세요.
 {{"rule_review":"{project_id}","proposals":[{{"path":"/stages/1/run/brief","value":"새 설명","reason":"이유"}}]}}
-고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 설명 수정과 과거 실행으로 개선이 확인된 제안은 작업이 끝나면 자동으로 저장됩니다.
+고칠 게 없으면 빈 배열을 내고 조용히 끝내세요. 과거 실행으로 개선이 확인된 제안만 자동 저장합니다. 판정 설명은 안마다 최대 8건을 한 번씩 비교합니다. 점검당 최대 32회, 유료 단계 실행 0회, 비용 상한 $0입니다.
 rule_approval_required가 오면 context.proposals의 각 key와 유지용 context.keep을 한 번씩 써서 decision을 제출하세요. 경로나 원문을 붙이지 말고 달라지는 점을 설명하세요. 사용자가 고른 안만 서버가 반영합니다.
 {review}
 {definition}"#
@@ -113,7 +114,7 @@ pub async fn prepare(
     config: &Config,
     p: &Project,
     changes: &Value,
-    selected: bool,
+    selected: Option<bool>,
 ) -> Result<(Vec<Save>, Vec<Value>), ProjectError> {
     let missing = || projects::missing("workspace", &p.workspace_id);
     let ws = config.workspaces.get(&p.workspace_id).ok_or_else(missing)?;
@@ -123,7 +124,11 @@ pub async fn prepare(
     if changes.as_array().map(Vec::len) != Some(edits.len()) {
         return Err(bad());
     }
-    edits.sort_by_key(|(_, _, proof)| proof.is_none());
+    let improved = |counts: &Option<Vec<i64>>| match counts.as_deref() {
+        Some([n, 0] | [n, 0, _]) if *n > 0 => Some(*n),
+        _ => None,
+    };
+    edits.sort_by_key(|(_, _, counts)| improved(counts).is_none());
     let (mut ready, mut left) = (Vec::new(), Vec::new());
     for (mut edit, mut def, proof) in edits {
         if !ready.is_empty() {
@@ -134,12 +139,29 @@ pub async fn prepare(
             continue;
         }
         check(pool, ws, &def).await?;
-        let result = match proof {
-            _ if selected => "사용자 선택".to_owned(),
-            Some(n) if ready.is_empty() => {
-                format!("잘못된 통과 {n}건 차단, 정상 통과 손실 0건")
+        let brief = edit["brief"] == true;
+        if brief && selected.is_none() {
+            let batch = evals::replay(tx, &config.workspaces, p, &base, &edit).await?;
+            edit["batch"] = json!(batch);
+            ready.push((edit, def, String::new()));
+            continue;
+        }
+        let samples = proof.as_ref().and_then(|counts| counts.get(2));
+        let prefix = samples.map_or_else(String::new, |n| format!("{n}건 비교 · "));
+        let summary = |n, lost| format!("{prefix}잘못된 통과 {n}건 차단, 정상 통과 손실 {lost}건");
+        let result = match improved(&proof) {
+            Some(n) if brief || ready.is_empty() => summary(n, 0),
+            _ if brief => {
+                let result = match proof.as_deref() {
+                    Some([n, lost, _]) => format!("개선 없음 · {}", summary(*n, *lost)),
+                    _ => "비교하지 못함".to_owned(),
+                };
+                let reason = format!("{result} · {}", edit["reason"].as_str().ok_or_else(bad)?);
+                let note = json!({"revision":p.pipeline_revision,"reason":reason,"edit":edit});
+                events::record(tx, p.at(), "rule_declined", "server", note).await?;
+                continue;
             }
-            _ if edit["brief"] == true => "설명 수정".to_owned(),
+            _ if selected == Some(true) => "사용자 선택".to_owned(),
             _ => {
                 edit["key"] = json!(Uuid::new_v4());
                 left.push(edit);
