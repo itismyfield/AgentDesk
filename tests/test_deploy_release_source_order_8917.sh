@@ -238,6 +238,66 @@ else
     fail "source provenance did not stay with the installed source"
 fi
 
+stop="$TMP_ROOT/stop.sh"
+{
+    extract_function campaign_ledger_detail "$DEPLOY_SH"
+    extract_function snapshot_route_calls "$DEPLOY_SH"
+    declare -f _launchd_domain _wait_release_stopped
+    cat <<'SH'
+scenario="$1"
+OLD_PID=""
+serving=1
+wait_for_desktop_handoffs_to_close() { :; }
+request_restart_handoff_or_fail() {
+    AGENTDESK_RESTART_REQUEST_NONCE=fixture
+    if [ "$scenario" = self-exit ]; then serving=0; fi
+}
+_release_runtime_is_serving() { [ "$serving" = 1 ]; }
+_restart_persistence_proof_exists() { return 0; }
+wait_for_restart_persistence_or_fail() { [ "$scenario" != unconfirmed ]; }
+launchctl() { cp "$ADK_REL/logs/route-calls.jsonl" "$ADK_REL/at-bootout"; }
+curl() {
+    [ "$serving" = 1 ] || return 7
+    [ "$scenario" != timeout ] || return 28
+    [[ " $* " == *" --max-time 3 "* ]] || return 1
+    if [ "$scenario" = unknown-source ]; then
+        printf '%s\n200' '{"release_source":{"deployed_repo_head":"incoming"},"route_calls":{"/api/health":8}}'
+    else
+        printf '%s\n503' '{"running_binary":{"source_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"release_source":{"deployed_repo_head":"incoming"},"route_calls":{"/api/health":5}}'
+    fi
+}
+SH
+    sed -n '/^wait_for_desktop_handoffs_to_close /,/^_wait_release_stopped /p' "$DEPLOY_SH"
+} >"$stop"
+
+stop_release() {
+    setup_root "$1"
+    mkdir -p "$ADK_REL/logs"
+    printf '{}\n' >"$ADK_REL/logs/route-calls.jsonl"
+    ADK_REL="$ADK_REL" bash -euo pipefail "$stop" "$1" >/dev/null
+}
+
+if stop_release self-exit && jq -se 'length == 2 and .[0] == {} and (.[1] | .sha == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" and .calls == {"/api/health":5} and (.at | endswith("Z")) and (keys == ["at","calls","sha"]))' "$TMP_ROOT/self-exit/at-bootout" >/dev/null; then
+    pass "route calls survive a persisted self-exit"
+else
+    fail "route calls lost at self-exit"
+fi
+if stop_release unknown-source && jq -se 'length == 2 and (.[1] | has("sha") and .sha == null and .calls == {"/api/health":8})' "$TMP_ROOT/unknown-source/at-bootout" >/dev/null; then
+    pass "route calls without a running SHA retain unknown provenance"
+else
+    fail "missing running SHA discarded or misattributed route calls"
+fi
+if warning="$(stop_release timeout 2>&1)" && [ "$warning" = "⚠ route calls snapshot unavailable" ] && [ "$(cat "$TMP_ROOT/timeout/at-bootout")" = '{}' ]; then
+    pass "a read timeout warns once and deployment continues without appending"
+else
+    fail "route calls timeout interrupted deployment or changed the log"
+fi
+if ! stop_release unconfirmed && [ "$(cat "$TMP_ROOT/unconfirmed/logs/route-calls.jsonl")" = '{}' ] && [ ! -e "$TMP_ROOT/unconfirmed/at-bootout" ]; then
+    pass "failed persistence leaves the route calls log untouched"
+else
+    fail "unconfirmed restart published route calls or stopped release"
+fi
+
 if [ "$FAILURES" -ne 0 ]; then
     echo "$FAILURES failure(s)" >&2
     exit 1
