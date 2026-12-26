@@ -294,9 +294,9 @@ impl QueueService {
                     return answer;
                 }
             }
-            let hosted =
-                hosted_live_turn_stop(force, health_registry, &target, session_key.as_deref());
-            if let Some(stopped) = hosted.await {
+            if let Some(stopped) =
+                hosted_live_turn_stop(force, health_registry, &target, session_key.as_deref()).await
+            {
                 return Ok(stopped);
             }
             if !force && needs_judged_holder {
