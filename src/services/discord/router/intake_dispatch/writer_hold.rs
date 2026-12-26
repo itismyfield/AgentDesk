@@ -10,7 +10,8 @@ pub(crate) async fn admit_text_intake(
     let request = &submission.request;
     let channel = request.channel_id.get();
     let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");
-    let decision = match adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+    let gate = super::super::admission_gate(channel).read_owned().await;
+    let mut decision = match adk_runtime::services::remote_agent_mailbox::local_input_excluded(
         deps.shared.pg_pool.as_ref(),
         channel,
         request.user_msg_id.get(),
@@ -32,6 +33,9 @@ pub(crate) async fn admit_text_intake(
             None => super::admission::admit_after_remote_check(deps, submission).await,
         },
     };
+    if let IntakeAdmission::Local(permit) = &mut decision {
+        permit.admission = Some(gate);
+    }
     let reason =
         |value: &dyn std::fmt::Debug| Some(format!("channel_id={channel} reason={value:?}"));
     let (result, fields) = match &decision {

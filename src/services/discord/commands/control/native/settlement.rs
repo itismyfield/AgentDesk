@@ -102,7 +102,15 @@ pub(in super::super) async fn route_clear(
     if *provider != shared.provider {
         return Some(Err("native clear provider mismatch".into()));
     }
-    let settlement = settle(shared, channel, &owner, existing_only, audit, apply_memory);
+    let settlement = settle(
+        shared,
+        channel,
+        &owner,
+        existing_only,
+        audit,
+        apply_memory,
+        false,
+    );
     Some(Box::pin(settlement).await)
 }
 
@@ -294,6 +302,7 @@ async fn settle(
     existing_only: bool,
     mut audit: Option<&mut dyn Checkpoint>,
     apply_memory: ApplyMemory,
+    idle_only: bool,
 ) -> Result<ClearProgress, String> {
     let provider = &shared.provider;
     let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
@@ -321,6 +330,14 @@ async fn settle(
     let persistence = shared.queue_persistence_context(provider);
     mailbox.v2_ensure_channel(&persistence, channel).await?;
     let mut state = owner.lock().await;
+    if idle_only
+        && state
+            .settlement()
+            .clear_fence()
+            .is_some_and(|clear| !clear.confirmed())
+    {
+        return Err("clear in progress".into());
+    }
     if existing_only
         && let Some(clear) = state
             .settlement()
@@ -543,6 +560,16 @@ async fn settle(
         {
             return Err("native clear overlaps an unconfirmed launch".into());
         }
+        if idle_only
+            && (fence.episode.is_some()
+                || !fence.targets.originals.is_empty()
+                || !fence.targets.markers.is_empty()
+                || !fence.targets.reservations.is_empty()
+                || current.pending_user_dispatch.is_some()
+                || current.cancel_token.is_some())
+        {
+            return Err("channel no longer idle".into());
+        }
         let target = exact_audit_target(&fence)?;
         if let Some(audit) = audit.take() {
             audit.checkpoint(target).await;
@@ -707,4 +734,86 @@ async fn acknowledge_native_selector(
     };
     ack(store, ClearAck::Selector(status)).await?;
     Ok(true)
+}
+
+pub(crate) async fn clear_idle(
+    http: &Arc<poise::serenity_prelude::Http>,
+    shared: &Arc<SharedData>,
+    channels: &[u64],
+    actor: &str,
+) -> Result<Vec<Option<ClearHostTarget>>, bool> {
+    use super::super::{ClearReport, clear_audit::ClearAudit, clear_teardown};
+    let pool = shared.pg_pool.as_ref().ok_or(false)?;
+    let owners = shared.restart.native_channel_owners.get().ok_or(false)?;
+    let provider = &shared.provider;
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return Err(false);
+    }
+    let mut family = Vec::new();
+    for &id in channels {
+        let channel = ChannelId::new(id);
+        let owner = owners.channel(id).await.map_err(|_| false)?;
+        let mailbox = shared.mailbox(channel);
+        mailbox
+            .v2_ensure_channel(&shared.queue_persistence_context(provider), channel)
+            .await
+            .map_err(|_| false)?;
+        let current = mailbox.try_snapshot().await.map_err(|_| false)?;
+        if current.cancel_token.is_some()
+            || current.pending_user_dispatch.is_some()
+            || current.v2_queue != Some((0, false))
+            || !current.intervention_queue.is_empty()
+            || shared
+                .session_transition_locks
+                .lock(channel)
+                .try_lock()
+                .is_err()
+        {
+            return Err(false);
+        }
+        family.push((channel, owner));
+    }
+    let mut ended = Vec::new();
+    for (channel, owner) in family {
+        let partial = !ended.is_empty();
+        let _order = crate::services::session_host::thread_host::order(channel.get()).await;
+        let _driver = owner.clear_driver.try_lock().map_err(|_| partial)?;
+        let mut audit = ClearAudit::new(pool, channel, actor, "/node");
+        let progress = Box::pin(settle(
+            shared,
+            channel,
+            &owner,
+            false,
+            Some(&mut audit),
+            super::APPLY,
+            true,
+        ))
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "idle clear failed");
+            partial
+        })?;
+        let report = ClearReport {
+            channel_id: channel.get(),
+            ..ClearReport::from_native(&progress)
+        };
+        let report = clear_teardown::finish(http, shared, provider, channel, report)
+            .await
+            .map_err(|_| true)?;
+        audit.finish(&report).await;
+        if !report.confirmed() || !report.conversation_reset {
+            return Err(true);
+        }
+        ended.push(match (progress.host_result(), &progress.fence().host) {
+            (Some(ClearHostResult::ExactEnd(exact)), Some(host)) if exact.as_ref() == host => {
+                crate::services::herdr_launch::runtime_marker::release(&host.execution)
+                    .await
+                    .map_err(|_| true)?;
+                Some(host.clone())
+            }
+            (Some(ClearHostResult::VerifiedAbsent), None) => None,
+            _ => return Err(true),
+        });
+    }
+    Ok(ended)
 }

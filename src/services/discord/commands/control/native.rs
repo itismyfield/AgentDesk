@@ -38,7 +38,7 @@ tokio::task_local! {
 }
 
 #[cfg(unix)]
-pub(super) mod settlement;
+pub(crate) mod settlement;
 
 #[cfg(unix)]
 pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::NativeClearPorts {

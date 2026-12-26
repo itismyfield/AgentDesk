@@ -91,29 +91,8 @@ async fn inherited_node_override(
     }
 }
 
-async fn update_channel_node_override(
-    pool: &sqlx::PgPool,
-    identity: &OwnerIdentity,
-    revision: i64,
-    operation: Uuid,
-    next: Option<&str>,
-) -> Result<WriteOutcome, Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut *tx)
-        .await?;
-    let outcome = homes::write_on_tx(&mut tx, identity, revision, operation, next).await?;
-    tx.commit().await?;
-    let read_back = homes::read(pool, identity).await?;
-    if matches!(&outcome, WriteOutcome::Applied(row) | WriteOutcome::Reused(row)
-        if read_back.as_ref() == Some(row))
-    {
-        Ok(outcome)
-    } else {
-        Ok(WriteOutcome::Conflict(read_back))
-    }
-}
+#[cfg(unix)]
+mod movement;
 
 fn home_write_note(outcome: &WriteOutcome) -> &'static str {
     match outcome {
@@ -476,60 +455,39 @@ pub(in crate::services::discord) async fn handle_node_picker_interaction(
         Some(selected)
     };
 
-    let pool = data
-        .shared
-        .pg_pool
-        .as_ref()
-        .ok_or("shared home requires PG")?;
-    let identity = OwnerIdentity::new(
-        &pending.provider,
-        &pending.target_channel_id.get().to_string(),
-    );
-    let outcome = match update_channel_node_override(
-        pool,
-        &identity,
-        pending.revision,
-        pending.operation,
+    component
+        .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
+        .await?;
+    let mut cleared = false;
+    #[cfg(unix)]
+    let result = movement::apply(
+        ctx,
+        &data.shared,
+        &pending,
         selected_instance.as_deref(),
+        &mut cleared,
     )
-    .await
-    {
-        Ok(outcome) => outcome,
+    .await;
+    #[cfg(not(unix))]
+    let result: anyhow::Result<WriteOutcome> = Err(anyhow::anyhow!("node selection unavailable"));
+    let target = selected_instance.as_deref().unwrap_or("기본 라우팅");
+    let content = match result {
+        Ok(outcome) => format!("`/node` {} · `{target}`", home_write_note(&outcome)),
         Err(error) => {
-            return ephemeral_reply(
-                ctx,
-                component,
-                format!("저장 여부 미확정입니다: {error}. `/node`로 다시 확인하세요."),
-            )
-            .await;
+            tracing::warn!(%error,"node selection refused");
+            if cleared {
+                "대화는 비웠지만 옮기지 못했어요".to_owned()
+            } else {
+                "지금 답이 끝난 뒤에 다시 골라 주세요.".to_owned()
+            }
         }
     };
-    let target = selected_instance.unwrap_or_else(|| "기본 라우팅".to_string());
-    let content = if let WriteOutcome::Conflict(current) = &outcome {
-        let home = current
-            .as_ref()
-            .and_then(|row| row.home_instance_id.as_deref())
-            .unwrap_or("기본 라우팅");
-        let revision = current.as_ref().map_or(0, |row| row.revision);
-        format!(
-            "{} (현재 `{home}`, revision {revision})",
-            home_write_note(&outcome)
-        )
-    } else {
-        format!(
-            "`/node` {}: 새 세션의 대상은 `{target}` 입니다. 기존 live 세션은 현재 owner 노드에 계속 고정됩니다.",
-            home_write_note(&outcome)
-        )
-    };
-
     component
-        .create_response(
+        .edit_response(
             ctx,
-            serenity::CreateInteractionResponse::UpdateMessage(
-                text_reply::response()
-                    .content(content)
-                    .components(Vec::new()),
-            ),
+            serenity::EditInteractionResponse::new()
+                .content(content)
+                .components(vec![]),
         )
         .await?;
     NODE_PICKER_PENDING.remove(&message_id);
