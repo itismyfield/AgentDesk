@@ -1000,7 +1000,15 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
         (None, _) => {
             let start = crate::services::discord::router::start_owner_front;
-            start(&deps, at, &intervention, name, owner).await.map(drop)
+            let deadline = shared
+                .dispatch
+                .intake_dedup
+                .get(&format!("mid:{}", intervention.message_id))
+                .and_then(|stamp| stamp.2);
+            let turn = start(&deps, at, &intervention, name, owner);
+            crate::services::discord::session_runtime::scope_read_deadline(deadline, turn)
+                .await
+                .map(drop)
         }
     };
     if failed.discard_recovered(&shared, channel, &started).await? {
