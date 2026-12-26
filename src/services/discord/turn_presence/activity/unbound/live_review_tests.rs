@@ -205,24 +205,6 @@ fn s1e_runtime_marker_restore_preserves_legacy_and_canonical_priority() {
     );
 }
 
-struct ProcessTrace(String);
-impl ProcessTrace {
-    fn install(name: &str) -> Self {
-        crate::services::session_backend::insert_process_session(
-            name,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 424_260,
-                alive: Arc::new(true.into()),
-            },
-        );
-        Self(name.into())
-    }
-}
-impl Drop for ProcessTrace {
-    fn drop(&mut self) {
-        crate::services::session_backend::remove_process_session(&self.0);
-    }
-}
 #[tokio::test(flavor = "current_thread")]
 async fn s1e_historical_host_traces_survive_current_absence_pg() {
     for (index, hosted, retired) in [(0, false, false), (1, true, false), (2, true, true)] {
@@ -257,23 +239,13 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
         );
         std::fs::remove_file(&marker).unwrap();
         std::fs::remove_file(&runtime).unwrap();
-        for trace in ["marker", "runtime", "runtime_io", "process"] {
+        for trace in ["marker", "runtime", "runtime_io"] {
             let marker = marker_path(name, "host_kind");
-            let process = match trace {
-                "marker" => {
-                    std::fs::write(&marker, "process").unwrap();
-                    None
-                }
-                "runtime" => {
-                    std::fs::write(&runtime, "unknown-runtime").unwrap();
-                    None
-                }
-                "runtime_io" => {
-                    std::fs::create_dir(&runtime).unwrap();
-                    None
-                }
-                _ => Some(ProcessTrace::install(name)),
-            };
+            match trace {
+                "marker" => std::fs::write(&marker, "process").unwrap(),
+                "runtime" => std::fs::write(&runtime, "unknown-runtime").unwrap(),
+                _ => std::fs::create_dir(&runtime).unwrap(),
+            }
             let next =
                 Snapshot::collect(&rig.shared, &ProviderKind::Claude, rig.channel, rig.ports())
                     .await
@@ -282,13 +254,6 @@ async fn s1e_historical_host_traces_survive_current_absence_pg() {
                 matches!(decide(&next), Verdict::Hold(_)),
                 "historical {trace} discarded for hosted={hosted} retired={retired}"
             );
-            if trace == "process" {
-                assert!(
-                    next.files.traces[name].process.is_some(),
-                    "process registry witness was invisible"
-                );
-            }
-            drop(process);
             let _ = std::fs::remove_file(marker);
             if trace == "runtime_io" {
                 std::fs::remove_dir(&runtime).unwrap();

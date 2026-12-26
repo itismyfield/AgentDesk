@@ -546,9 +546,6 @@ async fn restarted_nameless_channel_without_a_session_row_reads_no_session_pg() 
 
 #[tokio::test(flavor = "current_thread")]
 async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_session_pg() {
-    use crate::services::session_backend::{
-        SessionHandle, insert_process_session, remove_process_session,
-    };
     let make = crate::services::discord::make_shared_data_for_tests_with_storage;
     for (id, named, host) in [
         (71_340_440, true, "herdr"),
@@ -565,26 +562,20 @@ async fn restarted_channel_with_only_an_old_hosted_candidate_trace_reads_no_sess
         rig.history(&old);
         let marker = marker_path(&old, "host_kind");
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-        std::fs::write(marker, host).unwrap();
+        std::fs::write(&marker, host).unwrap();
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
         assert_eq!(
             settle_and_take(&rig, named).await,
             ("no_session", true),
             "named={named} host={host}"
         );
-        insert_process_session(
-            &old,
-            SessionHandle::TestProcess {
-                pid: 42,
-                alive: Arc::new(true.into()),
-            },
-        );
-        let running = tick(&rig).await;
-        assert!(remove_process_session(&old).is_some());
+        std::fs::write(&marker, "process").unwrap();
         assert_eq!(
-            running.reason, "session_identity_unresolved",
+            tick(&rig).await.reason,
+            "session_identity_unresolved",
             "named={named} host={host}"
         );
+        std::fs::write(&marker, host).unwrap();
         seed_row(&rig, &old, Case::Pending).await;
         assert_eq!(
             tick(&rig).await.reason,

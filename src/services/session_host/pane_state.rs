@@ -12,10 +12,12 @@ pub enum SessionPresence {
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 
 pub fn read_host_kind_marker(session_name: &str) -> HostKindMarker {
+    let adopted = || {
+        let record = super::adopted::by_logical(session_name)?;
+        HostKind::from_persisted(&record.location.as_ref()?.host)
+    };
     match stored_host_kind(session_name) {
-        HostKindMarker::Absent if super::adopted::by_logical(session_name).is_some() => {
-            HostKindMarker::Known(HostKind::Herdr)
-        }
+        HostKindMarker::Absent => adopted().map_or(HostKindMarker::Absent, HostKindMarker::Known),
         stored => stored,
     }
 }

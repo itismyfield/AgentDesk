@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -39,6 +39,7 @@ use crate::services::herdr_admission::{Admission, ForcedAdmission, force_for_tes
 use crate::services::herdr_launch::{
     HerdrLaunchHost, OwnerPort, force_writer_accepts, o_store_for_test, o_writer_ready,
 };
+use crate::services::session_host::herdr::pane_probe::{HostOs, ProcessOs};
 use crate::services::session_host::registry::session_core_rig_tests::{
     CoreSession, FakeCore, World, boot_config,
 };
@@ -1084,6 +1085,54 @@ async fn a_session_that_ended_by_itself_is_retired_and_only_claude_resumes_it_un
             [(false, 1), (true, 1)],
             "{case}"
         );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_shell_a_restarted_server_left_ends_with_its_row() {
+    use std::process::{Command, Stdio};
+
+    let cases = ["busy", "beside", "idle", "closed", "refused"];
+    for (case, channel) in cases.into_iter().zip(7_583_181..) {
+        let rig = Rig::start(HostKind::Rex, ProviderKind::Claude, channel).await;
+        rig.answers();
+        assert_eq!(rig.turn(), Ok(()), "{case}");
+        let busy = case == "busy";
+        let script = if busy { "cat >/dev/null" } else { "read held" };
+        let mut shell = Command::new("bash")
+            .args(["-c", &format!("echo ready; {script}; :")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(shell.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        while busy && HostOs.has_children(shell.id()) == Ok(false) {
+            std::thread::yield_now();
+        }
+        let world = || rig.core(HostKind::Rex).world();
+        world().pid = Some(shell.id());
+        world().beside = case == "beside";
+        world().refuse_destroy = case == "refused";
+        if case == "closed" {
+            let core = CoreExecution::of(&rig.record()).unwrap();
+            block_in_place(|| core.end()).unwrap();
+            assert!(!world().sessions[0].live, "{case}");
+        }
+        let mut retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        if case == "refused" {
+            assert!(retired.is_err() && rig.record().state == HostedState::Bound);
+            world().refuse_destroy = false;
+            retired = registry::retire(&rig.pool, &rig.row(), Scope::Ended).await;
+        }
+        let kept = world().sessions[0].live;
+        drop(shell.stdin.take());
+        shell.wait().unwrap();
+        assert!(retired.is_ok(), "{case}: {retired:?}");
+        assert_eq!(rig.record().state, HostedState::Retired, "{case}");
+        assert_eq!(kept, ["busy", "beside"].contains(&case), "{case}");
     }
 }
 

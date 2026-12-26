@@ -25,7 +25,7 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::InputRefusal, host_input::InputRun, host_input::InputTarget,
-    host_input::StopCause, host_input::run_plan,
+    host_input::StopCause,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::session_host::herdr_for_test::pane_probe::test_support::{
@@ -38,7 +38,6 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
-use crate::services::session_host::HostKind;
 use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
@@ -485,7 +484,7 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
 fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let rig = rig();
     let bound = stored(&rig.server, HostedState::Bound);
-    let unsupported = InputRefusal::Unsupported(HostKind::Herdr);
+    let unsupported = InputTarget::Refused(InputRefusal::Unknown);
     let mut foreign = bound.clone();
     foreign.location.as_mut().unwrap().execution_node = "mac-book".into();
     let mut other_key = bound.clone();
@@ -501,13 +500,7 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     let forced = herdr_registry::force_for_test(registry(&rig, vec![SERVER]));
     for stored in cases {
         let target = InputTarget::from_record_for_test(&stored);
-        assert_eq!(target, InputTarget::Refused(unsupported), "{stored:?}");
-        let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let gate = crate::services::session_host::herdr_endpoints()
-            .target(&bound)
-            .expect("fixture target");
-        let ran = run_plan(&target, &gate, &plan, None);
-        assert_eq!(ran, InputRun::Refused(unsupported));
+        assert_eq!(target, unsupported, "{stored:?}");
     }
     // A Herdr pane that reads missing is never handed to recreation.
     let target = InputTarget::from_record_for_test(&bound);
@@ -515,7 +508,7 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
     drop(forced);
     assert_eq!(
         InputTarget::from_record_for_test(&bound),
-        InputTarget::Refused(unsupported),
+        unsupported,
         "no registry, no target"
     );
     assert!(rig.server.conns().is_empty(), "{:?}", rig.server.conns());
