@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -30,9 +30,8 @@ pub trait AlarmNotifier: Send + Sync {
 pub struct AlarmHealth {
     raised: Mutex<BTreeSet<String>>,
     notifications: Mutex<HashMap<String, NotificationState>>,
-    active: Mutex<BTreeSet<String>>,
+    active: Mutex<BTreeMap<String, Option<String>>>,
     agy_posts: Mutex<HashMap<(u64, uuid::Uuid), BTreeSet<u64>>>,
-    waiting: Mutex<HashMap<u64, String>>,
     retained_readers: Mutex<HashMap<u64, HashMap<String, tokio::time::Instant>>>,
     not_found: Mutex<HashMap<u64, VecDeque<Instant>>>,
 }
@@ -117,23 +116,14 @@ impl AlarmHealth {
         locked(&self.raised).insert(reason.to_string())
     }
 
-    fn activate(&self, reason: &str) {
-        locked(&self.active).insert(reason.to_string());
-    }
-
-    fn activate_waiting(&self, channel: u64, incident: &str) -> String {
-        let mut waiting = locked(&self.waiting);
-        let incident = waiting
-            .entry(channel)
-            .or_insert_with(|| incident.to_owned())
-            .clone();
-        self.activate(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
-        incident
+    fn activate(&self, reason: &str, incident: Option<String>) -> Option<String> {
+        locked(&self.active)
+            .entry(reason.to_string())
+            .or_insert(incident)
+            .clone()
     }
 
     fn clear_waiting(&self, channel: u64) {
-        let mut waiting = locked(&self.waiting);
-        waiting.remove(&channel);
         locked(&self.active).remove(&format!("tui_o:{WAITING_TOO_LONG}:{channel}"));
     }
 
@@ -156,7 +146,7 @@ impl AlarmHealth {
         let reason = format!("tui_o:{RESUME_PENDING}:{channel}");
         let mut active = locked(&self.active);
         if pending {
-            active.insert(reason);
+            active.insert(reason, None);
         } else {
             active.remove(&reason);
         }
@@ -173,7 +163,7 @@ impl AlarmHealth {
     }
 
     pub fn current_at(&self, now: Instant) -> Vec<String> {
-        let mut current = locked(&self.active).clone();
+        let mut current: BTreeSet<_> = locked(&self.active).keys().cloned().collect();
         current.extend(
             locked(&self.agy_posts)
                 .keys()
@@ -304,16 +294,18 @@ impl AlarmRouter {
     }
 
     pub(crate) fn raise_at(&self, channel: u64, alarm: &WriterAlarm, now: Instant) {
-        let incident = match alarm {
-            WriterAlarm::WaitingTooLong { incident, .. } => {
-                Some(self.health.activate_waiting(channel, incident))
-            }
+        let mut incident = match alarm {
+            WriterAlarm::WaitingTooLong { incident, .. } => Some(incident.clone()),
+            WriterAlarm::Blocked { .. }
+            | WriterAlarm::Halted { .. }
+            | WriterAlarm::HaltedMissingSource { .. } => Some(uuid::Uuid::new_v4().to_string()),
             _ => None,
         };
         let kind = match alarm_kind(alarm) {
             Some(kind) => {
-                if incident.is_none() && !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
-                    self.health.activate(&format!("tui_o:{kind}:{channel}"));
+                if !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
+                    let reason = format!("tui_o:{kind}:{channel}");
+                    incident = self.health.activate(&reason, incident);
                 }
                 kind
             }
@@ -604,7 +596,7 @@ mod tests {
     async fn alarm_enqueue_exhaustion_preserves_health_and_does_not_claim_delivery() {
         let health = Arc::new(AlarmHealth::default());
         let reason = format!("tui_o:halted:{FAILING}");
-        health.activate(&reason);
+        health.activate(&reason, None);
         let attempt = NotificationAttempt::begin(health.clone(), reason.clone()).unwrap();
         let mut used = 0;
         enqueue_with_retry(ALERT, attempt, || {

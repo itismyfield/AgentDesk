@@ -13,7 +13,7 @@ enum HaltReason {
 impl HaltReason {
     fn of(cause: &StopCause) -> Option<Self> {
         match (&cause.alarm, cause.io) {
-            (WriterAlarm::HaltedMissingSource { .. }, None) => Some(Self::MissingSource),
+            (WriterAlarm::HaltedMissingSource { .. }, _) => Some(Self::MissingSource),
             (_, Some(kind)) if resume::resumable(cause) => Some(Self::TransientIo(kind)),
             _ => None,
         }
@@ -153,11 +153,8 @@ impl<I: HostIo> Hosted<'_, I> {
                 if transient && !repeated {
                     self.alarms.resume_pending(channel, false);
                 }
-                if !*self.stopping.borrow()
-                    && matches!(alarm, WriterAlarm::HaltedMissingSource { .. })
-                    && (cause.io.is_some() || repeated)
-                {
-                    hold(&self.alarms, self.channel, "writer recovery exhausted");
+                if reason.is_some() && !*self.stopping.borrow() {
+                    hold(&self.alarms, channel, "writer recovery exhausted");
                 }
                 self.quarantine().await;
                 break;
