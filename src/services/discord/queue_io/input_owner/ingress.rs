@@ -486,10 +486,8 @@ async fn adopt_on(
     if !matches!(execution, LocalTui | Acp) {
         return Ok(false);
     }
-    if cfg!(unix) {
-        let persistence = shared.queue_persistence_context(provider);
-        handle.v2_ensure_channel(&persistence, channel).await?;
-    }
+    let persistence = shared.queue_persistence_context(provider);
+    handle.v2_ensure_channel(&persistence, channel).await?;
     installed(handle).await
 }
 
@@ -525,6 +523,9 @@ pub async fn intake(
     uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     source: IntakeSource,
 ) -> Option<Intake> {
+    if !takes_start(provider, request.channel_id.get()) {
+        return None;
+    }
     let bot = request.turn_kind.is_background_trigger()
         || shared
             .settings
