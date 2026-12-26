@@ -97,7 +97,7 @@ rule_approval_required가 오면 context.proposals의 각 key와 유지용 conte
         review["token"] = json!(digest(&token));
         let origin = format!("project-rule:{id}");
         let turn = (id, who, token);
-        let start = self.review(&route, turn, origin, &title, task, (&project, None));
+        let start = self.review(&route, turn, origin, &title, (task, true), (&project, None));
         review["thread"] = json!(start.await?.to_string());
         events::record(&mut tx, project.at(), "rule_review", who, review).await?;
         tx.commit().await?;
