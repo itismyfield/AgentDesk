@@ -99,7 +99,7 @@ const PROGRAMS: &[CatalogRow] = &[
         "GitHub CLI",
         "GitHub 이슈 등록과 동기화",
         Open("https://github.com/cli/cli#installation"),
-        "최신 gh를 설치하고 로그인 필요 시 gh auth login을 실행하세요.",
+        "gh를 설치하고 로그인 필요 시 gh auth login을 실행하세요.",
         false,
     ),
     entry(
@@ -181,51 +181,37 @@ pub async fn postgres_ready(pool: Option<&sqlx::PgPool>) -> bool {
     .is_ok_and(|result| result.is_ok())
 }
 
-async fn status_command(mut command: std::process::Command, args: &[&str]) -> Option<Vec<u8>> {
-    crate::config::test_instance::environment::configure_child_command(&mut command).ok()?;
+async fn command_state(id: &str, mut command: std::process::Command) -> ProgramState {
+    if crate::config::test_instance::environment::configure_child_command(&mut command).is_err() {
+        return Unavailable;
+    }
+    let args: &[&str] = match id {
+        "gh" => &["api", "--hostname", "github.com", "user", "--silent"],
+        "ego-browser" => &["skill"],
+        _ => &["--version"],
+    };
     let mut command = tokio::process::Command::from(command);
     command
         .args(args)
-        .kill_on_drop(true)
+        .kill_on_drop(id != "gh")
         .stdin(std::process::Stdio::null());
-    let output = tokio::time::timeout(Duration::from_secs(4), command.output())
-        .await
-        .ok()?
-        .ok()?;
-    output.status.success().then_some(output.stdout)
+    let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(4), command.output()).await
+    else {
+        return Unavailable;
+    };
+    if output.status.success() {
+        Ready
+    } else if id == "gh"
+        && (output.status.code() == Some(4)
+            || String::from_utf8_lossy(&output.stderr).contains("HTTP 401"))
+    {
+        LoginRequired
+    } else {
+        Unavailable
+    }
 }
 
 pub(super) async fn optional_state(id: &str) -> ProgramState {
-    if id == "gh" {
-        let Ok(command) = crate::github::gh_command() else {
-            return Missing;
-        };
-        let args = [
-            "auth",
-            "status",
-            "--hostname",
-            "github.com",
-            "--active",
-            "--no-refresh",
-            "--json=hosts",
-        ];
-        let Some(reply) = status_command(command, &args)
-            .await
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        else {
-            return Unavailable;
-        };
-        let hosts = &reply["hosts"];
-        let account = &hosts["github.com"][0];
-        let error = account["error"].as_str().unwrap_or_default();
-        return match account["state"].as_str() {
-            Some("success") => Ready,
-            Some("refresh_expired") => LoginRequired,
-            Some("error") if error.contains("HTTP 401") => LoginRequired,
-            None if hosts.is_object() && account.is_null() => LoginRequired,
-            _ => Unavailable,
-        };
-    }
     if id == "tailscale" {
         let Some(status) = binaries::tailscale_status().await else {
             return if binaries::tailscale_installed() {
@@ -240,24 +226,16 @@ pub(super) async fn optional_state(id: &str) -> ProgramState {
             _ => Unavailable,
         };
     }
-    let command = if id == "cua-driver" {
-        binaries::desktop_driver_path()
+    let command = match id {
+        "gh" => crate::github::gh_command().ok(),
+        "cua-driver" => binaries::desktop_driver_path()
             .filter(|path| path.is_file())
-            .map(|path| std::process::Command::new(path))
-    } else {
-        runtime_command(id).ok()
+            .map(|path| std::process::Command::new(path)),
+        _ => runtime_command(id).ok(),
     };
-    let Some(command) = command else {
-        return Missing;
-    };
-    let arg = match id {
-        "ego-browser" => "skill",
-        _ => "--version",
-    };
-    if status_command(command, &[arg]).await.is_some() {
-        Ready
-    } else {
-        Unavailable
+    match command {
+        Some(command) => command_state(id, command).await,
+        None => Missing,
     }
 }
 

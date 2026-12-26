@@ -230,15 +230,8 @@ fn offer_programs(
         .copied()
 }
 
-fn postgres_setup_error(
-    error: &crate::db::postgres::PgConnectFailure,
-    password: Option<&str>,
-) -> String {
-    let message = crate::utils::redact::redact_known_secrets(&error.to_string());
-    match password {
-        Some(value) if !value.is_empty() => message.replace(value, "***"),
-        _ => message,
-    }
+fn postgres_setup_error(error: &crate::db::postgres::PgConnectFailure) -> String {
+    crate::utils::redact::redact_known_secrets(&error.to_string())
 }
 
 fn install_onboarding_program(
@@ -795,10 +788,7 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         match rt.block_on(crate::db::postgres::connect_for_bootstrap(&config)) {
             Ok(Some(_)) => break config.database,
             Ok(None) => println!("  PostgreSQL이 비활성화되어 있습니다."),
-            Err(error) => println!(
-                "  {}",
-                postgres_setup_error(&error, config.database.password.as_deref())
-            ),
+            Err(error) => println!("  {}", postgres_setup_error(&error)),
         }
         println!("  {}", dependencies::postgres_guidance());
         if !prompt_yes_no("  PostgreSQL을 준비한 뒤 다시 확인할까요?", false) {
@@ -1010,13 +1000,13 @@ mod tests {
         let error = PgConnectFailure::other(
             r#"password authentication failed for user "agentdesk" via postgres://user:other@localhost/db password="private fixture""#,
         );
-        let shown = postgres_setup_error(&error, Some("agentdesk"));
+        let shown = postgres_setup_error(&error);
         assert!(shown.contains(r#"authentication failed for user "agentdesk""#));
         assert!(!shown.contains("private fixture"));
         assert!(!shown.contains("other"));
 
         let missing = PgConnectFailure::other(r#"database "agentdesk" does not exist"#);
-        let shown = postgres_setup_error(&missing, Some("agentdesk"));
+        let shown = postgres_setup_error(&missing);
         assert!(shown.contains(r#"database "agentdesk" does not exist"#));
     }
 
