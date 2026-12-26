@@ -440,14 +440,10 @@ mod deadline_tests;
 mod injected_tests;
 
 pub fn seed_presence_for_tests(channel: u64, busy: bool) {
-    let presence = Presence {
-        activity: if busy {
-            Activity::Busy
-        } else {
-            Activity::Unknown
-        },
-        ..Presence::default()
-    };
+    let mut presence = Presence::default();
+    if busy {
+        presence.activity = Activity::Busy;
+    }
     lock(&PRESENCE).insert(channel, Arc::new(Mutex::new(presence)));
 }
 
@@ -464,14 +460,7 @@ pub fn seed_long_unknown_for_tests(channel: u64, reason: &'static str, age_secs:
         token_hash: "health-test".into(),
         channel,
     });
-    let reading = Reading::unwatched_for_tests(
-        Observed {
-            activity: Activity::Unknown,
-            reason,
-        },
-        None,
-        None,
-    );
+    let reading = Reading::unwatched_for_tests(Observed { reason, ..UNKNOWN }, None, None);
     owner.observe(
         Some(reading.notice_observation()),
         false,
