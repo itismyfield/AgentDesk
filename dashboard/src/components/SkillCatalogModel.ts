@@ -19,7 +19,6 @@ export function normalizeSkillText(skill: SkillCatalogEntry): string {
     .toLowerCase();
 }
 
-// English terms match whole words only, so "pr" no longer catches "profile" or "prefer".
 const CATEGORY_RULES: Array<[SkillCategory, RegExp]> = [
   ["meetings", /\b(meetings?|round ?tables?|briefing|summary|calendar|schedule)\b|회의|라운드테이블/],
   ["github", /\b(github|repos?|repository|issues?|pull requests?|prs?|git|kanban|reviews?)\b/],
@@ -32,14 +31,12 @@ export function categorizeSkill(skill: SkillCatalogEntry): SkillCategory {
   return CATEGORY_RULES.find(([, rule]) => rule.test(text))?.[0] ?? "workflow";
 }
 
-/** Most calls first, then the latest use, then the name. */
 export function compareSkills(left: SkillCatalogEntry, right: SkillCatalogEntry) {
   return right.total_calls - left.total_calls
     || (right.last_used_at ?? 0) - (left.last_used_at ?? 0)
     || left.name.localeCompare(right.name);
 }
 
-/** One readable line from a skill description: markdown marks and fences go, the words stay as the server sent them. */
 export function plainSkillText(text: string): string {
   return text
     .replace(/```[a-z]*/gi, " ")
@@ -60,13 +57,11 @@ export function formatDateShort(ts: number | null, isKo: boolean, now = Date.now
   return new Date(ts).toLocaleDateString(isKo ? "ko-KR" : "en-US", { month: "short", day: "numeric", timeZone: "Asia/Seoul" });
 }
 
-/** Breakdown rows: the most called skills, with how many skills were called at all. */
 export function topSkillItems(overall: SkillRankingOverallRow[], shown = 5) {
   const rows = overall.filter((row) => row.calls > 0);
   return { items: rows.slice(0, shown).map((row) => ({ id: row.skill_name, label: row.skill_name, value: row.calls })), called: rows.length };
 }
 
-/** The agents that called one skill, most calls first, each matched to a roster agent by role id or id when known. */
 export function skillUsers<T extends { id: string; role_id?: string | null }>(byAgent: SkillRankingByAgentRow[], skill: string, agents: T[]) {
   return byAgent
     .filter((row) => row.skill_name === skill)

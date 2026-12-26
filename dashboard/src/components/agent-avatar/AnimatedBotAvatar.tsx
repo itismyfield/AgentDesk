@@ -3,7 +3,6 @@ import type { AvatarMotion } from "open-bot-avatar";
 import { mountAvatar, type MountedAvatar } from "open-bot-avatar/dom";
 import type { BotAvatar } from "./botAvatar";
 
-/** Live avatar (idle motion, blinking, moods); the library owns this element's children. */
 export default function AnimatedBotAvatar({
   avatar: { definition, color, eyeColor },
   mood,

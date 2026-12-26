@@ -76,7 +76,6 @@ export function resolveTranscriptCallStatus(
   return "done";
 }
 
-/** O(N) pairing between tool_use and subsequent matching tool_result events. */
 export function pairTranscriptToolEvents(events: api.SessionTranscriptEvent[]): {
   pairedResultForUse: Int32Array;
   usedResult: Uint8Array;
@@ -160,7 +159,6 @@ function normalizeBudgetProvider(
   return { id: raw, name, color };
 }
 
-/** Maps up to 16 recent turns chronologically (oldest -> newest) for TokenBudget. */
 export function buildTurnTokenBudget(
   transcripts: api.SessionTranscript[],
   isKo: boolean,
