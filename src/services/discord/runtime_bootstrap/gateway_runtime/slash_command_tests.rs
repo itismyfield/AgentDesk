@@ -1,5 +1,7 @@
 use super::*;
-use crate::services::cluster::node_registry::{ClusterRuntime, register_boot_for_tests};
+use crate::services::cluster::node_registry::{
+    ClusterRuntime, register_boot_for_tests, register_intake_worker_provider,
+};
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
@@ -17,6 +19,7 @@ struct Network {
 
 struct Rig {
     node: Option<&'static str>,
+    extra: Option<fn() -> poise::Command<Data, Error>>,
     ctx: serenity::Context,
     replies: Arc<std::sync::Mutex<Vec<Value>>>,
     writes: Arc<std::sync::Mutex<Vec<String>>>,
@@ -159,6 +162,7 @@ impl Rig {
         };
         Self {
             node: None,
+            extra: None,
             ctx,
             replies,
             writes,
@@ -194,7 +198,9 @@ impl Rig {
         focused: Option<(&str, &str)>,
         autocomplete: bool,
     ) -> Value {
-        let options = run_bot_framework_options(run_bot_build_slash_commands());
+        let mut commands = run_bot_build_slash_commands();
+        commands.extend(self.extra.map(|command| command()));
+        let options = run_bot_framework_options(commands);
         let registered = options.commands.iter().find(|c| c.name == name).unwrap();
         let command_tree = [registered];
         let (manager, _) =
@@ -328,14 +334,17 @@ impl Rig {
                 &mut tree,
             )
             .await;
-            assert!(
-                result.is_ok()
-                    || matches!(
-                        result,
-                        Err(poise::FrameworkError::CommandCheckFailed { .. })
-                    )
-            );
             let allowed = result.is_ok();
+            match result {
+                Err(error) if self.extra.is_some() => error.handle(&options).await,
+                result => assert!(
+                    allowed
+                        || matches!(
+                            result,
+                            Err(poise::FrameworkError::CommandCheckFailed { .. })
+                        )
+                ),
+            }
             assert!(
                 matches!(name, "cancel-queued" | "effort" | "usage-footer")
                     || self.writes.lock().unwrap().is_empty(),
@@ -396,6 +405,56 @@ fn wrong_provider_command_explains_which_bot_to_choose_once_ephemerally() {
         let allowed = rig.invoke(&data(ProviderKind::Claude), "model", None).await;
         assert_eq!(allowed["allowed"], true);
         assert_eq!(allowed["replies"], json!([]));
+    });
+}
+
+#[poise::command(slash_command, rename = "fixture-error")]
+async fn failing_command(_ctx: Context<'_>) -> Result<(), Error> {
+    let cause = anyhow::anyhow!("디스크가 가득 찼습니다");
+    Err(cause.context("작업 폴더를 만들지 못했습니다").into())
+}
+
+#[poise::command(slash_command, rename = "fixture-argument")]
+async fn parsing_command(_ctx: Context<'_>, emoji: serenity::EmojiId) -> Result<(), Error> {
+    Err(emoji.to_string().into())
+}
+
+#[poise::command(slash_command, rename = "fixture-panic")]
+async fn panicking_command(_ctx: Context<'_>) -> Result<(), Error> {
+    panic!("command fixture")
+}
+
+#[test]
+fn provider_command_errors_show_their_cause_and_guidance() {
+    isolated(async {
+        let data = data(ProviderKind::Claude);
+        let commands: [(fn() -> poise::Command<Data, Error>, _, _, _); 3] = [
+            (
+                failing_command,
+                "fixture-error",
+                None,
+                "작업 폴더를 만들지 못했습니다: 디스크가 가득 찼습니다",
+            ),
+            (
+                parsing_command,
+                "fixture-argument",
+                Some(("emoji", "셋")),
+                "Cannot parse `셋` as argument",
+            ),
+            (panicking_command, "fixture-panic", None, "Internal error"),
+        ];
+        let mut missing = Vec::new();
+        for (command, name, argument, expected) in commands {
+            let mut rig = Rig::new().await;
+            rig.extra = Some(command);
+            let response = rig.invoke_inner(&data, name, argument, false).await;
+            let replies = response["replies"].as_array().unwrap();
+            if !matches!(replies.as_slice(), [reply] if reply["data"].to_string().contains(expected))
+            {
+                missing.push((name, expected, replies.clone()));
+            }
+        }
+        assert!(missing.is_empty(), "{missing:#?}");
     });
 }
 
@@ -1677,6 +1736,7 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
         let channel = COMMAND_CHANNEL;
         let mut cfg = crate::config::Config::default();
         cfg.cluster.instance_id = Some("desk-B".into());
+        register_intake_worker_provider("claude");
         register_boot_for_tests(&pool, &cfg, crate::config::ClusterRole::Runner)
             .await
             .unwrap();
@@ -1712,6 +1772,97 @@ fn command_bot_only_selected_node_toggles_without_session_pg() {
             let target = channel + u64::from(thread);
             assert_eq!(usage_footer::enabled(Some(&pool), target).await, !executed);
         }
+        pool.close().await;
+        db.drop().await;
+    });
+}
+
+#[test]
+fn command_bot_follows_the_node_that_takes_the_channel_text_pg() {
+    isolated(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        register_intake_worker_provider("claude");
+        for (node, role) in [
+            ("desk-A", crate::config::ClusterRole::Hub),
+            ("desk-B", crate::config::ClusterRole::Runner),
+        ] {
+            let mut cfg = crate::config::Config::default();
+            cfg.cluster.instance_id = Some(node.into());
+            register_boot_for_tests(&pool, &cfg, role).await.unwrap();
+        }
+        let data = command_data(pool.clone());
+        data.shared.settings.write().await.owner_user_id = Some(42);
+        let (ran, failed) = (json!(5), json!(4));
+        let on_a = [ran.clone(), Value::Null];
+        let on_b = [Value::Null, ran];
+        let (mut seen, mut expected) = (Vec::new(), Vec::new());
+        for (case, change, thread, replies) in [
+            (
+                "the agent's default node",
+                "INSERT INTO agents(id,name,provider,discord_channel_id,default_execution_node_id)
+                 VALUES('commands','commands','claude','940487400011417','desk-B')",
+                false,
+                on_b.clone(),
+            ),
+            ("a thread under that agent", "SELECT 1", true, on_b.clone()),
+            (
+                "the default node is offline",
+                "UPDATE worker_nodes SET status='offline' WHERE instance_id='desk-B'",
+                false,
+                on_a.clone(),
+            ),
+            (
+                "a live session on A while /node says B",
+                "UPDATE worker_nodes SET status='online' WHERE instance_id='desk-B';
+                 INSERT INTO channel_home_preferences
+                    (provider,raw_channel_id,mode,home_instance_id,revision,operation_id)
+                 VALUES('claude','940487400011417','override','desk-B',1,gen_random_uuid());
+                 INSERT INTO sessions(session_key,provider,status,channel_id,instance_id)
+                 VALUES('first','claude','idle','940487400011417','desk-A')",
+                false,
+                on_a.clone(),
+            ),
+            (
+                "a forwarded turn on B while /node says A",
+                "UPDATE channel_home_preferences SET home_instance_id='desk-A';
+                 UPDATE sessions SET instance_id='desk-B';
+                 INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,
+                    user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status)
+                 VALUES('desk-B','desk-A','940487400011417','1','42','text','foreground',
+                    'commands','claude','spawned')",
+                false,
+                on_b,
+            ),
+            (
+                "live sessions on both nodes",
+                "INSERT INTO sessions(session_key,provider,status,channel_id,instance_id)
+                 VALUES('second','claude','idle','940487400011417','desk-A')",
+                false,
+                [failed, Value::Null],
+            ),
+            (
+                "only a session left by a removed node",
+                "UPDATE sessions SET instance_id='desk-removed';
+                 UPDATE agents SET default_execution_node_id=NULL;
+                 UPDATE channel_home_preferences SET mode='inherit',home_instance_id=NULL",
+                false,
+                on_a,
+            ),
+        ] {
+            sqlx::raw_sql(change).execute(&pool).await.unwrap();
+            for (node, reply) in ["desk-A", "desk-B"].into_iter().zip(replies) {
+                let mut rig = command_rig(node, false).await;
+                if thread {
+                    rig.payload["type"] = json!(11);
+                    rig.payload["parent_id"] = json!(COMMAND_CHANNEL.to_string());
+                }
+                let response = rig.invoke(&data, "usage-footer", None).await;
+                seen.push((case, node, response["replies"][0]["type"].clone()));
+                expected.push((case, node, reply));
+            }
+        }
+        assert_eq!(seen, expected);
         pool.close().await;
         db.drop().await;
     });
