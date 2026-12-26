@@ -60,14 +60,14 @@ export function MachineSparkline({ values, secondary, kind, label, stale, tr, no
   const primaryLines = lines(values, ceiling, start, now);
   const secondaryLines = secondary ? lines(secondary, ceiling, start, now) : [];
   return (
-    <div className={`h-8 min-w-0 ${stale ? "opacity-50" : ""}`} data-testid={`machine-trend-${kind}`}>
+    <div className="h-8 min-w-0" data-testid={`machine-trend-${kind}`}>
       {primaryLines.length || secondaryLines.length ? (
-        <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" className="h-full w-full" role="img" aria-label={`${label} ${tr("최근 15분 추이", "last 15 minutes trend")}`}>
+        <svg viewBox={`0 0 100 ${CHART_HEIGHT}`} preserveAspectRatio="none" className="h-full w-full" role="img" aria-label={`${label} ${stale ? tr("지난 측정값", "stale readings") : tr("최근 15분 추이", "last 15 minutes trend")}`}>
           <path d={`M0,${CHART_HEIGHT} L100,${CHART_HEIGHT}`} stroke="var(--line)" strokeWidth="0.7" />
           {primaryLines.map((path, index) => <path key={`primary-area-${index}`} d={path.area} fill={PRIMARY_COLOR} fillOpacity="0.12" stroke="none" data-layer="area" data-series="primary" />)}
           {secondaryLines.map((path, index) => <path key={`secondary-area-${index}`} d={path.area} fill={SECONDARY_COLOR} fillOpacity="0.08" stroke="none" data-layer="area" data-series="secondary" />)}
-          {primaryLines.map((path, index) => <path key={`primary-${index}`} d={path.line} fill="none" stroke={PRIMARY_COLOR} strokeWidth="1.4" vectorEffect="non-scaling-stroke" data-layer="line" data-series="primary" />)}
-          {secondaryLines.map((path, index) => <path key={`secondary-${index}`} d={path.line} fill="none" stroke={SECONDARY_COLOR} strokeWidth="1.2" strokeDasharray="3 2" vectorEffect="non-scaling-stroke" data-layer="line" data-series="secondary" />)}
+          {primaryLines.map((path, index) => <path key={`primary-${index}`} d={path.line} fill="none" stroke={PRIMARY_COLOR} strokeWidth="1.4" strokeDasharray={stale ? "4 3" : undefined} vectorEffect="non-scaling-stroke" data-layer="line" data-series="primary" />)}
+          {secondaryLines.map((path, index) => <path key={`secondary-${index}`} d={path.line} fill="none" stroke={SECONDARY_COLOR} strokeWidth="1.2" strokeDasharray={stale ? "1 3" : "3 2"} vectorEffect="non-scaling-stroke" data-layer="line" data-series="secondary" />)}
         </svg>
       ) : (
         <span className="flex h-full items-center text-[11px] leading-4 text-[var(--fg-muted)]">{tr("모으는 중", "Collecting samples")}</span>

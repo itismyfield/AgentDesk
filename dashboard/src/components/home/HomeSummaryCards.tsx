@@ -281,7 +281,7 @@ export function HomeSystemCard({ healthState: health, mementoState: memento, tr,
             num={row.key === "queue"}
             valueTitle={row.value}
           >
-            {row.value}
+            {row.tone === "warn" ? tr("주의 · ", "Warning · ") : row.tone === "err" ? tr("오류 · ", "Error · ") : null}{row.value}
           </KeyValue>
         ))}
       </InspSection>

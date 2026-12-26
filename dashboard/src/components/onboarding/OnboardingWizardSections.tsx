@@ -96,7 +96,7 @@ export function ChecklistPanel({ title, items, verbose = false }: { title: strin
             <StatusDot tone={item.ok ? "ok" : "warn"} className="mt-[7px]" />
             <span className="min-w-0 break-keep">
               <span className="text-[var(--fg)]">{item.label}</span>
-              <span className="sr-only">{item.ok ? t({ ko: " · 완료", en: " · Done", ja: " · 完了", zh: " · 已完成" }) : t({ ko: " · 확인 필요", en: " · Needs attention", ja: " · 要確認", zh: " · 需要确认" })}</span>
+              <span className={item.ok ? "sr-only" : "text-[var(--warn-fg)]"}>{item.ok ? t({ ko: " · 완료", en: " · Done", ja: " · 完了", zh: " · 已完成" }) : t({ ko: " · 확인 필요", en: " · Needs attention", ja: " · 要確認", zh: " · 需要确认" })}</span>
               {verbose || !item.ok ? <Cap className="block leading-[18px] [overflow-wrap:anywhere]">{item.detail}</Cap> : null}
             </span>
           </li>

@@ -156,6 +156,7 @@ export function AppSidebar({
               const Icon = iconForRoute(route.id);
               const label = route.id === "projects" && !collapsed ? tr("전체 보기", "All projects") : isKo ? route.labelKo : route.labelEn;
               const count = route.id === "decisions" ? waiting : 0;
+              const badge = count > 99 ? "99+" : count;
               return (
                 <Link
                   key={route.id}
@@ -166,7 +167,7 @@ export function AppSidebar({
                   className={cn(ITEM_CLASS, collapsed ? "relative justify-center" : "gap-2.5 px-2")}
                   title={collapsed ? label : (isKo ? route.descriptionKo : route.descriptionEn)}
                   aria-current={currentRouteId === route.id && !(route.id === "projects" && projectOpen) ? "page" : undefined}
-                  aria-label={collapsed ? label : undefined}
+                  aria-label={count > 0 ? `${label} ${badge}` : label}
                 >
                   <Icon size={16} strokeWidth={1.75} aria-hidden className="shrink-0" />
                   {collapsed ? null : <span className="min-w-0 flex-1 truncate">{label}</span>}
@@ -174,7 +175,7 @@ export function AppSidebar({
                     <span
                       className={cn("grid h-4 min-w-4 shrink-0 place-items-center rounded-full bg-[var(--accent)] px-1 text-[10.5px] leading-none font-semibold text-[var(--accent-ink)] tabular-nums", collapsed && "absolute top-0.5 right-0.5")}
                     >
-                      {count > 99 ? "99+" : count}
+                      {badge}
                     </span>
                   ) : null}
                 </Link>

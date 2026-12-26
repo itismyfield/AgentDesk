@@ -142,7 +142,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     expect(trigger.getAttribute("aria-label")).toContain(pausedVisible);
   });
 
-  it("AgentRow derives accessible name from visible content and includes sr-only warning when warn is true", async () => {
+  it("AgentRow derives accessible name from visible content and shows a visible warning when warn is true", async () => {
     const agent: Agent = {
       id: "agent-ada",
       name: "Ada Dashboard",
@@ -187,7 +187,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
     expect(textEn).toContain("Ada Dashboard");
     expect(textEn).toContain("Codex");
     expect(textEn).toContain("12 done");
-    expect(rowBtn.querySelector(".sr-only")?.textContent).toBe("Settings to check");
+    expect(textEn).toContain("Settings to check");
 
     await act(async () => {
       root.render(
@@ -205,7 +205,7 @@ describe("WCAG 2.2 SC 2.5.3 Label in Name alignment", () => {
 
     expect(rowBtn.hasAttribute("aria-label")).toBe(false);
     expect(accessibleTextContent(rowBtn)).toContain("완료 12");
-    expect(rowBtn.querySelector(".sr-only")).toBeNull();
+    expect(rowBtn.textContent).not.toContain("설정 확인 필요");
   });
 
   it("AppMobileNavigation More sheet RowButtons omit overriding aria-label and expose label and description", async () => {

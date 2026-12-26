@@ -68,6 +68,16 @@ describe("onboarding form semantics", () => {
     ]));
   });
 
+  it("explains each blank token beside its input and exempts the optional bot", () => {
+    const fields = renderStep1().querySelectorAll('input[type="password"]');
+    for (const input of Array.from(fields).slice(0, 3)) {
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(input.nextElementSibling?.id).toBe(input.getAttribute("aria-describedby"));
+      expect(input.nextElementSibling?.textContent).toContain("token");
+    }
+    expect(fields[3].hasAttribute("aria-invalid")).toBe(false);
+  });
+
   it("offers only registered providers, never the retired Gemini", () => {
     for (const tr of [english, korean]) {
       const step = renderStep1(tr);

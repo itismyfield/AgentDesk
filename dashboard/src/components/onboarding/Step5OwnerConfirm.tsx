@@ -84,6 +84,7 @@ export function Step5OwnerConfirm({
   stepHeadingRef,
   tr,
 }: Step5OwnerConfirmProps) {
+  const ownerError = step5Checklist.find((item) => item.key === "owner-id" && !item.ok)?.detail;
   return (
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("소유자 정하고 마치기", "Owner Setup & Confirm")}>
@@ -96,10 +97,13 @@ export function Step5OwnerConfirm({
           aria-label={tr("소유자 Discord ID", "Owner Discord ID")}
           placeholder="123456789012345678"
           value={ownerId}
+          aria-invalid={ownerError ? true : undefined}
+          aria-describedby={ownerError ? "owner-id-error" : undefined}
           onChange={(event) => setOwnerId(event.target.value)}
           className={inputStyle}
           style={{ borderColor: borderInput }}
         />
+        {ownerError && <Cap id="owner-id-error" className="text-[var(--err-fg)]">{ownerError}</Cap>}
         <Cap className="leading-[18px] break-keep">
           {tr(
             "비워 두면 처음 메시지를 보낸 사람이 소유자가 돼요. 17~20자리 숫자이고, Discord 설정 → 고급에서 개발자 모드를 켠 뒤 내 이름을 우클릭하면 복사할 수 있어요.",

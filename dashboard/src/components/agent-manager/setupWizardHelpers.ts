@@ -104,8 +104,8 @@ export function parseSkills(skillsText: string): string[] {
     .filter(Boolean);
 }
 
-const AGENT_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
-const CHANNEL_ID_RE = /^\d{10,32}$/;
+export const AGENT_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/;
+export const CHANNEL_ID_RE = /^\d{10,32}$/;
 
 /** Per-step validator. Called for each step to compute the OK/-- indicator. */
 export function validateWizardStep(

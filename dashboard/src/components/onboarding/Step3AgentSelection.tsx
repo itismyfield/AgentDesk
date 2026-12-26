@@ -119,6 +119,8 @@ export function Step3AgentSelection({
     [tr("영문 설명 (선택)", "English description (optional)"), customDescEn, setCustomDescEn],
   ] as const;
 
+  const adding = !agents.length || customFields.some(([, text]) => text.trim());
+
   return (
     <div className={stepBox}>
       <StepIntro headingRef={stepHeadingRef} title={tr("에이전트 고르기", "Role Presets & Agents")}>
@@ -150,6 +152,7 @@ export function Step3AgentSelection({
           <div className="border-t border-[var(--line-soft)]">
             {agents.map((agent) => {
               const open = expandedAgent === agent.id;
+              const missingPrompt = !agent.prompt.trim();
               return (
                 <div key={agent.id} className="border-b border-[var(--line-soft)]">
                   <div className="flex min-w-0 items-center gap-2">
@@ -160,6 +163,7 @@ export function Step3AgentSelection({
                         <span className="block text-[13.5px] leading-5 font-medium text-[var(--fg)] [overflow-wrap:anywhere]">{tr(agent.name, agent.nameEn || agent.name)}</span>
                         <Cap className="block leading-[18px] [overflow-wrap:anywhere]">{tr(agent.description, agent.descriptionEn || agent.description)}</Cap>
                       </span>
+                      {!open && missingPrompt && <Cap className="text-[var(--err-fg)]">{tr("프롬프트 필요", "Prompt required")}</Cap>}
                       <ChevronDown size={15} aria-hidden className={cn("shrink-0 text-[var(--fg-faint)] transition-transform motion-reduce:transition-none", open && "rotate-180")} />
                     </button>
                     {agent.custom ? <button type="button" onClick={() => removeAgent(agent.id)} className="min-h-11 min-w-11 shrink-0 rounded-[var(--r-sm)] border-0 bg-transparent px-2 text-[13px] text-[var(--err)] hover:underline">{tr("삭제", "Del")}</button> : null}
@@ -196,6 +200,8 @@ export function Step3AgentSelection({
                       </div>
                       <textarea
                         id={promptId}
+                        aria-invalid={missingPrompt || undefined}
+                        aria-describedby={missingPrompt ? `${promptId}-error` : undefined}
                         aria-label={tr(
                           `${agent.name} 시스템 프롬프트`,
                           `System prompt for ${agent.nameEn || agent.name}`,
@@ -207,6 +213,7 @@ export function Step3AgentSelection({
                         style={{ borderColor: borderInput }}
                         placeholder={tr("맡을 일과 지킬 규칙을 적어 주세요", "Define the agent's role and behavior")}
                       />
+                      {missingPrompt && <Cap id={`${promptId}-error`} className="text-[var(--err-fg)]">{tr("에이전트가 할 일을 입력해 주세요.", "Enter instructions for this agent.")}</Cap>}
                     </div>
                   )}
                 </div>
@@ -218,21 +225,29 @@ export function Step3AgentSelection({
 
       <WizardSection title={tr("직접 추가", "Add your own")}>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {customFields.map(([label, value, setValue]) => (
-            <input
-              key={label}
-              type="text"
-              aria-label={label}
-              placeholder={label}
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              className={inputStyle}
-              style={{ borderColor: borderInput }}
-            />
-          ))}
+          {customFields.map(([label, value, setValue], index) => {
+            const missing = adding && index < 2 && !value.trim();
+            const messageId = `${promptId}-custom-${index}`;
+            return (
+              <div key={label}>
+                <input
+                  aria-invalid={missing || undefined}
+                  aria-describedby={missing ? messageId : undefined}
+                  type="text"
+                  aria-label={label}
+                  placeholder={label}
+                  value={value}
+                  onChange={(event) => setValue(event.target.value)}
+                  className={inputStyle}
+                  style={{ borderColor: borderInput }}
+                />
+                {missing && <Cap id={messageId} className="text-[var(--err-fg)]">{tr("직접 추가하려면 이 칸을 채워 주세요.", "Required to add a custom agent.")}</Cap>}
+              </div>
+            );
+          })}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <button type="button" onClick={addCustomAgent} disabled={!customName.trim()} className={btnSecondary}>
+          <button type="button" onClick={addCustomAgent} disabled={!customName.trim() || !customDesc.trim()} className={btnSecondary}>
             <Plus size={14} aria-hidden />{tr("추가", "Add")}
           </button>
           <Cap className="min-w-[14rem] flex-1 leading-[18px] break-keep">
@@ -250,7 +265,7 @@ export function Step3AgentSelection({
         <button type="button" onClick={() => goToStep(2)} className={cn(btnSecondary, "mr-auto")}>
           {tr("이전", "Back")}
         </button>
-        <button type="button" onClick={() => goToStep(4)} disabled={agents.length === 0} className={btnPrimary}>
+        <button type="button" onClick={() => goToStep(4)} disabled={!agents.length || agents.some((agent) => !agent.prompt.trim())} className={btnPrimary}>
           {tr("다음", "Next")}
         </button>
       </div>
