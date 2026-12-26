@@ -6,7 +6,6 @@ use super::super::{OEra, OStore, STORE_DIR_NAME};
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 
-/// The cursor as a binary from before the transition record reads and writes it.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct OlderCursor {
     source: SourceId,
@@ -107,7 +106,6 @@ fn transition_cleanup_round_trips_and_an_older_binary_rewrite_drops_it_but_stays
     .unwrap();
     drop(channel);
     assert_eq!(fixture.open().cursor(&fixture.source), Some(&audited));
-    // An older binary ignores the unknown field, so its rewrite of the cursor loses the record.
     let older: OlderCursor = serde_json::from_slice(&fixture.cursor_bytes()).unwrap();
     let path = (fixture.channel_dir().join(CURSOR_DIR))
         .join(format!("{}.json", source_key(&fixture.source)));

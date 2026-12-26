@@ -68,7 +68,6 @@ impl RetryPromptContext {
     }
 
     pub fn requeue(&self) -> Option<String> {
-        // Selection only borrows the channel stash until confirmed input; handback consumes nothing.
         Self {
             selected: Preludes::default(),
             ..self.clone()

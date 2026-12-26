@@ -1,5 +1,3 @@
-//! Notice debt is durable independently of raw retention and the FIFO Body path.
-
 use super::super::input_notices::admission::{NoticeRefusal, admit_notice};
 use super::super::pieces::PieceWork;
 use super::super::progress::NoticePendingProgress;
@@ -24,7 +22,6 @@ fn notice(item: &Derived) -> Option<&PieceWork> {
     }
 }
 fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
-    // The projection derived next.prompt from these bytes with the same extractor as validation.
     kept.same_record(&next.raw_record)
         && (next.prompt.is_none() || kept.has_prompt())
         && next
@@ -41,14 +38,11 @@ fn covers(kept: &RetainedNoticeEvidence, next: &NoticeEvidence) -> bool {
             .as_ref()
             .is_none_or(|v| kept.origin.as_ref() == Some(v))
 }
-/// The newest Discord ID a message created at `at` can carry, so later notices fall above it.
 fn snowflake_ceiling(at: chrono::DateTime<chrono::Utc>) -> u64 {
     const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
     let ms = u64::try_from(at.timestamp_millis() - DISCORD_EPOCH_MS).unwrap_or(0);
     (ms << 22) | ((1 << 22) - 1)
 }
-/// Every cursor and source bound past the checkpoint, live ones to their file end and retired ones
-/// only to their cursor so a replayed spool stays below the floor, with the legacy history bounds.
 fn frozen_cohort(
     store: &crate::services::tui_o::store::ChannelStore,
     bound: &[super::super::binding::BindingEvent],
@@ -64,7 +58,6 @@ fn frozen_cohort(
             (cursor.source.clone(), at.0, at.1, cursor.retired)
         })
         .collect();
-    // A source bound before the freeze but not attached yet starts where its attach will start.
     for source in bound.iter().filter_map(bound_source) {
         if frozen.iter().any(|(known, ..)| known == source) {
             continue;
@@ -94,8 +87,6 @@ fn frozen_cohort(
             prefix_hash,
         });
     }
-    // Legacy hook notices could precede their native row by a whole queued turn, so only the
-    // era's first anchor bounds them from below.
     let lower = store.init().initial_anchor;
     Ok(MigrationSnapshot {
         sources,
@@ -107,8 +98,6 @@ fn frozen_cohort(
     })
 }
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    /// Freezes the legacy cohort once, before resume can capture past the old cursors; `false`
-    /// holds resume, until a later poll reads the binding log or for good once the writer stopped.
     pub(super) fn start_notice_migration(&mut self) -> bool {
         if !self.deriver.input_notices_enabled()
             || self.writer.is_stopped()
@@ -151,7 +140,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .is_ok()
     }
 
-    // Settle only the unprepared piece derived from this exact below-floor record.
     fn exclude_floored_notice(&mut self, evidence: &NoticeEvidence) -> Result<(), Step> {
         if !super::super::input_notices::evidence::has_frozen_record_boundary(
             self.writer.store().ledger().input_notices(),
@@ -282,7 +270,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         }
         if !fresh.is_empty() {
             let state = self.writer.store().ledger().input_notices();
-            // Queued replay pieces must use the same persisted rendering as their evidence.
             for item in &mut self.owed {
                 if let Derived::Piece(piece) = item
                     && let Some(origin) = &piece.notice_origin
@@ -527,8 +514,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         self.notice_debt(true)
     }
 
-    /// The debt a delivery can still settle; a migration verdict stays audited in the ledger only,
-    /// so it neither reads as a delivery stall nor holds a source the verdict no longer needs.
     pub(super) fn notice_debt_open(&mut self) -> usize {
         self.notice_debt(false)
     }
@@ -589,7 +574,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 }
 
-// Test seams for the notice tests mounted in the discord-layer test host.
 #[cfg(any(test, feature = "test-support"))]
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     pub fn persist_notice_evidence_for_test(&mut self) -> Vec<UnitKey> {

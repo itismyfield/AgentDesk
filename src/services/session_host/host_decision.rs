@@ -7,7 +7,6 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::services::{provider::ProviderKind, turn_host};
 
-/// Why no host is decided; every consumer leaves both hosts untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HoldReason {
     RelationUnresolved,
@@ -25,7 +24,6 @@ impl std::fmt::Display for HoldReason {
     }
 }
 
-/// The host a channel's operation targets. It grants no execution; consumers match all three.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostDecision {
     Unconfigured,
@@ -63,8 +61,6 @@ pub async fn host_decision(
         .into()
 }
 
-/// The decision for a caller holding `channel`'s session key: its row is read by that key, a
-/// legacy `host:tmux` key included, and a missing provider is read from the key.
 pub async fn host_decision_for_key(
     pool: Option<&PgPool>,
     session_key: &str,
@@ -77,7 +73,6 @@ pub async fn host_decision_for_key(
         .into()
 }
 
-/// The provider a session key names, else the one its tmux name carries.
 fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     let identity = crate::domain::session_identity::SessionIdentity::parse(session_key)?;
     if let Some(provider) = identity
@@ -91,7 +86,6 @@ fn provider_of_key(session_key: &str) -> Option<ProviderKind> {
     parsed(&identity.tmux_name).map(|(provider, _)| provider)
 }
 
-/// How a thread's row is found: by its canonical identity under a token, or by a key in hand.
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Token(Option<&'a str>),
@@ -148,7 +142,6 @@ async fn decide(
     facts.with_observation(key.as_deref(), &row).judge(provider)
 }
 
-/// The key of `channel`'s canonical row under `token_hash`, if it has one.
 async fn canonical_key(
     pool: &PgPool,
     token_hash: &str,

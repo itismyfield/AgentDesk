@@ -318,8 +318,6 @@ pub(crate) mod retire_tests;
 #[path = "source_identity_tests.rs"]
 mod source_identity_tests;
 
-/// A prelaunch init's settled floor never rises with later checkpoints: a source O never read
-/// that the log bound only past that floor is no settled predecessor, so naming it as old halts.
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_writer_halts_on_an_old_source_bound_only_past_its_init_floor() {
     let harness = Harness::before_adoption(CHANNEL);

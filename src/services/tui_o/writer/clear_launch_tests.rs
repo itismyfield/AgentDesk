@@ -111,7 +111,6 @@ async fn fresh_launch_after_clear_posts_once_across_old_tail_and_restart() {
     drive.capture();
     append(&a_path, &row("a1", "old tail"));
     drive.capture();
-    // The old reader has captured its tail but has not posted when the new launch binds.
     let b_path = a_path.with_file_name(format!("{b}.jsonl"));
     std::fs::write(&b_path, session_row(&b)).unwrap();
     append(&b_path, &row("b1", "after clear"));

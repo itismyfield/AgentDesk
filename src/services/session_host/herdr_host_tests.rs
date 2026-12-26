@@ -18,7 +18,6 @@ use crate::services::session_host::model::{HostKey, HostMutation, HostRefusal};
 
 const PANE: &str = "w1-1";
 
-// Replies are schema-shaped (protocol 22, schema_version 1) JSON bodies.
 enum Scripted {
     Result(Value),
     Error(&'static str),
@@ -26,7 +25,6 @@ enum Scripted {
     Fail(HerdrTransportError),
 }
 
-/// The request a step expects and the reply it gives; any other request fails.
 type Step = (HerdrRequest, Scripted);
 
 #[derive(Default)]

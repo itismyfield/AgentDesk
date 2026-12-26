@@ -1,4 +1,3 @@
-//! Explicit clear changes the V2 owner's durable snapshot and memory in the same actor turn.
 use super::super::{ClearMarker, NativeQueueClear, OriginalGroup};
 use super::*;
 use crate::db::turns::TerminalOutcome;
@@ -22,8 +21,6 @@ struct Cleared {
     inputs: Vec<PendingQueueItem>,
 }
 
-/// Legacy and unreadable files keep their existing replacement path. A parsed V2 file always
-/// clears through its owner, including the scratch state used when no mailbox is registered.
 pub(in crate::services::turn_orchestrator) fn clear_channel(
     state: &mut ChannelMailboxState,
     channel: ChannelId,
@@ -255,7 +252,6 @@ impl Owner {
         {
             waiting.push(pending.original.clone());
         }
-        // An armed, protected input keeps all members and their exact attempt for late settlement.
         if active == ActivePolicy::Release {
             next.admission_binds = next.stored_binds();
         }
@@ -263,7 +259,6 @@ impl Owner {
         next.head_injection = head;
         next.retained_inputs.clear();
         effort_continue::close_dropped(&mut next, effort_continue::Dropped::All);
-        // A clear starts the next session fresh; an unsubmitted continuation is `close_dropped`'s.
         if let Some(intent) = next.effort_restart.as_mut()
             && intent.pending().is_none()
         {

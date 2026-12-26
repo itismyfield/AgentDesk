@@ -7,19 +7,15 @@ use crate::services::tui_o::writer::codex_adoption::Parse;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::services::tui_o::writer::late_adopt) enum Verdict {
-    /// Every byte is a complete record O may read from offset 0 with no Legacy body before it.
     Eligible(Prefix),
-    /// The file ends inside a record or could not be read; the same rollout is judged again.
     Wait(String),
     Refuse(String),
 }
 
-/// The judged bytes, so a later judgement can tell whether anything changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::services::tui_o::writer::late_adopt) struct Prefix {
     pub(in crate::services::tui_o::writer::late_adopt) len: u64,
     pub(in crate::services::tui_o::writer::late_adopt) sha256: String,
-    /// End of the first user prompt's record, once one is written.
     pub(in crate::services::tui_o::writer::late_adopt) prompt_end: Option<u64>,
 }
 

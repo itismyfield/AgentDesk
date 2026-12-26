@@ -105,7 +105,6 @@ pub mod thread {
             if !fresh && !successor && resume.is_none() {
                 continue;
             }
-            // A same-file tmux resume need not produce a new P5 record.
             let confirmed = verified.iter().any(|proof| {
                 claude_fold::names_source(proof, &event.tmux_session, source)
                     && (!(fresh || successor)
@@ -215,13 +214,10 @@ pub mod thread {
     }
 }
 
-/// What one takeover look found.
 pub(super) enum Look {
     Committed,
     Final(String),
-    /// The same bind may still be taken; it is judged again.
     Wait(String),
-    /// Nothing is taken over; the deferred handoff goes on.
     Pass(String),
 }
 
@@ -237,7 +233,6 @@ impl Look {
     }
 }
 
-/// Log details can contain paths, transcript content, or errors from the host.
 pub(super) fn safe_reason(detail: &str, fallback: &'static str) -> &'static str {
     const EXACT: &[&str] = &[
         "no unique transcript bound since the floor",
@@ -301,7 +296,6 @@ pub(super) fn predecessor_log(events: &[BindingEvent], seq: u64) -> &[BindingEve
     &events[..events.partition_point(|event| event.seq <= seq)]
 }
 
-/// Commits the transcript bound after `floor` while its bytes hold no output, from its first byte.
 pub(super) async fn look<I: HostIo>(
     at: &Channel<'_, I>,
     events: &[BindingEvent],
@@ -378,7 +372,6 @@ async fn commit<I: HostIo>(
     }
 }
 
-/// Source verification can confirm a bind without introducing another execution.
 pub(super) fn takeover_binding(events: &[BindingEvent], after: u64) -> Option<(SourceId, u64)> {
     let (source, _) = bound_after(events, after)?;
     let mut binds = events.iter().filter(|event| {

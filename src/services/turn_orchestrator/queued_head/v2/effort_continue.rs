@@ -1,4 +1,3 @@
-//! The owner commits continuation custody and queue priority together; submission spends it.
 use super::super::v2_types::effort_restart::{
     Continuation, EffortRestart, PROMPT, Request, SOURCE,
 };
@@ -18,7 +17,6 @@ impl Owner {
         Ok(self.snapshot.effort_restart.clone())
     }
 
-    /// A verified caller updates the intent; ingress may only restore it with `None`.
     pub fn prepare_effort(
         &mut self,
         request: Option<Request>,
@@ -114,8 +112,6 @@ impl Owner {
         Ok(intent)
     }
 
-    /// Closes `operation`'s unsubmitted continuation and barrier, or an idle intent's owed resume, in
-    /// one commit; `false` when the stored intent is another operation's or has nothing left to close.
     pub fn cancel_effort(&mut self, operation: &str) -> Result<bool, String> {
         self.recover()?;
         let mut next = self.snapshot.clone();
@@ -134,8 +130,6 @@ impl Owner {
         Ok(true)
     }
 
-    /// Settles an unconfirmed commit, then reads the intent still owing a step; `true` when the
-    /// settle dropped a candidate whose barrier held the queue.
     pub fn effort_owed_settled(
         &mut self,
     ) -> Result<(Option<EffortRestart<PendingQueueItem>>, bool), String> {
@@ -148,8 +142,6 @@ impl Owner {
         Ok((self.effort_owed(), blocked && !self.effort_blocks(None)))
     }
 
-    /// The stored intent while it still owes a step: not ready yet, or ready with its continuation
-    /// never admitted.
     fn effort_owed(&self) -> Option<EffortRestart<PendingQueueItem>> {
         let intent = self.snapshot.effort_restart.as_ref()?;
         let c = intent.pending()?;
@@ -161,7 +153,6 @@ impl Owner {
         (!intent.ready || !admitted).then(|| intent.clone())
     }
 
-    /// Older records may omit the flag; only an exact delivered receipt can restore it.
     pub(super) fn restore_effort_receipt(&self, next: &mut SnapshotV2) -> Result<(), String> {
         let Some(c) = next
             .effort_restart
@@ -236,13 +227,11 @@ impl Owner {
     }
 }
 
-/// What a queue-removing commit dropped: everything waiting, or only these originals.
 pub(super) enum Dropped<'a> {
     All,
     Only(&'a [PendingQueueItem]),
 }
 
-/// The pending continuation that no queued or possibly delivered original still owns.
 pub(super) fn unqueued_continuation(
     snapshot: &SnapshotV2,
 ) -> Option<&Continuation<PendingQueueItem>> {
@@ -262,7 +251,6 @@ pub(super) fn unqueued_continuation(
     (!queued && !in_doubt).then_some(continuation)
 }
 
-/// Closes the unsubmitted continuation in the commit that dropped it.
 pub(super) fn close_dropped(next: &mut SnapshotV2, dropped: Dropped<'_>) -> bool {
     let Some(continuation) = unqueued_continuation(next) else {
         return false;

@@ -116,6 +116,13 @@ fn startup_lookup_logs_once_with_fixed_availability_and_sigterm_restore() {
         }
     }
     assert_eq!(std::fs::read(&marker).unwrap(), b"xxxxx");
+    std::fs::remove_file(&executable).unwrap();
+    let missing = probe("lookup", dir.path().as_os_str()).output().unwrap();
+    assert!(missing.status.success());
+    let output = String::from_utf8(missing.stdout).unwrap();
+    assert!(output.contains("Off(no_key)") && output.contains("boot=true"));
+    assert_eq!(output.matches("Decision gate availability").count(), 1);
+    assert_eq!(std::fs::read(&marker).unwrap(), b"xxxxx");
     let owned_pid = dir.path().join("owned-pid");
     write_stub(&format!(
         "echo $$ > '{}'\nexec /bin/sleep 30",

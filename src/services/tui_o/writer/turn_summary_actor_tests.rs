@@ -15,7 +15,6 @@ async fn wait_posts(harness: &Harness, task: &Actor, expected: usize) {
     );
 }
 
-/// A Claude transcript left mid-turn before a restart cannot take the next turn's summary.
 #[tokio::test(start_paused = true)]
 async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns_summary() {
     let channel = 585_803;
@@ -67,7 +66,6 @@ async fn after_boot_a_turn_left_open_in_another_transcript_keeps_the_first_turns
             "message":{"id":id,"content":[{"type":"text","text":text}]}}),
         )
     };
-    // The earlier provider process stopped after its answer, before Claude closed the turn.
     let (stop, task) = spawn_with(
         harness.writer(),
         ShadowProvider::Claude,

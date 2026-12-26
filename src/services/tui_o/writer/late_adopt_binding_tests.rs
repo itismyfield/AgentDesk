@@ -1,5 +1,3 @@
-//! The real managed host follows committed binding notices and a frozen first source.
-
 use super::late_host::{closed, seed};
 use super::*;
 use crate::services::tui_o::writer::binding::{

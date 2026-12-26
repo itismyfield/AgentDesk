@@ -1,4 +1,3 @@
-//! Exact no-key rollback evidence for native custody recovery.
 use super::*;
 use std::collections::HashSet;
 

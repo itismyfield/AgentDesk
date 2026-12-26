@@ -12,7 +12,6 @@ use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
 const SETTLED: usize = 20_000;
-// Large startup fixtures share their I/O budget; the library still uses its default parallelism.
 static STARTUP_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fixture(settled: usize) -> (Harness, SourceId, PieceWork) {
@@ -115,7 +114,6 @@ fn fixture_with_debt(
         .append_spool(&batch, &hex::encode(Sha256::digest(&raw)))
         .unwrap();
     drop(channel);
-    // Recover history for a retired transcript alongside the active spool.
     let retired_path = harness._runtime.path().join("retired.jsonl");
     let retired_row = row("retired", "excluded before the operator boundary");
     std::fs::write(&retired_path, &retired_row).unwrap();
@@ -167,7 +165,6 @@ fn fixture_with_debt(
     assert_eq!(channel.ledger().violation(), None);
     drop(channel);
     p5_log(harness._runtime.path(), CHANNEL, &startup(source.clone()));
-    // The latency probe measures the host, without the fake port reading the entire ledger.
     *harness.port.ledger.lock().unwrap() = None;
     (harness, source, fresh_piece.unwrap())
 }
@@ -281,7 +278,6 @@ async fn observe_host(settled: usize) -> Duration {
     observed
 }
 
-// First-POST latency is observed, not gated: runner load alone can push it past the 2 s SLO.
 #[tokio::test]
 async fn restart_replay_host_settled_20000_posts_once_and_reports_first_post_ms() {
     let elapsed = observe_host(SETTLED).await;

@@ -45,7 +45,6 @@ async fn unchanged_pending_notice_retries_less_often_until_its_inputs_change() {
     let mut actor = c.open();
     actor.read_sources_for_test();
     actor.prepare_notices_for_test().await;
-    // Each retry on the same inputs waits twice as long: 5, 10, 20, 40, then a 60 second cap.
     for wait in [5, 10, 20, 40, 60, 60] {
         tokio::time::advance(std::time::Duration::from_secs(wait - 1)).await;
         assert_eq!(
@@ -57,7 +56,6 @@ async fn unchanged_pending_notice_retries_less_often_until_its_inputs_change() {
         tokio::time::advance(std::time::Duration::from_secs(1)).await;
         assert_eq!(evaluations(&mut actor).await, 1, "due after {wait}s");
     }
-    // A dependency change reopens it at once and starts the waits over.
     append(&c.path, &body("later-body", "later answer"));
     assert_eq!(
         evaluations(&mut actor).await,
@@ -78,8 +76,6 @@ async fn unchanged_pending_notice_retries_less_often_until_its_inputs_change() {
     c.excluded(&mut actor, "missing");
 }
 
-/// Ownership-pending notices kept every poll non-quiescent, so an idle channel re-ran its whole
-/// poll each second; now the poll skips until a notice's retry is due or its inputs change.
 #[tokio::test(start_paused = true)]
 async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
     let c = Case::new("pending-skip");
@@ -120,8 +116,6 @@ async fn ownership_pending_notice_lets_the_idle_poll_skip_until_it_is_due() {
     );
 }
 
-/// A native view re-settled at the same key every tick, short of the body after a pending
-/// notice, held that body as Ready forever and raised `WaitingTooLong`.
 #[tokio::test(start_paused = true)]
 async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advancing() {
     let c = Case::new("stale-anchor");
@@ -154,8 +148,6 @@ async fn body_after_pending_notice_posts_once_when_native_analysis_stops_advanci
     assert_eq!(actor.spool_queue_debt_for_test(), 0, "no OutputOwed(Queue)");
 }
 
-/// A body that first reaches delivery after the native analysis already stopped advancing for
-/// longer than the stale limit posts without a reference on that first attempt.
 #[tokio::test(start_paused = true)]
 async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt() {
     let c = Case::new("stale-before-body");
@@ -179,8 +171,6 @@ async fn body_first_attempted_after_analysis_went_stale_posts_on_first_attempt()
     assert_eq!(actor.spool_queue_debt_for_test(), 0, "no OutputOwed(Queue)");
 }
 
-/// A body held while the analysis creeps short of it raises `WaitingTooLong`; once the analysis
-/// stops advancing the body posts once without a reference and the operator alarm clears.
 #[tokio::test(start_paused = true)]
 async fn waiting_alarm_from_a_held_body_clears_when_the_stalled_body_posts() {
     use crate::services::tui_o::alarm::{AlarmHealth, AlarmRouter};

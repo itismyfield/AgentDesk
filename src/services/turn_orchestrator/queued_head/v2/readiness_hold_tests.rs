@@ -28,7 +28,6 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
     owner.claim_turn(front.1.message_id, &front).unwrap();
     (front, owner.claim_number())
 }
-/// Reserves a claimed front before its first key.
 fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
     owner
         .reserve_claimed((front, *number), attempt(), payload(owner.followers()))
@@ -456,8 +455,6 @@ fn a_front_behind_a_long_turn_is_delivered_untold_and_unretained() {
     }
 }
 
-/// Every grant of a held front with no stored hold restarted the episode clock, so the
-/// in-flight 30 s post's answer was refused and each retry posted a new message.
 #[test]
 fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
@@ -510,12 +507,10 @@ fn regrants_of_one_held_original_post_its_notice_once_and_edit_it() {
     assert_eq!(edit.edit, Some(9_001));
 }
 
-/// Delivers the owner's front unit at `now` through its exact attempt.
 fn deliver(owner: &mut Owner, now: u64) {
     deliver_through(owner, now, Fault::None);
 }
 
-/// Delivers as `deliver`; under `fault` the settle's commit stays unconfirmed until a recovery.
 fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     let claimed = claim(owner);
     owner.open_episode(&claimed.0, now);
@@ -534,8 +529,6 @@ fn deliver_through(owner: &mut Owner, now: u64, fault: Fault) {
     }
 }
 
-/// A held original's 30 s post, answered before its episode ended (40 s) or after (32 s), keeps
-/// one message: the wait that starts again edits it at 2 min of its own start, never re-posts.
 #[test]
 fn a_later_episode_times_its_notice_from_its_own_start() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
@@ -544,7 +537,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     let _switch = force_pre_key_hold_for_test(channel);
     type EditedNotice = (u64, u8, Option<u64>);
     type ResumedEpisodeCase = (bool, u64, u64, &'static [EditedNotice]);
-    // (answered before the end, ended at, restarted at, the claims after the restart)
     let rows: [ResumedEpisodeCase; 2] = [
         (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
         (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
@@ -588,8 +580,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     }
 }
 
-/// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
-/// a session that delivered here, or a first-time adoption, keeps 30 s.
 #[test]
 fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;

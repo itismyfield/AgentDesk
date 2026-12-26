@@ -51,7 +51,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
         }
     }
 
-    /// The call, its outcome and the server whose connection answered.
     fn call(&self, request: HerdrRequest) -> (HerdrCall, contract::HerdrOutcome, Witnessed) {
         let call = self.next_call(request);
         let (outcome, witness) = self.transport.call(&call);
@@ -75,7 +74,6 @@ impl<T: HerdrTransport> HerdrHost<T> {
         adapt(&call, outcome, pane)
     }
 
-    /// The snapshot observation and the server whose connection gave it.
     fn observe_pane(&self, session: HostSessionRef<'_>) -> (HerdrObservation, Witnessed) {
         let Ok(pane) = pane_id(session) else {
             let observation = HerdrObservation::failed(ControlPlane::Reachable);

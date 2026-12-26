@@ -1,4 +1,3 @@
-//! Scratch-only Herdr server and native terminal client for the ignored T14 scenarios.
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
@@ -133,7 +132,6 @@ fn json_file(path: &Path) -> Option<Value> {
 
 fn json_lines(path: &Path) -> Vec<Value> {
     let bytes = std::fs::read(path).unwrap_or_default();
-    // A writer appends one fsynced line; do not interpret its incomplete final write as a record.
     bytes
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|line| line.last() == Some(&b'\n'))
@@ -224,7 +222,6 @@ impl Ledger {
 pub struct RealServer {
     root: PathBuf,
     bin: PathBuf,
-    /// The scratch copy's bytes when the test began; the server must run exactly these.
     image_sha: String,
     dir: PathBuf,
     home: PathBuf,
@@ -502,7 +499,6 @@ impl RealServer {
             json!({"event":"server","pid":pid,"pgid":ps(pid,"pgid=").parse::<u32>().unwrap(),"start":start,
             "socket":self.socket(),"exe":self.bin,"sha256":sha(&self.bin),"dir":self.dir}),
         );
-        // E7 compares config mtime with the server's second-resolution OS start identity.
         std::thread::sleep(Duration::from_millis(1200));
     }
 
@@ -619,7 +615,6 @@ impl RealServer {
         result["snapshot"].clone()
     }
 
-    /// Counts real API mutations; native terminal bytes never use these API methods.
     pub fn input_requests(&self) -> Vec<String> {
         let server_log = self.home.join(".config/herdr/herdr-server.log");
         let log = std::fs::read_to_string(&server_log).unwrap();
@@ -702,7 +697,6 @@ impl RealServer {
                 .collect();
             assert_eq!(raw.last(), Some(&b'\r'), "T14 actual input ends in Enter");
             if index == 1 || self.provider == "codex" {
-                // Codex's single-line submit uses Literal; Claude explicitly uses PasteBuffer.
                 assert_eq!(
                     raw,
                     format!("{}\r", expected[index]).as_bytes(),
@@ -897,7 +891,6 @@ impl RealClient {
         if let Some(mut stdin) = self.stdin.take() {
             let _ = writeln!(stdin, "{}", json!({"op":"detach"}));
             let _ = stdin.flush();
-            // The native detach command must run before closing the driver input pipe.
             let deadline = Instant::now() + Duration::from_secs(15);
             while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));

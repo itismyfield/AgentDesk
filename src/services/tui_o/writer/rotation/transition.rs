@@ -1,6 +1,5 @@
 use super::*;
 
-/// The growth alarm of a retired source, naming the cleanup its cursor records, if any.
 pub(super) fn regrowth_alarm<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
     writer: &mut ChannelWriter<P, L, A>,
     source: SourceId,

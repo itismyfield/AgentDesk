@@ -1,6 +1,3 @@
-//! Hops a confirmed `!clear` proves: the pane's first bind after the clear, out of the source the
-//! ended execution wrote, into the session a fresh launch was prepared for.
-
 use super::*;
 use crate::services::claude_tui::source_verify::{
     FirstRecord, OpenedTranscript, observe_transcript,
@@ -12,7 +9,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
     execution_context, stable_host_identity,
 };
 
-/// What the matching rules read for one unproven hop.
 struct Hop<'a> {
     key: &'a str,
     seq: u64,
@@ -21,8 +17,6 @@ struct Hop<'a> {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    /// Applies clear ends to unproven hops once something they read may have changed: a bind, a
-    /// newly published record or a resume. A log or record read that fails waits for the next poll.
     pub(super) fn settle_cleared<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -109,7 +103,6 @@ impl<B: BindingEvents> Sources<B> {
         self.wake_proven(writer, proved.into_iter().map(|(key, _)| key).collect())
     }
 
-    /// The old source of `key` is already retired or gone, so the missing-source path owns it.
     fn old_settled(&self, store: &ChannelStore, key: &str) -> bool {
         let Some(reader) = self.readers.iter().find(|r| source_key(&r.source) == key) else {
             return true;
@@ -164,8 +157,6 @@ impl<B: BindingEvents> Sources<B> {
         self.fresh_launch(store, nonce, hop, retry)
     }
 
-    /// The bind's execution was launched fresh in this pane for exactly the hop's new session, so
-    /// it cannot be one that resumed the old source without logging a bind.
     fn fresh_launch(
         &self,
         store: &ChannelStore,
@@ -197,8 +188,6 @@ impl<B: BindingEvents> Sources<B> {
             && context.channel_id == Some(self.channel)
     }
 
-    /// Empty binding names need the first complete record of the bound file. Incomplete or
-    /// unreadable records schedule another poll even when no new binding arrives.
     fn transcript_session(
         store: &ChannelStore,
         source: &SourceId,
@@ -230,8 +219,6 @@ impl<B: BindingEvents> Sources<B> {
                     FileMatch::Other => false,
                     FileMatch::Renumbered => {
                         let cursor = store.cursor(source)?;
-                        // A changed dev still needs the stored prefix, and that recheck must
-                        // open the very file whose first record was observed.
                         match reopen(cursor) {
                             Ok(capture) => match capture.fingerprint() {
                                 Ok(checked) => (checked.dev, checked.ino) == (dev, ino),
@@ -257,7 +244,6 @@ impl<B: BindingEvents> Sources<B> {
         same.then_some(session)
     }
 
-    /// Re-arms the configured reader of each newly proven hop, as a provider proof does.
     pub(super) fn wake_proven<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -279,7 +265,6 @@ impl<B: BindingEvents> Sources<B> {
         Ok(())
     }
 
-    /// At resume, wakes every proven old source still unretired, which boot may have put to sleep.
     pub(super) fn wake_resumed_proofs<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,

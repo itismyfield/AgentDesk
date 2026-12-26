@@ -314,13 +314,13 @@ fn active_herdr(
                 AttemptPhase::Receipted { .. } => receipted,
                 _ => false,
             };
-            if !running || settlement.native_control_ends(id) {
-                return None;
-            }
+            (running && !settlement.native_control_ends(id)).then_some(())?;
             let attr = input.attribution.as_ref()?;
             attr.owning_episode.as_ref()?;
-            (attr.key.attempt.provider == provider && attr.key.attempt.target.host == "herdr")
-                .then_some(())?;
+            let attempt = &attr.key.attempt;
+            (attempt.provider == provider
+                && matches!(attempt.target.execution(), Some(Execution::Hosted(_))))
+            .then_some(())?;
             Some((id.clone(), state.native_ticket(id)?))
         })
         .collect()

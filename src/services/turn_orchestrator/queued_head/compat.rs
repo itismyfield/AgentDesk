@@ -1,4 +1,3 @@
-//! V2 is inspectable, but is never a writable legacy queue.
 use super::v2_types::SnapshotV2;
 use super::*;
 
@@ -42,7 +41,6 @@ pub enum SnapshotRead {
 }
 
 impl SnapshotRead {
-    /// Whether a V2 file still owes a pre-key source pin its history ACK.
     #[cfg(unix)]
     pub(crate) fn v2_owes_source_ack(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if !v2.source_bindings.is_empty())
@@ -51,7 +49,6 @@ impl SnapshotRead {
     pub(crate) fn v2_owes_delay_notice(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if !v2.hold_notices.is_empty())
     }
-    /// Whether a V2 file holds input by [`SnapshotV2::holds_input`]; a legacy file never does here.
     pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
     }
@@ -69,7 +66,6 @@ impl SnapshotRead {
 }
 
 impl SnapshotV2 {
-    /// Whether this snapshot still owns input or an unsettled obligation for `message`.
     pub(crate) fn holds_source(&self, message: u64) -> bool {
         use super::v2_types::BindAt;
 
@@ -99,8 +95,6 @@ impl SnapshotV2 {
             })
     }
 
-    /// Whether the queue holds input, including a continuation awaiting ready/admission.
-    /// Settled binds and terminal identities are delivered history.
     pub fn holds_input(&self) -> bool {
         !self.items.is_empty()
             || self

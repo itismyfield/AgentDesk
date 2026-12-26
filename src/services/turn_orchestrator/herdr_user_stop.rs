@@ -1,6 +1,3 @@
-//! A Herdr user stop on the channel mailbox: the first stop records its intent on the current
-//! token and never cancels it, so only the provider's terminal record ends the turn.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -9,8 +6,6 @@ use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::herdr_stop_settlement_available;
 
 impl ChannelMailboxHandle {
-    /// Records a Herdr user-stop intent on `expected_token` while it is the channel's turn, never
-    /// cancelling it; `already_stopping` reports an earlier intent or an already cancelled token.
     pub async fn admit_herdr_user_stop_if_current(
         &self,
         expected_token: Arc<CancelToken>,
@@ -20,8 +15,6 @@ impl ChannelMailboxHandle {
             .await
     }
 
-    /// A user stop's guarded cancel, decided once under the token's Herdr slot and returned as
-    /// decided, so a turn whose Herdr state came first keeps its token for the intent path.
     pub async fn cancel_active_turn_if_current_unless_herdr(
         &self,
         expected_token: Arc<CancelToken>,
@@ -39,8 +32,6 @@ impl ChannelMailboxHandle {
     }
 }
 
-/// Records the first Herdr user-stop intent on the current token and never cancels it, so only
-/// the provider's terminal record ends the turn; without settlement or Herdr state, nothing.
 pub(super) fn herdr_user_stop_intent(
     token: Option<Arc<CancelToken>>,
     reason: &str,

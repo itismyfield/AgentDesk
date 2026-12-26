@@ -1,4 +1,3 @@
-//! A missing-source host keeps its claim until stable evidence changes or it is stopped.
 pub(super) use super::super::adoption::missing_source as missing;
 #[cfg(unix)]
 use super::super::binding::BindingLog;
@@ -475,7 +474,6 @@ impl Observation {
             tokio::time::sleep(actor::POLL_INTERVAL).await;
         }
     }
-    /// A failed read cannot erase consumed identities; absence comes from the fresh sample.
     fn record(&mut self, next: Self) -> bool {
         let absent = next.absent();
         if let Some(mut producer) = next.producer {
@@ -495,7 +493,6 @@ impl Observation {
         known: &[(SourceId, bool)],
         ready: bool,
     ) -> bool {
-        // A source the ready actor attached after the store's cursors was lost at runtime too.
         let runtime = known
             .iter()
             .find(|(id, _)| id == source)

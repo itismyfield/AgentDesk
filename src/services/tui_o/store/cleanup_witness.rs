@@ -1,5 +1,3 @@
-//! Non-authoritative, cursor-bound observations used only for missing-source cleanup.
-
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -65,7 +63,6 @@ impl CleanupWitness {
 }
 
 impl ChannelStore {
-    /// Called only by an explicitly selected cleanup engine, including old stores without this dir.
     pub fn prepare_cleanup_witnesses(&mut self) -> Result<(), StoreError> {
         self.mutate(|store| {
             let dir = store.dir.join(CLEANUP_DIR);
@@ -84,8 +81,6 @@ impl ChannelStore {
         Ok(witness.bound_to(cursor).then_some(witness))
     }
 
-    /// The stored witness once it validates, whether or not the cursor is retired. A read of the
-    /// record only: unlike `cleanup_witness` it grants no missing-source cleanup.
     pub(super) fn recorded_witness(
         &self,
         key: &str,
@@ -117,7 +112,6 @@ impl ChannelStore {
     }
 }
 
-// Every case opens an enabled store, which Windows refuses without a directory fsync.
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

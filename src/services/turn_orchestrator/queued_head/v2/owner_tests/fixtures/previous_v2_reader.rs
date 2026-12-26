@@ -1,4 +1,3 @@
-//! Durable V2 data; production admission remains closed.
 use super::{HeadPhase, PendingQueueItem, QueueIdentity};
 use serde::{Deserialize, Serialize};
 

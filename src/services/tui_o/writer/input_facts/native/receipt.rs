@@ -1,4 +1,3 @@
-//! Exact membership facts share the authenticated projection's byte pass.
 use super::*;
 use crate::services::tui_o::shadow::identity::record_is_compact_summary;
 use sha2::{Digest, Sha256};
@@ -76,8 +75,6 @@ impl Fact {
         self.kind == "command"
     }
 }
-/// A row with an id needs its recorded receipt; an absorption without one needs the ticket's
-/// single exact enqueue after its offset.
 pub(super) fn exact(facts: &[&Fact], registration: &Registration, row: Option<&str>) -> bool {
     if let Some(row) = row {
         return registration.receipts.iter().any(|known| known == row);
@@ -92,7 +89,6 @@ pub(super) fn exact(facts: &[&Fact], registration: &Registration, row: Option<&s
     facts.iter().filter(enqueue).filter(hash).count() == 1
 }
 
-/// More than one row of a kind after the ticket's offset carries its exact hash.
 pub(super) fn repeated(facts: &[&Fact], registration: &Registration) -> bool {
     let offset = registration
         .ticket
@@ -139,7 +135,6 @@ pub(super) fn candidates(
         if confirmed_rows.contains(&fact.row) {
             continue;
         }
-        // Rows before a ticket's offset are never its candidates, so they name no hold.
         let held = |step| {
             for r in eligible.iter().filter(|r| owns_after(r, fact)) {
                 let note = format!("{} row {} at {}", fact.kind, fact.row, fact.range.0);
@@ -220,7 +215,6 @@ pub(super) fn candidates(
             row_digest: fact.digest.clone(),
         });
     }
-    // A waiting ticket with prompts after its offset but none carrying its exact body.
     let prompt = |f: &&&Fact| matches!(f.kind.as_str(), "user" | "command");
     for r in super::receipt_note::pending(binding.channel_id, registrations) {
         let offset = r.ticket.source.as_ref().map_or(u64::MAX, |s| s.offset);
@@ -238,7 +232,6 @@ pub(super) fn candidates(
     result
 }
 
-/// The row carries the ticket's exact body at or after its offset; earlier rows are never its own.
 fn owns_after(r: &Registration, fact: &Fact) -> bool {
     fact.hashes.contains(&r.exact_frame_hash)
         && (r.ticket.source.as_ref()).is_none_or(|s| s.offset <= fact.range.0)

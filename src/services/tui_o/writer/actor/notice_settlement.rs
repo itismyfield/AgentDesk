@@ -1,4 +1,3 @@
-//! Record settlement removes only proven non-notice debt, independently of current pane liveness.
 use super::*;
 use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_o::store::ledger::LedgerEntry;

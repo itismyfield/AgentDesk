@@ -1,6 +1,3 @@
-//! What a piece's `Prepared` relies on besides its payload: the output origin and, for readers
-//! without `Prepared.reply_to`, the reply anchor, each written to the ledger before it.
-
 use super::*;
 pub(super) use crate::services::cluster::intake_router_hook::owner_record::output::Artifact;
 use crate::services::tui_o::shadow::UnitKind;
@@ -8,7 +5,6 @@ use crate::services::tui_o::store::ledger::PostConfirmation;
 use crate::services::tui_o::store::ledger::exclusion_reason::IMAGE_ATTEMPTED;
 use crate::services::tui_o::writer::reply_anchor::{Anchors, Reply, ReplyRef};
 
-/// Returning an error comes before the POST, so the serial's POST was never created.
 pub(super) fn append_origins(
     store: &mut ChannelStore,
     serial: u64,
@@ -20,7 +16,6 @@ pub(super) fn append_origins(
             .append_ledger(LedgerEntry::OutputOrigin { serial, artifact })
             .map_err(|e| format!("output origin: {e:?}"))?;
     }
-    // An older binary builds replies only from `ReplyTo`; one already left for the serial stays.
     if let Some(anchor) = reply_to.filter(|_| store.ledger().reply_to(serial).is_none()) {
         store
             .append_ledger(LedgerEntry::ReplyTo { serial, anchor })
@@ -139,7 +134,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         }
     }
 
-    /// Shares the native reader's anchors, after the bindings already durable are read back.
     pub(crate) fn attach_reply_anchors(&mut self, anchors: Anchors) {
         match self.store.anchor_bindings() {
             Ok(bindings) => anchors.pinned(bindings),
@@ -150,7 +144,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         self.reply_anchors = Some(anchors);
     }
 
-    /// The anchor the piece replies to, durable before it is returned; `Err` keeps it owed.
     pub(super) async fn reply_for(&mut self, piece: &PieceWork) -> Result<Option<u64>, Step> {
         let ledger = self.store.ledger();
         if let Some((serial, _)) = ledger.unsent_original(&piece.unit_key, piece.index) {
@@ -211,8 +204,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         for message in marks {
             self.port.mark_joined(self.channel, message).await;
         }
-        // Only the first body piece after each input, the opener included, replies to it; tool
-        // cards, tail lines and later text post plain.
         if !can_reply {
             return Ok(None);
         }
@@ -225,7 +216,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         Ok(Some(anchor))
     }
 
-    /// The output origin and reply of the piece's latest serial, which a re-post repeats.
     pub(super) fn piece_origins(&self, key: &PieceKey) -> (Option<Artifact>, Option<u64>) {
         let ledger = self.store.ledger();
         let Some((serial, _)) = ledger.latest_piece(key.unit(), key.piece_index()) else {
