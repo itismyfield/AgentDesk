@@ -144,6 +144,12 @@ impl ChannelMailboxState {
         Some((self.v2_len()?, owner.snapshot.holds_input()))
     }
 
+    pub(crate) fn v2_front_is(&self, message: Option<poise::serenity_prelude::MessageId>) -> bool {
+        let owner = self.queued_head.v2.as_ref();
+        let front = owner.and_then(|owner| owner.snapshot.items.first());
+        front.map(|front| front.message_id) == message.map(|message| message.get())
+    }
+
     #[cfg(unix)]
     pub(crate) fn v2_front(&self) -> Option<FrontState> {
         self.queued_head.v2.as_ref()?.front_state()

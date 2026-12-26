@@ -791,14 +791,17 @@ fn finalize_turn_state(
     channel_id: ChannelId,
     persistence: Option<&QueuePersistenceContext>,
 ) -> FinishTurnResult {
+    let finished = state.active_user_message_id;
     let removed_token = release_active_turn_anchor(
         state,
         channel_id,
         persistence.map(|context| &context.provider),
     );
+    let status = state.finish_status();
     FinishTurnResult {
         removed_token,
-        ..state.finish_status()
+        has_pending: status.has_pending && !state.v2_front_is(finished),
+        ..status
     }
 }
 
