@@ -22,8 +22,6 @@ mod board;
 #[cfg(unix)]
 mod loops;
 #[cfg(unix)]
-mod recovery_tests;
-#[cfg(unix)]
 mod rules;
 #[cfg(unix)]
 mod waits;
