@@ -319,7 +319,9 @@ Self-test (`bash scripts/main-ci-triage.sh --self-test`) 는 위 분류가 red �
 ## 6. 누가 소유하는가
 
 - 3개 gate 의 red 신호 → `agent:project-agentdesk` label 로 자동 triage 배정.
-- Gate red 가 2회 연속 재현되면 `[ci-red] <identifier> 실패 (main)` 제목의 이슈가 `ci-red` + `agent:project-agentdesk` label 로 생성/업데이트된다.
+- 같은 검사 실패가 두 번 연속 재현되면 `기본 브랜치에서 반복해서 실패한 검사를 복구한다`라는 제목으로 이슈를 만든다. `ci-red`와 설정된 담당 라벨을 붙인다.
+- 일반 CI는 열린 `ci-red` 이슈의 접힌 칸에서 `CI Main ID: <identifier>` 한 줄을 읽어 같은 실패에 댓글을 달거나 회복된 이슈를 닫는다. 이 줄이 없는 옛 이슈는 `[ci-red] <identifier> 실패 (main)` 제목도 읽는다. 이관할 때 식별자를 먼저 옮긴다.
+- 야간 CI는 `야간 검사에서 발견한 실패를 해결한다` 또는 옛 제목 `[ci-red] CI Nightly 실패(main)`과 전용 본문 표지를 함께 확인한다. [야간 검사 기록](nightly-readiness.md)을 참고한다.
 - 2회 연속 green 이면 자동 close.
 
 ## 7. 변경 이력 힌트

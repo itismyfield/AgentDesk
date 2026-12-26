@@ -3,12 +3,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DispatchedSession } from "../types";
+import type { Agent, DispatchedSession } from "../types";
 import { useWorkspace, WorkspaceProvider } from "./WorkspaceContext";
 
-vi.mock("../api/client", () => ({ getDispatchedSessions: vi.fn() }));
+vi.mock("../api/client", () => ({ getAgents: vi.fn(), getDispatchedSessions: vi.fn() }));
 
-import { getDispatchedSessions } from "../api/client";
+import { getAgents, getDispatchedSessions } from "../api/client";
 
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -33,6 +33,42 @@ describe("workspace session bootstrap", () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.useRealTimers();
+  });
+
+  it("retries unknown agents every thirty seconds until successful and keeps the last good roster", async () => {
+    vi.useFakeTimers();
+    const agent = { id: "fixture-agent", name: "Ada", status: "idle" } as Agent;
+    vi.mocked(getAgents).mockReset().mockResolvedValue([agent]);
+    const notify = vi.fn();
+    let workspace!: ReturnType<typeof useWorkspace>;
+    const Probe = () => {
+      workspace = useWorkspace();
+      return null;
+    };
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <WorkspaceProvider initialAgents={null} initialSessions={[]} pushNotification={notify}>
+          <Probe />
+        </WorkspaceProvider>,
+      );
+    });
+    expect(workspace.agentsFailed).toBe(true);
+    expect(workspace.agents).toEqual([]);
+    expect(getAgents).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(getAgents).toHaveBeenCalledWith({ suppressErrorToast: true, maxRetries: 0 });
+    expect(workspace.agentsFailed).toBe(false);
+    expect(workspace.agents.map(a => a.id)).toEqual([agent.id]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    expect(getAgents).toHaveBeenCalledTimes(1);
+    vi.mocked(getAgents).mockRejectedValueOnce(new Error("offline"));
+    await act(async () => { workspace.refreshAgents(); });
+    expect(workspace.agentsFailed).toBe(false);
+    expect(workspace.agents.map(a => a.id)).toEqual([agent.id]);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("retries a missing session list without a toast and then clears the failure", async () => {

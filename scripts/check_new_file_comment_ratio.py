@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject unprotected Rust comments on added diff lines."""
+"""Reject unprotected Rust and TypeScript comments on added diff lines."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ else:
     from strip_comments import ParseError, comment_lines, load_markers, removable_comments
 
 BASE_REF_ENV = "AGENTDESK_NEW_FILE_COMMENT_RATIO_BASE_REF"
+SUFFIXES = (".rs", ".ts", ".tsx")
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
 
 
@@ -53,7 +54,7 @@ def check(base_ref: str, head_ref: str) -> int:
     markers = load_markers()
     findings = []
     for status, old_path, path in entries:
-        if status == "D" or not path.endswith(".rs"):
+        if status == "D" or not path.endswith(SUFFIXES):
             continue
         text = read_side(head_ref, path)
         if text is None:
@@ -61,7 +62,7 @@ def check(base_ref: str, head_ref: str) -> int:
         comments = list(comment_lines(text, list(removable_comments(text, path, markers))))
         if not comments:
             continue
-        if status == "A" or not old_path.endswith(".rs"):
+        if status == "A" or not old_path.endswith(SUFFIXES):
             findings.extend((path, line) for line, _ in comments)
             continue
         paths = [path] if old_path == path else [old_path, path]
@@ -87,11 +88,11 @@ def check(base_ref: str, head_ref: str) -> int:
                     findings.append((path, line))
 
     for path, line in sorted(set(findings)):
-        print(f"{path}:{line}: new Rust comment")
+        print(f"{path}:{line}: new comment")
     if findings:
-        print(f"FAIL: {len(set(findings))} added Rust lines contain unprotected comments")
+        print(f"FAIL: {len(set(findings))} added lines contain unprotected comments")
         return 1
-    print("OK: zero unprotected Rust comments on added lines")
+    print("OK: zero unprotected comments on added lines")
     return 0
 
 

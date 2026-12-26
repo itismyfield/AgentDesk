@@ -18,14 +18,20 @@ pub enum Outcome {
     AccountLimited,
     ModelUnavailable,
     AuthenticationFailed,
+    ConnectionFailed,
 }
 
 impl From<FailureEvidence> for Outcome {
     fn from(failure: FailureEvidence) -> Self {
-        match failure {
-            FailureEvidence::Recorded(FailureCause::Model) => Self::ModelUnavailable,
-            FailureEvidence::Recorded(FailureCause::Authentication) => Self::AuthenticationFailed,
-            _ if failure.limit() == Some(true) => Self::AccountLimited,
+        let (FailureEvidence::Recorded(cause) | FailureEvidence::Diagnostic(cause)) = failure
+        else {
+            return Self::Failed;
+        };
+        match cause {
+            FailureCause::Limit => Self::AccountLimited,
+            FailureCause::Model => Self::ModelUnavailable,
+            FailureCause::Authentication => Self::AuthenticationFailed,
+            FailureCause::Connection => Self::ConnectionFailed,
             _ => Self::Failed,
         }
     }
@@ -94,6 +100,7 @@ impl Outcome {
             Self::AccountLimited => FailureCause::Limit,
             Self::ModelUnavailable => FailureCause::Model,
             Self::AuthenticationFailed => FailureCause::Authentication,
+            Self::ConnectionFailed => FailureCause::Connection,
             Self::Completed | Self::Cancelled | Self::Failed => FailureCause::Other,
         }
     }
@@ -119,7 +126,8 @@ pub fn render(outcome: Outcome, footer: Footer<'_>) -> String {
         Outcome::Failed
         | Outcome::AccountLimited
         | Outcome::ModelUnavailable
-        | Outcome::AuthenticationFailed => FAILED_MARK,
+        | Outcome::AuthenticationFailed
+        | Outcome::ConnectionFailed => FAILED_MARK,
     }
     .to_string();
 

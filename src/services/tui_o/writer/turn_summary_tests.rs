@@ -301,39 +301,96 @@ fn codex_model_and_login_terminal_errors_name_the_cause_and_action() {
     let safety =
         "⚠️ Codex 안전 검토로 응답이 차단되었어요. 요청 내용을 검토한 뒤 다시 보내 주세요.";
     let other = "⚠️ provider가 응답을 완료하지 못했어요.";
+    let hint = "\n모델 서버에 연결하지 못했어요. 잠시 뒤 같은 요청을 다시 보내 주세요.";
+    let refused = "Connection failed: error sending request";
     let source = crate::services::tui_o::shadow::SourceId {
         session_id: "codex-cause-test".into(),
         path: "/fixture/rollout.jsonl".into(),
         dev: 1,
         ino: 2,
     };
-    for (info, expected) in [
-        (json!("model_not_found"), model),
-        (json!("unauthorized"), login),
-        (json!("cyberPolicy"), safety),
-        (json!("cyber_policy"), safety),
-        (json!({"type":"bioPolicy"}), safety),
-        (json!({"bio_policy":{}}), safety),
-        (json!({"code":"misalignmentPolicyViolation"}), safety),
-        (json!("misalignment_policy_violation"), safety),
+    let finish = |payload: serde_json::Value| {
+        let mut derive = enabled(ShadowProvider::Codex, inputs(None));
+        derive.enter_source(&source);
+        derive.derive(&event("task_started", Some("ours"), None));
+        derive.derive(&codex_body("ours-answer"));
+        derive.derive(&record(json!({"type":"event_msg","payload":payload})))
+    };
+    let normal = finish(json!({"type":"task_complete","turn_id":"ours",
+        "error":null,"message":"Connection refused"}));
+    let quota = finish(json!({"type":"task_complete","turn_id":"ours",
+        "codex_error_info":"quota_exceeded","error":{"message":"Connection refused"}}));
+    let http = finish(json!({"type":"task_complete","turn_id":"ours",
+        "codex_error_info":{"http_connection_failed":{"http_status_code":503}},
+        "error":{"code":"ECONNREFUSED","message":"Request failed"}}));
+    assert_eq!(
+        (
+            pieces(&normal).len(),
+            summaries(&normal)[0].payload.starts_with("-# ✅"),
+            pieces(&quota)[0]
+                .payload
+                .contains("Codex 계정 사용량 한도에 도달했어요."),
+            summaries(&quota)[0]
+                .payload
+                .contains("같은 요청을 다시 보내 주세요."),
+            pieces(&http)[0].payload.as_str(),
+            summaries(&http)[0]
+                .payload
+                .contains("같은 요청을 다시 보내 주세요."),
+        ),
+        (1, true, true, false, other, false),
+        "{normal:?} {quota:?} {http:?}"
+    );
+    for (info, message, expected, hinted) in [
+        (json!("model_not_found"), refused, model, false),
+        (json!("unauthorized"), refused, login, false),
+        (json!("cyberPolicy"), "request failed", safety, false),
+        (json!("cyber_policy"), "request failed", safety, false),
+        (json!({"type":"bioPolicy"}), "request failed", safety, false),
+        (json!({"bio_policy":{}}), "request failed", safety, false),
+        (
+            json!({"code":"misalignmentPolicyViolation"}),
+            "request failed",
+            safety,
+            false,
+        ),
+        (
+            json!("misalignment_policy_violation"),
+            "request failed",
+            safety,
+            false,
+        ),
         (
             json!({"http_connection_failed":{"http_status_code":401}}),
+            refused,
             login,
+            false,
         ),
         (
             json!({"http_connection_failed":{"http_status_code":503}}),
+            refused,
             other,
+            false,
         ),
+        (
+            json!({"http_connection_failed":{"http_status_code":null}}),
+            refused,
+            other,
+            true,
+        ),
+        (json!("ECONNREFUSED"), "request failed", other, true),
     ] {
         let mut derive = enabled(ShadowProvider::Codex, inputs(None));
         derive.enter_source(&source);
         derive.derive(&event("task_started", Some("ours"), None));
         let work = derive.derive(&record(json!({"type":"event_msg","payload":{
             "type":"task_complete","turn_id":"ours",
-            "error":{"message":"request failed"},"codex_error_info":info
+            "error":{"message":message},"codex_error_info":info
         }})));
         assert_eq!((work.len(), summaries(&work).len()), (2, 1), "{info}");
         assert_eq!(pieces(&work)[0].payload, expected, "{info}");
+        let footer = &summaries(&work)[0].payload;
+        assert_eq!(footer.ends_with(hint), hinted, "{info}: {footer}");
     }
 }
 
