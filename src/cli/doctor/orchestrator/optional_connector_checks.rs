@@ -1,12 +1,40 @@
 use super::{Check, CheckGroup, CheckTemplate};
+use crate::services::onboarding::dependencies::{
+    OnboardingProgram, ProgramState, install_hint, optional_statuses,
+};
 use crate::services::operator_connectors as connectors;
 use serde_json::json;
 
 pub(super) fn build_optional_connector_checks() -> Vec<Check> {
-    connectors::optional_connector_statuses()
+    let mut checks: Vec<_> = connectors::optional_connector_statuses()
         .into_iter()
         .map(optional_connector_check)
-        .collect()
+        .collect();
+    if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        checks.extend(
+            runtime
+                .block_on(optional_statuses())
+                .into_iter()
+                .map(program_check),
+        );
+    }
+    checks
+}
+
+pub(super) fn program_check(row: OnboardingProgram) -> Check {
+    let template = CheckTemplate::new(row.id, CheckGroup::OptionalConnectors, row.name)
+        .with_evidence(json!({"program": row.id, "state": row.state, "optional": !row.required}));
+    let detail = format!("{:?}: {}", row.state, row.note);
+    if row.state == ProgramState::Ready {
+        template.ok(detail)
+    } else {
+        template
+            .warn(detail, row.manual.unwrap_or("공식 설치 방법을 확인하세요."))
+            .with_next_steps(vec![install_hint(row.install).to_owned()])
+    }
 }
 
 pub(super) fn optional_connector_check(status: connectors::OptionalConnectorStatus) -> Check {

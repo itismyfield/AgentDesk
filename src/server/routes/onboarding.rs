@@ -60,11 +60,14 @@ pub async fn check_provider(
     service::check_provider(body).await
 }
 
-pub async fn engines() -> AppResult<Json<OnboardingEnginesResponse>> {
+pub async fn engines(State(state): State<AppState>) -> AppResult<Json<OnboardingEnginesResponse>> {
     let status = tokio::task::spawn_blocking(service::engine::status).await;
-    Ok(Json(
-        status.map_err(|error| AppError::internal(error.to_string()))?,
-    ))
+    let mut status = status.map_err(|error| AppError::internal(error.to_string()))?;
+    status.programs = service::dependencies::programs(
+        service::dependencies::postgres_ready(state.pg_pool_ref()).await,
+    )
+    .await;
+    Ok(Json(status))
 }
 
 pub async fn install_engine(

@@ -3,7 +3,6 @@ use crate::services::onboarding::{
     init::{self, OnboardingAgentKind},
     secretary,
 };
-use crate::services::provider::ProviderRuntimeExt;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 #[cfg(target_os = "macos")]
@@ -15,7 +14,7 @@ use std::path::{Path, PathBuf};
 use super::args::EmitLaunchdPlistArgs;
 #[cfg(target_os = "macos")]
 use super::{args::LaunchdPlistFlavorArg, dcserver};
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{ProviderKind, ProviderRuntimeExt};
 
 #[derive(serde::Deserialize)]
 struct DiscordUser {
@@ -132,8 +131,8 @@ fn prompt_yes_no(msg: &str, default: bool) -> bool {
 }
 
 fn choose_engine() -> Option<&'static str> {
-    use crate::services::session_host::registry::{CoreEngineUsability::*, EngineInstall::*};
-    use onboarding::engine::{EngineStep, install, status};
+    use crate::services::session_host::registry::CoreEngineUsability::*;
+    use onboarding::engine::{EngineStep, status};
     println!("\n터미널 엔진");
     loop {
         let found = status();
@@ -167,20 +166,8 @@ fn choose_engine() -> Option<&'static str> {
         let mut options: Vec<_> = found.engines.iter().map(|e| e.note).collect();
         options.push("건너뛰기");
         let engine = (found.engines).get(prompt_select("설치할 엔진을 고르세요:", &options))?;
-        match engine.install {
-            Run(command) => {
-                println!("  공식 설치 명령: {command}");
-                if !prompt_yes_no("  이 명령을 실행할까요?", false) {
-                    return None;
-                }
-                if let Some(error) = install(engine.engine).error {
-                    println!("  설치하지 못했어요: {error}\n  직접 실행: {command}");
-                }
-            }
-            Open(page) => {
-                println!("  공식 받는 곳에서 설치해 주세요: {page}");
-                prompt_line("  설치를 마치면 Enter를 눌러 다시 확인해요: ");
-            }
+        if !install_onboarding_program(engine.engine, engine.install) {
+            return None;
         }
     }
 }
@@ -216,29 +203,56 @@ fn cli_init_provider_from_index(index: usize) -> &'static str {
         .map_or("claude", |entry| entry.id)
 }
 
-fn cli_init_provider_readiness_line(provider: &str) -> Option<String> {
-    let kind = ProviderKind::from_str(provider)?;
-    let probe = kind.probe_runtime()?;
-    let installed = probe.resolution.resolved_path.is_some() && probe.version.is_some();
-    let binary_status = if installed {
-        "installed"
-    } else if probe.resolution.resolved_path.is_some() {
-        "installed(version probe failed)"
-    } else {
-        "not found"
-    };
-    let credential_status = if probe.credential_present {
-        probe
-            .credential_source
-            .as_deref()
-            .map(|source| format!("present ({source}; auth usability unverified)"))
-            .unwrap_or_else(|| "present (auth usability unverified)".to_string())
-    } else {
-        "not observed (auth usability unverified)".to_string()
-    };
-    Some(format!(
-        "Provider readiness: binary={binary_status}, credentials={credential_status}"
-    ))
+fn offer_programs(rt: &tokio::runtime::Runtime) {
+    use onboarding::dependencies::ProgramState::*;
+    loop {
+        let found = rt.block_on(onboarding::dependencies::optional_statuses());
+        let missing: Vec<_> = found.iter().filter(|row| row.state != Ready).collect();
+        if missing.is_empty() {
+            return;
+        }
+        for row in &missing {
+            println!("  {}: {} ({:?})", row.name, row.note, row.state);
+            if let Some(manual) = row.manual {
+                println!("    {manual}");
+            }
+        }
+        let mut options: Vec<_> = missing.iter().map(|row| row.name).collect();
+        options.push("모두 건너뛰기");
+        let Some(row) = missing.get(prompt_select("설치하거나 다시 확인할 프로그램:", &options))
+        else {
+            return;
+        };
+        if row.state == Missing {
+            let _ = install_onboarding_program(row.id, row.install);
+        } else if !prompt_yes_no("  안내대로 직접 확인한 뒤 다시 확인할까요?", false)
+        {
+            return;
+        }
+    }
+}
+
+fn install_onboarding_program(
+    id: &str,
+    install: crate::services::session_host::registry::EngineInstall,
+) -> bool {
+    use crate::services::session_host::registry::EngineInstall::*;
+    match install {
+        Run(command) => {
+            println!("  공식 설치 명령: {command}");
+            if !prompt_yes_no("  이 명령을 실행할까요?", false) {
+                return false;
+            }
+            if let Some(error) = onboarding::engine::install(id).error {
+                println!("  설치하지 못했어요: {error}\n  직접 실행: {command}");
+            }
+        }
+        Open(page) => {
+            println!("  공식 받는 곳에서 설치해 주세요: {page}");
+            prompt_line("  설치를 마치면 Enter를 눌러 다시 확인해요: ");
+        }
+    }
+    true
 }
 
 fn prompt_multi_select(msg: &str, options: &[(String, String)]) -> Vec<usize> {
@@ -600,12 +614,7 @@ fn prompt_postgres_config(
     existing: &crate::config::DatabaseConfig,
 ) -> crate::config::DatabaseConfig {
     let mut database = existing.clone();
-    let enabled = prompt_yes_no("PostgreSQL 부트스트랩 설정을 추가할까요?", existing.enabled);
-    database.enabled = enabled;
-    if !enabled {
-        return database;
-    }
-
+    database.enabled = true;
     database.host = prompt_line_default("  PostgreSQL host", &database.host);
     database.port = prompt_parsed(
         "  PostgreSQL port",
@@ -751,25 +760,53 @@ fn run_init(root: &Path, reconfigure: bool) -> Result<(), String> {
         .map(|role| (role.clone(), prompt_agent_kind(role)))
         .collect();
 
-    let provider = cli_init_provider_from_index(prompt_select(
-        "AI 프로바이더를 선택하세요:",
-        &ProviderKind::cli_init_labels(),
-    ));
-    if let Some(readiness) = cli_init_provider_readiness_line(provider) {
-        println!("  {readiness}");
-    }
-    let needs_engine = matches!(provider, "claude" | "codex");
-    let engine = needs_engine.then(choose_engine).flatten();
-    if needs_engine && engine.is_none() {
-        println!("  터미널 엔진을 고르지 않았어요. 쓸 수 있는 엔진이 없으면 봇이 답하지 못해요.");
-        println!("  `agentdesk doctor`로 확인한 뒤 `agentdesk reconfigure`로 고르세요.");
-    }
+    let provider = loop {
+        let provider = cli_init_provider_from_index(prompt_select(
+            "AI 프로바이더를 선택하세요:",
+            &ProviderKind::cli_init_labels(),
+        ));
+        match rt.block_on(onboarding::require_provider(provider)) {
+            Ok(()) => break provider,
+            Err(error) => println!("  {error}"),
+        }
+        if !prompt_yes_no("설치·로그인을 마친 뒤 다시 확인할까요?", false) {
+            return Err("로그인된 provider CLI가 필요합니다.".into());
+        }
+    };
+    let engine = Some(choose_engine().ok_or("쓸 수 있는 터미널 엔진 하나가 필요합니다.")?);
 
     println!("\nStep 4/6: 소유자 설정");
     let owner =
         prompt_line("Discord 사용자 ID (Enter로 건너뛰기 — 첫 메시지 발신자가 자동 등록): ");
     println!("\nStep 5/6: PostgreSQL 설정");
-    let database = prompt_postgres_config(&existing_database);
+    let database = loop {
+        let database = prompt_postgres_config(&existing_database);
+        let config = crate::config::Config {
+            database: database.clone(),
+            ..Default::default()
+        };
+        let ready = rt.block_on(async {
+            let pool = crate::db::postgres::connect_for_bootstrap(&config)
+                .await
+                .ok()
+                .flatten();
+            onboarding::dependencies::postgres_ready(pool.as_ref()).await
+        });
+        if ready {
+            break database;
+        }
+        let row = onboarding::dependencies::postgres_program(false);
+        println!(
+            "  {}: {} / {}",
+            row.name,
+            row.manual.unwrap_or(""),
+            onboarding::dependencies::install_hint(row.install)
+        );
+        if !prompt_yes_no("  PostgreSQL을 준비한 뒤 다시 확인할까요?", false) {
+            return Err("PostgreSQL 연결이 필요합니다.".into());
+        }
+    };
+    offer_programs(&rt);
 
     println!("\nStep 6/6: 설정 파일 생성\n");
     let setup = init::PrimaryBot {

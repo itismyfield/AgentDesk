@@ -1,4 +1,5 @@
 mod channel;
+pub mod dependencies;
 pub mod engine;
 pub mod init;
 pub mod memory;
@@ -16,7 +17,8 @@ pub use channel::{
 };
 pub use provider::{
     CheckProviderBody, GeneratePromptBody, OnboardingPromptResponse,
-    OnboardingProviderCheckResponse, check_provider, generate_prompt,
+    OnboardingProviderCheckResponse, check_provider, generate_prompt, provider_login_status,
+    require_provider,
 };
 
 use std::{
@@ -451,15 +453,8 @@ fn connection_status(
     }
 }
 
-fn saved_config() -> Result<crate::config::Config, String> {
-    match crate::config::runtime_root() {
-        Some(root) => load_onboarding_config(&onboarding_config_path(&root)),
-        None => Ok(crate::config::Config::default()),
-    }
-}
-
 fn status_config() -> Result<OnboardingConnectionStatus, String> {
-    let config = saved_config()?;
+    let config = init::saved_config()?;
     let agent_count = config.agents.len() as i64;
     let agents = config
         .agents
@@ -1292,6 +1287,11 @@ mod secondary_command_provider_tests {
     }
 }
 
+fn secondary_provider(body: &CompleteBody, provider: &str) -> String {
+    normalized_optional_text(body.provider_provider_2.as_deref())
+        .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string())
+}
+
 fn apply_discord_config(
     config: &mut crate::config::Config,
     body: &CompleteBody,
@@ -1307,8 +1307,7 @@ fn apply_discord_config(
     .apply(config)?;
     match normalized_optional_text(body.provider_token_2.as_deref()) {
         Some(token) => {
-            let secondary = normalized_optional_text(body.provider_provider_2.as_deref())
-                .unwrap_or_else(|| default_secondary_provider_bot(provider).to_string());
+            let secondary = secondary_provider(body, provider);
             config.discord.upsert_provider_bot(true, &token, &secondary);
         }
         None => {
@@ -1879,16 +1878,44 @@ async fn complete_reply<R>(
     for mapping in &mut body.channels {
         mapping.role_id = mapping.role_id.trim().to_string();
     }
-    let body = &body;
     let provider = body.provider.as_deref().unwrap_or("claude");
 
     let (rerun_policy, explicit_rerun_policy, request_fingerprint) =
-        validate_complete_request(body, provider)?;
+        validate_complete_request(&body, provider)?;
     let ctx = CompleteErrorContext {
         provider,
         rerun_policy,
         explicit_rerun_policy,
     };
+
+    let required = async {
+        if !dependencies::postgres_ready(state.pg_pool_ref()).await {
+            let row = dependencies::postgres_program(false);
+            return Err(format!(
+                "{}: {} ({})",
+                row.name,
+                row.manual.unwrap_or(""),
+                dependencies::install_hint(row.install)
+            ));
+        }
+        require_provider(provider).await?;
+        if normalized_optional_text(body.provider_token_2.as_deref()).is_some() {
+            let secondary = secondary_provider(&body, provider);
+            if secondary != provider {
+                require_provider(&secondary).await?;
+            }
+        }
+        let selected = body.engine.clone();
+        let found = tokio::task::spawn_blocking(engine::status)
+            .await
+            .map_err(|_| "엔진 확인 실패".to_owned())?;
+        engine::require_ready(&found, selected.as_deref())
+    }
+    .await;
+    let selected = required
+        .map_err(|error| ctx.error(StatusCode::BAD_REQUEST, None, Some(error), Vec::new()))?;
+    body.engine = Some(selected.to_owned());
+    let body = &body;
 
     let discord_token = body
         .command_token
