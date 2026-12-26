@@ -2748,7 +2748,7 @@ mod recovery_done_signal_tests {
             .expect("late subscriber should observe latched done state");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn recovery_done_reset_unlatches_for_next_cycle() {
         let signal = std::sync::Arc::new(RecoveryDoneSignal::new());
         signal.mark_done();

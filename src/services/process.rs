@@ -491,8 +491,8 @@ mod process_group_tests {
         assert!(process_is_alive(child_pid));
         assert_eq!(process_group_probe(child_pid), ProcessGroupProbe::Live);
 
-        let grandchild_pid =
-            wait_for_pid_file(&grandchild_pid_path).expect("wrapper should write grandchild pid");
+        let grandchild_pid = wait_for_pid_file(&grandchild_pid_path, Duration::from_secs(2))
+            .expect("wrapper should write grandchild pid");
         assert!(
             process_is_running(grandchild_pid),
             "grandchild should be alive before process-group kill"
@@ -513,8 +513,8 @@ mod process_group_tests {
         assert_eq!(process_group_probe(child_pid), ProcessGroupProbe::Gone);
     }
 
-    fn wait_for_pid_file(path: &std::path::Path) -> Option<u32> {
-        let deadline = Instant::now() + Duration::from_secs(2);
+    pub(super) fn wait_for_pid_file(path: &std::path::Path, cap: Duration) -> Option<u32> {
+        let deadline = Instant::now() + cap;
         loop {
             if let Ok(mut file) = std::fs::File::open(path) {
                 let mut contents = String::new();
@@ -550,6 +550,7 @@ mod process_group_tests {
 
 #[cfg(all(test, unix))]
 mod simple_cancel_watcher_tests {
+    use super::process_group_tests::wait_for_pid_file;
     use super::{
         configure_child_process_group, should_escalate_process_group_after_grace,
         spawn_simple_cancel_watcher,
@@ -690,22 +691,11 @@ mod simple_cancel_watcher_tests {
         let mut child = command.spawn().expect("leader shell should spawn");
         let leader_pid = child.id();
 
-        let descendant_pid = {
-            let started_at = Instant::now();
-            loop {
-                if let Ok(raw) = std::fs::read_to_string(&descendant_pid_path) {
-                    let trimmed = raw.trim();
-                    if !trimmed.is_empty() {
-                        break trimmed.parse::<u32>().expect("descendant pid");
-                    }
-                }
-                if started_at.elapsed() > Duration::from_secs(2) {
-                    let _ = child.kill();
-                    panic!("descendant did not write pid file within 2s");
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        };
+        let descendant_pid = wait_for_pid_file(&descendant_pid_path, Duration::from_secs(2))
+            .unwrap_or_else(|| {
+                let _ = child.kill();
+                panic!("descendant did not write pid file within 2s");
+            });
 
         assert!(
             process_is_running(descendant_pid),
@@ -729,14 +719,20 @@ mod simple_cancel_watcher_tests {
     #[test]
     fn watcher_reaps_grandchild_when_child_uses_process_group() {
         let mut command = Command::new("sh");
-        command.args(["-c", "exec sleep 30 & wait"]);
+        let temp = tempfile::tempdir().unwrap();
+        let grandchild = temp.path().join("grandchild.pid");
+        command
+            .args(["-c", r#"sleep 30 & echo $! > "$1"; wait"#, "sh"])
+            .arg(&grandchild);
         configure_child_process_group(&mut command);
         let mut child = command.spawn().expect("sh wrapper should spawn");
         let pid = child.id();
 
         let token = Arc::new(CancelToken::new());
         let watcher = spawn_simple_cancel_watcher(Some(token.clone()), pid);
-        std::thread::sleep(Duration::from_millis(200));
+        let descendant = wait_for_pid_file(&grandchild, Duration::from_millis(200))
+            .expect("wrapper started its grandchild");
+        assert!(process_is_running(descendant));
         token.cancelled.store(true, Ordering::Relaxed);
 
         let cancel_at = Instant::now();
