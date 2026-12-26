@@ -999,7 +999,7 @@ host_parity:
       Agent PATCH는 별도 handler(`src/server/routes/agents_crud.rs`)'
   - feature_id: null
     scope: 일반 사용자 명령
-    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call`, `/sidecar`, `/allowall` 공통 handler·정책'
+    tmux: '`/help`, `/usage`, `/system-prompt`, `/skill`, `/node`, `/tool-call` (detail/minimal/off/status), `/sidecar`, `/allowall` 공통 handler·정책'
     herdr: 같은 handler·정책. 별도 agent dispatch·host 실행 효과는 해당 기능 행에서 판정
     verdict: 같음
     owner: '명령 정책, #8120 실기'

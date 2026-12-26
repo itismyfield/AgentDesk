@@ -64,7 +64,7 @@ struct Guide<'a> {
 fn operation(topic: &str) -> Option<String> {
     let body = match topic {
         "commands" | "session" => {
-            "Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
+            "Only suggest these controls in your own channel when the user requests them. Send `!clear` by itself to start fresh, `!restart` to restart the session, or `!stop` to stop the active turn. Use `/tool-call detail` (default) for existing cards, `/tool-call minimal` to hide inner REPL calls, `/tool-call off` to hide tool cards, and `/tool-call status` to see the current level. Do not offer to operate another agent's channel. To hand your work to a fresh session, `POST /api/agents/{id}/turn/start` with your `channel_id`, `new_session: true`, and the handoff as `prompt`; it starts after this answer ends.\n\nExample: “이 채널에서 새 대화를 시작하려면 `!clear`만 보내 주세요.”"
         }
         "bots" => {
             return Some(format!(
