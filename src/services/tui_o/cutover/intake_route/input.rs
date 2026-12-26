@@ -211,7 +211,12 @@ fn judge_at(
         if super::accepts(channel) {
             return IntakeRoute::Gateway;
         }
-        let refusal = host::initial_fresh_refusal(channel)
+        let Some(fresh) = host::process_readiness().live_fresh_input(channel) else {
+            reason = "host_missing";
+            return super::writer_unready(channel);
+        };
+        let refusal = fresh
+            .err()
             .or_else(|| crate::services::tui_prompt_dedupe::herdr_bootstrap_vacant(channel).err());
         if let Some(refusal) = refusal {
             reason = refusal;
