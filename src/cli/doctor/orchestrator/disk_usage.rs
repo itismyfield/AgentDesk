@@ -13,7 +13,7 @@ const DISK_SCAN_WORKERS: usize = 8;
 
 #[cfg(test)]
 #[test]
-fn disk_usage_counts_nested_operational_files_without_excluded_children() {
+fn disk_usage_excludes_workspaces_only_from_thresholds() {
     let temp = tempfile::tempdir().unwrap();
     let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
     for (dir, size) in [("runtime", 1), ("runtime/a/b", 3), ("workspaces", 7)] {
@@ -22,11 +22,32 @@ fn disk_usage_counts_nested_operational_files_without_excluded_children() {
         fs::write(path.join("data"), vec![0; size]).unwrap();
     }
 
-    let evidence = check_disk_usage().evidence.unwrap();
-
+    let check = check_disk_usage();
+    let evidence = check.evidence.unwrap();
     assert_eq!(evidence["total_bytes"], 4);
-    assert_eq!(evidence["top_children"].as_array().unwrap().len(), 1);
-    assert_eq!(evidence["top_children"][0]["name"], "runtime");
+    assert_eq!(evidence["raw_total_bytes"], 11);
+    assert_eq!(evidence["excluded_bytes"], 7);
+    let children = evidence["top_children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0]["name"], "workspaces");
+    assert_eq!(children[0]["excluded_from_threshold"], true);
+    assert_eq!(children[1]["name"], "runtime");
+    assert_eq!(children[1]["excluded_from_threshold"], false);
+    assert!(check.detail.contains("MB excluded"));
+}
+
+#[cfg(test)]
+#[test]
+fn disk_usage_warns_for_large_regular_file_root() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(DISK_WARN_BYTES).unwrap();
+    let _guard = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", file.path());
+    let check = check_disk_usage();
+    assert_eq!(check.status, super::CheckStatus::Warn);
+    let evidence = check.evidence.unwrap();
+    assert_eq!(evidence["total_bytes"], DISK_WARN_BYTES);
+    assert_eq!(evidence["raw_total_bytes"], DISK_WARN_BYTES);
+    assert_eq!(evidence["top_children"], json!([]));
 }
 
 fn list_dir(path: &Path) -> io::Result<(u64, Vec<PathBuf>)> {
