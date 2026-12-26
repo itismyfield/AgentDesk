@@ -1773,6 +1773,16 @@ mod bind_resume {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn codex_resumes_when_the_server_path_has_no_lsof() {
+        let (rig, _, _writer) = outside(ProviderKind::Codex, CORES[0], 1141470).await;
+        let set = TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let _path = set("PATH", rig.root.path());
+        assert_eq!(rig.turn(), Ok(()));
+        assert_eq!(rig.conversation(), ID);
+        assert_eq!(taken(&rig.core(CORES[0]).world()), [(true, 1)]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn reopened_conversation_waits() {
         for (kind, channel) in CORES.into_iter().zip(1141420..) {
             let (rig, path, _writer) = outside(ProviderKind::Codex, kind, channel).await;
